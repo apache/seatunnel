@@ -27,6 +27,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.MockedConstruction;
 import org.openjdk.jmh.infra.IterationParams;
 import org.openjdk.jmh.runner.IterationType;
 import org.openjdk.jmh.runner.options.TimeValue;
@@ -46,6 +47,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.eq;
@@ -53,6 +55,7 @@ import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -64,6 +67,7 @@ class IMapDagStorageBenchmarkWorkloadTest {
     private final Map<Long, JobDAGInfo> persisted = new HashMap<>();
     private final List<Long> writtenKeys = new ArrayList<>();
     private IMap<Long, JobDAGInfo> map;
+    private IMapStoreLoader loader;
     private IMapDagStorageBenchmarkWorkload workload;
 
     @BeforeEach
@@ -126,7 +130,23 @@ class IMapDagStorageBenchmarkWorkloadTest {
         workload = new IMapDagStorageBenchmarkWorkload();
         workload.pipelineCount = 1;
         workload.storedDagCount = 100;
-        workload.setUp(environment);
+        try (MockedConstruction<IMapStoreLoader> loaders =
+                mockConstruction(IMapStoreLoader.class)) {
+            workload.setUp(environment);
+            loader = loaders.constructed().get(0);
+        }
+        doAnswer(
+                        invocation -> {
+                            Iterable<Long> keys = invocation.getArgument(0);
+                            for (Long key : keys) {
+                                if (persisted.containsKey(key)) {
+                                    cached.put(key, persisted.get(key));
+                                }
+                            }
+                            return null;
+                        })
+                .when(loader)
+                .loadKeys(anyCollection());
         clearInvocations(map);
     }
 
@@ -245,7 +265,8 @@ class IMapDagStorageBenchmarkWorkloadTest {
             workload.cleanInvocation();
         }
         workload.cleanStoreIteration();
-        verify(map, times(2)).loadAll(anySet(), eq(true));
+        verify(loader, times(2)).loadKeys(anyCollection());
+        verify(map, never()).loadAll(anySet(), anyBoolean());
         verify(map, times(4)).evict(anyLong());
         verify(map, times(2)).get(anyLong());
         verify(map, never()).delete(anyLong());
