@@ -221,7 +221,10 @@ public final class RocksDbCheckpointOverviewStore
                 ? Optional.empty()
                 : Optional.of(
                         new LocalStoreStatistics(
-                                RocksDbBackendOptions.IDENTIFIER, jobs, OptionalLong.empty(), OptionalLong.empty()));
+                                RocksDbBackendOptions.IDENTIFIER,
+                                jobs,
+                                OptionalLong.empty(),
+                                OptionalLong.empty()));
     }
 
     @Override

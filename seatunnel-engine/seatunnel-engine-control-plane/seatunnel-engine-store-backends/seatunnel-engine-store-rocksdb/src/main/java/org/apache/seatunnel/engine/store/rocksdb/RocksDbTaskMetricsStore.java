@@ -210,7 +210,10 @@ final class RocksDbTaskMetricsStore<T, V extends Serializable> implements TaskMe
                 ? Optional.empty()
                 : Optional.of(
                         new LocalStoreStatistics(
-                                RocksDbBackendOptions.IDENTIFIER, tasks, OptionalLong.empty(), OptionalLong.empty()));
+                                RocksDbBackendOptions.IDENTIFIER,
+                                tasks,
+                                OptionalLong.empty(),
+                                OptionalLong.empty()));
     }
 
     private void checkOpen() {

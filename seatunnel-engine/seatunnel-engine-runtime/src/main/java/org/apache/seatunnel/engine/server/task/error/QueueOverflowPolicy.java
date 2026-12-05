@@ -32,7 +32,8 @@ public enum QueueOverflowPolicy {
         try {
             return valueOf(value.trim().toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException invalid) {
-            throw new IllegalArgumentException("Unsupported error handler queue_overflow_policy: " + value, invalid);
+            throw new IllegalArgumentException(
+                    "Unsupported error handler queue_overflow_policy: " + value, invalid);
         }
     }
 }

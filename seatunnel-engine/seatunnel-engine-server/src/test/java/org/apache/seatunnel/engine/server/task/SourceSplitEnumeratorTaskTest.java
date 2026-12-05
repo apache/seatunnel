@@ -300,10 +300,11 @@ public class SourceSplitEnumeratorTaskTest {
         Mockito.when(gateway.reportStatus(Mockito.any(), Mockito.any()))
                 .thenReturn(CompletableFuture.completedFuture(null));
         Mockito.when(gateway.assignSplits(Mockito.any(), Mockito.anyList(), Mockito.any()))
-                .thenAnswer(invocation -> {
-                    splitsSent.countDown();
-                    return splitsAcknowledged;
-                });
+                .thenAnswer(
+                        invocation -> {
+                            splitsSent.countDown();
+                            return splitsAcknowledged;
+                        });
         TaskExecutionService taskExecutionService = Mockito.mock(TaskExecutionService.class);
         Mockito.when(context.getTaskExecutionService()).thenReturn(taskExecutionService);
 

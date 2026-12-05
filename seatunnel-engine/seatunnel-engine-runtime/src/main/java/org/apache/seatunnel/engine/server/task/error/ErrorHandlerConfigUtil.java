@@ -89,7 +89,8 @@ public final class ErrorHandlerConfigUtil {
         boolean includeStacktrace = getBoolean(stage, global, "include_stacktrace", false);
         boolean includeOriginalData = getBoolean(stage, global, "include_original_data", false);
 
-        String dataFormatStr = getString(stage, global, "original_data_format", OriginalDataFormat.TEXT.name());
+        String dataFormatStr =
+                getString(stage, global, "original_data_format", OriginalDataFormat.TEXT.name());
         if (!OriginalDataFormat.TEXT.name().equalsIgnoreCase(dataFormatStr)) {
             throw new IllegalArgumentException(
                     "Unsupported original_data_format='"
