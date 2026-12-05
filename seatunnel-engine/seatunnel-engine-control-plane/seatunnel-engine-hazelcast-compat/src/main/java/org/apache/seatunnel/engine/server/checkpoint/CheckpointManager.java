@@ -19,10 +19,11 @@ package org.apache.seatunnel.engine.server.checkpoint;
 
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastClusterMembership;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointIDCounter;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
-import org.apache.seatunnel.engine.server.EngineMember;
+import org.apache.seatunnel.engine.server.checkpoint.hazelcast.HazelcastCheckpointTaskGateway;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskReportStatusOperation;
@@ -33,11 +34,13 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobController;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
 import org.apache.seatunnel.engine.store.CheckpointControlStore;
 import org.apache.seatunnel.engine.store.hazelcast.HazelcastCheckpointControlStore;
 
 import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngine;
+import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -46,6 +49,8 @@ import java.util.function.Supplier;
 
 /** 3.1 Java entry point for constructing a checkpoint manager using a Hazelcast member and map. */
 public class CheckpointManager extends JobCheckpointManager {
+    private final CheckpointTaskGateway releasedTasks;
+
     public CheckpointManager(
             long jobId,
             boolean isRestoreJob,
@@ -105,9 +110,11 @@ public class CheckpointManager extends JobCheckpointManager {
                 restoreSourceJobId,
                 masterFailoverRestore,
                 () ->
-                        ((EngineMember) nodeEngine.getService(EngineMember.SERVICE_NAME))
-                                .getMemberBindings()
-                                .checkpointTasks(jobMaster::queryTaskGroupEndpoint),
+                        new HazelcastCheckpointTaskGateway(
+                                nodeEngine,
+                                group ->
+                                        HazelcastClusterMembership.endpoint(
+                                                jobMaster.queryTaskGroupAddress(group))),
                 jobMaster,
                 checkpointPlanMap,
                 checkpointConfig,
@@ -117,6 +124,9 @@ public class CheckpointManager extends JobCheckpointManager {
                 checkpointMonitorService,
                 (job, pipeline) ->
                         new HazelcastCheckpointControlStore<>(runningJobStateIMap, job, pipeline));
+        this.releasedTasks =
+                ((HazelcastCheckpointTaskGateway) super.taskGateway())
+                        .legacyProtocol(this::sendOperationToMemberNode);
     }
 
     /** Creates legacy coordinator handles while using the member's selected services. */
@@ -151,6 +161,28 @@ public class CheckpointManager extends JobCheckpointManager {
                 engineContext,
                 checkpointMonitorService,
                 controlStores);
+        this.releasedTasks = null;
+    }
+
+    @Override
+    CheckpointTaskGateway taskGateway() {
+        return releasedTasks == null ? super.taskGateway() : releasedTasks;
+    }
+
+    /**
+     * Dispatches one checkpoint operation for callers using the 3.1 constructor. Subclasses may
+     * override this hook to supply the task response.
+     *
+     * @param operation task operation with its destination
+     * @return the invocation on the owning member
+     */
+    protected InvocationFuture<?> sendOperationToMemberNode(TaskOperation operation) {
+        CheckpointTaskGateway gateway = super.taskGateway();
+        if (gateway instanceof HazelcastCheckpointTaskGateway) {
+            return ((HazelcastCheckpointTaskGateway) gateway).invokeOperation(operation);
+        }
+        throw new UnsupportedOperationException(
+                "The configured checkpoint gateway cannot send a Hazelcast operation");
     }
 
     @Override

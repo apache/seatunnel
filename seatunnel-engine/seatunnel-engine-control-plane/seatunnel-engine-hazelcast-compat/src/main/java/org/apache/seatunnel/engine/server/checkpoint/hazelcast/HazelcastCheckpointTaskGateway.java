@@ -35,7 +35,7 @@ import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import com.hazelcast.spi.impl.NodeEngine;
-import com.hazelcast.spi.impl.operationservice.Operation;
+import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 
 import java.util.List;
 import java.util.concurrent.CompletionStage;
@@ -47,25 +47,31 @@ public final class HazelcastCheckpointTaskGateway implements CheckpointTaskGatew
     private final NodeEngine node;
     private final Function<TaskGroupLocation, MemberEndpoint> taskOwners;
 
-    private final boolean legacyOnly;
+    private final Function<TaskOperation, InvocationFuture<?>> releasedSender;
 
     public HazelcastCheckpointTaskGateway(
             NodeEngine node, Function<TaskGroupLocation, MemberEndpoint> taskOwners) {
-        this(node, taskOwners, false);
+        this(node, taskOwners, null);
     }
 
     private HazelcastCheckpointTaskGateway(
             NodeEngine node,
             Function<TaskGroupLocation, MemberEndpoint> taskOwners,
-            boolean legacyOnly) {
+            Function<TaskOperation, InvocationFuture<?>> releasedSender) {
         this.node = node;
         this.taskOwners = taskOwners;
-        this.legacyOnly = legacyOnly;
+        this.releasedSender = releasedSender;
     }
 
     /** Uses original invocation futures for callers linked to the 3.1 Java return descriptors. */
     public CheckpointTaskGateway legacyProtocol() {
-        return legacyOnly ? this : new HazelcastCheckpointTaskGateway(node, taskOwners, true);
+        return releasedSender == null ? legacyProtocol(this::invokeOperation) : this;
+    }
+
+    /** Dispatches the released operation objects through a 3.1 checkpoint manager's override. */
+    public CheckpointTaskGateway legacyProtocol(
+            Function<TaskOperation, InvocationFuture<?>> sender) {
+        return new HazelcastCheckpointTaskGateway(node, taskOwners, sender);
     }
 
     @Override
@@ -102,19 +108,31 @@ public final class HazelcastCheckpointTaskGateway implements CheckpointTaskGatew
     }
 
     private CompletionStage<?> sendCommand(
-            Command command, TaskLocation task, long argument, Supplier<Operation> legacy) {
+            Command command, TaskLocation task, long argument, Supplier<TaskOperation> legacy) {
+        if (releasedSender != null) {
+            return releasedSender.apply(legacy.get());
+        }
         MemberEndpoint owner = taskOwners.apply(task.getTaskGroupLocation());
         return HazelcastTaskCommands.send(
                 node,
                 HazelcastClusterMembership.address(owner),
-                legacyOnly,
+                false,
                 command,
                 task,
                 argument,
-                legacy);
+                legacy::get);
     }
 
-    private CompletionStage<?> send(TaskOperation operation) {
+    private InvocationFuture<?> send(TaskOperation operation) {
+        return releasedSender == null
+                ? invokeOperation(operation)
+                : releasedSender.apply(operation);
+    }
+
+    /**
+     * Invokes one 3.1 operation on the task group owner and returns the original invocation future.
+     */
+    public InvocationFuture<?> invokeOperation(TaskOperation operation) {
         MemberEndpoint owner = taskOwners.apply(operation.getTaskLocation().getTaskGroupLocation());
         return NodeEngineUtil.sendOperationToMemberNode(
                 node, operation, HazelcastClusterMembership.address(owner));
