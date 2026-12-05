@@ -159,16 +159,11 @@ public class FinishedJobHistoryRetentionIT {
             node = SeaTunnelServerStarter.createHazelcastInstance(seaTunnelConfig);
             HazelcastInstanceImpl finalNode = node;
 
-            CoordinatorService coordinator = coordinatorOf(finalNode);
-            Awaitility.await()
-                    .atMost(CLUSTER_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                    .pollInterval(200, TimeUnit.MILLISECONDS)
-                    .untilAsserted(
-                            () ->
-                                    Assertions.assertTrue(
-                                            coordinator.isCoordinatorActive(),
-                                            "the coordinator service of the single node must become"
-                                                    + " active before any job is submitted"));
+            SeaTunnelServer server =
+                    finalNode.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+            CoordinatorService coordinator =
+                    server.awaitCoordinatorService(
+                            TimeUnit.SECONDS.toMillis(CLUSTER_TIMEOUT_SECONDS));
 
             IMap<Long, Object> runningJobStateImap =
                     finalNode.getMap(Constant.IMAP_RUNNING_JOB_STATE);
@@ -408,11 +403,6 @@ public class FinishedJobHistoryRetentionIT {
                 Common.setDeployMode(previousDeployMode);
             }
         }
-    }
-
-    private static CoordinatorService coordinatorOf(HazelcastInstanceImpl node) {
-        SeaTunnelServer server = node.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
-        return server.getCoordinatorService();
     }
 
     private static ClientJobProxy submit(
