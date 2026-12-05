@@ -5,6 +5,10 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Zeta fixed-slot heartbeat format
+
+Workers configured with `dynamic-slot: false` can send a compact heartbeat that carries each slot's allocation identity instead of repeating the worker address and slot wrappers. The format is negotiated: a worker keeps the legacy heartbeat until the active master advertises that it can decode the compact one, and it re-negotiates after an active-master switch, a restart or a failed heartbeat. The compact payload is only sent to the master that advertised it, so a worker talks to an older master in the legacy format and rolling back a master returns its workers to the legacy format. Existing job configuration and checkpoint formats remain compatible with this change.
+
 ### File connectors: ORC ZSTD output requires compatible readers
 
 - **Affected component**: `connector-file-base` and file connectors using its ORC reader/writer.

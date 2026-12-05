@@ -18,23 +18,78 @@
 package org.apache.seatunnel.engine.server.resourcemanager.opeartion;
 
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.serializable.ResourceDataSerializerHook;
 
+import com.hazelcast.cluster.Address;
+import com.hazelcast.internal.nio.BufferObjectDataInput;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 import com.hazelcast.spi.impl.operationservice.Operation;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.util.Map;
 
+/**
+ * Carries the periodic Worker heartbeat to the active master.
+ *
+ * <p>Two payload formats share the same operation state. The legacy format writes the whole {@link
+ * WorkerProfile} object graph and is the format every release decodes. The compact format writes
+ * the worker address, capacity, available resource, attributes and load once, plus the exact
+ * identity of every slot, and is selected only for a master that advertised that it can decode it
+ * (see {@link org.apache.seatunnel.engine.server.service.slot.FixedSlotHeartbeatNegotiator}).
+ *
+ * <p>The format is part of the operation identity, not of the payload: {@link #getClassId()}
+ * returns {@link ResourceDataSerializerHook#FIXED_SLOT_HEARTBEAT_TYPE} for the compact format and
+ * {@link ResourceDataSerializerHook#WORKER_HEARTBEAT_TYPE} for the legacy one, and the receiving
+ * factory reconstructs the matching instance. Within the compact format the field order is: worker
+ * address, worker capacity, available resource, attributes, load, the default sequence, then the
+ * assigned and unassigned slot arrays. Each slot writes its id, owner job, assigned flag and
+ * resource, and shares the default sequence unless its own sequence differs. A slot that is not an
+ * exact {@link SlotProfile} with the shared worker address and an exact {@link ResourceProfile}
+ * falls back to object serialization, and a slot count that cannot fit in the remaining frame is
+ * rejected before the array is allocated.
+ */
 public class WorkerHeartbeatOperation extends Operation implements IdentifiedDataSerializable {
 
+    /**
+     * Codec version a master advertises when it can decode the compact fixed-slot heartbeat.
+     *
+     * <p>It is returned as the response of every heartbeat this release receives, so a Worker
+     * learns the destination capability before it changes the payload format. An older master
+     * returns nothing, which keeps the Worker on the legacy format.
+     */
+    public static final int COMPACT_HEARTBEAT_VERSION = 1;
+
+    private final boolean compactFixedSlots;
     private WorkerProfile workerProfile;
 
-    public WorkerHeartbeatOperation() {}
+    public WorkerHeartbeatOperation() {
+        this(false);
+    }
 
-    public WorkerHeartbeatOperation(WorkerProfile workerProfile) {
+    /** Selects the on-wire format for the operation created by the serializer factory. */
+    public WorkerHeartbeatOperation(boolean compactFixedSlots) {
+        this.compactFixedSlots = compactFixedSlots;
+    }
+
+    /**
+     * Builds a heartbeat with an explicitly selected payload format.
+     *
+     * <p>The caller must not select the compact format from its local configuration alone: the
+     * destination has to advertise that it can decode the type, otherwise the operation is rejected
+     * before the resource manager sees it.
+     *
+     * @param workerProfile profile reported to the master
+     * @param compactFixedSlots whether the compact fixed-slot payload is used
+     */
+    public WorkerHeartbeatOperation(WorkerProfile workerProfile, boolean compactFixedSlots) {
+        this(compactFixedSlots);
         this.workerProfile = workerProfile;
     }
 
@@ -44,14 +99,106 @@ public class WorkerHeartbeatOperation extends Operation implements IdentifiedDat
         server.getCoordinatorService().getResourceManager().heartbeat(workerProfile);
     }
 
+    /**
+     * Advertises the heartbeat codec of this master to the Worker that sent the heartbeat.
+     *
+     * <p>This is what makes the compact format safe during a rolling upgrade: a Worker only uses it
+     * after this release answered, and an older master, which does not override this method, keeps
+     * answering {@code null} and therefore keeps its Workers on the legacy payload.
+     *
+     * @return the compact heartbeat codec version supported by this master
+     */
+    @Override
+    public Object getResponse() {
+        return COMPACT_HEARTBEAT_VERSION;
+    }
+
     @Override
     protected void writeInternal(ObjectDataOutput out) throws IOException {
-        out.writeObject(workerProfile);
+        if (!compactFixedSlots) {
+            out.writeObject(workerProfile);
+            return;
+        }
+
+        Address worker = workerProfile.getAddress();
+        SlotProfile[] assigned = workerProfile.getAssignedSlots();
+        SlotProfile[] free = workerProfile.getUnassignedSlots();
+        SlotProfile representative =
+                free.length > 0 ? free[0] : (assigned.length > 0 ? assigned[0] : null);
+        String defaultSequence = representative == null ? null : representative.getSequence();
+        out.writeObject(worker);
+        out.writeObject(workerProfile.getProfile());
+        out.writeObject(workerProfile.getUnassignedResource());
+        out.writeObject(workerProfile.getAttributes());
+        out.writeObject(workerProfile.getSystemLoadInfo());
+        out.writeString(defaultSequence);
+        writeSlots(out, assigned, worker, defaultSequence);
+        writeSlots(out, free, worker, defaultSequence);
     }
 
     @Override
     protected void readInternal(ObjectDataInput in) throws IOException {
-        workerProfile = in.readObject();
+        workerProfile = compactFixedSlots ? readFixedWorkerProfile(in) : in.readObject();
+    }
+
+    static WorkerProfile readFixedWorkerProfile(ObjectDataInput in) throws IOException {
+        Address worker = in.readObject();
+        ResourceProfile capacity = in.readObject();
+        ResourceProfile available = in.readObject();
+        Map<String, String> attributes = in.readObject();
+        SystemLoadInfo systemLoadInfo = in.readObject();
+        String defaultSequence = in.readString();
+        WorkerProfile profile =
+                new WorkerProfile(
+                        worker,
+                        capacity,
+                        available,
+                        false,
+                        readSlots(in, worker, defaultSequence),
+                        readSlots(in, worker, defaultSequence),
+                        attributes);
+        profile.setSystemLoadInfo(systemLoadInfo);
+        return profile;
+    }
+
+    private static void writeSlots(
+            ObjectDataOutput out, SlotProfile[] slots, Address worker, String defaultSequence)
+            throws IOException {
+        out.writeInt(slots.length);
+        for (SlotProfile slot : slots) {
+            boolean compact =
+                    slot != null
+                            && slot.getClass() == SlotProfile.class
+                            && worker != null
+                            && worker.equals(slot.getWorker())
+                            && slot.getResourceProfile() != null
+                            && slot.getResourceProfile().getClass() == ResourceProfile.class;
+            out.writeBoolean(compact);
+            if (compact) {
+                slot.writeFixedHeartbeatData(out, defaultSequence);
+            } else {
+                out.writeObject(slot);
+            }
+        }
+    }
+
+    private static SlotProfile[] readSlots(
+            ObjectDataInput in, Address worker, String defaultSequence) throws IOException {
+        int count = in.readInt();
+        if (count < 0
+                || (in instanceof BufferObjectDataInput
+                        && in instanceof InputStream
+                        && count > ((InputStream) in).available())) {
+            throw new IOException("Invalid fixed-slot heartbeat count: " + count);
+        }
+        SlotProfile[] slots = new SlotProfile[count];
+        for (int index = 0; index < count; index++) {
+            slots[index] =
+                    in.readBoolean()
+                            ? SlotProfile.readFixedHeartbeatData(in, worker, defaultSequence)
+                            : in.readObject();
+        }
+        return slots;
     }
 
     @Override
@@ -66,6 +213,8 @@ public class WorkerHeartbeatOperation extends Operation implements IdentifiedDat
 
     @Override
     public int getClassId() {
-        return ResourceDataSerializerHook.WORKER_HEARTBEAT_TYPE;
+        return compactFixedSlots
+                ? ResourceDataSerializerHook.FIXED_SLOT_HEARTBEAT_TYPE
+                : ResourceDataSerializerHook.WORKER_HEARTBEAT_TYPE;
     }
 }

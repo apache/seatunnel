@@ -4,6 +4,10 @@
 
 ## dev
 
+### Zeta 固定 slot 心跳格式
+
+配置 `dynamic-slot: false` 的 Worker 可以发送紧凑心跳，用每个 slot 的分配标识代替重复的 Worker 地址和 slot 包装对象。该格式经过协商：在 Active Master 声明能够解析紧凑心跳之前，Worker 始终发送旧版心跳，并在 Active Master 切换、Master 重启或心跳失败后重新协商。紧凑心跳只会发送给声明支持它的 Master，因此 Worker 与旧版 Master 通信时仍使用旧版格式，回退 Master 后其 Worker 会回到旧版格式。此改动保持作业配置和 checkpoint 格式兼容。
+
 ### 文件连接器：ORC ZSTD 输出需要兼容的读取器
 
 - **影响组件**：`connector-file-base` 及使用其 ORC 读写实现的文件连接器。
