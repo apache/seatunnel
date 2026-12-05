@@ -238,6 +238,80 @@ class AbstractWriteStrategyTest {
     }
 
     @Test
+    void shouldReuseOneFilePathForAllRowsOfANonPartitionedTable() {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"id", "name"},
+                        new SeaTunnelDataType[] {BasicType.INT_TYPE, BasicType.STRING_TYPE});
+        TestTextWriteStrategy writeStrategy =
+                Mockito.spy(new TestTextWriteStrategy(newTextFileSinkConfig(rowType)));
+        writeStrategy.setTransactionContext(JOB_ID, UUID_PREFIX);
+        writeStrategy.beginTransaction(1L);
+
+        String firstFilePath =
+                writeStrategy.getOrCreateFilePathBeingWritten(
+                        new SeaTunnelRow(new Object[] {1, "alice"}));
+        String secondFilePath =
+                writeStrategy.getOrCreateFilePathBeingWritten(
+                        new SeaTunnelRow(new Object[] {2, "bob"}));
+
+        Assertions.assertEquals(firstFilePath, secondFilePath);
+        Assertions.assertEquals(writeStrategy.createFilePathWithoutPartition(), firstFilePath);
+        Assertions.assertEquals(
+                String.join(
+                        File.separator,
+                        newTransactionPath().transactionDir,
+                        FileBaseSinkOptions.NON_PARTITION,
+                        "T_job-1_uuid-1_0_1_0.txt"),
+                firstFilePath);
+        // The partition directory is a constant for such a table: deriving it from the row would
+        // allocate a map, a key-set array and a key string per written row for nothing.
+        Mockito.verify(writeStrategy, Mockito.never()).generatorPartitionDir(Mockito.any());
+    }
+
+    @Test
+    void shouldResolveOneFilePathPerPartitionValue() {
+        TestTextWriteStrategy writeStrategy =
+                Mockito.spy(
+                        new TestTextWriteStrategy(
+                                newPartitionedFileSinkConfig(newPartitionRowType(), null)));
+        writeStrategy.setTransactionContext(JOB_ID, UUID_PREFIX);
+        writeStrategy.beginTransaction(1L);
+
+        String aliceFilePath =
+                writeStrategy.getOrCreateFilePathBeingWritten(
+                        new SeaTunnelRow(new Object[] {1, "alice"}));
+        String bobFilePath =
+                writeStrategy.getOrCreateFilePathBeingWritten(
+                        new SeaTunnelRow(new Object[] {2, "bob"}));
+        String aliceAgain =
+                writeStrategy.getOrCreateFilePathBeingWritten(
+                        new SeaTunnelRow(new Object[] {3, "alice"}));
+
+        Assertions.assertNotEquals(aliceFilePath, bobFilePath);
+        Assertions.assertEquals(aliceFilePath, aliceAgain);
+        Assertions.assertTrue(aliceFilePath.contains("c_null=alice"), aliceFilePath);
+        Assertions.assertTrue(bobFilePath.contains("c_null=bob"), bobFilePath);
+        // Partitioned tables still derive the directory from each row.
+        Mockito.verify(writeStrategy, Mockito.times(3)).generatorPartitionDir(Mockito.any());
+    }
+
+    @Test
+    void shouldKeepAnOverriddenPartitionDirGeneratorOnTheUnpartitionedPath() {
+        TestWriteStrategy plain =
+                new TestWriteStrategy(newTextFileSinkConfig(newPartitionRowType()));
+        Assertions.assertTrue(
+                plain.canSkipPartitionDirGeneration(),
+                "the default generator maps an unpartitioned row to one directory");
+
+        CustomPartitionDirStrategy custom =
+                new CustomPartitionDirStrategy(newTextFileSinkConfig(newPartitionRowType()));
+        Assertions.assertFalse(
+                custom.canSkipPartitionDirGeneration(),
+                "a subclass that derives its own partition directory must still be called");
+    }
+
+    @Test
     void shouldNotCloseOrcWriterWhileWriteIsInProgress() throws Exception {
         assertCloseWaitsForColumnarWrite(Mockito.spy(new OrcWriteStrategy(newFileSinkConfig())));
     }
@@ -596,6 +670,20 @@ class AbstractWriteStrategyTest {
         private void setTransactionContext(String jobId, String uuidPrefix) {
             this.jobId = jobId;
             this.uuidPrefix = uuidPrefix;
+        }
+    }
+
+    private static class CustomPartitionDirStrategy extends TestWriteStrategy {
+
+        private CustomPartitionDirStrategy(FileSinkConfig fileSinkConfig) {
+            super(fileSinkConfig);
+        }
+
+        @Override
+        public LinkedHashMap<String, List<String>> generatorPartitionDir(SeaTunnelRow row) {
+            LinkedHashMap<String, List<String>> directories = new LinkedHashMap<>(1);
+            directories.put("custom", Collections.emptyList());
+            return directories;
         }
     }
 
