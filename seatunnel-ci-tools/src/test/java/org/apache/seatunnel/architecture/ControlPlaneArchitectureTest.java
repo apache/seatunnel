@@ -48,6 +48,7 @@ class ControlPlaneArchitectureTest {
         Path engine = root.resolve("seatunnel-engine");
         Path control = engine.resolve("seatunnel-engine-control-plane");
         Path rpc = engine.resolve("seatunnel-engine-rpc");
+        Path gateways = rpc.resolve("seatunnel-engine-rpc-core");
         Path stores = engine.resolve("seatunnel-engine-store-backends");
         Path storeApi = stores.resolve("seatunnel-engine-store-api");
         List<Path> independentModules =
@@ -62,7 +63,9 @@ class ControlPlaneArchitectureTest {
         List<Path> implementations =
                 backendModules(control.resolve("seatunnel-engine-cluster-backends"));
         implementations.addAll(backendModules(stores));
-        implementations.remove(storeApi);
+        implementations.addAll(backendModules(rpc));
+        implementations.removeAll(independentModules);
+        implementations.remove(gateways);
         implementations.add(engine.resolve("seatunnel-engine-hazelcast-compat"));
         Set<String> backendTypes = declaredTypes(implementations);
         List<Path> hazelcastModules =
@@ -82,7 +85,6 @@ class ControlPlaneArchitectureTest {
                         });
         Path planner = engine.resolve("seatunnel-engine-planner");
         Path runtime = engine.resolve("seatunnel-engine-runtime");
-        Path gateways = rpc.resolve("seatunnel-engine-rpc-core");
         Set<String> upperTypes =
                 declaredTypes(
                         Arrays.asList(
