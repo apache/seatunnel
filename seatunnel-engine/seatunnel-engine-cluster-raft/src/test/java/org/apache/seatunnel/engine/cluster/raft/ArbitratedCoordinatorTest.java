@@ -21,6 +21,7 @@ import org.apache.seatunnel.engine.cluster.exception.ClusterException;
 import org.apache.seatunnel.engine.cluster.lease.WorkerLeaseConfig;
 import org.apache.seatunnel.engine.cluster.lease.WorkerLeaseManager;
 import org.apache.seatunnel.engine.cluster.metadata.JobLifecycleState;
+import org.apache.seatunnel.engine.cluster.repository.BlockIdAllocator;
 import org.apache.seatunnel.engine.cluster.repository.JobTerminalState;
 
 import org.junit.jupiter.api.Test;
@@ -63,7 +64,7 @@ class ArbitratedCoordinatorTest {
             assertEquals(1L, server.snapshot().getWorkers().get("w1").getWorkerEpoch());
 
             long jobId = coordinator.submitJob("job", 100, JobLifecycleState.CREATED, "digest");
-            assertEquals(1L, jobId);
+            assertEquals(BlockIdAllocator.FIRST_ENGINE_ID, jobId);
             assertEquals(
                     JobLifecycleState.CREATED,
                     coordinator.jobRepository().job(jobId).get().getState());

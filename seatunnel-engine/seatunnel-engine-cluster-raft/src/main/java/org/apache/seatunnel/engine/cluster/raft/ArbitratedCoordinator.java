@@ -103,7 +103,9 @@ public final class ArbitratedCoordinator implements WorkerRegistrationService {
         this.view = server.getStateMachine().getMetadata();
         this.committer = new RaftMetadataCommitter(client, server.getStateMachine());
         this.jobRepository = new StateMachineJobMetadataRepository(view, committer);
-        this.idAllocator = new BlockIdAllocator(view, committer, idBlockSize);
+        this.idAllocator =
+                new BlockIdAllocator(
+                        view, committer, idBlockSize, BlockIdAllocator.FIRST_ENGINE_ID);
         this.leaseManager = new WorkerLeaseManager(leaseConfig, clock);
         this.leaseManager.restore(view.snapshot().getWorkers().values());
         this.membership = new LeaseWorkerMembership(leaseManager);

@@ -38,20 +38,42 @@ public final class BlockIdAllocator implements IdBlockAllocator {
 
     public static final int DEFAULT_BLOCK_SIZE = 10_000;
 
+    /**
+     * First id a cluster built on this control plane hands out.
+     *
+     * <p>Job ids are a compatibility contract: a restored job is passed its previous id, and the id
+     * is also the checkpoint directory name. The Hazelcast control plane allocates them with a
+     * 63-bit {@code FlakeIdGenerator} whose value encodes the current time, so a quorum id space
+     * that started at 1 would eventually collide with an id a Hazelcast cluster already issued.
+     * Starting at {@code 2^62} stays above the FlakeId layout for decades while leaving about half
+     * the {@code long} range for quorum ids.
+     */
+    public static final long FIRST_ENGINE_ID = 1L << 62;
+
     private final MetadataStateMachine view;
     private final MetadataCommitter committer;
     private final int blockSize;
+    private final long idFloor;
     private long next;
     private long endExclusive;
 
     public BlockIdAllocator(MetadataStateMachine view, MetadataCommitter committer, int blockSize) {
+        this(view, committer, blockSize, 1L);
+    }
+
+    public BlockIdAllocator(
+            MetadataStateMachine view, MetadataCommitter committer, int blockSize, long idFloor) {
         this.view = Objects.requireNonNull(view, "view");
         this.committer = Objects.requireNonNull(committer, "committer");
         if (blockSize <= 0 || blockSize > 1_000_000) {
             throw new IllegalArgumentException(
                     "blockSize must be in [1, 1000000], got " + blockSize);
         }
+        if (idFloor < 1) {
+            throw new IllegalArgumentException("idFloor must be positive, got " + idFloor);
+        }
         this.blockSize = blockSize;
+        this.idFloor = idFloor;
     }
 
     public BlockIdAllocator(MetadataStateMachine view, MetadataCommitter committer) {
@@ -67,7 +89,7 @@ public final class BlockIdAllocator implements IdBlockAllocator {
     }
 
     private void allocateBlock() {
-        long start = view.nextIdBlockStart();
+        long start = Math.max(view.nextIdBlockStart(), idFloor);
         if (start > Long.MAX_VALUE - blockSize) {
             throw new IllegalStateException("Job id space is exhausted at " + start);
         }

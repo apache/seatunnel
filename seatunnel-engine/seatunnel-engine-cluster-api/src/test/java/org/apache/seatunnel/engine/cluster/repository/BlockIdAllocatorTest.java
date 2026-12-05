@@ -19,10 +19,12 @@ package org.apache.seatunnel.engine.cluster.repository;
 
 import org.apache.seatunnel.engine.cluster.committer.InMemoryMetadataCommitter;
 import org.apache.seatunnel.engine.cluster.committer.MetadataCommitter;
+import org.apache.seatunnel.engine.cluster.metadata.MetadataRecords;
 import org.apache.seatunnel.engine.cluster.metadata.MetadataStateMachine;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.Collections;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -72,6 +74,28 @@ class BlockIdAllocatorTest {
 
         assertEquals(1L, allocator.nextId());
         assertEquals(2L, allocator.nextId());
+    }
+
+    @Test
+    void startsAQuorumClusterAboveTheHazelcastFlakeIdSpace() {
+        BlockIdAllocator allocator =
+                new BlockIdAllocator(state, committer, 2, BlockIdAllocator.FIRST_ENGINE_ID);
+
+        assertEquals(BlockIdAllocator.FIRST_ENGINE_ID, allocator.nextId());
+        assertEquals(BlockIdAllocator.FIRST_ENGINE_ID + 1, allocator.nextId());
+        assertEquals(BlockIdAllocator.FIRST_ENGINE_ID + 2, state.nextIdBlockStart());
+    }
+
+    @Test
+    void neverDropsBelowAnAlreadyCommittedBlock() {
+        committer.commit(
+                Collections.singletonList(
+                        new MetadataRecords.IdBlockAllocated(
+                                BlockIdAllocator.FIRST_ENGINE_ID + 100, 10)));
+        BlockIdAllocator allocator =
+                new BlockIdAllocator(state, committer, 2, BlockIdAllocator.FIRST_ENGINE_ID);
+
+        assertEquals(BlockIdAllocator.FIRST_ENGINE_ID + 110, allocator.nextId());
     }
 
     @Test
