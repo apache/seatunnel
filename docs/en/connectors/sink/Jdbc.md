@@ -316,6 +316,7 @@ If the `dialect` option is not set and no dialect matches the url, SeaTunnel use
 | DSQL      |              |          |
 | YashanDB  | CockroachDB  |          |
 | DuckDB    |              |          |
+| GoldenDB  | Generic      |          |
 ### database [string]
 
 The target database or catalog used in generated SQL mode. This option is required when `generate_sink_sql = true` and must not be combined with `query`.
@@ -661,7 +662,7 @@ When set to `APPEND_VALUES`, SeaTunnel adds the Oracle `APPEND_VALUES` hint to g
 INSERT /*+ APPEND_VALUES */ INTO ...
 ```
 
-This option is only supported for Oracle JDBC sink insert-only writes. It requires `generate_sink_sql = true`, `auto_commit = true`, no custom `query`, no `primary_keys`, `is_exactly_once = false`, and `support_upsert_by_insert_only = false`. Oracle sink still uses manual commit internally when writing data.
+This option is only supported for Oracle JDBC sink insert-only writes. It requires `generate_sink_sql = true`, `auto_commit = true`, no custom `query`, no `primary_keys`, `is_exactly_once = false`, `support_upsert_by_insert_only = false`, and `use_copy_statement = false` (copy statement rejects `APPEND_VALUES`). Oracle sink still uses manual commit internally when writing data.
 
 ### create_index [boolean]
 
