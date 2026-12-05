@@ -18,7 +18,6 @@
 package org.apache.seatunnel.engine.server.service.jar;
 
 import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageConfig;
-import org.apache.seatunnel.engine.core.job.CommonPluginJar;
 import org.apache.seatunnel.engine.core.job.ConnectorJar;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.core.job.ConnectorJarType;
@@ -71,13 +70,9 @@ public class IsolatedConnectorJarStorageStrategy extends AbstractConnectorJarSto
     public String getStorageLocationPath(long jobId, ConnectorJar connectorJar) {
         checkNotNull(jobId);
         if (connectorJar.getType() == ConnectorJarType.COMMON_PLUGIN_JAR) {
-            CommonPluginJar commonPluginJar = (CommonPluginJar) connectorJar;
             return String.format(
                     "%s/%s/%s/%s",
-                    storageDir,
-                    jobId,
-                    COMMON_PLUGIN_JAR_STORAGE_PATH,
-                    commonPluginJar.getFileName());
+                    storageDir, jobId, COMMON_PLUGIN_JAR_STORAGE_PATH, connectorJar.getFileName());
         } else {
             return String.format(
                     "%s/%s/%s/%s",

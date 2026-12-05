@@ -49,14 +49,14 @@ import org.apache.seatunnel.engine.core.dag.logical.LogicalVertex;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.TestUtils;
-import org.apache.seatunnel.engine.store.hazelcast.HazelcastJobStateStore;
-import org.apache.seatunnel.engine.store.hazelcast.HazelcastStateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
-import org.apache.seatunnel.engine.server.dag.physical.TaskGroupVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PlanUtils;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
+import org.apache.seatunnel.engine.server.dag.physical.TaskGroupVertex;
 import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.store.hazelcast.HazelcastJobStateStore;
+import org.apache.seatunnel.engine.store.hazelcast.HazelcastStateTimestampStateStore;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -191,7 +191,8 @@ public class TaskTest extends AbstractSeaTunnelServerTest {
                                 System.currentTimeMillis(),
                                 Executors.newCachedThreadPool(),
                                 server.getClassLoaderService(),
-                                instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME)::newId,
+                                instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME)
+                                        ::newId,
                                 new HazelcastJobStateStore(runningJobState),
                                 new HazelcastStateTimestampStateStore(runningJobStateTimestamp),
                                 QueueType.BLOCKINGQUEUE,
@@ -209,8 +210,8 @@ public class TaskTest extends AbstractSeaTunnelServerTest {
                         .get(0)
                         .getPhysicalVertexList()
                         .get(0)
-                        .getTaskGroupImmutableInformation()
-                        .getTasksData()
+                        .getTaskGroupDeployment()
+                        .getTaskPayloads()
                         .size(),
                 2);
         Assertions.assertEquals(
@@ -219,7 +220,7 @@ public class TaskTest extends AbstractSeaTunnelServerTest {
                         .get(0)
                         .getPhysicalVertexList()
                         .get(0)
-                        .getTaskGroupImmutableInformation()
+                        .getTaskGroupDeployment()
                         .getJars()
                         .get(0),
                 Sets.newHashSet(new URL("file:///fake.jar")));
@@ -229,7 +230,7 @@ public class TaskTest extends AbstractSeaTunnelServerTest {
                         .get(0)
                         .getPhysicalVertexList()
                         .get(0)
-                        .getTaskGroupImmutableInformation()
+                        .getTaskGroupDeployment()
                         .getJars()
                         .get(1),
                 Sets.newHashSet(new URL("file:///console.jar")));
@@ -261,7 +262,8 @@ public class TaskTest extends AbstractSeaTunnelServerTest {
                                 System.currentTimeMillis(),
                                 Executors.newCachedThreadPool(),
                                 server.getClassLoaderService(),
-                                instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME)::newId,
+                                instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME)
+                                        ::newId,
                                 new HazelcastJobStateStore(runningJobState),
                                 new HazelcastStateTimestampStateStore(runningJobStateTimestamp),
                                 QueueType.BLOCKINGQUEUE,

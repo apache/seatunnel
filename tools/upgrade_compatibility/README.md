@@ -35,7 +35,10 @@ to check binary linkage of the published SDK.
 writes through the transactional `LocalFile` sink, creates a savepoint while the
 job is still running, starts the current `dev` distribution with the same
 checkpoint storage, restores the same job id, and verifies the restored output
-with the `Assert` sink. For 3.1.0 it also runs a batch job on a two-member
+with the `Assert` sink. For 3.1.0 it also stops a running release member, starts
+the upgraded member against its file MapStore, and checks that the recovered
+job advances its checkpoint sequence and remains visible to the release client.
+It then runs a batch job on a two-member
 cluster in both arrangements, first with the release master and current worker,
 then with the current master and release worker.
 

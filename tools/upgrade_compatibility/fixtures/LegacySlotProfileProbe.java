@@ -15,6 +15,8 @@
  * limitations under the License.
  */
 
+import org.apache.seatunnel.engine.serializer.protobuf.ProtoStuffSerializer;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.Memory;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
@@ -32,6 +34,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.Objects;
 
 /** Exchanges the original slot and worker payloads with the upgraded serializer in a separate JVM. */
@@ -57,6 +60,8 @@ public final class LegacySlotProfileProbe {
                     new SlotProfile[] {used}, new SlotProfile[] {free}, Collections.singletonMap("rack", "a"));
             snapshot.setSystemLoadInfo(new SystemLoadInfo(0.25, 0.75));
             SlotAndWorkerProfile result = new SlotAndWorkerProfile(snapshot, used);
+            verifyMapStoreEncoding(file.resolveSibling("slot-profiles-mapstore.bin"), used,
+                    "write".equals(args[0]));
             byte[] encoded = serialization.toData(result).toByteArray();
             if ("write".equals(args[0])) {
                 Files.write(file, encoded);
@@ -87,5 +92,33 @@ public final class LegacySlotProfileProbe {
         } finally {
             serialization.dispose();
         }
+    }
+
+    private static void verifyMapStoreEncoding(Path fixture, SlotProfile used, boolean write) throws Exception {
+        TaskGroupLocation group = new TaskGroupLocation(812L, 1, 2L);
+        HashMap<TaskGroupLocation, SlotProfile> slots = new HashMap<>();
+        slots.put(group, used);
+        ProtoStuffSerializer serializer = new ProtoStuffSerializer();
+        byte[] encoded = serializer.serialize(slots);
+        if (write) {
+            Files.write(fixture, encoded);
+            return;
+        }
+        byte[] released = Files.readAllBytes(fixture);
+        if (!Arrays.equals(released, encoded)) {
+            throw new AssertionError("The 3.1.0 slot MapStore representation changed");
+        }
+        SlotProfile persisted = (SlotProfile) serializer.deserialize(released, HashMap.class).get(group);
+        if (!used.equals(persisted) || persisted.getOwnerJobID() != 812L
+                || !used.getWorker().getScopedHost().equals(persisted.getWorker().getScopedHost())
+                || persisted.getResourceProfile().getHeapMemory().getBytes() != 1024) {
+            throw new AssertionError("The released allocation was not restored from its MapStore bytes");
+        }
+        try {
+            persisted.assign(913L);
+        } catch (UnsupportedOperationException expected) {
+            return;
+        }
+        throw new AssertionError("The persisted allocation lost its assigned state");
     }
 }

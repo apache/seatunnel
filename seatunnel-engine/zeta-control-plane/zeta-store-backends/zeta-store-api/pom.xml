@@ -30,4 +30,11 @@
     <artifactId>zeta-store-api</artifactId>
     <name>SeaTunnel : Zeta : Store : API</name>
 
+    <dependencies>
+        <dependency>
+            <groupId>org.apache.seatunnel</groupId>
+            <artifactId>zeta-protocol</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+    </dependencies>
 </project>

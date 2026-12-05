@@ -355,14 +355,14 @@ start_cluster() {
     rm -f "${engine_log}"
     SEATUNNEL_CONFIG="${dist_dir}/config/seatunnel.yaml" \
         "${dist_dir}/bin/seatunnel-cluster.sh" > "${log_file}" 2>&1 &
-    local pid="$!"
+    local cluster_pid="$!"
     if ! wait_for_log \
         "${engine_log}" "received new worker register" "${STARTUP_TIMEOUT_SECONDS}"; then
         tail -n 200 "${log_file}" >&2 || true
-        stop_process "${pid}"
+        stop_process "${cluster_pid}"
         return 1
     fi
-    echo "${pid}"
+    printf -v "$3" '%s' "${cluster_pid}"
 }
 
 start_old_job() {
@@ -375,7 +375,7 @@ start_old_job() {
         --name "upgrade-compatibility-${SCENARIO}" \
         --set-job-id "${JOB_ID}" \
         > "${log_file}" 2>&1 &
-    echo "$!"
+    OLD_JOB_PID="$!"
 }
 
 savepoint_job() {
@@ -414,7 +414,7 @@ start_current_restore_job() {
         --name "upgrade-compatibility-${SCENARIO}-restore" \
         -r "${JOB_ID}" \
         > "${log_file}" 2>&1 &
-    echo "$!"
+    CURRENT_RESTORE_PID="$!"
 }
 
 assert_output() {
@@ -448,6 +448,7 @@ verify_release_sdk() {
     local classes="${RUN_DIR}/release-sdk-classes"
     local old_classpath="${OLD_DIST_DIR}/starter/seatunnel-starter.jar:${OLD_DIST_DIR}/lib/*:${OLD_DIST_DIR}/starter/logging/*"
     local current_classpath="${CURRENT_DIST_DIR}/starter/seatunnel-starter.jar:${CURRENT_DIST_DIR}/lib/*:${CURRENT_DIST_DIR}/starter/logging/*"
+    local streaming_job="${ROOT_DIR}/seatunnel-e2e/seatunnel-engine-e2e/connector-seatunnel-e2e-base/src/test/resources/stream_fake_to_console_savepoint_cluster_restart.conf"
     local java_bin="${JAVA_HOME:+${JAVA_HOME}/bin/}"
     mkdir -p "${classes}"
     run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${java_bin}java" -cp "${current_classpath}" \
@@ -459,7 +460,9 @@ verify_release_sdk() {
     "${java_bin}java" -cp "${classes}:${old_classpath}" LegacySlotProfileProbe write "${slot_fixture}"
     "${java_bin}java" -cp "${classes}:${current_classpath}" LegacySlotProfileProbe verify "${slot_fixture}"
     run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${java_bin}java" -cp "${classes}:${current_classpath}" \
-        LegacySdkProbe "${CURRENT_DIST_DIR}/config/hazelcast-client.yaml" "${JOB_ID}"
+        "-Dseatunnel.config=${CURRENT_DIST_DIR}/config/seatunnel.yaml" \
+        "-Dhazelcast.config=${CURRENT_DIST_DIR}/config/hazelcast.yaml" \
+        LegacySdkProbe "${CURRENT_DIST_DIR}/config/hazelcast-client.yaml" "${JOB_ID}" "${streaming_job}"
 }
 
 run_scenario() {
@@ -477,8 +480,8 @@ run_scenario() {
     end_stage
 
     stage "Create savepoint with SeaTunnel ${OLD_SEATUNNEL_VERSION}"
-    OLD_SERVER_PID="$(start_cluster "${OLD_DIST_DIR}" "${RUN_DIR}/logs/old-server.log")"
-    OLD_JOB_PID="$(start_old_job "${OLD_DIST_DIR}" "${RUN_DIR}/logs/old-job.log")"
+    start_cluster "${OLD_DIST_DIR}" "${RUN_DIR}/logs/old-server.log" OLD_SERVER_PID
+    start_old_job "${OLD_DIST_DIR}" "${RUN_DIR}/logs/old-job.log"
     sleep "${SAVEPOINT_DELAY_SECONDS}"
     if ! savepoint_job "${OLD_DIST_DIR}" "${RUN_DIR}/logs/old-savepoint.log"; then
         tail -n 200 "${RUN_DIR}/logs/old-savepoint.log" >&2 || true
@@ -496,9 +499,9 @@ run_scenario() {
     end_stage
 
     stage "Restore savepoint with current dev"
-    CURRENT_SERVER_PID="$(start_cluster "${CURRENT_DIST_DIR}" "${RUN_DIR}/logs/current-server.log")"
+    start_cluster "${CURRENT_DIST_DIR}" "${RUN_DIR}/logs/current-server.log" CURRENT_SERVER_PID
     if is_endless_job; then
-        CURRENT_RESTORE_PID="$(start_current_restore_job "${CURRENT_DIST_DIR}" "${RUN_DIR}/logs/current-restore.log")"
+        start_current_restore_job "${CURRENT_DIST_DIR}" "${RUN_DIR}/logs/current-restore.log"
         sleep "${SAVEPOINT_DELAY_SECONDS}"
     else
         if ! restore_current_job "${CURRENT_DIST_DIR}" "${RUN_DIR}/logs/current-restore.log"; then
@@ -556,6 +559,64 @@ stage_mixed_member() {
     sed -i 's/enable-http: true/enable-http: false/' "${member_dir}/config/seatunnel.yaml"
 }
 
+# Recover the running release job after an abrupt stop. The new JVM receives no submit request.
+verify_persisted_job_recovery() {
+    local name="persisted-job" job=873102
+    local dir="${RUN_DIR}/${name}" released="${RUN_DIR}/${name}/release" upgraded="${RUN_DIR}/${name}/upgraded"
+    local job_conf="${ROOT_DIR}/seatunnel-e2e/seatunnel-engine-e2e/connector-seatunnel-e2e-base/src/test/resources/stream_fake_to_console_savepoint_cluster_restart.conf"
+    stage "Recover a running 3.1.0 job from its file MapStore"
+    stage_mixed_member "${OLD_DIST_DIR}" "${released}" "${name}"
+    stage_mixed_member "${CURRENT_DIST_DIR}" "${upgraded}" "${name}"
+    cat >> "${released}/config/hazelcast.yaml" <<EOF
+  map:
+    "engine*":
+      map-store:
+        enabled: true
+        initial-mode: EAGER
+        factory-class-name: org.apache.seatunnel.engine.server.persistence.FileMapStoreFactory
+        properties:
+          type: hdfs
+          namespace: "${dir}/wal"
+          clusterName: ${name}
+          storage.type: hdfs
+          fs.defaultFS: file:///
+EOF
+    cp "${released}/config/hazelcast.yaml" "${upgraded}/config/hazelcast.yaml"
+    start_cluster "${released}" "${released}/logs/launch.log" OLD_SERVER_PID
+    run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${released}/bin/seatunnel.sh" --async \
+        --config "${job_conf}" --name "${name}" --set-job-id "${job}" > "${dir}/submit.log" 2>&1
+    wait_for_log "${released}/logs/seatunnel-engine-server.log" \
+        "start notify checkpoint completed, job id: ${job}, pipeline id: 1, checkpoint id: 2[.]" "${JOB_TIMEOUT_SECONDS}"
+    kill -KILL "${OLD_SERVER_PID}"
+    wait "${OLD_SERVER_PID}" 2>/dev/null || true
+    OLD_SERVER_PID=""
+    local map
+    for map in engine_runningJobInfo engine_ownedSlotProfilesIMap; do
+        find "${dir}/wal/${name}/${map}" -name wal.txt -size +0c -print | grep -q . \
+            || fail "Missing release WAL for ${map}"
+    done
+    local latest
+    latest="$(find "${CHECKPOINT_DIR}/${job}" -name '*.ser' | sed -n 's/.*-\([0-9][0-9]*\)\.ser$/\1/p' | sort -n | tail -1)"
+    [ -n "${latest}" ] || fail "The release checkpoint files are missing"
+
+    start_cluster "${upgraded}" "${upgraded}/logs/launch.log" CURRENT_SERVER_PID
+    local log="${upgraded}/logs/seatunnel-engine-server.log"
+    wait_for_log "${log}" "start notify checkpoint completed, job id: ${job}" "${JOB_TIMEOUT_SECONDS}"
+    if grep -q 'Could not load keys from map store' "${log}"; then
+        fail "A released MapStore record could not be loaded"
+    fi
+    local recovered
+    recovered="$(find "${CHECKPOINT_DIR}/${job}" -name '*.ser' | sed -n 's/.*-\([0-9][0-9]*\)\.ser$/\1/p' | sort -n | tail -1)"
+    [ "${recovered}" -gt "${latest}" ] || fail "The recovered job did not advance its checkpoint sequence"
+    run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${released}/bin/seatunnel.sh" --list > "${dir}/list.log" 2>&1
+    awk -v id="${job}" '"job:" $1 == "job:" id && $3 == "RUNNING" { found=1 } END { exit !found }' \
+        "${dir}/list.log" || fail "The released client did not observe its recovered job"
+    run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${released}/bin/seatunnel.sh" --cancel "${job}" > "${dir}/cancel.log" 2>&1
+    stop_process "${CURRENT_SERVER_PID}"
+    CURRENT_SERVER_PID=""
+    end_stage
+}
+
 verify_mixed_members() {
     local name="$1" master_dist="$2" worker_dist="$3"
     local dir="${RUN_DIR}/${name}" job_id=873101
@@ -611,6 +672,7 @@ main() {
     install_old_release_connectors
     run_scenario
     if [ "${OLD_SEATUNNEL_VERSION}" = "3.1.0" ] && [ "${SCENARIO}" = "generic-fake-localfile" ]; then
+        verify_persisted_job_recovery
         verify_mixed_members release-master-current-worker "${OLD_DIST_DIR}" "${CURRENT_DIST_DIR}"
         verify_mixed_members current-master-release-worker "${CURRENT_DIST_DIR}" "${OLD_DIST_DIR}"
     fi

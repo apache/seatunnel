@@ -27,7 +27,9 @@ import org.apache.seatunnel.engine.server.checkpoint.operation.TaskReportStatusO
 import org.apache.seatunnel.engine.server.checkpoint.operation.TriggerSchemaChangeAfterCheckpointOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TriggerSchemaChangeBeforeCheckpointOperation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.rpc.WorkerTaskGateway;
+import org.apache.seatunnel.engine.server.task.operation.ReadCoordinatorTaskMetricsOperation;
 import org.apache.seatunnel.engine.server.task.operation.checkpoint.BarrierFlowOperation;
 import org.apache.seatunnel.engine.server.task.operation.sink.SinkPrepareCommitOperation;
 import org.apache.seatunnel.engine.server.task.operation.sink.SinkRegisterOperation;
@@ -62,6 +64,13 @@ public final class HazelcastWorkerTaskGateway
 
     public HazelcastWorkerTaskGateway(NodeEngine nodeEngine) {
         this.nodeEngine = nodeEngine;
+    }
+
+    @Override
+    public SeaTunnelMetricsContext readCoordinatorTaskMetrics(TaskLocation task) {
+        return NodeEngineUtil.<SeaTunnelMetricsContext>sendOperationToMasterNode(
+                        nodeEngine, new ReadCoordinatorTaskMetricsOperation(task))
+                .join();
     }
 
     @Override

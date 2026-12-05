@@ -36,7 +36,6 @@ import java.util.Collections;
 import java.util.Map;
 import java.util.Objects;
 
-
 @Data
 public class EngineConfig {
 
@@ -91,14 +90,20 @@ public class EngineConfig {
 
     private String clusterBackend = ServerConfigOptions.CLUSTER_BACKEND.defaultValue();
     private String storeBackend = ServerConfigOptions.STORE_BACKEND.defaultValue();
+    private String taskMetricsBackend = ServerConfigOptions.TASK_METRICS_BACKEND.defaultValue();
     private String rocksdbDir;
 
     /** Resolves both providers and validates their options before starting any member services. */
     public void validateBackends() {
-        BackendOptions cluster = BackendOptions.resolve(BackendOptions.Role.CLUSTER, clusterBackend);
+        BackendOptions cluster =
+                BackendOptions.resolve(BackendOptions.Role.CLUSTER, clusterBackend);
         BackendOptions store = BackendOptions.resolve(BackendOptions.Role.STORE, storeBackend);
         cluster.validate(this, BackendOptions.Role.CLUSTER);
         store.validate(this, BackendOptions.Role.STORE);
+        BackendOptions metrics =
+                BackendOptions.resolve(BackendOptions.Role.STORE, taskMetricsBackend);
+        metrics.validate(this, BackendOptions.Role.STORE);
+        taskMetricsBackend = metrics.identifier();
         clusterBackend = cluster.identifier();
         storeBackend = store.identifier();
     }

@@ -21,6 +21,7 @@ import org.apache.seatunnel.engine.server.common.statestore.StateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
+import org.apache.seatunnel.engine.store.TaskMetricsStore;
 
 import java.util.Collections;
 import java.util.Map;
@@ -40,7 +41,7 @@ import java.util.Map;
  * must report the number of task snapshots rather than backend-specific buckets.
  */
 public interface MetricsSnapshotStateStore
-        extends StateStore<TaskLocation, SeaTunnelMetricsContext> {
+        extends TaskMetricsStore<TaskLocation, SeaTunnelMetricsContext> {
 
     /**
      * Applies metrics snapshots for multiple tasks in a single batch.

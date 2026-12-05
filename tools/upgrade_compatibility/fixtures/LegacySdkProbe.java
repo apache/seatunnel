@@ -18,6 +18,10 @@
 import org.apache.seatunnel.shade.org.eclipse.jetty.server.Server;
 
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
+import org.apache.seatunnel.engine.client.job.ClientJobProxy;
+import org.apache.seatunnel.engine.common.config.ConfigProvider;
+import org.apache.seatunnel.engine.common.config.JobConfig;
+import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
@@ -76,6 +80,22 @@ public final class LegacySdkProbe {
         try (SeaTunnelClient client = new SeaTunnelClient(config)) {
             if (client.getLogger() == null || !client.listJobStatus().contains(args[1])) {
                 throw new AssertionError("The upgraded SDK did not return its logger and restored job");
+            }
+            JobConfig job = new JobConfig();
+            job.setName("release-sdk-submission");
+            ClientJobProxy submitted = client.createExecutionContext(
+                    args[2], job, ConfigProvider.locateAndGetSeaTunnelConfig()).execute();
+            JobStatus status = submitted.getJobStatus();
+            while (status != JobStatus.RUNNING && !status.isEndState()) {
+                Thread.sleep(200);
+                status = submitted.getJobStatus();
+            }
+            if (status != JobStatus.RUNNING) {
+                throw new AssertionError("Released SDK submission ended in " + status);
+            }
+            submitted.cancelJob();
+            if (submitted.waitForJobCompleteV2().getStatus() != JobStatus.CANCELED) {
+                throw new AssertionError("Released SDK could not cancel its running job");
             }
         }
     }

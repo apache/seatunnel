@@ -23,8 +23,9 @@ import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerResources
 import org.apache.seatunnel.engine.server.service.slot.SlotAllocationResult;
 import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
 
-import com.hazelcast.cluster.Address;
 import org.junit.jupiter.api.Test;
+
+import com.hazelcast.cluster.Address;
 
 import java.util.HashSet;
 import java.util.Set;
@@ -42,7 +43,7 @@ class SlotAllocationCompatibilityTest {
         wireAddress.setScopeId("2");
         MemberEndpoint endpoint = new MemberEndpoint(wireAddress.getScopedHost(), 5802);
         ResourceProfile capacity = new ResourceProfile(CPU.of(1), Memory.of(128));
-        SlotAllocation allocation = new SlotAllocation(endpoint, 7, capacity, "first");
+        SlotAllocation allocation = SlotAllocation.create(endpoint, 7, capacity, "first");
         allocation.assign(42, "second");
         SlotProfile original = new SlotProfile(wireAddress, 7, capacity, "second");
         original.assign(42);
@@ -55,7 +56,8 @@ class SlotAllocationCompatibilityTest {
         WorkerResources worker = new WorkerResources(endpoint);
         worker.setAssignedSlots(new SlotAllocation[] {allocation});
         worker.setUnassignedSlots(new SlotAllocation[0]);
-        SlotAndWorkerProfile wire = SlotAndWorkerProfile.forWire(new SlotAllocationResult(worker, allocation));
+        SlotAndWorkerProfile wire =
+                SlotAndWorkerProfile.forWire(new SlotAllocationResult(worker, allocation));
         assertSame(wire.getSlotProfile(), SlotProfile.forWire(wire.getSlotProfile()));
         assertSame(wire.getWorkerProfile(), WorkerProfile.forWire(wire.getWorkerProfile()));
         assertEquals(endpoint, wire.getSlotProfile().workerEndpoint());

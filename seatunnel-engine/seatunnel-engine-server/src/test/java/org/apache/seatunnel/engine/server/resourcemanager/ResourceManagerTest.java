@@ -194,7 +194,7 @@ public class ResourceManagerTest extends AbstractSeaTunnelServerTest<ResourceMan
                             .getCause());
             Assertions.assertEquals("127.0.0.1:5801", address.get().get());
             Address updated = mock(Address.class);
-            when(updated.getHost()).thenReturn("::1");
+            when(updated.getScopedHost()).thenReturn("::1");
             when(updated.getPort()).thenReturn(5802);
             when(node.getThisAddress()).thenReturn(updated);
             Assertions.assertEquals("[::1]:5802", address.get().get());

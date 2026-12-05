@@ -19,32 +19,31 @@ package org.apache.seatunnel.engine.server.resourcemanager.resource;
 
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 
+import lombok.AccessLevel;
+import lombok.Getter;
+
 import java.util.Objects;
 
 /** Resource and assignment state of a slot on a cluster member. */
-public class SlotAllocation {
-    private MemberEndpoint endpoint;
-    protected int slotID;
-    protected long ownerJobID;
-    protected volatile boolean assigned;
-    protected ResourceProfile resourceProfile;
-    protected String sequence;
+public abstract class SlotAllocation {
+    public abstract MemberEndpoint workerEndpoint();
 
-    protected SlotAllocation() {}
+    public abstract int getSlotID();
 
-    public SlotAllocation(MemberEndpoint worker, int slotID, ResourceProfile resourceProfile, String sequence) {
-        this.endpoint = worker;
-        this.slotID = slotID;
-        this.resourceProfile = resourceProfile;
-        this.sequence = sequence;
-    }
+    public abstract ResourceProfile getResourceProfile();
 
-    public MemberEndpoint workerEndpoint() {
-        return endpoint;
-    }
+    public abstract long getOwnerJobID();
 
-    protected final void setWorkerEndpoint(MemberEndpoint endpoint) {
-        this.endpoint = endpoint;
+    public abstract String getSequence();
+
+    protected abstract boolean isAssigned();
+
+    protected abstract void setAssignment(long owner, String sequence, boolean assigned);
+
+    /** Allocates a slot with a transport-independent worker address. */
+    public static SlotAllocation create(
+            MemberEndpoint worker, int slotID, ResourceProfile resources, String sequence) {
+        return new MemberSlotAllocation(worker, slotID, resources, sequence);
     }
 
     /** The 3.1 allocation key compares host and port without an IPv6 interface zone. */
@@ -53,25 +52,11 @@ public class SlotAllocation {
         return endpoint == null ? null : endpoint.withoutIpv6Scope();
     }
 
-    public int getSlotID() {
-        return slotID;
-    }
-
-    public ResourceProfile getResourceProfile() {
-        return resourceProfile;
-    }
-
-    public long getOwnerJobID() {
-        return ownerJobID;
-    }
-
     public void assign(long jobID) {
-        if (assigned) {
+        if (isAssigned()) {
             throw new UnsupportedOperationException();
-        } else {
-            ownerJobID = jobID;
-            assigned = true;
         }
+        setAssignment(jobID, getSequence(), true);
     }
 
     /**
@@ -85,12 +70,15 @@ public class SlotAllocation {
      * @param allocationSequence token identifying this allocation
      */
     public void assign(long jobID, String allocationSequence) {
-        if (assigned) {
+        if (isAssigned()) {
             throw new UnsupportedOperationException();
         }
-        ownerJobID = jobID;
-        sequence = Objects.requireNonNull(allocationSequence, "allocationSequence");
-        assigned = true;
+        setAssignment(
+                jobID, Objects.requireNonNull(allocationSequence, "allocationSequence"), true);
+    }
+
+    public void unassigned() {
+        setAssignment(getOwnerJobID(), getSequence(), false);
     }
 
     @Override
@@ -102,22 +90,14 @@ public class SlotAllocation {
             return false;
         }
         SlotAllocation that = (SlotAllocation) o;
-        return slotID == that.slotID
+        return getSlotID() == that.getSlotID()
                 && Objects.equals(workerIdentity(), that.workerIdentity())
-                && sequence.equals(that.sequence);
+                && Objects.equals(getSequence(), that.getSequence());
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(workerIdentity(), slotID, sequence);
-    }
-
-    public String getSequence() {
-        return sequence;
-    }
-
-    public void unassigned() {
-        assigned = false;
+        return Objects.hash(workerIdentity(), getSlotID(), getSequence());
     }
 
     @Override
@@ -126,17 +106,48 @@ public class SlotAllocation {
                 + "worker="
                 + workerEndpoint()
                 + ", slotID="
-                + slotID
+                + getSlotID()
                 + ", ownerJobID="
-                + ownerJobID
+                + getOwnerJobID()
                 + ", assigned="
-                + assigned
+                + isAssigned()
                 + ", resourceProfile="
-                + resourceProfile
+                + getResourceProfile()
                 + ", sequence='"
-                + sequence
+                + getSequence()
                 + '\''
                 + '}';
     }
 
+    @Getter
+    private static final class MemberSlotAllocation extends SlotAllocation {
+        @Getter(AccessLevel.NONE)
+        private final MemberEndpoint worker;
+
+        private final int slotID;
+        private final ResourceProfile resourceProfile;
+        private long ownerJobID;
+        private volatile boolean assigned;
+        private String sequence;
+
+        private MemberSlotAllocation(
+                MemberEndpoint worker, int slotID, ResourceProfile resources, String sequence) {
+            this.worker = worker;
+            this.slotID = slotID;
+            this.resourceProfile = resources;
+            this.sequence = sequence;
+        }
+
+        @Override
+        public MemberEndpoint workerEndpoint() {
+            return worker;
+        }
+
+        @Override
+        protected void setAssignment(long owner, String sequence, boolean assigned) {
+            this.ownerJobID = owner;
+            this.sequence = sequence;
+            this.assigned = assigned;
+        }
+    }
 }

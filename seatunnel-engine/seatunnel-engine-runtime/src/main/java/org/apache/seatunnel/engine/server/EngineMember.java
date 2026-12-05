@@ -32,6 +32,7 @@ import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorSe
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.metrics.CoordinatorTaskMetricsStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
@@ -46,6 +47,9 @@ import org.apache.seatunnel.engine.server.service.slot.WorkerSlots;
 import org.apache.seatunnel.engine.server.telemetry.log.TaskLogManagerService;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.ThreadPoolStatus;
 import org.apache.seatunnel.engine.store.CheckpointOverviewStoreProvider;
+import org.apache.seatunnel.engine.store.CoordinatorStoreProvider;
+import org.apache.seatunnel.engine.store.TaskMetricsStore;
+import org.apache.seatunnel.engine.store.TaskMetricsStoreProvider;
 
 import org.apache.hadoop.fs.FileSystem;
 
@@ -103,6 +107,9 @@ public class EngineMember {
     private Path localCheckpointOverviewDirectory;
     private CheckpointOverviewStoreProvider localCheckpointOverviewProvider;
     private volatile CheckpointOverviewStateStore localCheckpointOverview;
+    private Path localTaskMetricsDirectory;
+    private TaskMetricsStoreProvider localTaskMetricsProvider;
+    private volatile TaskMetricsStore<TaskLocation, SeaTunnelMetricsContext> localTaskMetrics;
     @Getter private ScheduledExecutorService monitorService;
     @Getter private volatile RealtimeJobMetrics realtimeMetricsService;
     private volatile JettyHttpServer jettyService;
@@ -164,23 +171,31 @@ public class EngineMember {
         this.memberBindings = MemberBindings.open(engineConfig.getClusterBackend(), this);
         this.clusterBackend = memberBindings.clusterBackend();
         BaseService.retainRunningJobDagJsonCache();
-        if (!engineConfig.getClusterBackend().equals(engineConfig.getStoreBackend())) {
+        if (!memberBindings.distributedStoreBackend().equals(engineConfig.getStoreBackend())) {
             localCheckpointOverviewProvider =
-                    findOverviewStoreProvider(engineConfig.getStoreBackend());
-            String member = memberBindings.storageIdentity();
-            String memberDirectory =
-                    UUID.nameUUIDFromBytes(member.getBytes(StandardCharsets.UTF_8)).toString();
+                    findStoreProvider(
+                            CheckpointOverviewStoreProvider.class, engineConfig.getStoreBackend());
             localCheckpointOverviewDirectory =
-                    Paths.get(
-                            engineConfig.getRocksdbDir(),
-                            localCheckpointOverviewProvider.identifier(),
-                            memberDirectory,
-                            "checkpoint-overview-v1");
+                    storeDirectory(localCheckpointOverviewProvider, "checkpoint-overview-v1");
+        }
+        MetricsSnapshotStateStore coordinatorTaskMetrics = null;
+        if (!memberBindings
+                .distributedStoreBackend()
+                .equals(engineConfig.getTaskMetricsBackend())) {
+            localTaskMetricsProvider =
+                    findStoreProvider(
+                            TaskMetricsStoreProvider.class, engineConfig.getTaskMetricsBackend());
+            localTaskMetricsDirectory = storeDirectory(localTaskMetricsProvider, "task-metrics-v1");
+            coordinatorTaskMetrics =
+                    new CoordinatorTaskMetricsStore(
+                            () -> localTaskMetrics,
+                            memberBindings.workerTaskGateway()::readCoordinatorTaskMetrics);
         }
         EngineStateStores stateStores =
                 memberBindings.stateStores(
                         engineConfig.getJobMetricsPartitionCount(),
-                        usesLocalCheckpointOverview() ? () -> localCheckpointOverview : null);
+                        usesLocalCheckpointOverview() ? () -> localCheckpointOverview : null,
+                        coordinatorTaskMetrics);
         this.engineContext =
                 SeaTunnelEngineContext.builder(stateStores).memberBindings(memberBindings).build();
 
@@ -223,18 +238,42 @@ public class EngineMember {
         FileSystem.Statistics statistics = new FileSystem.Statistics("SeaTunnel");
     }
 
-    private static CheckpointOverviewStoreProvider findOverviewStoreProvider(String backend) {
-        for (CheckpointOverviewStoreProvider provider :
-                ServiceLoader.load(
-                        CheckpointOverviewStoreProvider.class,
-                        EngineMember.class.getClassLoader())) {
+    private Path storeDirectory(CoordinatorStoreProvider provider, String role) {
+        String identity = memberBindings.storageIdentity();
+        String member =
+                UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8)).toString();
+        return Paths.get(
+                seaTunnelConfig.getEngineConfig().getRocksdbDir(),
+                provider.identifier(),
+                member,
+                role);
+    }
+
+    private static <P extends CoordinatorStoreProvider> P findStoreProvider(
+            Class<P> type, String backend) {
+        for (P provider : ServiceLoader.load(type, EngineMember.class.getClassLoader())) {
             if (backend.equals(provider.identifier())) {
                 return provider;
             }
         }
         throw new IllegalStateException(
-                "Missing checkpoint overview store provider for seatunnel.engine.store.backend="
-                        + backend);
+                "Missing " + type.getSimpleName() + " for backend " + backend);
+    }
+
+    /**
+     * Reads only this coordinator term. A stale request must not forward itself to another node.
+     */
+    public SeaTunnelMetricsContext readLocalTaskMetrics(TaskLocation task) {
+        TaskMetricsStore<TaskLocation, SeaTunnelMetricsContext> store = localTaskMetrics;
+        if (store == null) {
+            throw new IllegalStateException(
+                    "This member does not own the coordinator's task metrics");
+        }
+        return store.get(task);
+    }
+
+    public String taskMetricsBackendIdentifier() {
+        return seaTunnelConfig.getEngineConfig().getTaskMetricsBackend();
     }
 
     /** Identifier of the provider actually serving checkpoint overview queries. */
@@ -249,12 +288,20 @@ public class EngineMember {
         return localCheckpointOverviewDirectory != null;
     }
 
-    synchronized void acquireCheckpointOverview() {
+    synchronized void acquireCoordinatorStores() {
+        releaseCoordinatorStores();
+        UUID term = UUID.randomUUID();
+        if (localTaskMetricsProvider != null) {
+            localTaskMetrics =
+                    localTaskMetricsProvider.open(
+                            localTaskMetricsDirectory,
+                            term,
+                            TaskLocation::getTaskGroupLocation,
+                            TaskLocation::getTaskID);
+        }
         if (usesLocalCheckpointOverview()) {
-            releaseCheckpointOverview();
             localCheckpointOverview =
-                    localCheckpointOverviewProvider.open(
-                            localCheckpointOverviewDirectory, UUID.randomUUID());
+                    localCheckpointOverviewProvider.open(localCheckpointOverviewDirectory, term);
             checkpointMonitorService =
                     new CheckpointMonitorService(
                             localCheckpointOverview,
@@ -265,7 +312,12 @@ public class EngineMember {
         }
     }
 
-    synchronized void releaseCheckpointOverview() {
+    synchronized void releaseCoordinatorStores() {
+        TaskMetricsStore<TaskLocation, SeaTunnelMetricsContext> metrics = localTaskMetrics;
+        localTaskMetrics = null;
+        if (metrics != null) {
+            metrics.close();
+        }
         if (localCheckpointOverview != null) {
             checkpointMonitorService = null;
             localCheckpointOverview.close();
@@ -350,7 +402,7 @@ public class EngineMember {
         }
 
         MetadataProviderManager.closeProviders();
-        releaseCheckpointOverview();
+        releaseCoordinatorStores();
         if (engineContext != null) {
             engineContext.close();
         }
@@ -421,8 +473,7 @@ public class EngineMember {
      * @throws SeaTunnelEngineException if this member stopped being the master
      * @throws InterruptedException if the wait is interrupted
      */
-    public JobDispatcher awaitCoordinatorService(long timeoutMillis)
-            throws InterruptedException {
+    public JobDispatcher awaitCoordinatorService(long timeoutMillis) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
         while (true) {
             if (!isMasterNode()) {

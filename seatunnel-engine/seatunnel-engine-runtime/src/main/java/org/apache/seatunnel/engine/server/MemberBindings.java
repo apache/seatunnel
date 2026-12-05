@@ -17,26 +17,27 @@
 
 package org.apache.seatunnel.engine.server;
 
-import org.apache.seatunnel.engine.core.job.JobRegistration;
-import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDeployment;
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.cluster.ZetaClusterBackend;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
+import org.apache.seatunnel.engine.core.job.JobRegistration;
 import org.apache.seatunnel.engine.core.parse.InvalidJobDefinitionException;
 import org.apache.seatunnel.engine.serializer.api.DeploymentPayloadCodec;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointTaskGateway;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
 import org.apache.seatunnel.engine.server.event.JobEventReporter;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobController;
 import org.apache.seatunnel.engine.server.master.JobHistory;
 import org.apache.seatunnel.engine.server.metrics.WorkerMetricQueries;
 import org.apache.seatunnel.engine.server.observability.RealtimeJobMetrics;
-import org.apache.seatunnel.engine.server.resourcemanager.WorkerResourceManager;
+import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDeployment;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerGateway;
+import org.apache.seatunnel.engine.server.resourcemanager.WorkerResourceManager;
 import org.apache.seatunnel.engine.server.rest.service.RestServices;
 import org.apache.seatunnel.engine.server.rpc.WorkerExecutionGateway;
 import org.apache.seatunnel.engine.server.rpc.WorkerTaskGateway;
@@ -57,8 +58,8 @@ import java.util.function.Supplier;
  */
 public interface MemberBindings {
     /**
-     * Wraps the encoded submission in the representation accepted by this member's job store.
-     * The coordinator persists the returned record before making the job visible to the scheduler.
+     * Wraps the encoded submission in the representation accepted by this member's job store. The
+     * coordinator persists the returned record before making the job visible to the scheduler.
      *
      * @param timestamp original submission time in epoch milliseconds
      * @param deployment bytes produced by the member's payload codec
@@ -99,6 +100,9 @@ public interface MemberBindings {
     /** Returns a stable per-cluster, per-member namespace for local monitoring storage. */
     String storageIdentity();
 
+    /** Identifies the distributed state store bound to this member. */
+    String distributedStoreBackend();
+
     /** Creates the class-loader service for deployed tasks. */
     ClassLoaderService classLoaderService(boolean cacheMode);
 
@@ -132,10 +136,12 @@ public interface MemberBindings {
     /** Returns the cluster transport for the elected coordinator's slot allocator. */
     ResourceManagerGateway resourceManagerGateway();
 
-    /** Creates an uninitialized scheduler for this member and deployment. The coordinator owns its lifecycle. */
+    /**
+     * Creates an uninitialized scheduler for this member and deployment. The coordinator owns its
+     * lifecycle.
+     */
     WorkerResourceManager createResourceManager(
-        EngineConfig config,
-        ResourceManagerDeployment deployment);
+            EngineConfig config, ResourceManagerDeployment deployment);
 
     /** Returns the transport for one worker task, owned by its execution context. */
     WorkerTaskGateway workerTaskGateway();
@@ -151,7 +157,9 @@ public interface MemberBindings {
      * current coordinator term and may return null between terms.
      */
     EngineStateStores stateStores(
-            int metricsPartitionCount, Supplier<CheckpointOverviewStateStore> coordinatorOverview);
+            int metricsPartitionCount,
+            Supplier<CheckpointOverviewStateStore> coordinatorOverview,
+            MetricsSnapshotStateStore coordinatorTaskMetrics);
 
     /** Maps a planner validation failure to the exception contract exposed by this member. */
     default RuntimeException jobDefinitionFailure(InvalidJobDefinitionException failure) {

@@ -17,16 +17,17 @@
 
 package org.apache.seatunnel.engine.server.common.statestore;
 
-import org.apache.seatunnel.engine.store.CleanupStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
+import org.apache.seatunnel.engine.store.CleanupStateStore;
 
 import java.util.Objects;
 
 /** Default immutable implementation of {@link AuthoritativeStateStores}. */
-public class DefaultAuthoritativeStateStores implements AuthoritativeStateStores {
+public class DefaultAuthoritativeStateStores
+        implements AuthoritativeStateStores<JobCleanupRecord, PipelineCleanupRecord> {
 
     private final CounterStateStore<String> checkpointCounterStore;
     private final CounterStateStore<String> errorHandlerCounterStore;

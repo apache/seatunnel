@@ -18,7 +18,6 @@
 package org.apache.seatunnel.engine.server.service.jar;
 
 import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageConfig;
-import org.apache.seatunnel.engine.core.job.CommonPluginJar;
 import org.apache.seatunnel.engine.core.job.ConnectorJar;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.core.job.ConnectorJarType;
@@ -39,7 +38,8 @@ public class SharedConnectorJarStorageStrategy extends AbstractConnectorJarStora
     /** Lock guarding concurrent file accesses. */
     private final ReadWriteLock readWriteLock;
 
-    private final ConnectorJarRefCountStore<ConnectorJarIdentifier, RefCount> connectorJarRefCounters;
+    private final ConnectorJarRefCountStore<ConnectorJarIdentifier, RefCount>
+            connectorJarRefCounters;
 
     /** Time interval (ms) to run the cleanup task; also used as the default TTL. */
     private final long cleanupInterval;
@@ -125,10 +125,9 @@ public class SharedConnectorJarStorageStrategy extends AbstractConnectorJarStora
     public String getStorageLocationPath(long jobId, ConnectorJar connectorJar) {
         checkNotNull(jobId);
         if (connectorJar.getType() == ConnectorJarType.COMMON_PLUGIN_JAR) {
-            CommonPluginJar commonPluginJar = (CommonPluginJar) connectorJar;
             return String.format(
                     "%s/%s/%s",
-                    storageDir, COMMON_PLUGIN_JAR_STORAGE_PATH, commonPluginJar.getFileName());
+                    storageDir, COMMON_PLUGIN_JAR_STORAGE_PATH, connectorJar.getFileName());
         } else {
             return String.format(
                     "%s/%s/%s",

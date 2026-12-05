@@ -90,9 +90,11 @@ public class LogicalDagGeneratorTest {
         }
         URL shared = jar.toUri().toURL();
         String file = ContentFormatUtilTest.getResource("/batch_fakesource_to_file_complex.conf");
-        Config config =
-                ConfigBuilder.of(file)
-                        .withValue("env.jars", ConfigValueFactory.fromAnyRef(shared.toString()));
+        Config config = ConfigBuilder.of(file);
+        Config env =
+                config.getConfig("env")
+                        .withValue("jars", ConfigValueFactory.fromAnyRef(shared.toString()));
+        config = config.withValue("env", env.root());
         JobSettings settings = new JobSettings();
         settings.setJobContext(new JobContext(42L));
         JobDefinitionParser parser =

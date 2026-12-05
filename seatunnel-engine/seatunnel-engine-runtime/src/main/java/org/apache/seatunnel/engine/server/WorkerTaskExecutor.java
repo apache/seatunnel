@@ -146,7 +146,7 @@ public class WorkerTaskExecutor {
     private final String memberName;
 
     private final WorkerExecutionGateway worker;
-    private final WorkerTaskGateway tasks;
+    private final WorkerTaskGateway taskGateway;
     private final DeploymentPayloadCodec deploymentCodec;
 
     /** Shared engine context exposing state-store abstractions. */
@@ -258,7 +258,7 @@ public class WorkerTaskExecutor {
             EventService eventService,
             MemberConfiguration configuration,
             MemberBindings bindings) {
-        this.tasks = bindings.workerTaskGateway();
+        this.taskGateway = bindings.workerTaskGateway();
         this.engineConfig = configuration.getEngineConfig();
         this.worker = bindings.workerExecutionGateway();
         this.deploymentCodec = bindings.payloadCodec();
@@ -656,7 +656,7 @@ public class WorkerTaskExecutor {
                                     task -> {
                                         TaskExecutionContext taskExecutionContext =
                                                 new TaskExecutionContext(
-                                                        task, engineContext, this, tasks);
+                                                        task, engineContext, this, taskGateway);
                                         task.setTaskExecutionContext(taskExecutionContext);
                                         taskExecutionContextMap.put(
                                                 task.getTaskID(), taskExecutionContext);

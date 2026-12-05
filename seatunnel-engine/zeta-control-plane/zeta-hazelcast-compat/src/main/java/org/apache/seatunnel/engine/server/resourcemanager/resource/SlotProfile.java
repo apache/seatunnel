@@ -25,20 +25,31 @@ import com.hazelcast.cluster.Address;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
+import lombok.Getter;
 
 import java.io.IOException;
 
 /** Describes a slot's resources, owner, and identity for its current allocation. */
 public class SlotProfile extends SlotAllocation implements IdentifiedDataSerializable {
 
+    // The file MapStore also persists this type with Protostuff's field-ordered schema.
+    // Keep these six fields in their 3.1.0 order, independently of the member RPC codec.
     private Address worker;
+    @Getter private int slotID;
+    @Getter private long ownerJobID;
+    @Getter private volatile boolean assigned;
+    @Getter private ResourceProfile resourceProfile;
+    @Getter private String sequence;
 
     public SlotProfile() {
         worker = new Address();
     }
 
-    public SlotProfile(Address worker, int slotID, ResourceProfile resourceProfile, String sequence) {
-        super(endpoint(worker), slotID, resourceProfile, sequence);
+    public SlotProfile(
+            Address worker, int slotID, ResourceProfile resourceProfile, String sequence) {
+        this.slotID = slotID;
+        this.resourceProfile = resourceProfile;
+        this.sequence = sequence;
         this.worker = worker;
     }
 
@@ -47,11 +58,14 @@ public class SlotProfile extends SlotAllocation implements IdentifiedDataSeriali
         if (allocation == null || allocation instanceof SlotProfile) {
             return (SlotProfile) allocation;
         }
-        SlotProfile wire = new SlotProfile(
-                HazelcastClusterMembership.address(allocation.workerEndpoint()),
-                allocation.getSlotID(), allocation.getResourceProfile(), allocation.getSequence());
+        SlotProfile wire =
+                new SlotProfile(
+                        HazelcastClusterMembership.address(allocation.workerEndpoint()),
+                        allocation.getSlotID(),
+                        allocation.getResourceProfile(),
+                        allocation.getSequence());
         wire.ownerJobID = allocation.getOwnerJobID();
-        wire.assigned = allocation.assigned;
+        wire.assigned = allocation.isAssigned();
         return wire;
     }
 
@@ -64,8 +78,17 @@ public class SlotProfile extends SlotAllocation implements IdentifiedDataSeriali
         return endpoint(worker);
     }
 
+    @Override
+    protected void setAssignment(long owner, String sequence, boolean assigned) {
+        this.ownerJobID = owner;
+        this.sequence = sequence;
+        this.assigned = assigned;
+    }
+
     private static MemberEndpoint endpoint(Address address) {
-        return address == null || address.getHost() == null ? null : HazelcastClusterMembership.endpoint(address);
+        return address == null || address.getHost() == null
+                ? null
+                : HazelcastClusterMembership.endpoint(address);
     }
 
     @Override
@@ -91,7 +114,6 @@ public class SlotProfile extends SlotAllocation implements IdentifiedDataSeriali
     @Override
     public void readData(ObjectDataInput in) throws IOException {
         worker = in.readObject();
-        setWorkerEndpoint(endpoint(worker));
         slotID = in.readInt();
         ownerJobID = in.readLong();
         assigned = in.readBoolean();

@@ -34,7 +34,7 @@ public class SyncWorkerProfileOperation extends Operation implements IdentifiedD
     public void run() throws Exception {
         EngineMember server = getService();
         if (server.getSlotService() != null) {
-            result = server.getSlotService().getWorkerProfile();
+            result = WorkerProfile.forWire(server.getSlotService().getWorkerProfile());
         } else {
             result = null;
         }

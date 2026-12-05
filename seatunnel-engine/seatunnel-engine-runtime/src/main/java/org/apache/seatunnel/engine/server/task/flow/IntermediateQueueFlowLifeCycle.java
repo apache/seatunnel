@@ -89,7 +89,6 @@ public class IntermediateQueueFlowLifeCycle<T extends AbstractIntermediateQueue<
                             runningTask
                                     .getExecutionContext()
                                     .getTaskExecutionService()
-                                    .getSeaTunnelConfig()
                                     .getEngineConfig()
                                     .getStainTraceMaxEntriesPerTrace();
                 }

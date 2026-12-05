@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server.application;
 import org.apache.seatunnel.shade.com.typesafe.config.Config;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
 
+import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.SeatunnelApplicationConfig;
@@ -111,11 +112,7 @@ class ApplicationLifecycleTest {
     @Test
     void retainsPublishedApplicationConstructorDescriptors() throws NoSuchMethodException {
         ApplicationJobExecutionEnvironment.class.getConstructor(
-                JobConfig.class,
-                Config.class,
-                SeaTunnelServer.class,
-                long.class,
-                Long.class);
+                JobConfig.class, Config.class, SeaTunnelServer.class, long.class, Long.class);
         ApplicationJobRunner.class.getConstructor(
                 SeaTunnelServer.class, ApplicationSpecification.class);
     }
@@ -427,12 +424,18 @@ class ApplicationLifecycleTest {
 
     @Test
     void serverEntryPointOnlyCreatesTheConfiguredServer() {
-        try (MockedStatic<SeaTunnelServerStarter> starter =
-                mockStatic(SeaTunnelServerStarter.class)) {
+        SeaTunnelConfig config = mock(SeaTunnelConfig.class);
+        try (MockedStatic<ConfigProvider> provider = mockStatic(ConfigProvider.class);
+                MockedStatic<SeaTunnelServerStarter> starter =
+                        mockStatic(SeaTunnelServerStarter.class)) {
+            provider.when(ConfigProvider::locateAndGetSeaTunnelConfig).thenReturn(config);
             starter.when(() -> SeaTunnelServerStarter.main(any(String[].class)))
                     .thenCallRealMethod();
             SeaTunnelServerStarter.main(new String[0]);
-            starter.verify(SeaTunnelServerStarter::createHazelcastInstance);
+            starter.verify(
+                    () ->
+                            SeaTunnelServerStarter.start(
+                                    eq(config), isNull(), any(ResourceManagerFactory.class)));
             starter.verify(() -> SeaTunnelServerStarter.main(any(String[].class)));
             starter.verifyNoMoreInteractions();
         }

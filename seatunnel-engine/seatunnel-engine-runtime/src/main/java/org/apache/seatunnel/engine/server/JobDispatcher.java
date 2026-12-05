@@ -17,18 +17,6 @@
 
 package org.apache.seatunnel.engine.server;
 
-import org.apache.seatunnel.engine.cluster.MemberEndpoint;
-
-import org.apache.seatunnel.engine.cluster.ClusterFailures;
-import org.apache.seatunnel.engine.server.master.JobHistory.JobState;
-import org.apache.seatunnel.engine.server.resourcemanager.resource.OverviewInfo;
-import org.apache.seatunnel.engine.store.JobStateStore;
-import org.apache.seatunnel.engine.store.StateTimestampStateStore;
-import org.apache.seatunnel.engine.store.SlotProfileStateStore;
-import org.apache.seatunnel.engine.store.JobInfoStateStore;
-import org.apache.seatunnel.engine.server.common.statestore.StateStore;
-import org.apache.seatunnel.engine.store.CleanupStateStore;
-
 import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
 import org.apache.seatunnel.shade.com.google.common.util.concurrent.ThreadFactoryBuilder;
 
@@ -43,8 +31,8 @@ import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.common.utils.SeaTunnelException;
 import org.apache.seatunnel.common.utils.StringFormatUtils;
-import org.apache.seatunnel.engine.store.event.EventBuffer;
-import org.apache.seatunnel.engine.store.event.EventBufferFactory;
+import org.apache.seatunnel.engine.cluster.ClusterFailures;
+import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.JobSettings;
@@ -67,11 +55,12 @@ import org.apache.seatunnel.engine.core.job.JobDeployment;
 import org.apache.seatunnel.engine.core.job.JobRegistration;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
+import org.apache.seatunnel.engine.server.common.statestore.StateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
 import org.apache.seatunnel.engine.server.dag.JobGraphs;
-import org.apache.seatunnel.engine.server.dag.physical.TaskGroupVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
+import org.apache.seatunnel.engine.server.dag.physical.TaskGroupVertex;
 import org.apache.seatunnel.engine.server.diagnostic.PendingDiagnosticsCollector;
 import org.apache.seatunnel.engine.server.diagnostic.PendingJobDiagnostic;
 import org.apache.seatunnel.engine.server.diagnostic.PendingJobsResponse;
@@ -84,19 +73,28 @@ import org.apache.seatunnel.engine.server.execution.PendingJobInfo;
 import org.apache.seatunnel.engine.server.execution.PendingSourceState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
-import org.apache.seatunnel.engine.server.master.JobHistory;
 import org.apache.seatunnel.engine.server.master.JobController;
+import org.apache.seatunnel.engine.server.master.JobHistory;
+import org.apache.seatunnel.engine.server.master.JobHistory.JobState;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
 import org.apache.seatunnel.engine.server.metrics.JobMetricAggregates;
 import org.apache.seatunnel.engine.server.resourcemanager.NoEnoughResourceException;
-import org.apache.seatunnel.engine.server.resourcemanager.WorkerResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDeployment;
+import org.apache.seatunnel.engine.server.resourcemanager.WorkerResourceManager;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.OverviewInfo;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
 import org.apache.seatunnel.engine.server.service.jar.ConnectorPackageService;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.JobCounter;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.ThreadPoolStatus;
 import org.apache.seatunnel.engine.server.utils.PeekBlockingQueue;
+import org.apache.seatunnel.engine.store.CleanupStateStore;
+import org.apache.seatunnel.engine.store.JobInfoStateStore;
+import org.apache.seatunnel.engine.store.JobStateStore;
+import org.apache.seatunnel.engine.store.SlotProfileStateStore;
+import org.apache.seatunnel.engine.store.StateTimestampStateStore;
+import org.apache.seatunnel.engine.store.event.EventBuffer;
+import org.apache.seatunnel.engine.store.event.EventBufferFactory;
 
 import lombok.Getter;
 import lombok.NonNull;
@@ -181,8 +179,11 @@ public class JobDispatcher {
     // master flap.
     private final Set<Long> schedulingPendingJobIds = ConcurrentHashMap.newKeySet();
 
-    /** Worker slots allocated to each pipeline, including allocations handed off to a new leader. */
-    private SlotProfileStateStore<PipelineLocation, TaskGroupLocation, SlotAllocation> ownedSlotProfilesStore;
+    /**
+     * Worker slots allocated to each pipeline, including allocations handed off to a new leader.
+     */
+    private SlotProfileStateStore<PipelineLocation, TaskGroupLocation, SlotAllocation>
+            ownedSlotProfilesStore;
 
     private CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pendingPipelineCleanupStore;
 
@@ -495,7 +496,8 @@ public class JobDispatcher {
                         jobMaster.getJobId()));
     }
 
-    private boolean jobMasterCompletedSuccessfully(JobController jobMaster, PendingSourceState state) {
+    private boolean jobMasterCompletedSuccessfully(
+            JobController jobMaster, PendingSourceState state) {
         return (!jobMaster.getJobMasterCompleteFuture().isCompletedExceptionally()
                         && state == PendingSourceState.RESTORE)
                 || (!jobMaster.getJobMasterCompleteFuture().isCancelled()
@@ -555,30 +557,27 @@ public class JobDispatcher {
 
     private void initCoordinatorService() {
         coordinatorServiceCleared.set(false);
-        seaTunnelServer.acquireCheckpointOverview();
-        runningJobInfoStore =
-                engineContext.getStateStores().jobInfoStateStore();
-        runningJobStateStore =
-                engineContext.getStateStores().jobStateStore();
-        runningJobStateTimestampsStore =
-                engineContext.getStateStores().stateTimestampStateStore();
-        ownedSlotProfilesStore =
-                engineContext.getStateStores().slotProfileStateStore();
-        pendingPipelineCleanupStore =
-                engineContext.getStateStores().pipelineCleanupStateStore();
-        pendingJobCleanupStore =
-                engineContext.getStateStores().jobCleanupStateStore();
+        seaTunnelServer.acquireCoordinatorStores();
+        runningJobInfoStore = engineContext.getStateStores().jobInfoStateStore();
+        runningJobStateStore = engineContext.getStateStores().jobStateStore();
+        runningJobStateTimestampsStore = engineContext.getStateStores().stateTimestampStateStore();
+        ownedSlotProfilesStore = engineContext.getStateStores().slotProfileStateStore();
+        pendingPipelineCleanupStore = engineContext.getStateStores().pipelineCleanupStateStore();
+        pendingJobCleanupStore = engineContext.getStateStores().jobCleanupStateStore();
         // Never reuse the previous history view: teardown removes its listener registrations,
         // while requests already holding that view may still finish their reads.
         jobHistoryService =
-                seaTunnelServer.getMemberBindings().jobHistoryFactory().create(
-                        runningJobStateStore,
-                        pendingJobQueue.getJobIdMap(),
-                        runningJobMasterMap,
-                        engineContext.getStateStores().finishedJobStateStore(),
-                        engineContext.getStateStores().finishedJobMetricsStore(),
-                        engineContext.getStateStores().finishedJobDAGInfoStore(),
-                        engineConfig.getHistoryJobExpireMinutes());
+                seaTunnelServer
+                        .getMemberBindings()
+                        .jobHistoryFactory()
+                        .create(
+                                runningJobStateStore,
+                                pendingJobQueue.getJobIdMap(),
+                                runningJobMasterMap,
+                                engineContext.getStateStores().finishedJobStateStore(),
+                                engineContext.getStateStores().finishedJobMetricsStore(),
+                                engineContext.getStateStores().finishedJobDAGInfoStore(),
+                                engineConfig.getHistoryJobExpireMinutes());
         eventProcessor =
                 createJobEventProcessor(
                         engineConfig.getEventReportHttpApi(),
@@ -633,8 +632,10 @@ public class JobDispatcher {
                         "Skip pending pipeline cleanup: member not active: "
                                 + ExceptionUtils.getMessage(t));
             } else {
-                logger.warn("Unexpected exception in pending pipeline cleanup: "
-                        + ExceptionUtils.getMessage(t), t);
+                logger.warn(
+                        "Unexpected exception in pending pipeline cleanup: "
+                                + ExceptionUtils.getMessage(t),
+                        t);
             }
         }
     }
@@ -683,7 +684,8 @@ public class JobDispatcher {
 
             Map<TaskGroupLocation, MemberEndpoint> taskGroups = updated.taskEndpoints();
             if (taskGroups != null && !taskGroups.isEmpty()) {
-                for (Map.Entry<TaskGroupLocation, MemberEndpoint> taskGroup : taskGroups.entrySet()) {
+                for (Map.Entry<TaskGroupLocation, MemberEndpoint> taskGroup :
+                        taskGroups.entrySet()) {
                     TaskGroupLocation taskGroupLocation = taskGroup.getKey();
                     if (updated.getCleanedTaskGroups() != null
                             && updated.getCleanedTaskGroups().contains(taskGroupLocation)) {
@@ -691,16 +693,23 @@ public class JobDispatcher {
                     }
                     MemberEndpoint workerAddress = taskGroup.getValue();
                     if (workerAddress == null
-                            || !seaTunnelServer.getClusterBackend().containsMember(workerAddress.getHost(), workerAddress.getPort())) {
+                            || !seaTunnelServer
+                                    .getClusterBackend()
+                                    .containsMember(
+                                            workerAddress.getHost(), workerAddress.getPort())) {
                         continue;
                     }
                     try {
-                        seaTunnelServer.getMemberBindings().clearTaskGroup(workerAddress, taskGroupLocation)
+                        seaTunnelServer
+                                .getMemberBindings()
+                                .clearTaskGroup(workerAddress, taskGroupLocation)
                                 .get();
                         updated.getCleanedTaskGroups().add(taskGroupLocation);
                     } catch (Exception e) {
-                        String message = String.format("%s clean TaskGroupContext failed: %s",
-                                taskGroupLocation, ExceptionUtils.getMessage(e));
+                        String message =
+                                String.format(
+                                        "%s clean TaskGroupContext failed: %s",
+                                        taskGroupLocation, ExceptionUtils.getMessage(e));
                         if (ClusterFailures.isMemberInactive(e)) {
                             logger.warn(message);
                         } else {
@@ -917,21 +926,15 @@ public class JobDispatcher {
      *
      * <p>The restore process scans shared job metadata, skips jobs that are already owned by the
      * local coordinator, waits for workers to register, and then recreates each missing {@link
-     * JobController}. Each restored job is re-enqueued as a pending job so it can re-enter the normal
-     * scheduling path on the new master.
+     * JobController}. Each restored job is re-enqueued as a pending job so it can re-enter the
+     * normal scheduling path on the new master.
      */
     private void restoreAllRunningJobFromMasterNodeSwitch() {
         List<Map.Entry<Long, JobRegistration>> needRestoreFromMasterNodeSwitchJobs;
         try {
             needRestoreFromMasterNodeSwitchJobs =
                     RetryUtils.retryWithException(
-                            () ->
-                                    runningJobInfoStore.entrySet().stream()
-                                            .filter(
-                                                    entry ->
-                                                            !runningJobMasterMap.containsKey(
-                                                                    entry.getKey()))
-                                            .collect(Collectors.toList()),
+                            () -> runningJobInfoStore.jobsForRecovery(runningJobMasterMap.keySet()),
                             new RetryUtils.RetryMaterial(
                                     Constant.OPERATION_RETRY_TIME,
                                     true,
@@ -945,7 +948,8 @@ public class JobDispatcher {
             return;
         }
         // Pre-filter: clean up terminal-state zombie jobs immediately before waiting for workers.
-        // Zombies do not need a worker — they only need their stored state cleaned up. Processing them here avoids
+        // Zombies do not need a worker — they only need their stored state cleaned up. Processing
+        // them here avoids
         // blocking zombie cleanup behind the worker-wait loop.
         Iterator<Map.Entry<Long, JobRegistration>> zombieIterator =
                 needRestoreFromMasterNodeSwitchJobs.iterator();
@@ -1006,7 +1010,9 @@ public class JobDispatcher {
                                                                     entry.getValue());
                                                         }
                                                     } catch (Exception e) {
-                                                        logger.error("Failed to restore a job after the coordinator changed", e);
+                                                        logger.error(
+                                                                "Failed to restore a job after the coordinator changed",
+                                                                e);
                                                     }
                                                     logger.info(
                                                             String.format(
@@ -1027,17 +1033,19 @@ public class JobDispatcher {
     }
 
     /**
-     * Recreates a single {@link JobController} from distributed metadata after an active-master switch.
+     * Recreates a single {@link JobController} from distributed metadata after an active-master
+     * switch.
      *
-     * <p>If the shared runtime state for the job has already disappeared, the stale {@link JobRegistration}
-     * entry is removed and restore stops. Otherwise a new {@link JobController} is initialized in
-     * restart mode and re-enqueued as {@link PendingSourceState#RESTORE}, allowing the job to reuse
-     * the standard pending-job scheduling flow on the new master.
+     * <p>If the shared runtime state for the job has already disappeared, the stale {@link
+     * JobRegistration} entry is removed and restore stops. Otherwise a new {@link JobController} is
+     * initialized in restart mode and re-enqueued as {@link PendingSourceState#RESTORE}, allowing
+     * the job to reuse the standard pending-job scheduling flow on the new master.
      *
      * @param jobId restored job identifier
      * @param jobInfo distributed immutable job metadata captured before the master switch
      */
-    private void restoreJobFromMasterActiveSwitch(@NonNull Long jobId, @NonNull JobRegistration jobInfo) {
+    private void restoreJobFromMasterActiveSwitch(
+            @NonNull Long jobId, @NonNull JobRegistration jobInfo) {
         Object jobState;
         try {
             jobState =
@@ -1068,7 +1076,17 @@ public class JobDispatcher {
         }
 
         JobController jobMaster =
-                seaTunnelServer.getMemberBindings().createJobController(jobId, jobInfo.deploymentBytes(), MDCTracer.tracing(jobId, executorService), getResourceManager(), getJobHistoryService(), engineContext.getStateStores(), engineConfig, seaTunnelServer);
+                seaTunnelServer
+                        .getMemberBindings()
+                        .createJobController(
+                                jobId,
+                                jobInfo.deploymentBytes(),
+                                MDCTracer.tracing(jobId, executorService),
+                                getResourceManager(),
+                                getJobHistoryService(),
+                                engineContext.getStateStores(),
+                                engineConfig,
+                                seaTunnelServer);
 
         try {
             jobMaster.init(jobInfo.getInitializationTimestamp(), true);
@@ -1090,7 +1108,8 @@ public class JobDispatcher {
         logger.info(String.format("The restore job enter pending queue, JobId: %s", jobId));
     }
 
-    private void cleanupTerminalZombieJob(long jobId, JobRegistration jobInfo, JobStatus finalStatus) {
+    private void cleanupTerminalZombieJob(
+            long jobId, JobRegistration jobInfo, JobStatus finalStatus) {
         JobDeployment jobImmutableInformation = restoreJobImmutableInformation(jobInfo);
         cleanupTerminalZombieCheckpointIfNecessary(jobId, jobImmutableInformation, finalStatus);
         persistTerminalZombieHistoryIfNecessary(jobId, jobImmutableInformation, finalStatus);
@@ -1162,11 +1181,11 @@ public class JobDispatcher {
      * activation block, bumping {@link #pendingJobScheduleEpoch} twice without any step-down in
      * between. The scheduler thread started by the first activation would then see its own epoch as
      * stale once {@code preApplyResources} returns and discard the pending job it had already
-     * reserved (interrupt its JobController and drop it from {@code pendingJobQueue}) even though this
-     * node never actually lost master ownership. Because no {@code clearCoordinatorService()} ran,
-     * {@code restoreAllRunningJobFromMasterNodeSwitch} is never triggered to rebuild that entry, so
-     * the job would be silently lost. Epoch changes must therefore only ever come from a real
-     * activation or a real step-down.
+     * reserved (interrupt its JobController and drop it from {@code pendingJobQueue}) even though
+     * this node never actually lost master ownership. Because no {@code clearCoordinatorService()}
+     * ran, {@code restoreAllRunningJobFromMasterNodeSwitch} is never triggered to rebuild that
+     * entry, so the job would be silently lost. Epoch changes must therefore only ever come from a
+     * real activation or a real step-down.
      */
     private synchronized void checkNewActiveMaster() {
         try {
@@ -1203,17 +1222,17 @@ public class JobDispatcher {
     /**
      * Clears the local coordinator runtime after this node stops serving as the active master.
      *
-     * <p>This method interrupts locally owned {@link JobController} instances, optionally clears queued
-     * pending jobs for wait-based scheduling, and shuts down local services such as the executor,
-     * resource manager, and event processor. It does not delete distributed job metadata that a new
-     * active master needs for takeover recovery.
+     * <p>This method interrupts locally owned {@link JobController} instances, optionally clears
+     * queued pending jobs for wait-based scheduling, and shuts down local services such as the
+     * executor, resource manager, and event processor. It does not delete distributed job metadata
+     * that a new active master needs for takeover recovery.
      */
     public synchronized void clearCoordinatorService() {
         isActive = false;
         if (!coordinatorServiceCleared.compareAndSet(false, true)) {
             return;
         }
-        seaTunnelServer.releaseCheckpointOverview();
+        seaTunnelServer.releaseCoordinatorStores();
         // Capture the service owned by the coordinator generation being cleared before shutdown
         // waits, so a concurrent re-activation during node shutdown does not make this cleanup
         // close listeners that belong to a later generation.
@@ -1227,7 +1246,8 @@ public class JobDispatcher {
         runningJobMasterMap.values().forEach(JobController::interrupt);
         // Interrupt and discard every JobController currently sitting in pendingJobQueue. This is
         // intentionally unconditional (not gated on isWaitStrategy): every entry in
-        // pendingJobQueue corresponds to a JobRegistration already persisted in runningJobInfoStore, so
+        // pendingJobQueue corresponds to a JobRegistration already persisted in
+        // runningJobInfoStore, so
         // clearCoordinatorService can safely drop the local queue copy. Restore on the next
         // activation will rebuild PendingJobInfo entries from runningJobInfoStore via
         // restoreAllRunningJobFromMasterNodeSwitch, producing a single fresh JobController per job
@@ -1298,7 +1318,9 @@ public class JobDispatcher {
             synchronized (this) {
                 if (resourceManager == null) {
                     WorkerResourceManager manager =
-                            seaTunnelServer.getMemberBindings().createResourceManager(engineConfig, resourceManagerFactory);
+                            seaTunnelServer
+                                    .getMemberBindings()
+                                    .createResourceManager(engineConfig, resourceManagerFactory);
                     manager.init();
                     resourceManager = manager;
                 }
@@ -1366,7 +1388,17 @@ public class JobDispatcher {
                         }
 
                         jobMaster =
-                                seaTunnelServer.getMemberBindings().createJobController(jobId, jobImmutableInformation, mdcExecutorService, getResourceManager(), getJobHistoryService(), engineContext.getStateStores(), engineConfig, seaTunnelServer);
+                                seaTunnelServer
+                                        .getMemberBindings()
+                                        .createJobController(
+                                                jobId,
+                                                jobImmutableInformation,
+                                                mdcExecutorService,
+                                                getResourceManager(),
+                                                getJobHistoryService(),
+                                                engineContext.getStateStores(),
+                                                engineConfig,
+                                                seaTunnelServer);
                         if (!isStartWithSavePoint
                                 && getJobHistoryService().getJobMetrics(jobId)
                                         != JobMetrics.empty()) {
@@ -1377,10 +1409,14 @@ public class JobDispatcher {
                         }
                         long initializationTimestamp = System.currentTimeMillis();
                         submittedJobInfo =
-                                seaTunnelServer.getMemberBindings().registerDeployment(initializationTimestamp, jobImmutableInformation);
+                                seaTunnelServer
+                                        .getMemberBindings()
+                                        .registerDeployment(
+                                                initializationTimestamp, jobImmutableInformation);
                         runningJobInfoStore.put(jobId, submittedJobInfo);
                         jobMaster.init(initializationTimestamp, false);
-                        // Initialize the JobController and add it to the pendingJobQueue, ensuring that
+                        // Initialize the JobController and add it to the pendingJobQueue, ensuring
+                        // that
                         // calling the getJobMaster method does not return NULL when the
                         // jobSubmitFuture is still running.
                         PendingJobInfo pendingJobInfo =
@@ -1417,9 +1453,11 @@ public class JobDispatcher {
                 jobImmutableInformation, destinationJobId, this::resolveSourceJobStatusForRestore);
     }
 
-    private JobDeployment deserializeJobImmutableInformation(
-            byte[] jobImmutableInformation) {
-        return seaTunnelServer.getMemberBindings().payloadCodec().decode(jobImmutableInformation, JobDeployment.class, null);
+    private JobDeployment deserializeJobImmutableInformation(byte[] jobImmutableInformation) {
+        return seaTunnelServer
+                .getMemberBindings()
+                .payloadCodec()
+                .decode(jobImmutableInformation, JobDeployment.class, null);
     }
 
     private JobStatus resolveSourceJobStatusForRestore(long sourceJobId) {
@@ -1448,7 +1486,8 @@ public class JobDispatcher {
                     new PassiveCompletableFuture<>(
                             CompletableFuture.supplyAsync(
                                     () -> {
-                                        JobController runningJobMaster = runningJobMasterMap.get(jobId);
+                                        JobController runningJobMaster =
+                                                runningJobMasterMap.get(jobId);
                                         if (!runningJobMaster.savePoint().join()) {
                                             throw new SavePointFailedException(
                                                     "The job with id '"
@@ -1578,7 +1617,10 @@ public class JobDispatcher {
         if (runningJobMaster == null) {
             return jobHistoryService.getJobMetrics(jobId);
         }
-        JobMetrics jobMetrics = JobMetricAggregates.toJobMetrics(runningJobMaster.getCurrJobMetrics(), engineContext.getMemberBindings().workerMetrics());
+        JobMetrics jobMetrics =
+                JobMetricAggregates.toJobMetrics(
+                        runningJobMaster.getCurrJobMetrics(),
+                        engineContext.getMemberBindings().workerMetrics());
         JobMetrics jobMetricsImap = jobHistoryService.getJobMetrics(jobId);
         return jobMetricsImap != JobMetrics.empty() ? jobMetricsImap.merge(jobMetrics) : jobMetrics;
     }
@@ -1593,21 +1635,29 @@ public class JobDispatcher {
         addresses.forEach(
                 address -> {
                     try {
-                        RawJobMetrics rawJobMetrics = engineContext.getMemberBindings().workerMetrics()
-                        .jobs(address, runningJobIds, null).get();
-                if (rawJobMetrics != null) {
-                    metrics.add(rawJobMetrics);
-                }
+                        RawJobMetrics rawJobMetrics =
+                                engineContext
+                                        .getMemberBindings()
+                                        .workerMetrics()
+                                        .jobs(address, runningJobIds, null)
+                                        .get();
+                        if (rawJobMetrics != null) {
+                            metrics.add(rawJobMetrics);
+                        }
                     } catch (Exception e) {
                         if (!ClusterFailures.isMemberInactive(e)) {
                             throw new SeaTunnelException(e.getMessage());
                         }
-                        logger.warn(String.format("get metrics with exception: %s.",
-                                ExceptionUtils.getMessage(e)));
+                        logger.warn(
+                                String.format(
+                                        "get metrics with exception: %s.",
+                                        ExceptionUtils.getMessage(e)));
                     }
                 });
 
-        Map<Long, JobMetrics> longJobMetricsMap = JobMetricAggregates.toJobMetricsMap(metrics, engineContext.getMemberBindings().workerMetrics());
+        Map<Long, JobMetrics> longJobMetricsMap =
+                JobMetricAggregates.toJobMetricsMap(
+                        metrics, engineContext.getMemberBindings().workerMetrics());
 
         longJobMetricsMap.forEach(
                 (jobId, jobMetrics) -> {
@@ -1648,8 +1698,12 @@ public class JobDispatcher {
         List<RawJobMetrics> metrics = new ArrayList<>();
         for (MemberEndpoint address : addresses) {
             try {
-                RawJobMetrics rawJobMetrics = engineContext.getMemberBindings().workerMetrics()
-                        .jobs(address, runningJobIds, metricNamePrefixes).get(timeoutMs, TimeUnit.MILLISECONDS);
+                RawJobMetrics rawJobMetrics =
+                        engineContext
+                                .getMemberBindings()
+                                .workerMetrics()
+                                .jobs(address, runningJobIds, metricNamePrefixes)
+                                .get(timeoutMs, TimeUnit.MILLISECONDS);
                 if (rawJobMetrics != null) {
                     metrics.add(rawJobMetrics);
                 }
@@ -1660,7 +1714,9 @@ public class JobDispatcher {
             }
         }
 
-        Map<Long, JobMetrics> longJobMetricsMap = JobMetricAggregates.toJobMetricsMap(metrics, engineContext.getMemberBindings().workerMetrics());
+        Map<Long, JobMetrics> longJobMetricsMap =
+                JobMetricAggregates.toJobMetricsMap(
+                        metrics, engineContext.getMemberBindings().workerMetrics());
 
         longJobMetricsMap.forEach(
                 (jobId, jobMetrics) -> {
@@ -1744,7 +1800,9 @@ public class JobDispatcher {
     }
 
     static Set<MemberEndpoint> collectRunningWorkerAddresses(
-            SlotProfileStateStore<PipelineLocation, TaskGroupLocation, SlotAllocation> ownedSlotProfiles, Set<Long> runningJobIds) {
+            SlotProfileStateStore<PipelineLocation, TaskGroupLocation, SlotAllocation>
+                    ownedSlotProfiles,
+            Set<Long> runningJobIds) {
         if (ownedSlotProfiles == null || runningJobIds == null || runningJobIds.isEmpty()) {
             return Collections.emptySet();
         }
@@ -1781,12 +1839,19 @@ public class JobDispatcher {
     }
 
     private RawJobMetrics fetchRawMetricsFromWorker(
-            MemberEndpoint address, Set<Long> runningJobIds, String[] metricNamePrefixes, long timeoutMs) {
+            MemberEndpoint address,
+            Set<Long> runningJobIds,
+            String[] metricNamePrefixes,
+            long timeoutMs) {
         try {
             if (address == null) {
                 return null;
             }
-            return engineContext.getMemberBindings().workerMetrics().jobs(address, runningJobIds, metricNamePrefixes).get(timeoutMs, TimeUnit.MILLISECONDS);
+            return engineContext
+                    .getMemberBindings()
+                    .workerMetrics()
+                    .jobs(address, runningJobIds, metricNamePrefixes)
+                    .get(timeoutMs, TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {
             logger.warn(String.format("get metrics timeout from worker %s", address));
             return null;
@@ -1801,10 +1866,14 @@ public class JobDispatcher {
 
     private void logMetricsFailure(MemberEndpoint address, Exception failure) {
         if (ClusterFailures.isMemberInactive(failure)) {
-            logger.warn(String.format("get metrics with exception: %s.", ExceptionUtils.getMessage(failure)));
+            logger.warn(
+                    String.format(
+                            "get metrics with exception: %s.", ExceptionUtils.getMessage(failure)));
         } else {
-            logger.warn(String.format("get metrics from worker %s failed: %s",
-                    address, ExceptionUtils.getMessage(failure)));
+            logger.warn(
+                    String.format(
+                            "get metrics from worker %s failed: %s",
+                            address, ExceptionUtils.getMessage(failure)));
         }
     }
 
@@ -1884,8 +1953,7 @@ public class JobDispatcher {
         }
     }
 
-    private boolean shouldRetainCheckpointAfterJobCancelled(
-            JobDeployment jobImmutableInformation) {
+    private boolean shouldRetainCheckpointAfterJobCancelled(JobDeployment jobImmutableInformation) {
         if (jobImmutableInformation == null || jobImmutableInformation.getJobConfig() == null) {
             return engineConfig.getCheckpointConfig().isRetainAfterJobCancelled();
         }
@@ -1945,8 +2013,13 @@ public class JobDispatcher {
         return new JobCleanupRecord(
                 jobInfo.getInitializationTimestamp(),
                 finalStatus,
-                collectTerminalZombieKeys(runningJobStateStore == null ? null : runningJobStateStore.keys(), jobId),
-                collectTerminalZombieKeys(runningJobStateTimestampsStore == null ? null : runningJobStateTimestampsStore.keys(), jobId),
+                collectTerminalZombieKeys(
+                        runningJobStateStore == null ? null : runningJobStateStore.keys(), jobId),
+                collectTerminalZombieKeys(
+                        runningJobStateTimestampsStore == null
+                                ? null
+                                : runningJobStateTimestampsStore.keys(),
+                        jobId),
                 System.currentTimeMillis());
     }
 
@@ -2028,7 +2101,6 @@ public class JobDispatcher {
         return isActive;
     }
 
-
     protected void failedTaskOnMemberRemoved(MemberEndpoint lostAddress) {
         runningJobMasterMap.forEach(
                 (aLong, jobMaster) -> {
@@ -2046,7 +2118,8 @@ public class JobDispatcher {
     }
 
     private void makeTasksFailed(
-            @NonNull List<TaskGroupVertex> physicalVertexList, @NonNull MemberEndpoint lostAddress) {
+            @NonNull List<TaskGroupVertex> physicalVertexList,
+            @NonNull MemberEndpoint lostAddress) {
         physicalVertexList.forEach(
                 physicalVertex -> {
                     MemberEndpoint deployAddress = physicalVertex.executionEndpoint();
@@ -2068,7 +2141,6 @@ public class JobDispatcher {
                     }
                 });
     }
-
 
     /** Releases the departed worker's slots and fails active task groups assigned to it. */
     public void memberRemoved(MemberEndpoint endpoint) {

@@ -20,9 +20,9 @@ package org.apache.seatunnel.engine.core.job;
 /**
  * The submission record retained until the coordinator has completed job cleanup.
  *
- * <p>A successor coordinator reads the original submission time and the encoded deployment from
- * the same record. Reading the timestamp must not require loading connector classes. The selected
- * store determines the persistent representation and preserves it across a change of coordinator.
+ * <p>A successor coordinator reads the original submission time and the encoded deployment from the
+ * same record. Reading the timestamp must not require loading connector classes. The selected store
+ * determines the persistent representation and preserves it across a change of coordinator.
  */
 public interface JobRegistration {
     /**

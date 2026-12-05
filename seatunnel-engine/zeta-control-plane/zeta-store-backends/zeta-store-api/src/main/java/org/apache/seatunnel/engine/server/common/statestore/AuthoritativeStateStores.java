@@ -17,11 +17,9 @@
 
 package org.apache.seatunnel.engine.server.common.statestore;
 
-import org.apache.seatunnel.engine.store.CleanupStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
-import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
-import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
+import org.apache.seatunnel.engine.store.CleanupStateStore;
 
 /**
  * Bundle of authoritative control state that a new leader must trust during leader handoff.
@@ -30,7 +28,7 @@ import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
  * storage backend may still be a local store, but the responsibility for deciding what is
  * authoritative belongs more strongly to this group.
  */
-public interface AuthoritativeStateStores extends AutoCloseable {
+public interface AuthoritativeStateStores<J, P> extends AutoCloseable {
 
     /**
      * Returns the checkpoint ID counter store.
@@ -56,8 +54,9 @@ public interface AuthoritativeStateStores extends AutoCloseable {
      *
      * @return job cleanup store
      */
-    default CleanupStateStore<Long, JobCleanupRecord> jobCleanupStateStore() {
-        throw new UnsupportedOperationException("This backend does not provide jobCleanupStateStore");
+    default CleanupStateStore<Long, J> jobCleanupStateStore() {
+        throw new UnsupportedOperationException(
+                "This backend does not provide jobCleanupStateStore");
     }
 
     /**
@@ -65,8 +64,9 @@ public interface AuthoritativeStateStores extends AutoCloseable {
      *
      * @return pipeline cleanup store
      */
-    default CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pipelineCleanupStateStore() {
-        throw new UnsupportedOperationException("This backend does not provide pipelineCleanupStateStore");
+    default CleanupStateStore<PipelineLocation, P> pipelineCleanupStateStore() {
+        throw new UnsupportedOperationException(
+                "This backend does not provide pipelineCleanupStateStore");
     }
 
     /**

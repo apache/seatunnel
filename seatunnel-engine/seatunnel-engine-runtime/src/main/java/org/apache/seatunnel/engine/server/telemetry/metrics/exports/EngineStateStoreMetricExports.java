@@ -17,9 +17,9 @@
 
 package org.apache.seatunnel.engine.server.telemetry.metrics.exports;
 
-import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
 import org.apache.seatunnel.engine.server.telemetry.metrics.AbstractCollector;
 import org.apache.seatunnel.engine.server.telemetry.metrics.EngineMetricContext;
+import org.apache.seatunnel.engine.store.EngineStateStores;
 
 import io.prometheus.client.GaugeMetricFamily;
 

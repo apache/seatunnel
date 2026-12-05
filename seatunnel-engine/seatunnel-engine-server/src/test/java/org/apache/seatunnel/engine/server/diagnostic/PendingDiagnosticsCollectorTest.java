@@ -23,8 +23,8 @@ import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
-import org.apache.seatunnel.engine.server.dag.physical.TaskGroupVertex;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
+import org.apache.seatunnel.engine.server.dag.physical.TaskGroupVertex;
 import org.apache.seatunnel.engine.server.execution.PendingJobInfo;
 import org.apache.seatunnel.engine.server.execution.PendingSourceState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
@@ -33,8 +33,8 @@ import org.apache.seatunnel.engine.server.resourcemanager.WorkerResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.Memory;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
-import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerResources;
@@ -207,16 +207,16 @@ public class PendingDiagnosticsCollectorTest {
         Assertions.assertFalse(unavailable.isAvailable());
         Assertions.assertTrue(unavailable.getWorkers().isEmpty());
 
-        ResourceManager emptyResourceManager = Mockito.mock(ResourceManager.class);
-        Mockito.when(emptyResourceManager.snapshotRegisteredWorkers())
-                .thenReturn(new ConcurrentHashMap<>());
+        WorkerResourceManager emptyResourceManager = Mockito.mock(WorkerResourceManager.class);
+        Mockito.when(emptyResourceManager.snapshotWorkers()).thenReturn(new ConcurrentHashMap<>());
         WorkerResourceSnapshot empty =
                 PendingDiagnosticsCollector.collectWorkerResourceSnapshot(emptyResourceManager);
         Assertions.assertTrue(empty.isAvailable());
         Assertions.assertTrue(empty.getWorkers().isEmpty());
 
-        ResourceManager unavailableResourceManager = Mockito.mock(ResourceManager.class);
-        Mockito.when(unavailableResourceManager.snapshotRegisteredWorkers()).thenReturn(null);
+        WorkerResourceManager unavailableResourceManager =
+                Mockito.mock(WorkerResourceManager.class);
+        Mockito.when(unavailableResourceManager.snapshotWorkers()).thenReturn(null);
         WorkerResourceSnapshot missing =
                 PendingDiagnosticsCollector.collectWorkerResourceSnapshot(
                         unavailableResourceManager);

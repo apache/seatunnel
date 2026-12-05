@@ -37,6 +37,11 @@ seatunnel:
 快照、savepoint 和作业恢复元数据继续使用原有存储。Raft、ZooKeeper、Kubernetes 协调模块预留给后续实现，
 本版 `cluster.backend` 支持 `hazelcast`。
 
+要让 RocksDB 只保存各任务最近一次上报的指标，可设置 `store.task-metrics-backend: rocksdb` 和
+`store.rocksdb-dir`。默认使用 `hazelcast`。此选项与选择检查点监控存储的 `store.backend` 独立。
+Worker 重启任务时从当前 Coordinator 读取快照。Coordinator 切换后，本地指标从空视图开始，
+各 Worker 下次上报时重新填充。请在所有成员升级后启用此选项。作业恢复信息和 savepoint 沿用原有存储。
+
 ## 1. Checkpoint 存储
 
 ### 存储内容

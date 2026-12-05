@@ -17,15 +17,14 @@
 
 package org.apache.seatunnel.engine.server.common.statestore;
 
-import org.apache.seatunnel.engine.store.FinishedJobStore;
-import org.apache.seatunnel.engine.store.FinishedJobStateStore;
-import org.apache.seatunnel.engine.common.job.JobStatus;
-import org.apache.seatunnel.engine.server.master.JobHistory.JobState;
-import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.api.common.metrics.JobMetrics;
-
+import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
+import org.apache.seatunnel.engine.server.master.JobHistory.JobState;
+import org.apache.seatunnel.engine.store.FinishedJobStateStore;
+import org.apache.seatunnel.engine.store.FinishedJobStore;
 
 /**
  * Bundle of state that is closer to observability, recent history, or cleanup than to failover
@@ -34,7 +33,8 @@ import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnaps
  * <p>This group collects states that can often tolerate more staleness, or for which limited loss
  * is less likely to break system correctness immediately.
  */
-public interface AuxiliaryStateStores extends AutoCloseable {
+public interface AuxiliaryStateStores
+        extends org.apache.seatunnel.engine.store.EngineStateStores.Auxiliary, AutoCloseable {
     /**
      * Returns the store for runtime task metrics snapshots.
      *
@@ -50,15 +50,18 @@ public interface AuxiliaryStateStores extends AutoCloseable {
     CheckpointOverviewStateStore checkpointOverviewStateStore();
 
     default FinishedJobStateStore<JobState, JobStatus> finishedJobStateStore() {
-        throw new UnsupportedOperationException("This backend does not provide finishedJobStateStore");
+        throw new UnsupportedOperationException(
+                "This backend does not provide finishedJobStateStore");
     }
 
     default FinishedJobStore<JobMetrics> finishedJobMetricsStore() {
-        throw new UnsupportedOperationException("This backend does not provide finishedJobMetricsStore");
+        throw new UnsupportedOperationException(
+                "This backend does not provide finishedJobMetricsStore");
     }
 
     default FinishedJobStore<JobDAGInfo> finishedJobDAGInfoStore() {
-        throw new UnsupportedOperationException("This backend does not provide finishedJobDAGInfoStore");
+        throw new UnsupportedOperationException(
+                "This backend does not provide finishedJobDAGInfoStore");
     }
 
     /**

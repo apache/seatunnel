@@ -58,7 +58,7 @@ public class ReleaseSlotOperation extends TracingOperation implements Identified
                     slotProfile,
                     ExceptionUtils.getMessage(ignore));
         }
-        result = server.getSlotService().getWorkerProfile();
+        result = WorkerProfile.forWire(server.getSlotService().getWorkerProfile());
     }
 
     @Override

@@ -41,14 +41,27 @@ public class YamlSeaTunnelConfigParserTest {
         EngineConfig defaults = parseBackends("    cluster: {}\n");
         Assertions.assertEquals("hazelcast", defaults.getClusterBackend());
         Assertions.assertEquals("hazelcast", defaults.getStoreBackend());
-        EngineConfig selected = parseBackends(
-                "    store:\n      rocksdb-dir: /tmp/zeta-overviews\n      backend: rocksdb\n");
+        Assertions.assertEquals("hazelcast", defaults.getTaskMetricsBackend());
+        EngineConfig selected =
+                parseBackends(
+                        "    store:\n      rocksdb-dir: /tmp/zeta-overviews\n      backend: rocksdb\n");
         Assertions.assertEquals("rocksdb", selected.getStoreBackend());
+        Assertions.assertEquals("hazelcast", selected.getTaskMetricsBackend());
+        EngineConfig metricsOnly =
+                parseBackends(
+                        "    store:\n      rocksdb-dir: /tmp/zeta-metrics\n      task-metrics-backend: rocksdb\n");
+        Assertions.assertEquals("hazelcast", metricsOnly.getStoreBackend());
+        Assertions.assertEquals("rocksdb", metricsOnly.getTaskMetricsBackend());
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () -> parseBackends("    store:\n      task-metrics-backend: rocksdb\n"));
         Assertions.assertEquals("/tmp/zeta-overviews", selected.getRocksdbDir());
-        Assertions.assertThrows(IllegalArgumentException.class,
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
                 () -> parseBackends("    store:\n      backend: rocksdb\n"));
         for (String backend : new String[] {"raft", "zookeeper", "kubernetes"}) {
-            Assertions.assertThrows(IllegalArgumentException.class,
+            Assertions.assertThrows(
+                    IllegalArgumentException.class,
                     () -> parseBackends("    cluster:\n      backend: " + backend + "\n"));
         }
     }

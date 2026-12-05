@@ -42,6 +42,12 @@ public class ServerConfigOptions {
                     .noDefaultValue()
                     .withDescription("Store for checkpoint monitoring overviews.");
 
+    public static final Option<String> TASK_METRICS_BACKEND =
+            Options.key("task-metrics-backend")
+                    .stringType()
+                    .noDefaultValue()
+                    .withDescription("Store for the latest per-task metrics reports.");
+
     public static final Option<String> ROCKSDB_DIR =
             Options.key("rocksdb-dir")
                     .stringType()
@@ -235,10 +241,10 @@ public class ServerConfigOptions {
 
         /**
          * Upper bound for {@link #CHECKPOINT_MONITOR_HISTORY_SIZE}. The history lives in the
-         * per-job checkpoint overview, whose whole value is re-serialised on every
-         * checkpoint event, so an unbounded value would multiply master CPU, replication and
-         * listener traffic rather than just heap. A few thousand entries is far beyond any useful
-         * comparison window while staying well clear of that cost.
+         * per-job checkpoint overview, whose whole value is re-serialised on every checkpoint
+         * event, so an unbounded value would multiply master CPU, replication and listener traffic
+         * rather than just heap. A few thousand entries is far beyond any useful comparison window
+         * while staying well clear of that cost.
          */
         public static final int MAX_CHECKPOINT_MONITOR_HISTORY_SIZE = 4096;
 

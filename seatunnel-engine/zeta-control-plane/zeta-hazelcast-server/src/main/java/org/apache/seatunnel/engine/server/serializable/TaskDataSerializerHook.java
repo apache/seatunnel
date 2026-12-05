@@ -32,6 +32,7 @@ import org.apache.seatunnel.engine.server.task.operation.GetMetricsOperation;
 import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupAddressOperation;
 import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupMetricsOperation;
 import org.apache.seatunnel.engine.server.task.operation.NotifyTaskStatusOperation;
+import org.apache.seatunnel.engine.server.task.operation.ReadCoordinatorTaskMetricsOperation;
 import org.apache.seatunnel.engine.server.task.operation.ReportMetricsOperation;
 import org.apache.seatunnel.engine.server.task.operation.SendConnectorJarToMemberNodeOperation;
 import org.apache.seatunnel.engine.server.task.operation.checkpoint.BarrierFlowOperation;
@@ -139,6 +140,8 @@ public class TaskDataSerializerHook implements DataSerializerHook {
         @Override
         public IdentifiedDataSerializable create(int typeId) {
             switch (typeId) {
+                case ReadCoordinatorTaskMetricsOperation.TYPE:
+                    return new ReadCoordinatorTaskMetricsOperation();
                 case TaskCommandMemberOperation.TYPE:
                     return new TaskCommandMemberOperation();
                 case TaskGroupMemberOperation.TYPE:

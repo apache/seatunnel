@@ -17,26 +17,22 @@
 
 package org.apache.seatunnel.engine.store.rocksdb;
 
-import java.io.IOException;
-import java.nio.ByteBuffer;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.Arrays;
-import java.util.Optional;
-import java.util.OptionalLong;
-import java.util.UUID;
-import java.util.function.Consumer;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
 import org.apache.seatunnel.engine.core.checkpoint.PipelineCheckpointOverview;
 import org.apache.seatunnel.engine.serializer.protobuf.ProtoStuffSerializer;
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
 import org.apache.seatunnel.engine.store.LocalStoreStatistics;
-import org.rocksdb.Options;
+
 import org.rocksdb.RocksDB;
 import org.rocksdb.RocksDBException;
 import org.rocksdb.RocksIterator;
-import org.rocksdb.WriteBatch;
-import org.rocksdb.WriteOptions;
+
+import java.nio.ByteBuffer;
+import java.nio.file.Path;
+import java.util.Optional;
+import java.util.OptionalLong;
+import java.util.UUID;
+import java.util.function.Consumer;
 
 /**
  * Member-local checkpoint monitoring overviews for one coordinator term.
@@ -52,8 +48,7 @@ import org.rocksdb.WriteOptions;
  */
 public final class RocksDbCheckpointOverviewStore
         implements CheckpointOverviewStateStore, AutoCloseable {
-    private static final byte[] COORDINATOR_TERM = {0};
-    private static final byte OVERVIEW = 1;
+    private static final byte OVERVIEW = CoordinatorTermDatabase.ROW;
 
     private final RocksDB database;
     private final ProtoStuffSerializer serializer = new ProtoStuffSerializer();
@@ -78,48 +73,22 @@ public final class RocksDbCheckpointOverviewStore
      * @throws IllegalStateException if the directory cannot be opened or the term initialized
      */
     public static RocksDbCheckpointOverviewStore openForCoordinatorTerm(Path directory, UUID term) {
-        RocksDB.loadLibrary();
-        try (Options options = new Options().setCreateIfMissing(true)) {
-            Files.createDirectories(directory);
-            RocksDB database = RocksDB.open(options, directory.toString());
-            try {
-                RocksDbCheckpointOverviewStore store = new RocksDbCheckpointOverviewStore(database);
-                store.initializeTerm(term);
-                return store;
-            } catch (RocksDBException | RuntimeException e) {
-                database.close();
-                throw e;
+        RocksDB database = CoordinatorTermDatabase.open(directory, term);
+        try (RocksIterator iterator = database.newIterator()) {
+            RocksDbCheckpointOverviewStore store = new RocksDbCheckpointOverviewStore(database);
+            for (iterator.seek(new byte[] {OVERVIEW});
+                    iterator.isValid() && iterator.key()[0] == OVERVIEW;
+                    iterator.next()) {
+                store.updateCounts(
+                        store.serializer.deserialize(iterator.value(), CheckpointOverview.class),
+                        1);
             }
-        } catch (IOException | RocksDBException e) {
+            iterator.status();
+            return store;
+        } catch (RocksDBException | RuntimeException e) {
+            database.close();
             throw new IllegalStateException(
-                    "Cannot open checkpoint overview store at " + directory, e);
-        }
-    }
-
-    private void initializeTerm(UUID term) throws RocksDBException {
-        byte[] encoded =
-                ByteBuffer.allocate(2 * Long.BYTES)
-                        .putLong(term.getMostSignificantBits())
-                        .putLong(term.getLeastSignificantBits())
-                        .array();
-        if (Arrays.equals(database.get(COORDINATOR_TERM), encoded)) {
-            try (RocksIterator iterator = database.newIterator()) {
-                for (iterator.seek(new byte[] {OVERVIEW});
-                        iterator.isValid() && iterator.key()[0] == OVERVIEW;
-                        iterator.next()) {
-                    updateCounts(
-                            serializer.deserialize(iterator.value(), CheckpointOverview.class), 1);
-                }
-                iterator.status();
-            }
-        } else {
-            // The new owner and the removal of previous-term rows must survive a restart together.
-            try (WriteBatch batch = new WriteBatch();
-                    WriteOptions options = new WriteOptions()) {
-                batch.deleteRange(new byte[] {OVERVIEW}, new byte[] {OVERVIEW + 1});
-                batch.put(COORDINATOR_TERM, encoded);
-                database.write(options, batch);
-            }
+                    "Cannot initialize checkpoint overview at " + directory, e);
         }
     }
 

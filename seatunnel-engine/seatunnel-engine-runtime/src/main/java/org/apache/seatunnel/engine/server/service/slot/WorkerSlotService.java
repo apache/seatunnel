@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.service.slot;
 
+import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.common.config.server.AllocateStrategy;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.common.utils.IdGenerator;
@@ -28,6 +29,9 @@ import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocatio
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerResources;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import oshi.SystemInfo;
 import oshi.hardware.CentralProcessor;
 import oshi.hardware.HardwareAbstractionLayer;
@@ -35,9 +39,6 @@ import oshi.hardware.HardwareAbstractionLayer;
 import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryMXBean;
 import java.lang.management.MemoryUsage;
-import org.apache.seatunnel.engine.cluster.MemberEndpoint;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -242,9 +243,7 @@ public abstract class WorkerSlotService implements WorkerSlots {
         }
         if (config.isDynamicSlot()) {
             if (unassignedResource.get().enoughThan(profile)) {
-                return newSlot((int) idGenerator.getNextId(),
-                        profile,
-                        slotServiceSequence);
+                return newSlot((int) idGenerator.getNextId(), profile, slotServiceSequence);
             }
         } else {
             Optional<SlotAllocation> result =
@@ -280,7 +279,8 @@ public abstract class WorkerSlotService implements WorkerSlots {
         for (int i = 0; i < config.getSlotNum(); i++) {
             unassignedSlots.put(
                     i,
-                    newSlot(i,
+                    newSlot(
+                            i,
                             new ResourceProfile(
                                     CPU.of(0),
                                     Memory.of(maxMemory / Math.max(1, config.getSlotNum()))),
@@ -295,8 +295,6 @@ public abstract class WorkerSlotService implements WorkerSlots {
         workerProfile.setAssignedSlots(assignedSlots.values().toArray(new SlotAllocation[0]));
         workerProfile.setUnassignedSlots(unassignedSlots.values().toArray(new SlotAllocation[0]));
         workerProfile.setUnassignedResource(unassignedResource.get());
-        workerProfile.setAttributes(
-                MemberRpcCapabilities.slotTags(nodeEngine.getLocalMember().getAttributes()));
         workerProfile.setDynamicSlot(config.isDynamicSlot());
         return workerProfile;
     }
@@ -309,7 +307,8 @@ public abstract class WorkerSlotService implements WorkerSlots {
     protected abstract MemberEndpoint localEndpoint();
 
     /** Creates the slot declaration carried by the member's resource protocol. */
-    protected abstract SlotAllocation newSlot(int slotId, ResourceProfile capacity, String sequence);
+    protected abstract SlotAllocation newSlot(
+            int slotId, ResourceProfile capacity, String sequence);
 
     /** Creates a profile with the member's current address and scheduling tags. */
     protected abstract WorkerResources newWorkerProfile();

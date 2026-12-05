@@ -41,6 +41,13 @@ job recovery metadata continue using their configured storage. The Raft, ZooKeep
 coordination modules are reserved for future implementations. This release accepts only
 `hazelcast` for `cluster.backend`.
 
+To store only the latest per-task metrics reports in RocksDB, set
+`store.task-metrics-backend: rocksdb` and `store.rocksdb-dir`. The default is `hazelcast`.
+This option is independent of `store.backend`, which selects the checkpoint monitoring store.
+Workers read the latest report from the active coordinator on task restart. After coordinator
+failover the local view starts empty and workers repopulate it with their next reports.
+Enable this option once all members have been upgraded. Job recovery and savepoints use their existing stores.
+
 ## 1. Checkpoint Storage
 
 ### What is stored

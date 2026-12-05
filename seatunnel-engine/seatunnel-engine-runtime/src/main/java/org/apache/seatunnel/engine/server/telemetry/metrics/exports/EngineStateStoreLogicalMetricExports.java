@@ -109,11 +109,11 @@ public class EngineStateStoreLogicalMetricExports extends AbstractCollector {
                     addMetric(
                             runningJobMetricsTaskContexts,
                             getCoordinatorService().getRunningJobMetricsTaskContextCount(),
-                            labelValues(primaryBackend()));
+                            labelValues(getServer().taskMetricsBackendIdentifier()));
                     addMetric(
                             runningJobMetricsActivePartitionKeys,
                             getCoordinatorService().getRunningJobMetricsPartitionKeyCount(),
-                            labelValues(primaryBackend()));
+                            labelValues(getServer().taskMetricsBackendIdentifier()));
                 });
 
         EngineMember server = getServer();

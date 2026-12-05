@@ -24,11 +24,11 @@ import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
-import org.apache.seatunnel.engine.server.checkpoint.JobCheckpointManager;
-import org.apache.seatunnel.engine.store.hazelcast.HazelcastJobStateStore;
-import org.apache.seatunnel.engine.store.hazelcast.HazelcastStateTimestampStateStore;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.store.hazelcast.HazelcastJobStateStore;
+import org.apache.seatunnel.engine.store.hazelcast.HazelcastStateTimestampStateStore;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -60,7 +60,7 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
 
     @Test
     void shouldKeepCheckpointCoordinatorStartedWithFinishedIdlePhysicalTask() {
-        JobCheckpointManager checkpointManager = mock(JobCheckpointManager.class);
+        CheckpointManager checkpointManager = mock(CheckpointManager.class);
         JobMaster jobMaster = mock(JobMaster.class);
         when(jobMaster.getCheckpointManager()).thenReturn(checkpointManager);
 
@@ -91,7 +91,7 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
 
     @Test
     void shouldResetCheckpointCoordinatorWithFinishedNonIdlePhysicalTask() {
-        JobCheckpointManager checkpointManager = mock(JobCheckpointManager.class);
+        CheckpointManager checkpointManager = mock(CheckpointManager.class);
         JobMaster jobMaster = mock(JobMaster.class);
         when(jobMaster.getCheckpointManager()).thenReturn(checkpointManager);
 
@@ -122,7 +122,7 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
 
     @Test
     void shouldRejectFailedPhysicalTaskDuringRunningRestore() {
-        JobCheckpointManager checkpointManager = mock(JobCheckpointManager.class);
+        CheckpointManager checkpointManager = mock(CheckpointManager.class);
         JobMaster jobMaster = mock(JobMaster.class);
         when(jobMaster.getCheckpointManager()).thenReturn(checkpointManager);
 
@@ -331,7 +331,7 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
         // the callback does nothing, so moving the capture below it would still pass here while
         // in production every entry would become the placeholder. Wiring it up means this covers
         // the reordering as well as the deletion.
-        JobCheckpointManager checkpointManager = mock(JobCheckpointManager.class);
+        CheckpointManager checkpointManager = mock(CheckpointManager.class);
         PhysicalPlan physicalPlan = mock(PhysicalPlan.class);
         JobMaster jobMaster = mock(JobMaster.class);
         when(jobMaster.getCheckpointManager()).thenReturn(checkpointManager);

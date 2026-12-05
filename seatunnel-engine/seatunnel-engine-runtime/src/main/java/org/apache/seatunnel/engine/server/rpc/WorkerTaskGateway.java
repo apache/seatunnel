@@ -23,6 +23,7 @@ import org.apache.seatunnel.engine.rpc.SchemaChangeGateway;
 import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
@@ -36,6 +37,9 @@ import java.util.concurrent.ExecutionException;
  * not resend a mutation on a different transport after an ambiguous failure.
  */
 public interface WorkerTaskGateway extends SchemaChangeGateway<TaskLocation> {
+    /** Retrieves the last task report when the cluster uses coordinator-local metrics storage. */
+    SeaTunnelMetricsContext readCoordinatorTaskMetrics(TaskLocation task);
+
     /** Resolves a task's current worker, or returns null until it has an assignment. */
     MemberEndpoint assignedWorker(TaskLocation task)
             throws InterruptedException, ExecutionException;

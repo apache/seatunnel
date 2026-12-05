@@ -40,6 +40,7 @@ import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
 import org.apache.seatunnel.api.table.type.Record;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.common.constants.PluginType;
+import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.InternalCheckpointListener;
 import org.apache.seatunnel.engine.core.dag.actions.SinkAction;
@@ -72,7 +73,6 @@ import org.apache.seatunnel.engine.server.trace.StainTracePayload;
 import org.apache.seatunnel.engine.server.trace.StainTraceStage;
 import org.apache.seatunnel.engine.server.trace.StainTraceUtils;
 
-import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
@@ -253,8 +253,12 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
         registerCommitter();
     }
 
-    private MemberEndpoint getCommitterTaskAddress() throws ExecutionException, InterruptedException {
-        return runningTask.getExecutionContext().taskGateway().assignedWorker(committerTaskLocation);
+    private MemberEndpoint getCommitterTaskAddress()
+            throws ExecutionException, InterruptedException {
+        return runningTask
+                .getExecutionContext()
+                .taskGateway()
+                .assignedWorker(committerTaskLocation);
     }
 
     /**
@@ -278,8 +282,8 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
         if (containAggCommitter) {
             runningTask
                     .getExecutionContext()
-                    .taskGateway().registerWriter(taskLocation, committerTaskLocation,
-                            committerTaskAddress)
+                    .taskGateway()
+                    .registerWriter(taskLocation, committerTaskLocation, committerTaskAddress)
                     .join();
         }
     }
@@ -829,14 +833,13 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
                     }
                     runningTask
                             .getExecutionContext()
-                            .taskGateway().prepareCommit(
-                                            barrier,
-                                            committerTaskLocation,
-                                            commitInfoSerializer.isPresent()
-                                                    ? commitInfoSerializer
-                                                            .get()
-                                                            .serialize(commitInfoT)
-                                                    : null,
+                            .taskGateway()
+                            .prepareCommit(
+                                    barrier,
+                                    committerTaskLocation,
+                                    commitInfoSerializer.isPresent()
+                                            ? commitInfoSerializer.get().serialize(commitInfoT)
+                                            : null,
                                     committerTaskAddress)
                             .join();
                 }
@@ -848,8 +851,8 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
             if (containAggCommitter) {
                 runningTask
                         .getExecutionContext()
-                        .taskGateway().deliverBarrier(barrier, committerTaskLocation,
-                                committerTaskAddress)
+                        .taskGateway()
+                        .deliverBarrier(barrier, committerTaskLocation, committerTaskAddress)
                         .join();
             }
         }
@@ -904,7 +907,6 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
                             runningTask
                                     .getExecutionContext()
                                     .getTaskExecutionService()
-                                    .getSeaTunnelConfig()
                                     .getEngineConfig()
                                     .getStainTraceMaxEntriesPerTrace();
                 }

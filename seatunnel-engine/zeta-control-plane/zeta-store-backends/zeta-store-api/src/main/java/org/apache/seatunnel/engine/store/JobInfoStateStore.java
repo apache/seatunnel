@@ -19,6 +19,9 @@ package org.apache.seatunnel.engine.store;
 
 import org.apache.seatunnel.engine.server.common.statestore.IterableStateStore;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -40,6 +43,17 @@ public interface JobInfoStateStore<V> extends IterableStateStore<Long, V> {
      * @return {@code true} if this call removed the entry
      */
     boolean remove(Long key, V value);
+
+    /** Returns a mutable snapshot of registered jobs a new coordinator still needs to examine. */
+    default List<Map.Entry<Long, V>> jobsForRecovery(Set<Long> ownedJobs) {
+        List<Map.Entry<Long, V>> pending = new ArrayList<>();
+        for (Map.Entry<Long, V> entry : entrySet()) {
+            if (!ownedJobs.contains(entry.getKey())) {
+                pending.add(entry);
+            }
+        }
+        return pending;
+    }
 
     /** @return the observed job IDs without reading or deserializing their deployment payloads */
     Set<Long> keys();

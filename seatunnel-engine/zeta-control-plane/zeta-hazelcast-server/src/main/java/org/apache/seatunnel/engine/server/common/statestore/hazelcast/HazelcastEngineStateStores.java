@@ -36,10 +36,10 @@ import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobStatusCountAggregator;
+import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
+import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
-import java.util.HashMap;
-import java.util.Map;
 import org.apache.seatunnel.engine.store.CheckpointControlStore;
 import org.apache.seatunnel.engine.store.ConnectorJarRefCountStore;
 import org.apache.seatunnel.engine.store.JobInfoStateStore;
@@ -52,7 +52,9 @@ import org.apache.seatunnel.engine.store.hazelcast.HazelcastStoreFactory;
 
 import com.hazelcast.spi.impl.NodeEngine;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Supplier;
@@ -66,6 +68,8 @@ import static org.apache.seatunnel.engine.server.common.statestore.EngineStateSt
  * created only during bootstrap and injected through interfaces.
  */
 public class HazelcastEngineStateStores implements EngineStateStores {
+
+    public static final String IDENTIFIER = "hazelcast";
 
     private static final List<String> LOCAL_STATISTICS_NAMES =
             List.of(
@@ -86,15 +90,18 @@ public class HazelcastEngineStateStores implements EngineStateStores {
     private final NodeEngine nodeEngine;
     private final HazelcastStoreFactory stores;
     private final int metricsPartitionCount;
+    private final MetricsSnapshotStateStore coordinatorTaskMetrics;
     private final Supplier<CheckpointOverviewStateStore> coordinatorOverview;
     private final Supplier<JobStateStore> jobStateStore;
     private final Supplier<StateTimestampStateStore> stateTimestampStateStore;
     private final Supplier<JobInfoStateStore<JobRegistration>> jobInfoStateStore;
-    private final Supplier<SlotProfileStateStore<PipelineLocation, TaskGroupLocation, SlotAllocation>>
+    private final Supplier<
+                    SlotProfileStateStore<PipelineLocation, TaskGroupLocation, SlotAllocation>>
             slotProfileStateStore;
     private final Supplier<ConnectorJarRefCountStore<ConnectorJarIdentifier, RefCount>>
             connectorJarRefCountStore;
-    private volatile AuthoritativeStateStores authoritativeStateStores;
+    private volatile AuthoritativeStateStores<JobCleanupRecord, PipelineCleanupRecord>
+            authoritativeStateStores;
     private volatile AuxiliaryStateStores auxiliaryStateStores;
 
     public HazelcastEngineStateStores(NodeEngine nodeEngine, int metricsPartitionCount) {
@@ -105,6 +112,15 @@ public class HazelcastEngineStateStores implements EngineStateStores {
             NodeEngine nodeEngine,
             int metricsPartitionCount,
             Supplier<CheckpointOverviewStateStore> coordinatorOverview) {
+        this(nodeEngine, metricsPartitionCount, coordinatorOverview, null);
+    }
+
+    public HazelcastEngineStateStores(
+            NodeEngine nodeEngine,
+            int metricsPartitionCount,
+            Supplier<CheckpointOverviewStateStore> coordinatorOverview,
+            MetricsSnapshotStateStore coordinatorTaskMetrics) {
+        this.coordinatorTaskMetrics = coordinatorTaskMetrics;
         this.coordinatorOverview = coordinatorOverview;
         Objects.requireNonNull(nodeEngine, "nodeEngine");
         this.nodeEngine = nodeEngine;
@@ -113,11 +129,13 @@ public class HazelcastEngineStateStores implements EngineStateStores {
         this.jobStateStore = Suppliers.memoize(stores::jobStates);
         this.stateTimestampStateStore = Suppliers.memoize(stores::timestamps);
         this.jobInfoStateStore = Suppliers.memoize(stores::jobInfo);
-        this.slotProfileStateStore = Suppliers.memoize(() -> stores.slots(HazelcastEngineStateStores::wireSlots));
+        this.slotProfileStateStore =
+                Suppliers.memoize(() -> stores.slots(HazelcastEngineStateStores::wireSlots));
         this.connectorJarRefCountStore = Suppliers.memoize(stores::jarReferences);
     }
 
-    public static Map<TaskGroupLocation, SlotAllocation> wireSlots(Map<TaskGroupLocation, SlotAllocation> allocations) {
+    public static Map<TaskGroupLocation, SlotAllocation> wireSlots(
+            Map<TaskGroupLocation, SlotAllocation> allocations) {
         Map<TaskGroupLocation, SlotAllocation> wire = new HashMap<>(allocations.size());
         allocations.forEach((task, allocation) -> wire.put(task, SlotProfile.forWire(allocation)));
         return wire;
@@ -133,8 +151,10 @@ public class HazelcastEngineStateStores implements EngineStateStores {
             }
 
             MetricsSnapshotStateStore metricsSnapshotStore =
-                    new HazelcastMetricsSnapshotStateStore(
-                            nodeEngine.getHazelcastInstance(), metricsPartitionCount);
+                    coordinatorTaskMetrics != null
+                            ? coordinatorTaskMetrics
+                            : new HazelcastMetricsSnapshotStateStore(
+                                    nodeEngine.getHazelcastInstance(), metricsPartitionCount);
             CounterStateStore<String> checkpointCounterStore =
                     stores.counter(EngineStateStoreNames.CHECKPOINT_ID);
             CounterStateStore<String> errorHandlerCounterStore =
@@ -160,7 +180,7 @@ public class HazelcastEngineStateStores implements EngineStateStores {
 
     @Override
     public String backendIdentifier() {
-        return "hazelcast";
+        return IDENTIFIER;
     }
 
     @Override
@@ -176,6 +196,10 @@ public class HazelcastEngineStateStores implements EngineStateStores {
 
     @Override
     public Optional<LocalStoreStatistics> localStatistics(String storeName) {
+        if (EngineStateStoreNames.RUNNING_JOB_METRICS.equals(storeName)
+                && coordinatorTaskMetrics != null) {
+            return coordinatorTaskMetrics.localStatistics();
+        }
         if (CHECKPOINT_MONITOR.equals(storeName) && coordinatorOverview != null) {
             CheckpointOverviewStateStore current = coordinatorOverview.get();
             return current == null ? Optional.empty() : current.localStatistics();
@@ -184,7 +208,7 @@ public class HazelcastEngineStateStores implements EngineStateStores {
     }
 
     @Override
-    public AuthoritativeStateStores authoritative() {
+    public AuthoritativeStateStores<JobCleanupRecord, PipelineCleanupRecord> authoritative() {
         ensureInitialized();
         return authoritativeStateStores;
     }

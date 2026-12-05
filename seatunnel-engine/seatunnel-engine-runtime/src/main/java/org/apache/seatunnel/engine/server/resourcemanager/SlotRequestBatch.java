@@ -192,7 +192,7 @@ public class SlotRequestBatch {
 
         for (int index : requestIndexes) {
             ResourceProfile r = resourceProfile.get(index);
-            Optional<WorkerResources> workerProfile = preCheckWorkerResource(r);
+            Optional<WorkerResources> workerProfile = findAvailableWorker(r);
             if (workerProfile.isPresent()) {
                 // request slot to member
                 CompletableFuture<SlotAllocationResult> internalCompletableFuture =
@@ -257,7 +257,8 @@ public class SlotRequestBatch {
                                     resourceManager.recordRequestSlotOperationSuccess(
                                             elapsedMillis);
                                 }
-                                resourceManager.registerWorker(slotAndWorkerProfile.getWorkerProfile());
+                                resourceManager.registerWorker(
+                                        slotAndWorkerProfile.getWorkerProfile());
                                 addSlotToCacheMap(i, slotAndWorkerProfile.getSlotProfile());
                             }
                         }));
@@ -279,7 +280,7 @@ public class SlotRequestBatch {
     }
 
     @VisibleForTesting
-    public Optional<WorkerResources> preCheckWorkerResource(ResourceProfile r) {
+    protected Optional<WorkerResources> findAvailableWorker(ResourceProfile r) {
         List<WorkerResources> workerProfiles =
                 Arrays.asList(registerWorker.values().toArray(new WorkerResources[0]));
 
@@ -294,8 +295,7 @@ public class SlotRequestBatch {
                                                                         .enoughThan(r)))
                         .collect(Collectors.toList());
 
-        Optional<WorkerResources> workerProfile =
-                slotAllocationStrategy.choose(availableWorkers);
+        Optional<WorkerResources> workerProfile = slotAllocationStrategy.choose(availableWorkers);
 
         if (!workerProfile.isPresent()) {
             // Check if there are still unassigned resources
@@ -329,7 +329,7 @@ public class SlotRequestBatch {
         }
         resourceManager.findNewWorker(needApplyResource, tags);
         resourceManager
-                .applyResources(jobId, needApplyResource, tags)
+                .requestSlots(jobId, needApplyResource, tags)
                 .whenComplete(
                         logCallbackFailure(
                                 (s, e) -> {
@@ -353,7 +353,8 @@ public class SlotRequestBatch {
                         .map(
                                 slot ->
                                         String.format(
-                                                "Slot-%d@%s", slot.getSlotID(), slot.workerEndpoint()))
+                                                "Slot-%d@%s",
+                                                slot.getSlotID(), slot.workerEndpoint()))
                         .collect(Collectors.joining(", "));
 
         log.warn(

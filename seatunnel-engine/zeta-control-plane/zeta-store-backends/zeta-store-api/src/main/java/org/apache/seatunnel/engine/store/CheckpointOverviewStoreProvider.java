@@ -17,15 +17,13 @@
 
 package org.apache.seatunnel.engine.store;
 
-import java.nio.file.Path;
-import java.util.UUID;
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
 
-/** Creates a member-local monitoring store for a coordinator term. */
-public interface CheckpointOverviewStoreProvider {
-    /** @return the stable provider name used in the engine configuration */
-    String identifier();
+import java.nio.file.Path;
+import java.util.UUID;
 
+/** Creates a member-local monitoring store for a coordinator term. */
+public interface CheckpointOverviewStoreProvider extends CoordinatorStoreProvider {
     /**
      * Opens the member directory for the specified coordinator term.
      *

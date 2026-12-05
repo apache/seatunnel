@@ -17,7 +17,6 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
-
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 
@@ -26,6 +25,7 @@ import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobInfo;
+import org.apache.seatunnel.engine.core.job.JobRegistration;
 import org.apache.seatunnel.engine.core.serializable.JobDataSerializerHook;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
 import org.apache.seatunnel.engine.server.master.JobHistory.JobState;
@@ -72,7 +72,7 @@ class JobInfoServiceNullSafetyTest {
     private InternalSerializationService serializationService;
     private EngineStateStores stateStores;
 
-    private IMap<Long, JobInfo> runningJobInfoMap;
+    private IMap<Long, JobRegistration> runningJobInfoMap;
     private IMap<Long, JobState> finishedJobStateMap;
     private IMap<Long, JobMetrics> finishedJobMetricsMap;
     private IMap<Long, JobDAGInfo> finishedJobVertexInfoMap;
@@ -248,7 +248,7 @@ class JobInfoServiceNullSafetyTest {
                 spy(
                         new JobInfoService(new HazelcastRestJobGateway(nodeEngine)) {
                             @Override
-                            protected ObjectNode convertToJson(JobInfo jobInfo, long id) {
+                            protected ObjectNode convertToJson(JobRegistration jobInfo, long id) {
                                 ObjectNode result = JsonUtils.createObjectNode();
                                 result.put(RestConstant.JOB_ID, String.valueOf(id));
                                 result.put(RestConstant.JOB_STATUS, JobStatus.RUNNING.name());

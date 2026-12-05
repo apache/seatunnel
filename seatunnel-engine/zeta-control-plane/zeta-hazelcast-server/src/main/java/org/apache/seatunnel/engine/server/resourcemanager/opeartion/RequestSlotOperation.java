@@ -45,7 +45,9 @@ public class RequestSlotOperation extends TracingOperation implements Identified
     @Override
     public void runInternal() throws Exception {
         EngineMember server = getService();
-        result = server.getSlotService().requestSlot(jobID, resourceProfile);
+        result =
+                SlotAndWorkerProfile.forWire(
+                        server.getSlotService().requestSlot(jobID, resourceProfile));
     }
 
     @Override

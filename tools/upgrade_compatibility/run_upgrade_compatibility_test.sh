@@ -109,7 +109,7 @@ EOF
 
     STARTUP_TIMEOUT_SECONDS=2
     local pid
-    pid="$(start_cluster "${dist_dir}" "${launch_log}")"
+    start_cluster "${dist_dir}" "${launch_log}" pid
     [[ "${pid}" =~ ^[0-9]+$ ]] || {
         echo "Expected cluster process id, got '${pid}'" >&2
         exit 1

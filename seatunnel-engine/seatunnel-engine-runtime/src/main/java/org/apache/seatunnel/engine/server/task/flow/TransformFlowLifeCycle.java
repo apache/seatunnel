@@ -524,7 +524,6 @@ public class TransformFlowLifeCycle<T> extends ActionFlowLifeCycle
                             runningTask
                                     .getExecutionContext()
                                     .getTaskExecutionService()
-                                    .getSeaTunnelConfig()
                                     .getEngineConfig()
                                     .getStainTraceMaxEntriesPerTrace();
                 }
@@ -541,7 +540,6 @@ public class TransformFlowLifeCycle<T> extends ActionFlowLifeCycle
                             runningTask
                                     .getExecutionContext()
                                     .getTaskExecutionService()
-                                    .getSeaTunnelConfig()
                                     .getEngineConfig()
                                     .isStainTracePropagateToAllSplits();
                 }

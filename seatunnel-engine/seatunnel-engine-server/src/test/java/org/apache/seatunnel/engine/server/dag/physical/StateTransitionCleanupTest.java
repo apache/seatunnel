@@ -34,12 +34,8 @@ import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.TestUtils;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorStatus;
-import org.apache.seatunnel.engine.server.checkpoint.JobCheckpointManager;
-import org.apache.seatunnel.engine.store.hazelcast.HazelcastJobInfoStateStore;
-import org.apache.seatunnel.engine.store.hazelcast.HazelcastJobStateStore;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
-import org.apache.seatunnel.engine.store.hazelcast.HazelcastSlotProfileStateStore;
-import org.apache.seatunnel.engine.store.hazelcast.HazelcastStateTimestampStateStore;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
@@ -49,6 +45,8 @@ import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.store.hazelcast.HazelcastJobStateStore;
+import org.apache.seatunnel.engine.store.hazelcast.HazelcastStateTimestampStateStore;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -228,7 +226,7 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
                             new HazelcastStateTimestampStateStore(runningJobStateTimestamps),
                             Collections.emptyMap());
             JobMaster jobMaster = mock(JobMaster.class);
-            JobCheckpointManager checkpointManager = mock(JobCheckpointManager.class);
+            CheckpointManager checkpointManager = mock(CheckpointManager.class);
             PhysicalPlan physicalPlan = mock(PhysicalPlan.class);
             when(jobMaster.getCheckpointManager()).thenReturn(checkpointManager);
             when(jobMaster.getPhysicalPlan()).thenReturn(physicalPlan);
@@ -342,10 +340,10 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
                 mock(ExecutorService.class),
                 mock(ResourceManager.class),
                 mock(JobHistoryService.class),
-                new HazelcastJobStateStore(runningJobState),
-                new HazelcastStateTimestampStateStore(runningJobStateTimestamps),
-                new HazelcastSlotProfileStateStore<>(ownedSlotProfilesIMap),
-                new HazelcastJobInfoStateStore<>(runningJobInfo),
+                runningJobState,
+                runningJobStateTimestamps,
+                ownedSlotProfilesIMap,
+                runningJobInfo,
                 new EngineConfig(),
                 seaTunnelServer);
     }
@@ -399,7 +397,8 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
                                 System.currentTimeMillis(),
                                 Executors.newCachedThreadPool(),
                                 server.getClassLoaderService(),
-                                instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME)::newId,
+                                instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME)
+                                        ::newId,
                                 new HazelcastJobStateStore(runningJobState),
                                 new HazelcastStateTimestampStateStore(runningJobStateTimestamps),
                                 BLOCKINGQUEUE,
@@ -605,7 +604,7 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
 
     private JobMaster mockJobMaster(
             Answer<PassiveCompletableFuture<CheckpointCoordinatorState>> cancelCheckpointAnswer) {
-        JobCheckpointManager checkpointManager = Mockito.mock(JobCheckpointManager.class);
+        CheckpointManager checkpointManager = Mockito.mock(CheckpointManager.class);
         Mockito.when(checkpointManager.cancelCheckpoint(Mockito.anyInt()))
                 .thenAnswer(cancelCheckpointAnswer);
         Mockito.when(checkpointManager.waitCheckpointCoordinatorComplete(Mockito.anyInt()))
