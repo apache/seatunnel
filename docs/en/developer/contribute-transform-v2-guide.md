@@ -47,7 +47,7 @@ Transforms are easier to review when the code, docs, and examples change togethe
 ## Recommended Reading Path
 
 1. [Transform Plugin System](../architecture/transform-plugin-system.md)
-2. [Transforms Catalog](../transforms)
+2. [Transforms Catalog](../transforms/overview.md)
 3. [Transform Common Options](../transforms/common-options/common-options.md)
 4. [Core API Design](../architecture/core-api-design.md)
 5. [seatunnel-transforms-v2 README](https://github.com/apache/seatunnel/blob/dev/seatunnel-transforms-v2/README.md)
