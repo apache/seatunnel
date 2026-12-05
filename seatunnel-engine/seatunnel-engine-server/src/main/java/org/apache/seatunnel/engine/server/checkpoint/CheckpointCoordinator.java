@@ -1457,19 +1457,22 @@ public class CheckpointCoordinator {
             // real checkpoint earlier than max-retained intends.
             if (stateStored) {
                 completedCheckpointIds.addLast(String.valueOf(checkpointId));
-                if (completedCheckpointIds.size()
-                                        % coordinatorConfig.getStorage().getMaxRetainedCheckpoints()
-                                == 0
-                        && completedCheckpointIds.size()
-                                        / coordinatorConfig.getStorage().getMaxRetainedCheckpoints()
-                                > 1) {
+                int maxRetainedCheckpoints =
+                        coordinatorConfig.getStorage().getMaxRetainedCheckpoints();
+                if (completedCheckpointIds.size() % maxRetainedCheckpoints == 0
+                        && completedCheckpointIds.size() / maxRetainedCheckpoints > 1) {
+                    // In steady state the ledger holds maxRetained ids after a cycle and the next
+                    // cycle deletes exactly maxRetained of the oldest ones. A cycle whose deletion
+                    // failed keeps its ids, so the ledger can be far above the threshold when the
+                    // storage recovers: prune every id that is older than the newest maxRetained
+                    // ones, otherwise each later successful cycle only offsets the checkpoints
+                    // stored since the failure and the excess stays forever.
                     List<String> needDeleteCheckpointId =
                             new ArrayList<>(
                                     completedCheckpointIds.stream()
                                             .limit(
-                                                    coordinatorConfig
-                                                            .getStorage()
-                                                            .getMaxRetainedCheckpoints())
+                                                    completedCheckpointIds.size()
+                                                            - maxRetainedCheckpoints)
                                             .collect(Collectors.toList()));
                     boolean expiredCheckpointsDeleted = true;
                     try {

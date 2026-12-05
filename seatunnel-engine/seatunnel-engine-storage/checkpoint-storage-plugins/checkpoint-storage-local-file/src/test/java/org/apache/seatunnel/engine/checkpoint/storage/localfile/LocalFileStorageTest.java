@@ -27,6 +27,7 @@ import org.apache.commons.io.FileUtils;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
@@ -36,6 +37,8 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
@@ -558,6 +561,93 @@ public class LocalFileStorageTest {
                 Files.getPosixFilePermissions(new File(stored).toPath()),
                 "the published checkpoint must keep the default file permissions");
         STORAGE.deleteCheckpoint(jobId);
+    }
+
+    /**
+     * The retention ledger may only drop an id once its file is really gone, so the batch delete of
+     * the default storage has to surface a real deletion failure instead of logging it and
+     * returning normally. The failure is produced below the production code path (the real {@code
+     * FileUtils.delete} inside a read-only directory), and a retry after a partially successful
+     * cycle must stay idempotent for the files that are already absent.
+     */
+    @Test
+    public void testBatchDeleteSurfacesARealFailureAndRetriesIdempotently() throws Exception {
+        String jobId = "batch-delete-failure-" + System.nanoTime();
+        LocalFileStorage storage = new LocalFileStorage(null);
+        File jobDir = new File(storage.getStorageParentDirectory() + jobId);
+        FileUtils.forceMkdir(jobDir);
+        try {
+            for (int checkpointId = 1; checkpointId <= 2; checkpointId++) {
+                storage.storeCheckPoint(
+                        PipelineState.builder()
+                                .jobId(jobId)
+                                .pipelineId(1)
+                                .checkpointId(checkpointId)
+                                .states(new byte[0])
+                                .build());
+            }
+
+            // Probe that this environment really refuses a delete inside a read-only directory;
+            // a privileged user would make the failure impossible to produce.
+            Path probe = Files.createFile(jobDir.toPath().resolve("delete-probe"));
+            Assertions.assertTrue(jobDir.setWritable(false, false));
+            boolean deleteRefused;
+            try {
+                Files.delete(probe);
+                deleteRefused = false;
+            } catch (IOException expected) {
+                deleteRefused = true;
+            } finally {
+                jobDir.setWritable(true, false);
+                Files.deleteIfExists(probe);
+            }
+            Assumptions.assumeTrue(
+                    deleteRefused, "this environment cannot produce a real deletion failure");
+
+            Assertions.assertTrue(jobDir.setWritable(false, false));
+            CheckpointStorageException failure =
+                    Assertions.assertThrows(
+                            CheckpointStorageException.class,
+                            () -> storage.deleteCheckpoint(jobId, "1", Arrays.asList("1", "2")));
+            Assertions.assertTrue(
+                    failure.getMessage().startsWith("Failed to delete the checkpoint files"),
+                    "an incomplete deletion must surface as a failure: " + failure.getMessage());
+            Assertions.assertEquals(
+                    2,
+                    storage.getCheckpointsByJobIdAndPipelineId(jobId, "1").size(),
+                    "a failed deletion must leave both files on disk");
+
+            // A retry must not fail on the ids a previous cycle already removed.
+            Assertions.assertTrue(jobDir.setWritable(true, false));
+            storage.deleteCheckpoint(jobId, "1", Collections.singletonList("1"));
+            Assertions.assertEquals(
+                    1,
+                    storage.getCheckpointsByJobIdAndPipelineId(jobId, "1").size(),
+                    "the first checkpoint must be gone after a successful delete");
+
+            Assertions.assertTrue(jobDir.setWritable(false, false));
+            CheckpointStorageException partialFailure =
+                    Assertions.assertThrows(
+                            CheckpointStorageException.class,
+                            () -> storage.deleteCheckpoint(jobId, "1", Arrays.asList("1", "2")));
+            Assertions.assertTrue(
+                    partialFailure.getMessage().contains("[2]"),
+                    "only the file that is still present may be reported: "
+                            + partialFailure.getMessage());
+            Assertions.assertFalse(
+                    partialFailure.getMessage().contains("[1"),
+                    "an already deleted id must not be reported as a failure: "
+                            + partialFailure.getMessage());
+
+            Assertions.assertTrue(jobDir.setWritable(true, false));
+            storage.deleteCheckpoint(jobId, "1", Arrays.asList("1", "2"));
+            Assertions.assertTrue(
+                    storage.getCheckpointsByJobIdAndPipelineId(jobId, "1").isEmpty(),
+                    "the retry must delete the remaining file");
+        } finally {
+            jobDir.setWritable(true, false);
+            storage.deleteCheckpoint(jobId);
+        }
     }
 
     @AfterAll
