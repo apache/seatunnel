@@ -19,9 +19,10 @@ package org.apache.seatunnel.engine.server;
 
 import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
-import org.apache.seatunnel.engine.server.service.slot.SlotService;
 import org.apache.seatunnel.engine.server.observability.RealtimeMetricsService;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
+import org.apache.seatunnel.engine.server.service.jar.ConnectorPackageService;
+import org.apache.seatunnel.engine.server.service.slot.SlotService;
 
 import com.hazelcast.internal.services.ManagedService;
 import com.hazelcast.internal.services.MembershipAwareService;
@@ -52,6 +53,11 @@ public class SeaTunnelServer extends EngineMember
 
     public SeaTunnelServer(SeaTunnelConfig config, ResourceManagerFactory resourceManagerFactory) {
         super(config, resourceManagerFactory);
+    }
+
+    @Override
+    public ConnectorPackageService getConnectorPackageService() {
+        return (ConnectorPackageService) super.getConnectorPackageService();
     }
 
     @Override

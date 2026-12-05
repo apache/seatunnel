@@ -84,7 +84,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDeploym
 import org.apache.seatunnel.engine.server.resourcemanager.WorkerResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.OverviewInfo;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
-import org.apache.seatunnel.engine.server.service.jar.ConnectorPackageService;
+import org.apache.seatunnel.engine.server.service.jar.JobConnectorPackages;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.JobCounter;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.ThreadPoolStatus;
 import org.apache.seatunnel.engine.server.utils.PeekBlockingQueue;
@@ -205,7 +205,7 @@ public class JobDispatcher {
 
     private final ResourceManagerDeployment resourceManagerFactory;
 
-    private ConnectorPackageService connectorPackageService;
+    private JobConnectorPackages connectorPackageService;
 
     @Getter private EventProcessor eventProcessor;
 
@@ -592,7 +592,8 @@ public class JobDispatcher {
         ConnectorJarStorageConfig connectorJarStorageConfig =
                 engineConfig.getConnectorJarStorageConfig();
         if (connectorJarStorageConfig.getEnable()) {
-            connectorPackageService = new ConnectorPackageService(seaTunnelServer);
+            connectorPackageService =
+                    seaTunnelServer.getMemberBindings().connectorPackages(seaTunnelServer);
         }
 
         reschedulePendingJobCleanup();
@@ -1231,6 +1232,10 @@ public class JobDispatcher {
         isActive = false;
         if (!coordinatorServiceCleared.compareAndSet(false, true)) {
             return;
+        }
+        if (connectorPackageService != null) {
+            connectorPackageService.close();
+            connectorPackageService = null;
         }
         seaTunnelServer.releaseCoordinatorStores();
         // Capture the service owned by the coordinator generation being cleared before shutdown
@@ -2230,7 +2235,7 @@ public class JobDispatcher {
                 rejectionCount);
     }
 
-    public ConnectorPackageService getConnectorPackageService() {
+    public JobConnectorPackages getConnectorPackageService() {
         if (connectorPackageService == null) {
             throw new SeaTunnelEngineException(
                     "The user is not configured to enable connector package service, can not get connector package service service from master node.");

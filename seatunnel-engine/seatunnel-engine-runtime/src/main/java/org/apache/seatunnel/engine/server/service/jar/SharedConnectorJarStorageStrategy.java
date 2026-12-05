@@ -21,25 +21,26 @@ import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageConfi
 import org.apache.seatunnel.engine.core.job.ConnectorJar;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.core.job.ConnectorJarType;
-import org.apache.seatunnel.engine.core.job.RefCount;
 import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.store.ConnectorJarRefCountStore;
 
-import java.io.File;
+import lombok.extern.slf4j.Slf4j;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Paths;
 import java.util.List;
 import java.util.Timer;
-import java.util.concurrent.locks.ReadWriteLock;
-import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.TimerTask;
+import java.util.function.Consumer;
 
 import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.checkNotNull;
 
+@Slf4j
 public class SharedConnectorJarStorageStrategy extends AbstractConnectorJarStorageStrategy {
 
-    /** Lock guarding concurrent file accesses. */
-    private final ReadWriteLock readWriteLock;
-
-    private final ConnectorJarRefCountStore<ConnectorJarIdentifier, RefCount>
-            connectorJarRefCounters;
+    private final ConnectorJarRefCountStore<ConnectorJarIdentifier> connectorJarRefCounters;
 
     /** Time interval (ms) to run the cleanup task; also used as the default TTL. */
     private final long cleanupInterval;
@@ -50,75 +51,86 @@ public class SharedConnectorJarStorageStrategy extends AbstractConnectorJarStora
     public SharedConnectorJarStorageStrategy(
             ConnectorJarStorageConfig connectorJarStorageConfig, EngineMember seaTunnelServer) {
         super(connectorJarStorageConfig, seaTunnelServer);
-        this.readWriteLock = new ReentrantReadWriteLock();
         this.connectorJarRefCounters =
                 seaTunnelServer.getEngineContext().getStateStores().connectorJarRefCountStore();
         // Initializing the cleanup task
         this.cleanupTimer = new Timer(true);
         this.cleanupInterval = connectorJarStorageConfig.getCleanupTaskInterval() * 1000;
         this.cleanupTimer.schedule(
-                new SharedConnectorJarCleanupTask(
-                        this::deleteConnectorJar, connectorJarRefCounters),
+                new TimerTask() {
+                    @Override
+                    public void run() {
+                        try {
+                            cleanUnusedArchives();
+                        } catch (RuntimeException failure) {
+                            log.warn("Cannot enumerate unused connector archives", failure);
+                        }
+                    }
+                },
                 cleanupInterval,
                 cleanupInterval);
     }
 
+    private void cleanUnusedArchives() {
+        for (ConnectorJarIdentifier jar : connectorJarRefCounters.unusedKeys()) {
+            try {
+                deleteConnectorJar(jar);
+            } catch (RuntimeException failure) {
+                log.warn("Cannot clean shared connector archive " + jar, failure);
+            }
+        }
+    }
+
     @Override
     public ConnectorJarIdentifier storageConnectorJarFile(long jobId, ConnectorJar connectorJar) {
-        ConnectorJarIdentifier connectorJarIdentifier =
-                ConnectorJarIdentifier.of(
-                        connectorJar, getStorageLocationPath(jobId, connectorJar));
-        RefCount refCount = connectorJarRefCounters.get(connectorJarIdentifier);
-        if (refCount == null) {
-            refCount = new RefCount();
-            File storageLocation = getStorageLocation(jobId, connectorJar);
-            try {
-                readWriteLock.writeLock().lock();
-                storageConnectorJarFileInternal(connectorJar, storageLocation);
-            } finally {
-                readWriteLock.writeLock().unlock();
-            }
-        }
-        // increment reference counts for connector jar
-        Long references = refCount.getReferences();
-        refCount.setReferences(++references);
-        connectorJarRefCounters.put(connectorJarIdentifier, refCount);
-        return connectorJarIdentifier;
+        return storeForJob(jobId, connectorJar, ignored -> {});
     }
 
     @Override
-    public boolean checkConnectorJarExisted(long jobId, ConnectorJar connectorJar) {
-        ConnectorJarIdentifier connectorJarIdentifier =
-                ConnectorJarIdentifier.of(
-                        connectorJar, getStorageLocationPath(jobId, connectorJar));
-        RefCount refCount = connectorJarRefCounters.get(connectorJarIdentifier);
-        return refCount != null;
-    }
-
-    public void increaseRefCountForConnectorJar(ConnectorJarIdentifier connectorJarIdentifier) {
-        RefCount refCount = connectorJarRefCounters.get(connectorJarIdentifier);
-        if (refCount != null) {
-            // increment reference counts for connector jar
-            Long references = refCount.getReferences();
-            refCount.setReferences(++references);
-            connectorJarRefCounters.put(connectorJarIdentifier, refCount);
-        }
+    public ConnectorJarIdentifier storeForJob(
+            long jobId, ConnectorJar jar, Consumer<ConnectorJarIdentifier> installOnWorkers) {
+        ConnectorJarIdentifier id = getConnectorJarIdentifier(jobId, jar);
+        connectorJarRefCounters.retain(
+                id,
+                () -> {
+                    if (!storageConnectorJarFileInternal(jar, getStorageLocation(jobId, jar))
+                            .isPresent()) {
+                        throw new IllegalStateException(
+                                "Cannot install shared connector archive " + id.getStoragePath());
+                    }
+                    installOnWorkers.accept(id);
+                });
+        return id;
     }
 
     @Override
-    public void deleteConnectorJar(ConnectorJarIdentifier connectorJarIdentifier) {
-        RefCount refCount = connectorJarRefCounters.get(connectorJarIdentifier);
-        if (refCount != null) {
-            try {
-                File storageLocation = new File(connectorJarIdentifier.getStoragePath());
-                readWriteLock.writeLock().lock();
-                deleteConnectorJarInternal(storageLocation);
-                deleteConnectorJarInExecutionNode(connectorJarIdentifier);
-                connectorJarRefCounters.remove(connectorJarIdentifier);
-            } finally {
-                readWriteLock.writeLock().unlock();
-            }
-        }
+    public boolean checkConnectorJarExisted(long jobId, ConnectorJar jar) {
+        return connectorJarRefCounters.contains(getConnectorJarIdentifier(jobId, jar));
+    }
+
+    public void increaseRefCountForConnectorJar(ConnectorJarIdentifier jar) {
+        connectorJarRefCounters.retainIfPresent(jar);
+    }
+
+    @Override
+    public void deleteConnectorJar(ConnectorJarIdentifier jar) {
+        connectorJarRefCounters.deleteIfUnused(
+                jar,
+                () -> {
+                    try {
+                        Files.deleteIfExists(Paths.get(jar.getStoragePath()));
+                    } catch (IOException e) {
+                        throw new UncheckedIOException(
+                                "Cannot delete shared connector archive " + jar.getStoragePath(),
+                                e);
+                    }
+                    deleteConnectorJarInExecutionNode(jar);
+                });
+    }
+
+    @Override
+    public void close() {
+        cleanupTimer.cancel();
     }
 
     @Override
@@ -142,14 +154,6 @@ public class SharedConnectorJarStorageStrategy extends AbstractConnectorJarStora
     }
 
     public void decreaseConnectorJarRefCount(ConnectorJarIdentifier connectorJarIdentifier) {
-        connectorJarRefCounters.compute(
-                connectorJarIdentifier,
-                (connectorJarIdentifier1, refCount) -> {
-                    if (refCount != null) {
-                        Long references = refCount.getReferences();
-                        refCount.setReferences(--references);
-                    }
-                    return refCount;
-                });
+        connectorJarRefCounters.release(connectorJarIdentifier);
     }
 }

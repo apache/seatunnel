@@ -18,10 +18,9 @@
 package org.apache.seatunnel.engine.server.telemetry.metrics.exports;
 
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
-import org.apache.seatunnel.engine.core.job.RefCount;
 import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.server.master.JobHistory;
-import org.apache.seatunnel.engine.server.service.jar.ConnectorPackageService;
+import org.apache.seatunnel.engine.server.service.jar.JobConnectorPackages;
 import org.apache.seatunnel.engine.server.telemetry.metrics.AbstractCollector;
 import org.apache.seatunnel.engine.server.telemetry.metrics.EngineMetricContext;
 import org.apache.seatunnel.engine.store.ConnectorJarRefCountStore;
@@ -149,7 +148,7 @@ public class EngineStateStoreLogicalMetricExports extends AbstractCollector {
         runSafely(
                 "engine_state_store_connector_jar",
                 () -> {
-                    ConnectorPackageService connectorPackageService = null;
+                    JobConnectorPackages connectorPackageService = null;
                     try {
                         connectorPackageService = server.getConnectorPackageService();
                     } catch (Exception e) {
@@ -208,28 +207,21 @@ public class EngineStateStoreLogicalMetricExports extends AbstractCollector {
         metricFamily.addMetric(labels, value);
     }
 
-    private int getTrackedConnectorJarCount(ConnectorPackageService connectorPackageService) {
+    private int getTrackedConnectorJarCount(JobConnectorPackages connectorPackageService) {
         if (connectorPackageService != null) {
             return connectorPackageService.getTrackedConnectorJarCount();
         }
         return getConnectorJarRefCounters().size();
     }
 
-    private long getTotalConnectorJarReferences(ConnectorPackageService connectorPackageService) {
+    private long getTotalConnectorJarReferences(JobConnectorPackages connectorPackageService) {
         if (connectorPackageService != null) {
             return connectorPackageService.getTotalConnectorJarReferences();
         }
-        long total = 0L;
-        for (RefCount refCount : getConnectorJarRefCounters().values()) {
-            if (refCount != null && refCount.getReferences() != null) {
-                total += refCount.getReferences();
-            }
-        }
-        return total;
+        return getConnectorJarRefCounters().totalReferences();
     }
 
-    private ConnectorJarRefCountStore<ConnectorJarIdentifier, RefCount>
-            getConnectorJarRefCounters() {
+    private ConnectorJarRefCountStore<ConnectorJarIdentifier> getConnectorJarRefCounters() {
         return getServer().getEngineContext().getStateStores().connectorJarRefCountStore();
     }
 

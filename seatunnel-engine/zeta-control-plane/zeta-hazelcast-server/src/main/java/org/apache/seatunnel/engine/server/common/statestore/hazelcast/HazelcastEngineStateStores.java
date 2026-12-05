@@ -98,7 +98,7 @@ public class HazelcastEngineStateStores implements EngineStateStores {
     private final Supplier<
                     SlotProfileStateStore<PipelineLocation, TaskGroupLocation, SlotAllocation>>
             slotProfileStateStore;
-    private final Supplier<ConnectorJarRefCountStore<ConnectorJarIdentifier, RefCount>>
+    private final Supplier<ConnectorJarRefCountStore<ConnectorJarIdentifier>>
             connectorJarRefCountStore;
     private volatile AuthoritativeStateStores<JobCleanupRecord, PipelineCleanupRecord>
             authoritativeStateStores;
@@ -131,7 +131,9 @@ public class HazelcastEngineStateStores implements EngineStateStores {
         this.jobInfoStateStore = Suppliers.memoize(stores::jobInfo);
         this.slotProfileStateStore =
                 Suppliers.memoize(() -> stores.slots(HazelcastEngineStateStores::wireSlots));
-        this.connectorJarRefCountStore = Suppliers.memoize(stores::jarReferences);
+        this.connectorJarRefCountStore =
+                Suppliers.memoize(
+                        () -> stores.jarReferences(RefCount::getReferences, RefCount::new));
     }
 
     public static Map<TaskGroupLocation, SlotAllocation> wireSlots(
@@ -241,7 +243,7 @@ public class HazelcastEngineStateStores implements EngineStateStores {
     }
 
     @Override
-    public ConnectorJarRefCountStore<ConnectorJarIdentifier, RefCount> connectorJarRefCountStore() {
+    public ConnectorJarRefCountStore<ConnectorJarIdentifier> connectorJarRefCountStore() {
         return connectorJarRefCountStore.get();
     }
 

@@ -21,7 +21,6 @@ import org.apache.seatunnel.api.common.metrics.JobMetrics;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
-import org.apache.seatunnel.engine.core.job.RefCount;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
@@ -102,8 +101,7 @@ public interface EngineStateStores extends org.apache.seatunnel.engine.store.Eng
 
     /** Cluster-wide reference counts that protect connector artifacts while jobs still use them. */
     @Override
-    default ConnectorJarRefCountStore<ConnectorJarIdentifier, RefCount>
-            connectorJarRefCountStore() {
+    default ConnectorJarRefCountStore<ConnectorJarIdentifier> connectorJarRefCountStore() {
         throw new UnsupportedOperationException(
                 "This backend does not provide connectorJarRefCountStore");
     }

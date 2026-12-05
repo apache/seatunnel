@@ -17,6 +17,7 @@
 
 import java.net.JarURLConnection;
 import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Collections;
@@ -26,7 +27,9 @@ import java.util.List;
 public final class ZetaDistributionProbe {
 
     public static void main(String[] args) throws Exception {
-        Path lib = Paths.get(args[0]).toRealPath().resolve("lib");
+        Path home = Paths.get(args[0]).toRealPath();
+        checkSubmissionClasspath(home.resolve("starter/seatunnel-starter.jar"));
+        Path lib = home.resolve("lib");
         check(lib, "org.apache.seatunnel.engine.common.config.ConfigProvider", "hazelcast-config");
         check(lib, "org.apache.seatunnel.engine.client.SeaTunnelClient", "hazelcast-client");
         check(
@@ -60,6 +63,29 @@ public final class ZetaDistributionProbe {
         check(lib, "com.hazelcast.client.config.ClientConfigRecognizer", "cluster-hazelcast");
         Class.forName("com.hazelcast.cluster.impl.MemberImpl")
                 .getMethod("updateAttribute", java.util.Map.class);
+    }
+
+    private static void checkSubmissionClasspath(Path starter) throws Exception {
+        try (URLClassLoader core = new URLClassLoader(
+                new URL[] {starter.toUri().toURL()}, ClassLoader.getPlatformClassLoader())) {
+            if (core.getResource("com/hazelcast/core/HazelcastInstance.class") != null) {
+                throw new AssertionError("Hazelcast was bundled in the core starter");
+            }
+            for (String name : List.of(
+                    "org.apache.seatunnel.engine.store.EngineStateStores",
+                    "org.apache.seatunnel.engine.store.TaskMetricsStore",
+                    "org.apache.seatunnel.engine.store.ConnectorJarRefCountStore",
+                    "org.apache.seatunnel.engine.protocol.ZetaJobProtocol",
+                    "org.apache.seatunnel.engine.rpc.ZetaRpcClient",
+                    "org.apache.seatunnel.engine.core.parse.JobDefinitionParser",
+                    "org.apache.seatunnel.engine.core.job.JobDeployment",
+                    "org.apache.seatunnel.engine.server.MemberJobPlanner",
+                    "org.apache.seatunnel.engine.server.service.jar.JobConnectorPackages")) {
+                Class<?> type = Class.forName(name, false, core);
+                type.getDeclaredConstructors();
+                type.getDeclaredMethods();
+            }
+        }
     }
 
     private static Path check(Path lib, String type, String artifact) throws Exception {

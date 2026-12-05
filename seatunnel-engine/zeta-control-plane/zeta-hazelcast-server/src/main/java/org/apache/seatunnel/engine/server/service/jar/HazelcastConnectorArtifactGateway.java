@@ -49,8 +49,9 @@ public final class HazelcastConnectorArtifactGateway implements ConnectorArtifac
     @Override
     public void requestDeletion(MemberEndpoint target, ConnectorJarIdentifier identifier) {
         NodeEngineUtil.sendOperationToMemberNode(
-                node,
-                new DeleteConnectorJarInExecutionNode(identifier),
-                HazelcastClusterMembership.address(target));
+                        node,
+                        new DeleteConnectorJarInExecutionNode(identifier),
+                        HazelcastClusterMembership.address(target))
+                .join();
     }
 }

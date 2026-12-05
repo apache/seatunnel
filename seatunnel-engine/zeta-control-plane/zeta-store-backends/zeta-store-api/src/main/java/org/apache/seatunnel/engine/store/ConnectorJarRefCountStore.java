@@ -17,32 +17,36 @@
 
 package org.apache.seatunnel.engine.store;
 
-import org.apache.seatunnel.engine.server.common.statestore.IterableStateStore;
+import java.util.Collection;
 
-import java.util.function.BiFunction;
+/** Shared connector archive references that survive coordinator failover. */
+public interface ConnectorJarRefCountStore<K> {
+    /**
+     * Installs a missing archive once before publishing its first reference. An installation
+     * failure leaves it retryable.
+     */
+    void retain(K key, Runnable installIfMissing);
 
-/**
- * Store for the reference counters of shared connector jars.
- *
- * <p>Every stored jar keeps a counter of the jobs and members that still need it. The cleanup task
- * scans the store and deletes a jar once its counter drops to zero.
- *
- * @param <K> connector jar identifier type
- * @param <V> reference-count record type
- */
-public interface ConnectorJarRefCountStore<K, V> extends IterableStateStore<K, V> {
+    /** Acquires an existing archive, including an unreferenced archive awaiting cleanup. */
+    boolean retainIfPresent(K key);
+
+    /** Releases one reference. Repeated releases after the count reaches zero leave it at zero. */
+    void release(K key);
+
+    boolean contains(K key);
 
     /**
-     * Atomically computes a new counter value from the current one.
-     *
-     * <p>Reference counters are decremented when a job finishes, and the update must not lose an
-     * increment performed by another member at the same time. The function receives null when the
-     * key is absent and a null result removes the entry. A backend can reevaluate the function
-     * under contention; it should not delete the physical jar or perform other external actions.
-     *
-     * @param key connector jar identifier
-     * @param remappingFunction function receiving the identifier and the current counter
-     * @return the new counter, or {@code null} if the entry was removed
+     * Returns cleanup candidates. A concurrent submission can acquire any of them before deletion.
      */
-    V compute(K key, BiFunction<K, V, V> remappingFunction);
+    Collection<K> unusedKeys();
+
+    /**
+     * Rechecks the count and excludes acquisitions while deleting. A failed deletion remains
+     * eligible for retry.
+     */
+    void deleteIfUnused(K key, Runnable delete);
+
+    int size();
+
+    long totalReferences();
 }

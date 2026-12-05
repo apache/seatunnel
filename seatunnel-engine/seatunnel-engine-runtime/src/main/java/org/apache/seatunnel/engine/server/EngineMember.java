@@ -42,7 +42,7 @@ import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.observability.RealtimeJobMetrics;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDeployment;
 import org.apache.seatunnel.engine.server.rest.service.BaseService;
-import org.apache.seatunnel.engine.server.service.jar.ConnectorPackageService;
+import org.apache.seatunnel.engine.server.service.jar.JobConnectorPackages;
 import org.apache.seatunnel.engine.server.service.slot.WorkerSlots;
 import org.apache.seatunnel.engine.server.telemetry.log.TaskLogManagerService;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.ThreadPoolStatus;
@@ -566,7 +566,7 @@ public class EngineMember {
                 : service.getHttpPort();
     }
 
-    public ConnectorPackageService getConnectorPackageService() {
+    public JobConnectorPackages getConnectorPackageService() {
         return getCoordinatorService().getConnectorPackageService();
     }
 

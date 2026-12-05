@@ -22,8 +22,8 @@ import org.apache.seatunnel.engine.server.JobDispatcher;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlanBuilder;
 import org.apache.seatunnel.engine.server.dag.physical.TaskGroupVertex;
 import org.apache.seatunnel.engine.server.diagnostic.JobRuntimeDiagnostics;
-import org.apache.seatunnel.engine.server.master.JobHistory;
 import org.apache.seatunnel.engine.server.master.JobController;
+import org.apache.seatunnel.engine.server.master.JobHistory;
 import org.apache.seatunnel.engine.server.metrics.JobMetricAggregates;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
 import org.apache.seatunnel.engine.server.metrics.WorkerMetricQueries;
@@ -60,6 +60,20 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 class EngineStoreBoundaryTest {
+
+    @Test
+    void connectorSubmissionUsesDecodedArchivesAndReferenceOperations() throws IOException {
+        for (Class<?> type :
+                List.of(
+                        org.apache.seatunnel.engine.server.service.jar.JobConnectorPackages.class,
+                        org.apache.seatunnel.engine.server.service.jar
+                                .SharedConnectorJarStorageStrategy.class,
+                        EngineStateStoreLogicalMetricExports.class)) {
+            assertNoReference(type, "com/hazelcast/");
+            assertNoReference(type, "org/apache/seatunnel/engine/compat/hazelcast/");
+            assertNoReference(type, "org/apache/seatunnel/engine/core/job/RefCount");
+        }
+    }
 
     @Test
     void engineStoreContractsDoNotLinkToHazelcast() throws IOException {

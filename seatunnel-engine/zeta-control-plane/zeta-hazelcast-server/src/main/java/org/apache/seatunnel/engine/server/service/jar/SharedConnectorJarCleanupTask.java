@@ -20,13 +20,14 @@ package org.apache.seatunnel.engine.server.service.jar;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.core.job.RefCount;
 import org.apache.seatunnel.engine.store.ConnectorJarRefCountStore;
+import org.apache.seatunnel.engine.store.hazelcast.HazelcastConnectorJarRefCountStore;
 
-import java.util.Iterator;
-import java.util.Map;
+import com.hazelcast.map.IMap;
+
 import java.util.TimerTask;
 import java.util.function.Consumer;
 
-import static org.apache.curator.shaded.com.google.common.base.Preconditions.checkNotNull;
+import static java.util.Objects.requireNonNull;
 
 /*
 Cleanup task for shared connector jar package.
@@ -35,28 +36,27 @@ public class SharedConnectorJarCleanupTask extends TimerTask {
 
     private final Consumer<ConnectorJarIdentifier> cleanupCallback;
 
-    private final ConnectorJarRefCountStore<ConnectorJarIdentifier, RefCount> connectorJarRefCounters;
+    private final ConnectorJarRefCountStore<ConnectorJarIdentifier> connectorJarRefCounters;
+
+    /** Original 3.1 constructor for integrations which supply the distributed counter map. */
+    public SharedConnectorJarCleanupTask(
+            Consumer<ConnectorJarIdentifier> callback, IMap<ConnectorJarIdentifier, RefCount> map) {
+        this(
+                callback,
+                new HazelcastConnectorJarRefCountStore<>(
+                        map, RefCount::getReferences, RefCount::new));
+    }
 
     public SharedConnectorJarCleanupTask(
             Consumer<ConnectorJarIdentifier> cleanupCallback,
-            ConnectorJarRefCountStore<ConnectorJarIdentifier, RefCount> connectorJarRefCounters) {
-        this.cleanupCallback = checkNotNull(cleanupCallback);
-        this.connectorJarRefCounters = checkNotNull(connectorJarRefCounters);
+            ConnectorJarRefCountStore<ConnectorJarIdentifier> connectorJarRefCounters) {
+        this.cleanupCallback = requireNonNull(cleanupCallback);
+        this.connectorJarRefCounters = requireNonNull(connectorJarRefCounters);
     }
 
     /** Cleans up connectorJars which are not referenced anymore. */
     @Override
     public void run() {
-        synchronized (connectorJarRefCounters) {
-            Iterator<Map.Entry<ConnectorJarIdentifier, RefCount>> iterator =
-                    connectorJarRefCounters.entrySet().iterator();
-            while (iterator.hasNext()) {
-                Map.Entry<ConnectorJarIdentifier, RefCount> entry = iterator.next();
-                if (entry.getValue().getReferences() <= 0) {
-                    ConnectorJarIdentifier connectorJarIdentifier = entry.getKey();
-                    cleanupCallback.accept(connectorJarIdentifier);
-                }
-            }
-        }
+        connectorJarRefCounters.unusedKeys().forEach(cleanupCallback);
     }
 }

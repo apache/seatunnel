@@ -58,6 +58,7 @@ import org.apache.seatunnel.engine.server.rpc.WorkerTaskGateway;
 import org.apache.seatunnel.engine.server.rpc.hazelcast.HazelcastWorkerExecutionGateway;
 import org.apache.seatunnel.engine.server.rpc.hazelcast.HazelcastWorkerTaskGateway;
 import org.apache.seatunnel.engine.server.service.jar.ConnectorArtifactGateway;
+import org.apache.seatunnel.engine.server.service.jar.ConnectorPackageService;
 import org.apache.seatunnel.engine.server.service.jar.HazelcastConnectorArtifactGateway;
 import org.apache.seatunnel.engine.server.service.slot.DefaultSlotService;
 import org.apache.seatunnel.engine.server.service.slot.SlotService;
@@ -88,6 +89,11 @@ public final class HazelcastMemberBindings implements MemberBindings {
         this.resourceManagerGateway = new HazelcastResourceManagerGateway(nodeEngine);
         this.payloadCodec =
                 new HazelcastDeploymentPayloadCodec(nodeEngine.getSerializationService());
+    }
+
+    @Override
+    public ConnectorPackageService connectorPackages(EngineMember member) {
+        return new ConnectorPackageService(server);
     }
 
     @Override

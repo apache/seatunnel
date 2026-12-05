@@ -34,8 +34,8 @@ public interface ConnectorArtifactGateway {
     void install(MemberEndpoint target, ConnectorJar archive, ConnectorJarIdentifier identifier);
 
     /**
-     * Requests deletion from a member's worker cache. Returning means the request was submitted; it
-     * does not acknowledge file deletion. Members can leave after discovery.
+     * Waits for the member's worker cache to handle deletion before the archive can be installed
+     * again.
      *
      * @param target advertised endpoint to notify
      * @param identifier assigned path of the archive to release

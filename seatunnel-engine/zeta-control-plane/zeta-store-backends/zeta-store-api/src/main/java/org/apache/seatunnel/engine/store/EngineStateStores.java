@@ -140,7 +140,7 @@ public interface EngineStateStores extends AutoCloseable {
     }
 
     /** Cluster-wide reference counts that protect connector artifacts while jobs still use them. */
-    default ConnectorJarRefCountStore<?, ?> connectorJarRefCountStore() {
+    default ConnectorJarRefCountStore<?> connectorJarRefCountStore() {
         throw new UnsupportedOperationException(
                 "This backend does not provide connectorJarRefCountStore");
     }

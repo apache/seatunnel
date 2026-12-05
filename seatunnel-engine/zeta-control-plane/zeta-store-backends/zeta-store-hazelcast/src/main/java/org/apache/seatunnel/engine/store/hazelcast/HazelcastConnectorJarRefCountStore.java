@@ -23,52 +23,93 @@ import com.hazelcast.map.IMap;
 
 import java.util.Collection;
 import java.util.Map;
-import java.util.Objects;
-import java.util.Set;
-import java.util.function.BiFunction;
+import java.util.function.LongFunction;
+import java.util.function.ToLongFunction;
+import java.util.stream.Collectors;
 
-/**
- * {@link ConnectorJarRefCountStore} backed by a Hazelcast {@link IMap}.
- *
- * <p>Engine code is not expected to reference this class directly; it is created only while the
- * Hazelcast control plane is bootstrapped.
- */
-public class HazelcastConnectorJarRefCountStore<K, V> implements ConnectorJarRefCountStore<K, V> {
-
+/** Preserves the released map's key and value formats and serializes file ownership per archive. */
+public final class HazelcastConnectorJarRefCountStore<K, V>
+        implements ConnectorJarRefCountStore<K> {
     private final IMap<K, V> map;
+    private final ToLongFunction<V> count;
+    private final LongFunction<V> value;
 
-    public HazelcastConnectorJarRefCountStore(IMap<K, V> map) {
-        this.map = Objects.requireNonNull(map, "map");
+    public HazelcastConnectorJarRefCountStore(
+            IMap<K, V> map, ToLongFunction<V> count, LongFunction<V> value) {
+        this.map = map;
+        this.count = count;
+        this.value = value;
     }
 
     @Override
-    public V get(K key) {
-        return map.get(key);
+    public void retain(K key, Runnable installIfMissing) {
+        map.lock(key);
+        try {
+            V current = map.get(key);
+            if (current == null) {
+                installIfMissing.run();
+            }
+            map.set(
+                    key,
+                    value.apply(current == null ? 1 : Math.max(0, count.applyAsLong(current)) + 1));
+        } finally {
+            map.unlock(key);
+        }
     }
 
     @Override
-    public void put(K key, V value) {
-        map.put(key, value);
+    public boolean retainIfPresent(K key) {
+        map.lock(key);
+        try {
+            V current = map.get(key);
+            if (current == null) {
+                return false;
+            }
+            map.set(key, value.apply(Math.max(0, count.applyAsLong(current)) + 1));
+            return true;
+        } finally {
+            map.unlock(key);
+        }
     }
 
     @Override
-    public V putIfAbsent(K key, V value) {
-        return map.putIfAbsent(key, value);
+    public void release(K key) {
+        map.lock(key);
+        try {
+            V current = map.get(key);
+            if (current != null && count.applyAsLong(current) > 0) {
+                map.set(key, value.apply(count.applyAsLong(current) - 1));
+            }
+        } finally {
+            map.unlock(key);
+        }
     }
 
     @Override
-    public void remove(K key) {
-        map.remove(key);
-    }
-
-    @Override
-    public boolean containsKey(K key) {
+    public boolean contains(K key) {
         return map.containsKey(key);
     }
 
     @Override
-    public boolean isEmpty() {
-        return map.isEmpty();
+    public Collection<K> unusedKeys() {
+        return map.entrySet().stream()
+                .filter(entry -> count.applyAsLong(entry.getValue()) <= 0)
+                .map(Map.Entry::getKey)
+                .collect(Collectors.toList());
+    }
+
+    @Override
+    public void deleteIfUnused(K key, Runnable delete) {
+        map.lock(key);
+        try {
+            V current = map.get(key);
+            if (current != null && count.applyAsLong(current) <= 0) {
+                delete.run();
+                map.delete(key);
+            }
+        } finally {
+            map.unlock(key);
+        }
     }
 
     @Override
@@ -77,17 +118,7 @@ public class HazelcastConnectorJarRefCountStore<K, V> implements ConnectorJarRef
     }
 
     @Override
-    public V compute(K key, BiFunction<K, V, V> remappingFunction) {
-        return map.compute(key, remappingFunction);
-    }
-
-    @Override
-    public Set<Map.Entry<K, V>> entrySet() {
-        return map.entrySet();
-    }
-
-    @Override
-    public Collection<V> values() {
-        return map.values();
+    public long totalReferences() {
+        return map.values().stream().mapToLong(count).sum();
     }
 }

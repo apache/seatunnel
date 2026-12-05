@@ -85,7 +85,15 @@ stop_process() {
 
     if kill -0 "${pid}" >/dev/null 2>&1; then
         kill "${pid}" >/dev/null 2>&1 || true
-        wait "${pid}" >/dev/null 2>&1 || true
+        if ! wait "${pid}" >/dev/null 2>&1; then
+            # A descendant belongs to its immediate parent. Let that parent reap it
+            # before signalling the parent, including when this script runs as PID 1.
+            local attempt
+            for attempt in {1..20}; do
+                kill -0 "${pid}" >/dev/null 2>&1 || break
+                sleep 0.05
+            done
+        fi
     fi
 }
 
@@ -240,6 +248,10 @@ wait_for_log() {
     local elapsed=0
 
     until grep -q "${pattern}" "${log_file}" >/dev/null 2>&1; do
+        if [[ -n "${4:-}" ]] && ! kill -0 "$4" 2>/dev/null; then
+            echo "Member exited before ${pattern} appeared in ${log_file}" >&2
+            return 1
+        fi
         if [ "${elapsed}" -ge "${timeout_seconds}" ]; then
             echo "Timed out waiting for pattern '${pattern}' in ${log_file}" >&2
             tail -n 200 "${log_file}" >&2 || true
@@ -357,7 +369,7 @@ start_cluster() {
         "${dist_dir}/bin/seatunnel-cluster.sh" > "${log_file}" 2>&1 &
     local cluster_pid="$!"
     if ! wait_for_log \
-        "${engine_log}" "received new worker register" "${STARTUP_TIMEOUT_SECONDS}"; then
+        "${engine_log}" "received new worker register" "${STARTUP_TIMEOUT_SECONDS}" "${cluster_pid}"; then
         tail -n 200 "${log_file}" >&2 || true
         stop_process "${cluster_pid}"
         return 1
@@ -465,6 +477,23 @@ verify_release_sdk() {
         LegacySdkProbe "${CURRENT_DIST_DIR}/config/hazelcast-client.yaml" "${JOB_ID}" "${streaming_job}"
 }
 
+verify_rest_submission() {
+    local job=873103 url="http://127.0.0.1:8080"
+    local submit="${RUN_DIR}/logs/rest-submit.json" status="${RUN_DIR}/logs/rest-status.json"
+    curl --noproxy '*' --fail --silent --show-error --max-time "${JOB_TIMEOUT_SECONDS}" \
+        -H 'Content-Type: text/plain' --data-binary "@${CURRENT_DIST_DIR}/config/v2.batch.config.template" \
+        "${url}/submit-job?format=hocon&jobId=${job}&jobName=rest-member-submission" > "${submit}"
+    grep -Eq '"jobId"[[:space:]]*:[[:space:]]*"?'"${job}"'"?' "${submit}" || fail "Unexpected REST submission response: $(cat "${submit}")"
+    local deadline=$((SECONDS + JOB_TIMEOUT_SECONDS))
+    until curl --noproxy '*' --fail --silent --max-time 10 "${url}/job-info/${job}" > "${status}" \
+        && grep -Eq '"jobStatus"[[:space:]]*:[[:space:]]*"FINISHED"' "${status}"; do
+        if grep -Eq '"jobStatus"[[:space:]]*:[[:space:]]*"(FAILED|CANCELED)"' "${status}" || (( SECONDS >= deadline )); then
+            fail "REST job ${job} did not finish: $(cat "${status}")"
+        fi
+        sleep 1
+    done
+}
+
 run_scenario() {
     stage "Prepare scenario ${SCENARIO}"
     require_file "${SCENARIO_DIR}/seatunnel.yaml"
@@ -522,6 +551,9 @@ run_scenario() {
         fi
     fi
     if [ "${OLD_SEATUNNEL_VERSION}" = "3.1.0" ]; then
+        if [ "${SCENARIO}" = "generic-fake-localfile" ]; then
+            verify_rest_submission
+        fi
         verify_release_sdk > "${RUN_DIR}/logs/release-sdk.log" 2>&1
         run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${verification_client}/bin/seatunnel.sh" --list \
             > "${RUN_DIR}/logs/release-client-list.log" 2>&1

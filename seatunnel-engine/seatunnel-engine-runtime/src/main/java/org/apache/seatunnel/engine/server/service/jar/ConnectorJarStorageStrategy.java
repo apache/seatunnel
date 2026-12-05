@@ -25,8 +25,22 @@ import java.io.Serializable;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Consumer;
 
-public interface ConnectorJarStorageStrategy extends Serializable {
+public interface ConnectorJarStorageStrategy extends Serializable, AutoCloseable {
+    /** Retains an existing archive or installs a newly written archive on the workers. */
+    default ConnectorJarIdentifier storeForJob(
+            long jobId, ConnectorJar jar, Consumer<ConnectorJarIdentifier> installOnWorkers) {
+        if (checkConnectorJarExisted(jobId, jar)) {
+            return getConnectorJarIdentifier(jobId, jar);
+        }
+        ConnectorJarIdentifier id = storageConnectorJarFile(jobId, jar);
+        installOnWorkers.accept(id);
+        return id;
+    }
+
+    @Override
+    default void close() {}
 
     /**
      * Return the path for the connector jar.

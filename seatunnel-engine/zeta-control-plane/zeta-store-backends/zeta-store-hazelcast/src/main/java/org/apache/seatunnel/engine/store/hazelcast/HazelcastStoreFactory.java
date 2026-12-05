@@ -38,8 +38,10 @@ import com.hazelcast.core.HazelcastInstance;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
-import java.util.function.UnaryOperator;
+import java.util.function.LongFunction;
 import java.util.function.Supplier;
+import java.util.function.ToLongFunction;
+import java.util.function.UnaryOperator;
 
 /** Opens distributed state using the physical names and data types understood by 3.1.0 members. */
 public final class HazelcastStoreFactory {
@@ -81,9 +83,12 @@ public final class HazelcastStoreFactory {
     }
 
     /** Distributed reference counts for connector artifacts still needed by jobs. */
-    public <K, V> ConnectorJarRefCountStore<K, V> jarReferences() {
+    public <K, V> ConnectorJarRefCountStore<K> jarReferences(
+            ToLongFunction<V> count, LongFunction<V> value) {
         return new HazelcastConnectorJarRefCountStore<>(
-                member.get().getMap(EngineStateStoreNames.CONNECTOR_JAR_REF_COUNTERS));
+                member.get().getMap(EngineStateStoreNames.CONNECTOR_JAR_REF_COUNTERS),
+                count,
+                value);
     }
 
     /** Opens one named engine counter map; callers supply the storage name used by 3.1.0. */

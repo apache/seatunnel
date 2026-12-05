@@ -136,7 +136,13 @@ public class ConnectorPackageServiceTest {
     }
 
     @Test
-    public void testMasterNodeActive() {
+    public void testMasterNodeActive(@TempDir Path jarDirectory) {
+        String previousPath =
+                SEATUNNEL_CONFIG.getEngineConfig().getConnectorJarStorageConfig().getStoragePath();
+        SEATUNNEL_CONFIG
+                .getEngineConfig()
+                .getConnectorJarStorageConfig()
+                .setStoragePath(jarDirectory.toString());
         SEATUNNEL_CONFIG
                 .getHazelcastConfig()
                 .setClusterName(
@@ -177,6 +183,13 @@ public class ConnectorPackageServiceTest {
             AtomicReference<String> removed = new AtomicReference<>();
             server2.getClusterBackend().onCoordinatorMemberRemoved(removed::set);
 
+            ConnectorJar archive =
+                    ConnectorJar.createConnectorJar(
+                            ConnectorJarType.CONNECTOR_PLUGIN_JAR,
+                            new byte[] {1, 2},
+                            "takeover.jar");
+            ConnectorJarIdentifier installed =
+                    server1.getConnectorPackageService().storeArchive(41L, archive);
             // shutdown instance1
             instance1.shutdown();
             await().atMost(20000, TimeUnit.MILLISECONDS)
@@ -197,7 +210,17 @@ public class ConnectorPackageServiceTest {
                                             e);
                                 }
                             });
+            ConnectorPackageService takeover = server2.getConnectorPackageService();
+            Assertions.assertEquals(1L, takeover.getTotalConnectorJarReferences());
+            Assertions.assertEquals(installed, takeover.storeArchive(42L, archive));
+            Assertions.assertEquals(2L, takeover.getTotalConnectorJarReferences());
+            takeover.cleanUpWhenJobFinished(41L, java.util.List.of(installed));
+            Assertions.assertEquals(1L, takeover.getTotalConnectorJarReferences());
         } finally {
+            SEATUNNEL_CONFIG
+                    .getEngineConfig()
+                    .getConnectorJarStorageConfig()
+                    .setStoragePath(previousPath);
             if (instance2 != null && instance2.node.isRunning()) {
                 instance2.shutdown();
             }
@@ -208,9 +231,14 @@ public class ConnectorPackageServiceTest {
     }
 
     @Test
-    public void testConnectorJarOperationsSkipMasterOnlyNode(@TempDir Path jarDirectory) throws Exception {
-        String previousPath = SEATUNNEL_CONFIG.getEngineConfig().getConnectorJarStorageConfig().getStoragePath();
-        SEATUNNEL_CONFIG.getEngineConfig().getConnectorJarStorageConfig().setStoragePath(jarDirectory.toString());
+    public void testConnectorJarOperationsSkipMasterOnlyNode(@TempDir Path jarDirectory)
+            throws Exception {
+        String previousPath =
+                SEATUNNEL_CONFIG.getEngineConfig().getConnectorJarStorageConfig().getStoragePath();
+        SEATUNNEL_CONFIG
+                .getEngineConfig()
+                .getConnectorJarStorageConfig()
+                .setStoragePath(jarDirectory.toString());
         SEATUNNEL_CONFIG
                 .getHazelcastConfig()
                 .setClusterName(
@@ -243,9 +271,17 @@ public class ConnectorPackageServiceTest {
                     finalInstance1.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
             ConnectorPackageService packages = coordinator.getConnectorPackageService();
             ConnectorJarIdentifier connectorJarIdentifier = packages.storeArchive(1L, connectorJar);
-            Assertions.assertArrayEquals(connectorJar.getData(), Files.readAllBytes(Paths.get(connectorJarIdentifier.getStoragePath())));
-            Data legacyArchive = finalInstance1.node.getNodeEngine().getSerializationService().toData(connectorJar);
-            Assertions.assertEquals(connectorJarIdentifier, packages.storageConnectorJarFile(1L, legacyArchive));
+            Assertions.assertArrayEquals(
+                    connectorJar.getData(),
+                    Files.readAllBytes(Paths.get(connectorJarIdentifier.getStoragePath())));
+            Data legacyArchive =
+                    finalInstance1
+                            .node
+                            .getNodeEngine()
+                            .getSerializationService()
+                            .toData(connectorJar);
+            Assertions.assertEquals(
+                    connectorJarIdentifier, packages.storageConnectorJarFile(1L, legacyArchive));
 
             Assertions.assertDoesNotThrow(
                     () ->
@@ -264,7 +300,10 @@ public class ConnectorPackageServiceTest {
                                             finalInstance2.node.getThisAddress())
                                     .join());
         } finally {
-            SEATUNNEL_CONFIG.getEngineConfig().getConnectorJarStorageConfig().setStoragePath(previousPath);
+            SEATUNNEL_CONFIG
+                    .getEngineConfig()
+                    .getConnectorJarStorageConfig()
+                    .setStoragePath(previousPath);
             if (instance2 != null && instance2.node.isRunning()) {
                 instance2.shutdown();
             }

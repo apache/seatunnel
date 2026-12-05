@@ -42,6 +42,7 @@ import org.apache.seatunnel.engine.server.rest.service.RestServices;
 import org.apache.seatunnel.engine.server.rpc.WorkerExecutionGateway;
 import org.apache.seatunnel.engine.server.rpc.WorkerTaskGateway;
 import org.apache.seatunnel.engine.server.service.jar.ConnectorArtifactGateway;
+import org.apache.seatunnel.engine.server.service.jar.JobConnectorPackages;
 import org.apache.seatunnel.engine.server.service.slot.WorkerSlots;
 import org.apache.seatunnel.engine.store.event.EventBufferFactory;
 
@@ -57,6 +58,10 @@ import java.util.function.Supplier;
  * and message delivery reuse the binding.
  */
 public interface MemberBindings {
+    default JobConnectorPackages connectorPackages(EngineMember member) {
+        return new JobConnectorPackages(member);
+    }
+
     /**
      * Wraps the encoded submission in the representation accepted by this member's job store. The
      * coordinator persists the returned record before making the job visible to the scheduler.

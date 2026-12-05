@@ -34,6 +34,10 @@ public class RefCount implements IdentifiedDataSerializable {
 
     public RefCount() {}
 
+    public RefCount(long references) {
+        this.references = references;
+    }
+
     @Override
     public int getFactoryId() {
         return LegacyJobTypeIds.FACTORY_ID;
