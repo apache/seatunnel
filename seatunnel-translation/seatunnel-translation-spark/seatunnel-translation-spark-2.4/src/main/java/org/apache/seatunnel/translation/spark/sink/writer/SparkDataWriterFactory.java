@@ -17,8 +17,6 @@
 
 package org.apache.seatunnel.translation.spark.sink.writer;
 
-import org.apache.seatunnel.api.event.DefaultEventProcessor;
-import org.apache.seatunnel.api.sink.DefaultSinkWriterContext;
 import org.apache.seatunnel.api.sink.DirtyDataAwareSinkWriter;
 import org.apache.seatunnel.api.sink.DirtyRecordCollector;
 import org.apache.seatunnel.api.sink.NoOpDirtyRecordCollector;
@@ -28,6 +26,7 @@ import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.translation.spark.execution.MultiTableManager;
+import org.apache.seatunnel.translation.spark.sink.SparkSinkWriterContext;
 
 import org.apache.spark.sql.catalyst.InternalRow;
 import org.apache.spark.sql.sources.v2.writer.DataWriter;
@@ -83,11 +82,10 @@ public class SparkDataWriterFactory<CommitInfoT, StateT> implements DataWriterFa
     @Override
     public DataWriter<InternalRow> createDataWriter(int partitionId, long taskId, long epochId) {
         org.apache.seatunnel.api.sink.SinkWriter.Context context =
-                new DefaultSinkWriterContext(
-                        (int) taskId,
-                        parallelism,
-                        new DefaultEventProcessor(jobId),
-                        dirtyRecordCollector);
+                // Preserve task-based identifiers for existing sinks; Kafka uses the stable
+                // partition index.
+                new SparkSinkWriterContext(
+                        jobId, partitionId, taskId, parallelism, dirtyRecordCollector);
         SinkWriter<SeaTunnelRow, CommitInfoT, StateT> writer;
         SinkCommitter<CommitInfoT> committer;
         try {
