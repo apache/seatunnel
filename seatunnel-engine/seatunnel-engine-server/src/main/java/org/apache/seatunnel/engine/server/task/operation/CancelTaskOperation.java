@@ -17,8 +17,10 @@
 
 package org.apache.seatunnel.engine.server.task.operation;
 
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
 import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 
@@ -34,7 +36,8 @@ import java.io.IOException;
  * is cancelled, the {@link org.apache.seatunnel.engine.server.TaskExecutionService} will notified
  * JobMaster
  */
-public class CancelTaskOperation extends TracingOperation implements IdentifiedDataSerializable {
+public class CancelTaskOperation extends TracingOperation
+        implements IdentifiedDataSerializable, RpcOperation {
     private TaskGroupLocation taskGroupLocation;
 
     public CancelTaskOperation() {}
@@ -61,6 +64,22 @@ public class CancelTaskOperation extends TracingOperation implements IdentifiedD
                         .invoke(
                                 TaskRpc.CANCEL_TASK_GROUP,
                                 TaskRpc.encodeTaskGroupRequest(taskGroupLocation)));
+    }
+
+    @Override
+    public RpcMethod rpcMethod() {
+        return TaskRpc.CANCEL_TASK_GROUP;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return TaskRpc.encodeTaskGroupRequest(taskGroupLocation);
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        TaskRpc.decodeEmptyResponse(payload);
+        return null;
     }
 
     @Override

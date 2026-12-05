@@ -29,8 +29,8 @@ import org.apache.seatunnel.engine.server.checkpoint.CheckpointPlan;
 import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.execution.ExecutionPlanGenerator;
+import org.apache.seatunnel.engine.server.runtime.CoordinatorRuntime;
 
-import com.hazelcast.spi.impl.NodeEngine;
 import lombok.NonNull;
 
 import java.util.Map;
@@ -40,7 +40,7 @@ public class PlanUtils {
 
     public static Tuple2<PhysicalPlan, Map<Integer, CheckpointPlan>> fromLogicalDAG(
             @NonNull LogicalDag logicalDag,
-            @NonNull NodeEngine nodeEngine,
+            @NonNull CoordinatorRuntime coordinatorRuntime,
             @NonNull JobImmutableInformation jobImmutableInformation,
             long initializationTimestamp,
             @NonNull ExecutorService executorService,
@@ -55,7 +55,7 @@ public class PlanUtils {
                         new ExecutionPlanGenerator(
                                         logicalDag, jobImmutableInformation, engineConfig)
                                 .generate(),
-                        nodeEngine,
+                        coordinatorRuntime,
                         jobImmutableInformation,
                         initializationTimestamp,
                         executorService,

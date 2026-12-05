@@ -33,6 +33,7 @@ import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.execution.TaskGroupDefaultImpl;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.runtime.HazelcastCoordinatorRuntime;
 import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
 
 import org.junit.jupiter.api.Assertions;
@@ -199,7 +200,7 @@ class PhysicalVertexTest extends AbstractSeaTunnelServerTest<PhysicalVertexTest>
                 Collections.emptyList(),
                 jobImmutableInformation,
                 System.currentTimeMillis(),
-                nodeEngine,
+                new HazelcastCoordinatorRuntime(nodeEngine, server),
                 new HazelcastJobStateStore(runningJobStateIMap),
                 new HazelcastStateTimestampStateStore(runningJobStateTimestampsIMap),
                 server.getTaskPayloadSerializer());

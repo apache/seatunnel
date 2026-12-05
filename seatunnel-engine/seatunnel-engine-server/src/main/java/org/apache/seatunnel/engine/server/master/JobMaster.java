@@ -38,7 +38,6 @@ import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
-import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastEngineIdGenerator;
 import org.apache.seatunnel.engine.cluster.identity.EngineIdGenerator;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
@@ -90,6 +89,8 @@ import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.Sl
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotRatioStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SystemLoadStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.runtime.CoordinatorRuntime;
+import org.apache.seatunnel.engine.server.runtime.HazelcastCoordinatorRuntime;
 import org.apache.seatunnel.engine.server.task.operation.CleanTaskGroupContextOperation;
 import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupMetricsOperation;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
@@ -137,6 +138,9 @@ public class JobMaster {
     private final Data jobImmutableInformationData;
 
     private final NodeEngine nodeEngine;
+
+    /** Control-plane services the physical plan and checkpointing use. */
+    private final CoordinatorRuntime coordinatorRuntime;
 
     private final ExecutorService executorService;
 
@@ -214,8 +218,9 @@ public class JobMaster {
         this.jobId = jobId;
         this.jobImmutableInformationData = jobImmutableInformationData;
         this.nodeEngine = nodeEngine;
+        this.coordinatorRuntime = new HazelcastCoordinatorRuntime(nodeEngine, seaTunnelServer);
         this.executorService = executorService;
-        flakeIdGenerator = new HazelcastEngineIdGenerator(this.nodeEngine.getHazelcastInstance());
+        flakeIdGenerator = coordinatorRuntime.idGenerator();
         this.ownedSlotProfilesStore = ownedSlotProfilesStore;
         this.resourceManager = resourceManager;
         this.jobHistoryService = jobHistoryService;
@@ -292,7 +297,7 @@ public class JobMaster {
             final Tuple2<PhysicalPlan, Map<Integer, CheckpointPlan>> planTuple =
                     PlanUtils.fromLogicalDAG(
                             logicalDag,
-                            nodeEngine,
+                            coordinatorRuntime,
                             jobImmutableInformation,
                             initializationTimestamp,
                             executorService,

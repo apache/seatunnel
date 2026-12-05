@@ -58,6 +58,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupDefaultImpl;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.observability.ObservabilityConfig;
+import org.apache.seatunnel.engine.server.runtime.CoordinatorRuntime;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.SinkAggregatedCommitterTask;
 import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
@@ -66,7 +67,6 @@ import org.apache.seatunnel.engine.server.task.TransformSeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.group.TaskGroupWithIntermediateBlockingQueue;
 import org.apache.seatunnel.engine.server.task.group.TaskGroupWithIntermediateDisruptor;
 
-import com.hazelcast.spi.impl.NodeEngine;
 import lombok.NonNull;
 
 import java.io.IOException;
@@ -102,7 +102,7 @@ public class PhysicalPlanGenerator {
 
     private final ClassLoaderService classLoaderService;
 
-    private final NodeEngine nodeEngine;
+    private final CoordinatorRuntime coordinatorRuntime;
 
     private final EngineIdGenerator flakeIdGenerator;
 
@@ -137,7 +137,7 @@ public class PhysicalPlanGenerator {
 
     public PhysicalPlanGenerator(
             @NonNull ExecutionPlan executionPlan,
-            @NonNull NodeEngine nodeEngine,
+            @NonNull CoordinatorRuntime coordinatorRuntime,
             @NonNull JobImmutableInformation jobImmutableInformation,
             long initializationTimestamp,
             @NonNull ExecutorService executorService,
@@ -148,7 +148,7 @@ public class PhysicalPlanGenerator {
             @NonNull QueueType queueType,
             @NonNull TaskPayloadSerializer taskPayloadSerializer) {
         this.pipelines = executionPlan.getPipelines();
-        this.nodeEngine = nodeEngine;
+        this.coordinatorRuntime = coordinatorRuntime;
         this.jobImmutableInformation = jobImmutableInformation;
         this.initializationTimestamp = initializationTimestamp;
         this.executorService = executorService;
@@ -331,7 +331,7 @@ public class PhysicalPlanGenerator {
                                                 sinkAction.getConnectorJarIdentifiers()),
                                         jobImmutableInformation,
                                         initializationTimestamp,
-                                        nodeEngine,
+                                        coordinatorRuntime,
                                         runningJobStateStore,
                                         runningJobStateTimestampsIMap,
                                         taskPayloadSerializer);
@@ -385,7 +385,7 @@ public class PhysicalPlanGenerator {
                                     Collections.singletonList(t.getConnectorPluginJars()),
                                     jobImmutableInformation,
                                     initializationTimestamp,
-                                    nodeEngine,
+                                    coordinatorRuntime,
                                     runningJobStateStore,
                                     runningJobStateTimestampsIMap,
                                     taskPayloadSerializer);
@@ -517,7 +517,7 @@ public class PhysicalPlanGenerator {
                                                     jarIdentifiers,
                                                     jobImmutableInformation,
                                                     initializationTimestamp,
-                                                    nodeEngine,
+                                                    coordinatorRuntime,
                                                     runningJobStateStore,
                                                     runningJobStateTimestampsIMap,
                                                     taskPayloadSerializer));
@@ -540,7 +540,7 @@ public class PhysicalPlanGenerator {
                                                     jarIdentifiers,
                                                     jobImmutableInformation,
                                                     initializationTimestamp,
-                                                    nodeEngine,
+                                                    coordinatorRuntime,
                                                     runningJobStateStore,
                                                     runningJobStateTimestampsIMap,
                                                     taskPayloadSerializer));

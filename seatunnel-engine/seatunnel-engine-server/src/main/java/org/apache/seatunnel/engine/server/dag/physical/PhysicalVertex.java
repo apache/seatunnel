@@ -32,7 +32,6 @@ import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.server.common.statestore.EngineStateStoresAccess;
 import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.slot.SlotProfileStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimestampStateStore;
@@ -46,17 +45,14 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupDefaultImpl;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.runtime.CoordinatorRuntime;
 import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.CancelTaskOperation;
 import org.apache.seatunnel.engine.server.task.operation.CheckTaskGroupIsExecutingOperation;
 import org.apache.seatunnel.engine.server.task.operation.DeployTaskOperation;
-import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import com.hazelcast.cluster.Address;
-import com.hazelcast.cluster.Member;
-import com.hazelcast.spi.impl.NodeEngine;
-import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
 
@@ -120,7 +116,7 @@ public class PhysicalVertex {
      */
     private final StateTimestampStateStore runningJobStateTimestampsIMap;
 
-    private final NodeEngine nodeEngine;
+    private final CoordinatorRuntime coordinatorRuntime;
 
     private JobMaster jobMaster;
 
@@ -142,7 +138,7 @@ public class PhysicalVertex {
             List<Set<ConnectorJarIdentifier>> connectorJarIdentifiers,
             @NonNull JobImmutableInformation jobImmutableInformation,
             long initializationTimestamp,
-            @NonNull NodeEngine nodeEngine,
+            @NonNull CoordinatorRuntime coordinatorRuntime,
             @NonNull JobStateStore runningJobStateStore,
             @NonNull StateTimestampStateStore runningJobStateTimestampsIMap,
             @NonNull TaskPayloadSerializer taskPayloadSerializer) {
@@ -170,7 +166,7 @@ public class PhysicalVertex {
 
         this.currExecutionState = (ExecutionState) runningJobStateStore.get(taskGroupLocation);
 
-        this.nodeEngine = nodeEngine;
+        this.coordinatorRuntime = coordinatorRuntime;
         this.taskFullName =
                 String.format(
                         "Job (%s), Pipeline: [(%d/%d)], task: [%s (%d/%d)], taskGroupLocation: [%s]",
@@ -220,30 +216,21 @@ public class PhysicalVertex {
 
     private boolean checkTaskGroupIsExecuting(TaskGroupLocation taskGroupLocation) {
         SlotProfileStateStore ownedSlotProfilesStore =
-                EngineStateStoresAccess.fromNodeEngine(nodeEngine).slotProfileStateStore();
+                coordinatorRuntime.stateStores().slotProfileStateStore();
         SlotProfile slotProfile =
                 getOwnedSlotProfilesByTaskGroup(taskGroupLocation, ownedSlotProfilesStore);
         if (null != slotProfile) {
             Address worker = slotProfile.getWorker();
-            List<Address> members =
-                    nodeEngine.getClusterService().getMembers().stream()
-                            .map(Member::getAddress)
-                            .collect(Collectors.toList());
-            if (!members.contains(worker)) {
+            if (!coordinatorRuntime.members().contains(worker)) {
                 log.warn(
                         "The node:{} running the taskGroup {} no longer exists, return false.",
                         worker.toString(),
                         taskGroupLocation);
                 return false;
             }
-            InvocationFuture<Object> invoke =
-                    nodeEngine
-                            .getOperationService()
-                            .createInvocationBuilder(
-                                    SeaTunnelServer.SERVICE_NAME,
-                                    new CheckTaskGroupIsExecutingOperation(taskGroupLocation),
-                                    worker)
-                            .invoke();
+            java.util.concurrent.CompletableFuture<Object> invoke =
+                    coordinatorRuntime.callWorker(
+                            worker, new CheckTaskGroupIsExecutingOperation(taskGroupLocation));
             try {
                 return (Boolean) invoke.get();
             } catch (InterruptedException | ExecutionException e) {
@@ -267,15 +254,14 @@ public class PhysicalVertex {
         return null;
     }
 
-    private TaskDeployState deployOnLocal(@NonNull SlotProfile slotProfile) throws Exception {
+    private TaskDeployState deployOnLocal(
+            @NonNull SlotProfile slotProfile, @NonNull SeaTunnelServer server) {
         return deployInternal(
-                taskGroupImmutableInformation -> {
-                    SeaTunnelServer server = nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
-                    return server.getSlotService()
-                            .getSlotContext(slotProfile)
-                            .getTaskExecutionService()
-                            .deployTask(taskGroupImmutableInformation);
-                });
+                taskGroupImmutableInformation ->
+                        server.getSlotService()
+                                .getSlotContext(slotProfile)
+                                .getTaskExecutionService()
+                                .deployTask(taskGroupImmutableInformation));
     }
 
     private TaskDeployState deployOnRemote(@NonNull SlotProfile slotProfile) {
@@ -283,15 +269,13 @@ public class PhysicalVertex {
                 taskGroupImmutableInformation -> {
                     try {
                         return (TaskDeployState)
-                                NodeEngineUtil.sendOperationToMemberNode(
-                                                nodeEngine,
+                                coordinatorRuntime
+                                        .callWorker(
+                                                slotProfile.getWorker(),
                                                 new DeployTaskOperation(
                                                         slotProfile,
-                                                        nodeEngine
-                                                                .getSerializationService()
-                                                                .toData(
-                                                                        taskGroupImmutableInformation)),
-                                                slotProfile.getWorker())
+                                                        taskGroupImmutableInformation,
+                                                        taskPayloadSerializer))
                                         .get();
                     } catch (Exception e) {
                         if (getExecutionState().isEndState()) {
@@ -315,8 +299,11 @@ public class PhysicalVertex {
     // This method must not throw an exception
     public TaskDeployState deploy(@NonNull SlotProfile slotProfile) {
         try {
-            if (slotProfile.getWorker().equals(nodeEngine.getThisAddress())) {
-                return deployOnLocal(slotProfile);
+            SeaTunnelServer localServer =
+                    coordinatorRuntime.getService(SeaTunnelServer.SERVICE_NAME);
+            if (localServer != null
+                    && slotProfile.getWorker().equals(coordinatorRuntime.localAddress())) {
+                return deployOnLocal(slotProfile, localServer);
             } else {
                 return deployOnRemote(slotProfile);
             }
@@ -473,20 +460,15 @@ public class PhysicalVertex {
         Address executionAddress = getCurrentExecutionAddress();
         while (!taskFuture.isDone()
                 && executionAddress != null
-                && nodeEngine.getClusterService().getMember(executionAddress) != null) {
+                && coordinatorRuntime.isMember(executionAddress)) {
             try {
                 i++;
                 log.info(
                         String.format(
                                 "Send cancel %s operator to member %s",
                                 taskFullName, executionAddress));
-                nodeEngine
-                        .getOperationService()
-                        .createInvocationBuilder(
-                                Constant.SEATUNNEL_SERVICE_NAME,
-                                new CancelTaskOperation(taskGroupLocation),
-                                executionAddress)
-                        .invoke()
+                coordinatorRuntime
+                        .callWorker(executionAddress, new CancelTaskOperation(taskGroupLocation))
                         .get();
                 return;
             } catch (Exception e) {

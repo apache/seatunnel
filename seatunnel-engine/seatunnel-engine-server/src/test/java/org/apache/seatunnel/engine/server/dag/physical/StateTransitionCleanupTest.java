@@ -49,6 +49,7 @@ import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.runtime.HazelcastCoordinatorRuntime;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -392,7 +393,7 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
         PhysicalPlan physicalPlan =
                 PlanUtils.fromLogicalDAG(
                                 logicalDag,
-                                nodeEngine,
+                                new HazelcastCoordinatorRuntime(nodeEngine, server),
                                 jobImmutableInformation,
                                 System.currentTimeMillis(),
                                 Executors.newCachedThreadPool(),

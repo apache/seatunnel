@@ -50,6 +50,7 @@ import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.common.statestore.jobstate.hazelcast.HazelcastJobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.timestamp.hazelcast.HazelcastStateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PlanUtils;
+import org.apache.seatunnel.engine.server.runtime.HazelcastCoordinatorRuntime;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -92,7 +93,7 @@ public class CheckpointPlanTest extends AbstractSeaTunnelServerTest {
         Map<Integer, CheckpointPlan> checkpointPlans =
                 PlanUtils.fromLogicalDAG(
                                 logicalDag,
-                                nodeEngine,
+                                new HazelcastCoordinatorRuntime(nodeEngine, server),
                                 jobInfo,
                                 System.currentTimeMillis(),
                                 Executors.newCachedThreadPool(),

@@ -19,15 +19,23 @@ package org.apache.seatunnel.engine.server.rpc;
 
 import org.apache.seatunnel.engine.cluster.exception.ClusterUnavailableException;
 import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
+import org.apache.seatunnel.engine.cluster.serialization.TaskPayloadSerializer;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskReportStatusOperation;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.execution.Task;
+import org.apache.seatunnel.engine.server.execution.TaskDeployState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.SyncWorkerProfileOperation;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
+import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
+import org.apache.seatunnel.engine.server.task.operation.CancelTaskOperation;
+import org.apache.seatunnel.engine.server.task.operation.CheckTaskGroupIsExecutingOperation;
+import org.apache.seatunnel.engine.server.task.operation.DeployTaskOperation;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
 import org.junit.jupiter.api.Assertions;
@@ -37,6 +45,7 @@ import org.mockito.Mockito;
 import com.hazelcast.cluster.Address;
 import com.hazelcast.spi.impl.operationservice.Operation;
 
+import java.util.Collections;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -199,6 +208,69 @@ class TaskRpcTransportTest {
         } finally {
             executor.shutdownNow();
         }
+    }
+
+    @Test
+    void theDeployEnvelopeCarriesTheGroupOverEitherControlPlane() throws Exception {
+        TaskGroupLocation groupLocation = new TaskGroupLocation(11L, 2, 33L);
+        TaskGroupImmutableInformation group =
+                new TaskGroupImmutableInformation(
+                        11L,
+                        44L,
+                        TaskGroupType.DEFAULT,
+                        groupLocation,
+                        "group",
+                        Collections.singletonList(new byte[] {1, 2}),
+                        Collections.emptyList(),
+                        Collections.emptyList());
+        SlotProfile slot = new SlotProfile(new Address("127.0.0.1", 5804), 7, null, "sequence");
+        DeployTaskOperation operation = new DeployTaskOperation(slot, group, payloadSerializer());
+
+        Assertions.assertEquals(TaskRpc.DEPLOY_TASK, operation.rpcMethod());
+        TaskRpc.DeployTaskRequest decoded =
+                TaskRpc.decodeDeployTaskRequest(operation.encodeRequest());
+        Assertions.assertEquals(groupLocation, decoded.getGroup().getTaskGroupLocation());
+        Assertions.assertEquals(44L, decoded.getGroup().getExecutionId());
+        Assertions.assertEquals(5804, decoded.getWorker().getPort());
+        Assertions.assertEquals(7, decoded.getSlotId());
+
+        TaskDeployState state =
+                (TaskDeployState)
+                        operation.decodeResponse(
+                                TaskRpc.encodeTaskDeployStateResponse(TaskDeployState.success()));
+        Assertions.assertTrue(state.isSuccess());
+    }
+
+    @Test
+    void theCheckAndCancelEnvelopesShareTheWorkerHandlers() {
+        TaskGroupLocation location = new TaskGroupLocation(5L, 6, 7L);
+
+        CheckTaskGroupIsExecutingOperation check = new CheckTaskGroupIsExecutingOperation(location);
+        Assertions.assertEquals(TaskRpc.TASK_GROUP_EXECUTING, check.rpcMethod());
+        Assertions.assertEquals(
+                location,
+                TaskRpc.decodeTaskGroupExecutingRequest(check.encodeRequest()).getLocation());
+        Assertions.assertTrue((Boolean) check.decodeResponse(TaskRpc.encodeBooleanResponse(true)));
+
+        CancelTaskOperation cancel = new CancelTaskOperation(location);
+        Assertions.assertEquals(TaskRpc.CANCEL_TASK_GROUP, cancel.rpcMethod());
+        Assertions.assertEquals(
+                location, TaskRpc.decodeTaskGroupRequest(cancel.encodeRequest()).getLocation());
+        Assertions.assertNull(cancel.decodeResponse(TaskRpc.encodeEmptyResponse()));
+    }
+
+    private static TaskPayloadSerializer payloadSerializer() {
+        return new TaskPayloadSerializer() {
+            @Override
+            public byte[] serialize(Object payload) {
+                return new byte[0];
+            }
+
+            @Override
+            public Object deserialize(byte[] payload) {
+                return payload;
+            }
+        };
     }
 
     private static TaskExecutionContext context(TaskRpcTransport transport) {
