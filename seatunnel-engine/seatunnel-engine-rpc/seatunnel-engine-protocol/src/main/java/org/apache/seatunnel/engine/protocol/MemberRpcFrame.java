@@ -132,7 +132,10 @@ public final class MemberRpcFrame {
 
     /** Reads a binary field after verifying that the complete value fits in the received frame. */
     public static byte[] readBytes(DataInputStream in) throws IOException {
-        int length = in.readInt();
+        return readBytes(in, in.readInt());
+    }
+
+    static byte[] readBytes(DataInputStream in, int length) throws IOException {
         if (length < 0 || length > in.available()) {
             throw new ProtocolException("Invalid member RPC field length " + length);
         }

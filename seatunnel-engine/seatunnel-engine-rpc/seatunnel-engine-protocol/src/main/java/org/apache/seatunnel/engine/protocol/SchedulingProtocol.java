@@ -39,12 +39,13 @@ import static org.apache.seatunnel.engine.protocol.WorkerCommandProtocol.readEnd
 import static org.apache.seatunnel.engine.protocol.WorkerCommandProtocol.writeEndpoint;
 
 /**
- * Version-one records for scheduling, worker inventories and connector caches. Optional values use
- * a presence byte. Slots carry the owning job and the allocation sequence so a delayed release
- * cannot free a later assignment of the same slot.
+ * Version-one records for scheduling, worker inventories and connector caches. Optional slot and
+ * resource values use a presence byte. Slots carry the owning job and allocation sequence so a
+ * delayed release cannot free a later assignment of the same slot.
  */
 public final class SchedulingProtocol {
     public static final int MAGIC = 0x5a524553;
+    private static final int ABSENT_JAR_KEY = -1;
 
     private SchedulingProtocol() {}
 
@@ -234,16 +235,27 @@ public final class SchedulingProtocol {
         return worker;
     }
 
+    /** Writes the original length-prefixed key, or length -1 for an archive without a key. */
     public static void writeJarId(DataOutputStream out, ConnectorJarIdentifier id)
             throws IOException {
-        MemberRpcFrame.writeBytes(out, id.getConnectorJarID());
+        byte[] key = id.getConnectorJarID();
+        if (key == null) {
+            out.writeInt(ABSENT_JAR_KEY);
+        } else {
+            MemberRpcFrame.writeBytes(out, key);
+        }
         out.writeUTF(id.getType().name());
         out.writeUTF(id.getFileName());
         out.writeUTF(id.getStoragePath());
     }
 
+    /**
+     * Restores the connector cache identity, preserving the distinction between null and empty
+     * keys.
+     */
     public static ConnectorJarIdentifier readJarId(DataInputStream in) throws IOException {
-        byte[] key = MemberRpcFrame.readBytes(in);
+        int length = in.readInt();
+        byte[] key = length == ABSENT_JAR_KEY ? null : MemberRpcFrame.readBytes(in, length);
         ConnectorJarType type = ConnectorJarType.valueOf(in.readUTF());
         return ConnectorJarIdentifier.of(key, type, in.readUTF(), in.readUTF());
     }

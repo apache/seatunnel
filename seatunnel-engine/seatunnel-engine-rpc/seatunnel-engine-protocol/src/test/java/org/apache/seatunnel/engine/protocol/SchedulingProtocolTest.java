@@ -18,6 +18,8 @@
 package org.apache.seatunnel.engine.protocol;
 
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
+import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
+import org.apache.seatunnel.engine.core.job.ConnectorJarType;
 import org.apache.seatunnel.engine.protocol.SchedulingProtocol.Command;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
@@ -40,6 +42,55 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class SchedulingProtocolTest {
+    @Test
+    void jarIdentifierPreservesAbsentEmptyAndAssignedKeys() throws IOException {
+        for (byte[] key : new byte[][] {null, new byte[0], {1, 2}}) {
+            ConnectorJarIdentifier identifier =
+                    ConnectorJarIdentifier.of(
+                            key,
+                            ConnectorJarType.CONNECTOR_PLUGIN_JAR,
+                            "test.jar",
+                            "/plugins/test.jar");
+            int command = Command.INSTALL_JAR.id();
+            byte[] frame =
+                    MemberRpcFrame.encode(
+                            SchedulingProtocol.MAGIC,
+                            command,
+                            out -> SchedulingProtocol.writeJarId(out, identifier));
+            byte[] expected =
+                    MemberRpcFrame.encode(
+                            SchedulingProtocol.MAGIC,
+                            command,
+                            out -> {
+                                out.writeInt(key == null ? -1 : key.length);
+                                if (key != null) {
+                                    out.write(key);
+                                }
+                                out.writeUTF("CONNECTOR_PLUGIN_JAR");
+                                out.writeUTF("test.jar");
+                                out.writeUTF("/plugins/test.jar");
+                            });
+            assertArrayEquals(expected, frame);
+            MemberRpcFrame.Reader reader = MemberRpcFrame.open(expected, SchedulingProtocol.MAGIC);
+            assertEquals(identifier, SchedulingProtocol.readJarId(reader.input()));
+            reader.end();
+        }
+    }
+
+    @Test
+    void rejectsInvalidOrTruncatedJarKeyLengths() throws IOException {
+        for (int length : new int[] {-2, Integer.MAX_VALUE}) {
+            byte[] frame =
+                    MemberRpcFrame.encode(
+                            SchedulingProtocol.MAGIC,
+                            Command.DELETE_JAR.id(),
+                            out -> out.writeInt(length));
+            MemberRpcFrame.Reader reader = MemberRpcFrame.open(frame, SchedulingProtocol.MAGIC);
+            assertThrows(
+                    ProtocolException.class, () -> SchedulingProtocol.readJarId(reader.input()));
+        }
+    }
+
     @Test
     void replyBelongsToTheRequestedCommandAndConsumesItsCompleteBody() throws Exception {
         int command = SchedulingProtocol.Command.SYNC.id();
