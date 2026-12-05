@@ -575,7 +575,9 @@ class DeepsetIT extends TestSuiteBase {
     private Settings resumable(String name, Input row) {
         Settings settings = new Settings(name, row);
         settings.splits = 2;
-        settings.interval = 60000;
+        // FakeSource also applies this interval after an empty poll at startup.
+        // Leave a checkpoint window between splits within the first-write wait.
+        settings.interval = 10000;
         return settings;
     }
 
@@ -586,6 +588,9 @@ class DeepsetIT extends TestSuiteBase {
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
+                    .failFast(
+                            "Deepset job ended before the expected scripted writes",
+                            running::isDone)
                     .until(() -> engine.lines(s.name + ".requests").size() == steps.size());
             long baseline = engine.completedAcrossPipelines(id);
             Awaitility.await()
