@@ -1978,7 +1978,7 @@ public class CoordinatorService {
         LogicalDag logicalDag =
                 DAGUtils.restoreLogicalDag(
                         jobImmutableInformation,
-                        nodeEngine.getSerializationService(),
+                        coordinatorRuntime.taskPayloadSerializer(),
                         classLoaderService);
         return DAGUtils.getJobDAGInfo(
                 logicalDag,

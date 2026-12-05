@@ -264,7 +264,7 @@ public class JobMaster {
         logicalDag =
                 DAGUtils.restoreLogicalDag(
                         jobImmutableInformation,
-                        nodeEngine.getSerializationService(),
+                        coordinatorRuntime.taskPayloadSerializer(),
                         logicalVertexClassLoaders);
 
         Map<Long, ClassLoader> logicalVertexIdClassLoaderMap = new HashMap<>();

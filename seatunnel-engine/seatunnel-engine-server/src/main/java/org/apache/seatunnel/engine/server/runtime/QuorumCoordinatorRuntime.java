@@ -22,8 +22,8 @@ import org.apache.seatunnel.engine.cluster.exception.ClusterUnavailableException
 import org.apache.seatunnel.engine.cluster.identity.EngineIdGenerator;
 import org.apache.seatunnel.engine.cluster.membership.WorkerMember;
 import org.apache.seatunnel.engine.cluster.membership.WorkerMembership;
-import org.apache.seatunnel.engine.cluster.serialization.JavaTaskPayloadSerializer;
 import org.apache.seatunnel.engine.cluster.serialization.TaskPayloadSerializer;
+import org.apache.seatunnel.engine.core.job.EngineJobPayloadSerializer;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
 import org.apache.seatunnel.engine.server.rpc.RpcOperation;
 import org.apache.seatunnel.engine.server.rpc.WorkerRpcTransport;
@@ -47,7 +47,8 @@ import java.util.stream.Collectors;
 @Experimental
 public final class QuorumCoordinatorRuntime implements CoordinatorRuntime {
 
-    private static final TaskPayloadSerializer PAYLOAD_SERIALIZER = new JavaTaskPayloadSerializer();
+    private static final TaskPayloadSerializer PAYLOAD_SERIALIZER =
+            new EngineJobPayloadSerializer();
 
     private final WorkerMembership membership;
     private final Address localAddress;
