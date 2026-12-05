@@ -17,9 +17,11 @@
 
 package org.apache.seatunnel.engine.server.checkpoint.operation;
 
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.rpc.CheckpointRpc;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
 import org.apache.seatunnel.engine.server.serializable.CheckpointDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
@@ -31,7 +33,7 @@ import lombok.NoArgsConstructor;
 import java.io.IOException;
 
 @NoArgsConstructor
-public class CheckpointBarrierTriggerOperation extends TaskOperation {
+public class CheckpointBarrierTriggerOperation extends TaskOperation implements RpcOperation {
     protected Barrier barrier;
 
     public CheckpointBarrierTriggerOperation(Barrier barrier, TaskLocation taskLocation) {
@@ -70,5 +72,21 @@ public class CheckpointBarrierTriggerOperation extends TaskOperation {
                         .invoke(
                                 CheckpointRpc.TRIGGER_BARRIER,
                                 CheckpointRpc.encodeTaskBarrierRequest(taskLocation, barrier)));
+    }
+
+    @Override
+    public RpcMethod rpcMethod() {
+        return CheckpointRpc.TRIGGER_BARRIER;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return CheckpointRpc.encodeTaskBarrierRequest(taskLocation, barrier);
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        CheckpointRpc.decodeEmptyResponse(payload);
+        return null;
     }
 }

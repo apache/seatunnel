@@ -17,9 +17,11 @@
 
 package org.apache.seatunnel.engine.server.checkpoint.operation;
 
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.rpc.CheckpointRpc;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
 import org.apache.seatunnel.engine.server.serializable.CheckpointDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
 
@@ -32,7 +34,7 @@ import java.io.IOException;
 
 @Getter
 @NoArgsConstructor
-public class CheckpointFinishedOperation extends TaskOperation {
+public class CheckpointFinishedOperation extends TaskOperation implements RpcOperation {
 
     private long checkpointId;
 
@@ -78,5 +80,21 @@ public class CheckpointFinishedOperation extends TaskOperation {
                                 CheckpointRpc.CHECKPOINT_FINISHED,
                                 CheckpointRpc.encodeTaskCheckpointRequest(
                                         taskLocation, checkpointId, successful)));
+    }
+
+    @Override
+    public RpcMethod rpcMethod() {
+        return CheckpointRpc.CHECKPOINT_FINISHED;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return CheckpointRpc.encodeTaskCheckpointRequest(taskLocation, checkpointId, successful);
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        CheckpointRpc.decodeEmptyResponse(payload);
+        return null;
     }
 }

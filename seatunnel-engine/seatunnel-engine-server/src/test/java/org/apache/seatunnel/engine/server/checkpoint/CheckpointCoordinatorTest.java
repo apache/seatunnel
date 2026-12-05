@@ -39,6 +39,8 @@ import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.runtime.CoordinatorRuntime;
+import org.apache.seatunnel.engine.server.runtime.HazelcastCoordinatorRuntime;
 import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
@@ -49,7 +51,6 @@ import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
 import com.hazelcast.map.IMap;
-import com.hazelcast.spi.impl.NodeEngine;
 import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 
 import java.nio.charset.StandardCharsets;
@@ -200,7 +201,7 @@ public class CheckpointCoordinatorTest
                         false,
                         RestoreMode.NONE,
                         null,
-                        nodeEngine,
+                        new HazelcastCoordinatorRuntime(nodeEngine, server),
                         null,
                         planMap,
                         checkpointConfig,
@@ -243,7 +244,7 @@ public class CheckpointCoordinatorTest
                             false,
                             RestoreMode.NONE,
                             null,
-                            nodeEngine,
+                            new HazelcastCoordinatorRuntime(nodeEngine, server),
                             null,
                             planMap,
                             checkpointConfig,
@@ -296,7 +297,7 @@ public class CheckpointCoordinatorTest
                             false,
                             RestoreMode.NONE,
                             null,
-                            nodeEngine,
+                            new HazelcastCoordinatorRuntime(nodeEngine, server),
                             null,
                             planMap,
                             checkpointConfig,
@@ -376,7 +377,7 @@ public class CheckpointCoordinatorTest
                             false,
                             RestoreMode.NONE,
                             null,
-                            nodeEngine,
+                            new HazelcastCoordinatorRuntime(nodeEngine, server),
                             mockJobMaster,
                             planMap,
                             checkpointConfig,
@@ -451,7 +452,7 @@ public class CheckpointCoordinatorTest
         TestCheckpointManager checkpointManager =
                 new TestCheckpointManager(
                         1L,
-                        nodeEngine,
+                        new HazelcastCoordinatorRuntime(nodeEngine, server),
                         planMap,
                         checkpointConfig,
                         server.getCheckpointService().getCheckpointStorage(),
@@ -1569,7 +1570,7 @@ class TestCheckpointManager extends CheckpointManager {
 
     public TestCheckpointManager(
             long jobId,
-            NodeEngine nodeEngine,
+            CoordinatorRuntime coordinatorRuntime,
             Map<Integer, CheckpointPlan> checkpointPlanMap,
             CheckpointConfig checkpointConfig,
             CheckpointStorage checkpointStorage,
@@ -1582,7 +1583,7 @@ class TestCheckpointManager extends CheckpointManager {
                 false,
                 RestoreMode.NONE,
                 null,
-                nodeEngine,
+                coordinatorRuntime,
                 null,
                 checkpointPlanMap,
                 checkpointConfig,
@@ -1594,7 +1595,8 @@ class TestCheckpointManager extends CheckpointManager {
     }
 
     @Override
-    protected InvocationFuture<?> sendOperationToMemberNode(TaskOperation operation) {
+    protected java.util.concurrent.CompletableFuture<?> sendOperationToMemberNode(
+            TaskOperation operation) {
         this.operations.add(operation);
         return null;
     }

@@ -17,9 +17,11 @@
 
 package org.apache.seatunnel.engine.server.checkpoint.operation;
 
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
 import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 import org.apache.seatunnel.engine.server.serializable.CheckpointDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
@@ -33,7 +35,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 @NoArgsConstructor
-public class NotifyTaskRestoreOperation extends TaskOperation {
+public class NotifyTaskRestoreOperation extends TaskOperation implements RpcOperation {
 
     private List<ActionSubtaskState> restoredState;
 
@@ -80,5 +82,21 @@ public class NotifyTaskRestoreOperation extends TaskOperation {
                         .invoke(
                                 TaskRpc.NOTIFY_TASK_RESTORE,
                                 TaskRpc.encodeTaskRestoreRequest(taskLocation, restoredState)));
+    }
+
+    @Override
+    public RpcMethod rpcMethod() {
+        return TaskRpc.NOTIFY_TASK_RESTORE;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return TaskRpc.encodeTaskRestoreRequest(taskLocation, restoredState);
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        TaskRpc.decodeEmptyResponse(payload);
+        return null;
     }
 }

@@ -32,6 +32,7 @@ import org.apache.seatunnel.engine.serializer.protobuf.ProtoStuffSerializer;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.jobstate.hazelcast.HazelcastJobStateStore;
+import org.apache.seatunnel.engine.server.runtime.HazelcastCoordinatorRuntime;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -293,7 +294,7 @@ public class CheckpointManagerTest extends AbstractSeaTunnelServerTest {
                 restoreMode,
                 restoreSourceJobId,
                 masterFailoverRestore,
-                nodeEngine,
+                new HazelcastCoordinatorRuntime(nodeEngine, server),
                 null,
                 planMap,
                 checkpointConfig,

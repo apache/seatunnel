@@ -17,8 +17,10 @@
 
 package org.apache.seatunnel.engine.server.checkpoint.operation;
 
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
 import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 import org.apache.seatunnel.engine.server.serializable.CheckpointDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
@@ -26,7 +28,7 @@ import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
 import lombok.NoArgsConstructor;
 
 @NoArgsConstructor
-public class NotifyTaskStartOperation extends TaskOperation {
+public class NotifyTaskStartOperation extends TaskOperation implements RpcOperation {
 
     public NotifyTaskStartOperation(TaskLocation taskLocation) {
         super(taskLocation);
@@ -50,5 +52,21 @@ public class NotifyTaskStartOperation extends TaskOperation {
                         .invoke(
                                 TaskRpc.NOTIFY_TASK_START,
                                 TaskRpc.encodeTaskLocationRequest(taskLocation)));
+    }
+
+    @Override
+    public RpcMethod rpcMethod() {
+        return TaskRpc.NOTIFY_TASK_START;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return TaskRpc.encodeTaskLocationRequest(taskLocation);
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        TaskRpc.decodeEmptyResponse(payload);
+        return null;
     }
 }

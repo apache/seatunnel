@@ -54,7 +54,6 @@ import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 import lombok.Getter;
 import lombok.NonNull;
 import lombok.SneakyThrows;
@@ -483,8 +482,8 @@ public class CheckpointCoordinator {
             LOG.info("all task already ready, skip notify task start");
             return;
         }
-        InvocationFuture<?>[] futures = notifyTaskStart();
-        CompletableFuture.allOf(futures).join();
+        java.util.concurrent.CompletableFuture<?>[] futures = notifyTaskStart();
+        java.util.concurrent.CompletableFuture.allOf(futures).join();
         if (!notifyCompleted(latestCompletedCheckpoint)) {
             return;
         }
@@ -506,14 +505,14 @@ public class CheckpointCoordinator {
                         completedCheckpoint.getJobId(),
                         completedCheckpoint.getPipelineId(),
                         completedCheckpoint.getCheckpointId());
-                InvocationFuture<?>[] invocationFutures =
+                java.util.concurrent.CompletableFuture<?>[] invocationFutures =
                         notifyCheckpointCompleted(completedCheckpoint);
-                CompletableFuture.allOf(invocationFutures).join();
+                java.util.concurrent.CompletableFuture.allOf(invocationFutures).join();
                 // Execution to this point means that all notifyCheckpointCompleted have been
                 // completed
-                InvocationFuture<?>[] invocationFuturesForEnd =
+                java.util.concurrent.CompletableFuture<?>[] invocationFuturesForEnd =
                         notifyCheckpointEnd(completedCheckpoint);
-                CompletableFuture.allOf(invocationFuturesForEnd).join();
+                java.util.concurrent.CompletableFuture.allOf(invocationFuturesForEnd).join();
             } catch (Throwable e) {
                 handleCoordinatorError(
                         "notify checkpoint completed failed",
@@ -532,7 +531,7 @@ public class CheckpointCoordinator {
      * NotifyTaskStartOperation} for each one. The operation is then dispatched to the corresponding
      * member node via the {@code checkpointManager}.
      *
-     * <p>The start notification is sent asynchronously, and an array of {@code InvocationFuture}
+     * <p>The start notification is sent asynchronously, and an array of {@code CompletableFuture}
      * objects is returned. Each future represents the remote invocation result for a specific
      * subtask.
      *
@@ -540,14 +539,14 @@ public class CheckpointCoordinator {
      * CompletableFuture.allOf(...)}) in order to ensure that all subtasks have successfully started
      * before proceeding with further actions such as triggering checkpoints.
      *
-     * @return an array of {@code InvocationFuture} instances corresponding to the asynchronous
+     * @return an array of {@code CompletableFuture} instances corresponding to the asynchronous
      *     start operations for each pipeline subtask
      */
-    public InvocationFuture<?>[] notifyTaskStart() {
+    public java.util.concurrent.CompletableFuture<?>[] notifyTaskStart() {
         return plan.getPipelineSubtasks().stream()
                 .map(NotifyTaskStartOperation::new)
                 .map(checkpointManager::sendOperationToMemberNode)
-                .toArray(InvocationFuture[]::new);
+                .toArray(java.util.concurrent.CompletableFuture[]::new);
     }
 
     public void reportCheckpointErrorFromTask(String errorMsg) {
@@ -1048,18 +1047,23 @@ public class CheckpointCoordinator {
 
                     // Trigger the barrier and wait for all tasks to ACK
                     LOG.debug("trigger checkpoint barrier {}", pendingCheckpoint.getInfo());
-                    CompletableFuture<InvocationFuture<?>[]> completableFutureArray =
-                            CompletableFuture.supplyAsync(
-                                            () ->
-                                                    new CheckpointBarrier(
-                                                            pendingCheckpoint.getCheckpointId(),
-                                                            pendingCheckpoint
-                                                                    .getCheckpointTimestamp(),
-                                                            pendingCheckpoint.getCheckpointType(),
-                                                            new HashSet<>(readyToCloseIdleTask),
-                                                            new HashSet<>(closedIdleTask)),
-                                            executorService)
-                                    .thenApplyAsync(this::triggerCheckpoint, executorService);
+                    CompletableFuture<java.util.concurrent.CompletableFuture<?>[]>
+                            completableFutureArray =
+                                    CompletableFuture.supplyAsync(
+                                                    () ->
+                                                            new CheckpointBarrier(
+                                                                    pendingCheckpoint
+                                                                            .getCheckpointId(),
+                                                                    pendingCheckpoint
+                                                                            .getCheckpointTimestamp(),
+                                                                    pendingCheckpoint
+                                                                            .getCheckpointType(),
+                                                                    new HashSet<>(
+                                                                            readyToCloseIdleTask),
+                                                                    new HashSet<>(closedIdleTask)),
+                                                    executorService)
+                                            .thenApplyAsync(
+                                                    this::triggerCheckpoint, executorService);
 
                     try {
                         CompletableFuture.allOf(completableFutureArray).get();
@@ -1236,7 +1240,8 @@ public class CheckpointCoordinator {
                                 entry -> new TaskStatistics(entry.getKey(), entry.getValue())));
     }
 
-    public InvocationFuture<?>[] triggerCheckpoint(CheckpointBarrier checkpointBarrier) {
+    public java.util.concurrent.CompletableFuture<?>[] triggerCheckpoint(
+            CheckpointBarrier checkpointBarrier) {
         return plan.getStartingSubtasks().stream()
                 .filter(
                         taskLocation ->
@@ -1247,7 +1252,7 @@ public class CheckpointCoordinator {
                                 new CheckpointBarrierTriggerOperation(
                                         checkpointBarrier, taskLocation))
                 .map(checkpointManager::sendOperationToMemberNode)
-                .toArray(InvocationFuture[]::new);
+                .toArray(java.util.concurrent.CompletableFuture[]::new);
     }
 
     /**
@@ -1512,7 +1517,8 @@ public class CheckpointCoordinator {
         }
     }
 
-    public InvocationFuture<?>[] notifyCheckpointCompleted(CompletedCheckpoint checkpoint) {
+    public java.util.concurrent.CompletableFuture<?>[] notifyCheckpointCompleted(
+            CompletedCheckpoint checkpoint) {
         if (checkpoint.getCheckpointType().isSchemaChangeAfterCheckpoint()) {
             completeSchemaChangeAfterCheckpoint(checkpoint);
         }
@@ -1522,10 +1528,11 @@ public class CheckpointCoordinator {
                                 new CheckpointFinishedOperation(
                                         taskLocation, checkpoint.getCheckpointId(), true))
                 .map(checkpointManager::sendOperationToMemberNode)
-                .toArray(InvocationFuture[]::new);
+                .toArray(java.util.concurrent.CompletableFuture[]::new);
     }
 
-    public InvocationFuture<?>[] notifyCheckpointEnd(CompletedCheckpoint checkpoint) {
+    public java.util.concurrent.CompletableFuture<?>[] notifyCheckpointEnd(
+            CompletedCheckpoint checkpoint) {
         if (checkpoint.getCheckpointType().isSchemaChangeCheckpoint()) {
             return plan.getPipelineSubtasks().stream()
                     .map(
@@ -1533,9 +1540,9 @@ public class CheckpointCoordinator {
                                     new CheckpointEndOperation(
                                             taskLocation, checkpoint.getCheckpointId(), true))
                     .map(checkpointManager::sendOperationToMemberNode)
-                    .toArray(InvocationFuture[]::new);
+                    .toArray(java.util.concurrent.CompletableFuture[]::new);
         }
-        return new InvocationFuture[0];
+        return new java.util.concurrent.CompletableFuture[0];
     }
 
     public boolean isCompleted() {

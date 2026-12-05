@@ -21,6 +21,8 @@ import org.apache.seatunnel.engine.cluster.exception.ClusterUnavailableException
 import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.cluster.serialization.TaskPayloadSerializer;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointFinishedOperation;
+import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskStartOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskReportStatusOperation;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.execution.Task;
@@ -257,6 +259,25 @@ class TaskRpcTransportTest {
         Assertions.assertEquals(
                 location, TaskRpc.decodeTaskGroupRequest(cancel.encodeRequest()).getLocation());
         Assertions.assertNull(cancel.decodeResponse(TaskRpc.encodeEmptyResponse()));
+    }
+
+    @Test
+    void theCheckpointCommandEnvelopesShareTheWorkerHandlers() {
+        TaskLocation location = new TaskLocation(new TaskGroupLocation(5L, 6, 7L), 8L, 0);
+
+        CheckpointFinishedOperation finished = new CheckpointFinishedOperation(location, 12L, true);
+        Assertions.assertEquals(CheckpointRpc.CHECKPOINT_FINISHED, finished.rpcMethod());
+        CheckpointRpc.TaskCheckpointRequest decoded =
+                CheckpointRpc.decodeTaskCheckpointRequest(finished.encodeRequest());
+        Assertions.assertEquals(location, decoded.getTaskLocation());
+        Assertions.assertEquals(12L, decoded.getCheckpointId());
+        Assertions.assertTrue(decoded.isSuccessful());
+        Assertions.assertNull(finished.decodeResponse(CheckpointRpc.encodeEmptyResponse()));
+
+        NotifyTaskStartOperation start = new NotifyTaskStartOperation(location);
+        Assertions.assertEquals(TaskRpc.NOTIFY_TASK_START, start.rpcMethod());
+        Assertions.assertEquals(location, TaskRpc.decodeTaskLocationRequest(start.encodeRequest()));
+        Assertions.assertNull(start.decodeResponse(TaskRpc.encodeEmptyResponse()));
     }
 
     private static TaskPayloadSerializer payloadSerializer() {

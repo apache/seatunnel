@@ -344,7 +344,7 @@ public class JobMaster {
                         jobImmutableInformation.getRestoreMode(),
                         jobImmutableInformation.getRestoreSourceJobId(),
                         restart,
-                        nodeEngine,
+                        coordinatorRuntime,
                         this,
                         checkpointPlanMap,
                         jobCheckpointConfig,
