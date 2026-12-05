@@ -397,6 +397,35 @@ public class HttpIT extends TestSuiteBase implements TestResource {
         Assertions.assertEquals(0, execResult.getExitCode());
     }
 
+    /** Verifies query routing and unchanged bare/parameterized form body bytes in packaged jobs. */
+    @TestTemplate
+    public void testPostRequestCompatibility(TestContainer container)
+            throws IOException, InterruptedException {
+        String raw = "{\"data\":{\"type\":1},\"tags\":[1,2]}";
+        for (String mode : new String[] {"text", "binary", "binary-bare"}) {
+            String path = "/regression/post-" + mode;
+            mockServerClient.clear(request().withPath(path), ClearType.LOG);
+            mockServerClient
+                    .when(request().withPath(path).withMethod("POST"))
+                    .respond(
+                            org.mockserver.model.HttpResponse.response()
+                                    .withStatusCode(200)
+                                    .withBody("ok"));
+            Container.ExecResult result = container.executeJob("/http_post_raw_" + mode + ".conf");
+            Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
+            org.mockserver.model.HttpRequest[] requests =
+                    mockServerClient.retrieveRecordedRequests(request().withPath(path));
+            Assertions.assertEquals(1, requests.length);
+            Assertions.assertEquals("2", requests[0].getFirstQueryStringParameter("page"));
+            Assertions.assertEquals(raw, requests[0].getBodyAsString());
+            Assertions.assertEquals(
+                    "binary-bare".equals(mode)
+                            ? "application/x-www-form-urlencoded"
+                            : "application/x-www-form-urlencoded; charset=UTF-8",
+                    requests[0].getFirstHeader("Content-Type"));
+        }
+    }
+
     @TestTemplate
     public void testMatomoDailyReports(TestContainer container)
             throws IOException, InterruptedException {
