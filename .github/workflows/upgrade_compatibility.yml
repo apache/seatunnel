@@ -69,6 +69,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Fetch verified Maven wrapper
+        run: bash tools/github/prepare_maven_wrapper.sh
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
