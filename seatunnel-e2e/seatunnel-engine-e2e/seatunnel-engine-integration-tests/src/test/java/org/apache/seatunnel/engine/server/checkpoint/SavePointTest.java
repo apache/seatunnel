@@ -21,6 +21,7 @@ import org.apache.seatunnel.common.utils.FileUtils;
 import org.apache.seatunnel.engine.common.exception.SavePointFailedException;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
+import org.apache.seatunnel.engine.core.checkpoint.CheckpointStatus;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 
 import org.junit.jupiter.api.Assertions;
@@ -91,35 +92,37 @@ public class SavePointTest extends AbstractSeaTunnelServerTest<SavePointTest> {
     }
 
     @Test
-    public void testSavePointWithMultiTimeRequest() throws InterruptedException {
+    public void testSavePointWithMultiTimeRequest() throws Exception {
         long jobId = System.currentTimeMillis();
         startJob(jobId, STREAM_CONF_WITH_SLEEP_PATH, false);
-        Thread.sleep(5000L);
-        PassiveCompletableFuture<Void> savepoint1 = server.getCoordinatorService().savePoint(jobId);
-        Thread.sleep(1000L);
-        PendingCheckpoint pendingCheckpoint1 =
-                server.getCoordinatorService()
-                        .getJobMaster(jobId)
-                        .getCheckpointManager()
-                        .getCheckpointCoordinator(1)
-                        .getSavepointPendingCheckpoint();
-        PassiveCompletableFuture<Void> savepoint2 = server.getCoordinatorService().savePoint(jobId);
-        Thread.sleep(1000L);
-        PendingCheckpoint pendingCheckpoint2 =
-                server.getCoordinatorService()
-                        .getJobMaster(jobId)
-                        .getCheckpointManager()
-                        .getCheckpointCoordinator(1)
-                        .getSavepointPendingCheckpoint();
-        savepoint1.join();
-        savepoint2.join();
-        Assertions.assertSame(pendingCheckpoint1, pendingCheckpoint2);
-        await().atMost(120000, TimeUnit.MILLISECONDS)
-                .untilAsserted(
+        await().atMost(120, TimeUnit.SECONDS)
+                .until(
                         () ->
-                                Assertions.assertEquals(
-                                        server.getCoordinatorService().getJobStatus(jobId),
-                                        JobStatus.SAVEPOINT_DONE));
+                                !server.getCheckpointMonitorService()
+                                        .getHistory(jobId, 1, 1, CheckpointStatus.COMPLETED)
+                                        .isEmpty());
+        CheckpointCoordinator coordinator =
+                server.getCoordinatorService()
+                        .getJobMaster(jobId)
+                        .getCheckpointManager()
+                        .getCheckpointCoordinator(1);
+        PassiveCompletableFuture<Void> savepoint1 = server.getCoordinatorService().savePoint(jobId);
+        PendingCheckpoint pending =
+                await().atMost(120, TimeUnit.SECONDS)
+                        .until(
+                                coordinator::getSavepointPendingCheckpoint,
+                                checkpoint ->
+                                        checkpoint != null
+                                                && !checkpoint.getCompletableFuture().isDone());
+        PassiveCompletableFuture<Void> savepoint2 = server.getCoordinatorService().savePoint(jobId);
+        savepoint1.get(120, TimeUnit.SECONDS);
+        savepoint2.get(120, TimeUnit.SECONDS);
+        Assertions.assertSame(pending, coordinator.getSavepointPendingCheckpoint());
+        await().atMost(120, TimeUnit.SECONDS)
+                .until(
+                        () ->
+                                server.getCoordinatorService().getJobStatus(jobId)
+                                        == JobStatus.SAVEPOINT_DONE);
     }
 
     @Test
