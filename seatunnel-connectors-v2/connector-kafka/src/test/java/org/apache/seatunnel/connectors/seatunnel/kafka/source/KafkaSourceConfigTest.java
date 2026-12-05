@@ -29,10 +29,14 @@ import org.apache.seatunnel.format.avro.AvroFormatOptions;
 import org.apache.seatunnel.format.avro.AvroSerializationSchema;
 import org.apache.seatunnel.format.json.debezium.DebeziumJsonDeserializationSchemaDispatcher;
 
+import org.apache.avro.io.EncoderFactory;
+
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.time.OffsetDateTime;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -251,6 +255,36 @@ public class KafkaSourceConfigTest {
         KafkaSourceConfig sourceConfig = new KafkaSourceConfig(ReadonlyConfig.fromMap(configMap));
 
         Assertions.assertNotNull(sourceConfig.getMapMetadata().get(TablePath.of(null, table)));
+    }
+
+    @Test
+    void readsAvroInstantTimestampsUsingTheExplicitWriterSchema() throws IOException {
+        Map<String, Object> config = avroSourceConfig(null);
+        config.put(
+                "schema",
+                Map.of("fields", Map.of("ts_millis", "timestamp_tz", "ts_micros", "timestamp_tz")));
+        config.put(
+                "avro_schema",
+                "{\"type\":\"record\",\"name\":\"event\",\"fields\":["
+                        + "{\"name\":\"ts_millis\",\"type\":{\"type\":\"long\",\"logicalType\":\"timestamp-millis\"}},"
+                        + "{\"name\":\"ts_micros\",\"type\":{\"type\":\"long\",\"logicalType\":\"timestamp-micros\"}}]}");
+        KafkaSourceConfig sourceConfig = new KafkaSourceConfig(ReadonlyConfig.fromMap(config));
+        ConsumerMetadata metadata = sourceConfig.getMapMetadata().get(TablePath.of("test"));
+        SeaTunnelRowType rowType = metadata.getCatalogTable().getSeaTunnelRowType();
+        var buffer = new ByteArrayOutputStream();
+        var encoder = EncoderFactory.get().binaryEncoder(buffer, null);
+        encoder.writeLong(1_700_000_000_123L);
+        encoder.writeLong(-1L);
+        encoder.flush();
+
+        SeaTunnelRow row = metadata.getDeserializationSchema().deserialize(buffer.toByteArray());
+
+        Assertions.assertEquals(
+                OffsetDateTime.parse("2023-11-14T22:13:20.123Z"),
+                row.getField(rowType.indexOf("ts_millis")));
+        Assertions.assertEquals(
+                OffsetDateTime.parse("1969-12-31T23:59:59.999999Z"),
+                row.getField(rowType.indexOf("ts_micros")));
     }
 
     // With the option enabled on the source, a message whose ROW value was written by an enabled
