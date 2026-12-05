@@ -22,12 +22,19 @@ import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerResources
 import java.util.List;
 import java.util.Optional;
 
-/** Slot allocation strategy interface. */
+/**
+ * Selects a worker from the candidates that satisfy a slot request. Selection chooses a target. The
+ * worker confirms the reservation separately.
+ */
 public interface WorkerSelection {
     /** Starts the assignment accounting for a new scheduling pass. */
     default void resetAssignments() {}
     /** Records a worker observation when this strategy uses historical load. */
     default void recordLoad(WorkerResources profile) {}
 
+    /**
+     * Chooses one of the eligible workers for this allocation. An empty result leaves the request
+     * unassigned.
+     */
     Optional<WorkerResources> choose(List<WorkerResources> availableWorkers);
 }

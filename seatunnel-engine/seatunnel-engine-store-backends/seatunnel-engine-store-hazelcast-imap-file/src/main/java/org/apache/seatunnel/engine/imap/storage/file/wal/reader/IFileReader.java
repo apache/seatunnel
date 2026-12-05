@@ -27,11 +27,21 @@ import org.apache.hadoop.fs.Path;
 import java.io.IOException;
 import java.util.List;
 
+/**
+ * Decodes map mutations from WAL files. Records from different files can arrive in filesystem
+ * traversal order. Recovery compares the mutations for each key to select its latest value.
+ */
 public interface IFileReader<R> {
+    /** Returns the file reader identifier used when selecting a storage implementation. */
     String identifier();
 
+    /** Supplies the filesystem and record serializer before reading begins. */
     void initialize(FileSystem fs, Serializer serializer) throws IOException;
 
+    /**
+     * Materializes the records found beneath the given path. Use {@link #forEachData} for streaming
+     * consumption.
+     */
     List<R> readAllData(Path parentPath) throws IOException;
 
     /**
@@ -47,8 +57,13 @@ public interface IFileReader<R> {
         }
     }
 
+    /**
+     * Receives one mutation at a time during replay. A failure stops the read and is propagated to
+     * the caller.
+     */
     @FunctionalInterface
     interface RecordConsumer<R> {
+        /** Consumes the next decoded mutation. */
         void accept(R record) throws IOException;
     }
 }

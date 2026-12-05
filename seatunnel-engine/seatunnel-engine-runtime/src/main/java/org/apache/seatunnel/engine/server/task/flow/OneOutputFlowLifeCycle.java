@@ -28,5 +28,6 @@ import org.apache.seatunnel.api.transform.Collector;
  */
 public interface OneOutputFlowLifeCycle<T> extends FlowLifeCycle {
 
+    /** Produces output for the current execution step through the supplied downstream collector. */
     void collect(Collector<T> collector) throws Exception;
 }

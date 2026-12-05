@@ -68,6 +68,11 @@ public class TaskGroupVertex {
     /** Creates a scheduled task group bound to the member hosting the coordinator. */
     @FunctionalInterface
     public interface Factory {
+        /**
+         * Constructs one deployable task-group vertex from the plan. The supplied connector
+         * archives belong to its tasks, and the state stores record transitions under the group's
+         * location.
+         */
         TaskGroupVertex create(
                 int subTaskGroupIndex,
                 int parallelism,

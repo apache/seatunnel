@@ -30,7 +30,7 @@ public class FileConstants {
 
     public static final byte FILE_DATA_DELIMITER = 28;
 
-    /** init file storage */
+    /** Configuration keys used to open the file store and locate its persisted map records. */
     public interface FileInitProperties {
 
         /**

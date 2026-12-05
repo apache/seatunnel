@@ -21,10 +21,12 @@ import org.apache.seatunnel.engine.server.execution.TaskLocation;
 
 /** Adapts task keys passing between the member map and its persistent records. */
 public interface TaskLocationMapFormat {
+    /** Converts a task location to the key representation retained in a released map or WAL. */
     default TaskLocation persisted(TaskLocation key) {
         return key;
     }
 
+    /** Converts a stored key to the task identity used for member-side lookups. */
     default TaskLocation memberKey(TaskLocation persisted) {
         return persisted;
     }

@@ -21,36 +21,30 @@ import org.apache.seatunnel.engine.server.execution.TaskLocation;
 
 import java.util.Set;
 
-/** barrier flowing in data flow */
+/**
+ * A control marker carried with records through a pipeline. Tasks align the marker across inputs
+ * before applying its snapshot or shutdown instructions.
+ */
 public interface Barrier {
     Long PREPARE_CLOSE_BARRIER_ID = Long.MAX_VALUE;
 
-    /** The ID of the barrier. */
+    /** Returns the ID used to correlate this marker across tasks. */
     long getId();
 
-    /**
-     * Whether the task needs to perform a status snapshot after the barrier is aligned. For
-     * example, DDL barrier does not require a snapshot.
-     */
+    /** Returns whether an aligned task must snapshot its state for this barrier. */
     boolean snapshot();
 
-    /** Barrier indicating that the task should prepare to close. */
+    /** Returns whether this barrier requests preparation for task closure. */
     boolean prepareClose();
 
     /**
-     * Barrier indicating that the task should prepare to close.
-     *
-     * @param task task location
-     * @return If the task is included, the return true
+     * Returns whether the supplied task should prepare to close. The default applies the barrier's
+     * group-wide decision to every task.
      */
     default boolean prepareClose(TaskLocation task) {
         return prepareClose();
     }
 
-    /**
-     * Indicates a list of tasks that have been closed.
-     *
-     * @return
-     */
+    /** Returns the locations already closed when the barrier was issued. */
     Set<TaskLocation> closedTasks();
 }

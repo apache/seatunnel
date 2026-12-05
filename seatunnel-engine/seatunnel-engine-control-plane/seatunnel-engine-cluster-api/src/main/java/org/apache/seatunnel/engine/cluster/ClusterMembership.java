@@ -21,18 +21,18 @@ import java.util.List;
 
 /** The membership view held by one running engine member. */
 public interface ClusterMembership {
-    /** @return this member's advertised endpoint at the time of the call */
+    /** Returns the endpoint advertised by this member at the time of the call. */
     MemberEndpoint localEndpoint();
 
     /**
-     * @return the elected coordinator endpoint in the current view, or null if the view has no
-     *     coordinator
+     * Returns the elected coordinator in this member's current view, or null while no coordinator
+     * is known.
      */
     MemberEndpoint coordinatorEndpoint();
 
     /**
-     * @return detached snapshot of the endpoints currently visible to this member, including
-     *     itself; a member can join or leave before a later request reaches the endpoint
+     * Returns a detached snapshot of the visible members, including the local member. Membership
+     * can change before a request reaches any endpoint in the snapshot.
      */
     List<MemberEndpoint> memberEndpoints();
 

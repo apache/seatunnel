@@ -93,6 +93,11 @@ public class JobCheckpointManager {
     /** Constructs the per-job checkpoint service and its coordinator instances. */
     @FunctionalInterface
     public interface Factory {
+        /**
+         * Creates the checkpoint manager for one job and its pipelines. The restore source
+         * identifies the job whose state is read when a submission resumes another job. The
+         * supplied gateways and control stores are resolved for the active member.
+         */
         JobCheckpointManager create(
                 long jobId,
                 boolean isRestoreJob,

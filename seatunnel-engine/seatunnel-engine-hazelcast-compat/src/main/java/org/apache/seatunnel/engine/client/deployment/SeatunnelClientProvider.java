@@ -25,6 +25,7 @@ import java.util.function.Supplier;
 /** Creates Engine clients on demand without sharing their lifecycle with the descriptor. */
 @FunctionalInterface
 public interface SeatunnelClientProvider extends Supplier<EngineClient> {
+    /** Opens the client supplied by this deployment platform. */
     @Override
     default EngineClient get() {
         return getClusterClient();

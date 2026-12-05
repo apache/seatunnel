@@ -52,37 +52,52 @@ public interface EngineStateStores extends AutoCloseable {
         return Optional.empty();
     }
 
+    /** Returns state that a successor coordinator needs to continue processing and recovery. */
     AuthoritativeStateStores<?, ?> authoritative();
 
+    /** Returns job history and monitoring views provided by this backend. */
     Auxiliary auxiliary();
 
     /** Opens the shared checkpoint recovery state for this pipeline. */
     CheckpointControlStore<?, TaskGroupLocation> checkpointControlStore(long jobId, int pipelineId);
 
+    /**
+     * Monitoring and history stores accessed independently of the state used to recover active
+     * jobs.
+     */
     interface Auxiliary {
+        /** Returns the latest task metrics received from workers. */
         TaskMetricsStore<?, ?> metricsSnapshotStore();
 
+        /** Returns recorded checkpoint counts, history and in-progress observations. */
         CheckpointOverviewStateStore checkpointOverviewStateStore();
 
+        /** Returns the store for terminal job status and execution details. */
         FinishedJobStateStore<?, ?> finishedJobStateStore();
 
+        /** Returns metric snapshots retained after a job finishes. */
         FinishedJobStore<?> finishedJobMetricsStore();
 
+        /** Returns graph descriptions retained for finished jobs. */
         FinishedJobStore<?> finishedJobDAGInfoStore();
     }
 
+    /** Returns the auxiliary store of the latest reported metrics per task. */
     default TaskMetricsStore<?, ?> metricsSnapshotStore() {
         return auxiliary().metricsSnapshotStore();
     }
 
+    /** Returns the monitoring summaries and history for checkpoints. */
     default CheckpointOverviewStateStore checkpointOverviewStateStore() {
         return auxiliary().checkpointOverviewStateStore();
     }
 
+    /** Returns the authoritative counter store used to allocate checkpoint IDs. */
     default CounterStateStore<String> checkpointCounterStore() {
         return authoritative().checkpointCounterStore();
     }
 
+    /** Returns the authoritative counters shared by job error handlers. */
     default CounterStateStore<String> errorHandlerCounterStore() {
         return authoritative().errorHandlerCounterStore();
     }
@@ -145,6 +160,10 @@ public interface EngineStateStores extends AutoCloseable {
                 "This backend does not provide connectorJarRefCountStore");
     }
 
+    /**
+     * Releases resources acquired by this store bundle. Shared member services retain their own
+     * lifecycle.
+     */
     @Override
     void close();
 }

@@ -23,13 +23,17 @@ import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerResources
 import java.util.List;
 import java.util.Optional;
 
-/** Slot allocation strategy interface. */
+/**
+ * Worker selection hook exposed to released resource managers. Implementations receive the eligible
+ * workers for a single allocation decision.
+ */
 public interface SlotAllocationStrategy extends WorkerSelection {
     /** Starts the assignment accounting for a new scheduling pass. */
     default void resetAssignments() {}
     /** Records a worker observation when this strategy uses historical load. */
     default void recordLoad(WorkerProfile profile) {}
 
+    /** Adapts eligible worker resources to the released worker selection hook. */
     @Override
     default Optional<WorkerResources> choose(List<WorkerResources> candidates) {
         return selectWorker(
@@ -39,5 +43,9 @@ public interface SlotAllocationStrategy extends WorkerSelection {
                 .map(worker -> worker);
     }
 
+    /**
+     * Chooses a worker from the supplied candidates, or returns an empty result if none can be
+     * selected.
+     */
     Optional<WorkerProfile> selectWorker(List<WorkerProfile> availableWorkers);
 }

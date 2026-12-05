@@ -65,35 +65,50 @@ public abstract class JobHistory implements AutoCloseable {
 
     /** Record layout is supplied by the active backend so retained 3.1.0 data stays readable. */
     public interface JobState {
+        /** Returns the job ID under which this history entry is stored. */
         Long getJobId();
 
+        /** Returns the submitted display name of the job. */
         String getJobName();
 
+        /** Returns the job status captured by this history entry. */
         JobStatus getJobStatus();
 
+        /** Returns the submission time in milliseconds since the Unix epoch. */
         long getSubmitTime();
 
+        /** Returns the recorded start time in epoch milliseconds, or null when unavailable. */
         Long getStartTime();
 
+        /** Returns the recorded completion time in epoch milliseconds, or null when unavailable. */
         Long getFinishTime();
 
+        /** Returns the recorded execution states grouped by pipeline location. */
         Map<PipelineLocation, ? extends PipelineStateData> getPipelineStateMapperMap();
 
+        /** Returns the failure detail recorded for this job, if available. */
         String getErrorMessage();
 
+        /** Attaches the coordinator's failure detail before the job history is persisted. */
         void setErrorMessage(String errorMessage);
     }
 
     /** Recorded status of one pipeline and its task groups. */
     public interface PipelineStateData {
+        /** Returns the pipeline status captured for this history entry. */
         PipelineStatus getPipelineStatus();
 
+        /** Returns the recorded execution state of each task group in this pipeline. */
         Map<TaskGroupLocation, ExecutionState> getExecutionStateMap();
     }
 
     /** Creates the coordinator term's history service over the stores selected at bootstrap. */
     @FunctionalInterface
     public interface Factory {
+        /**
+         * Creates a history service that combines live job views with retained terminal state,
+         * metrics and plans. The retention interval for finished entries is expressed in minutes.
+         */
         JobHistory create(
                 JobStateStore runningJobStateStore,
                 Map<Long, PendingJobInfo> pendingJobs,

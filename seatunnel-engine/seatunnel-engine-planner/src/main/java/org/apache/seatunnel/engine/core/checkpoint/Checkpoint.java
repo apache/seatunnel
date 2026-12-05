@@ -17,16 +17,24 @@
 
 package org.apache.seatunnel.engine.core.checkpoint;
 
-/** A checkpoint, pending or completed. */
+/**
+ * Identifies a pending or completed pipeline checkpoint. The job and pipeline scope the checkpoint
+ * ID.
+ */
 public interface Checkpoint {
 
+    /** Returns the identifier allocated by the pipeline checkpoint coordinator. */
     long getCheckpointId();
 
+    /** Returns the pipeline to which this checkpoint belongs. */
     int getPipelineId();
 
+    /** Returns the job that owns the pipeline and its checkpoint state. */
     long getJobId();
 
+    /** Returns the trigger time in milliseconds since the Unix epoch. */
     long getCheckpointTimestamp();
 
+    /** Returns the type used to distinguish periodic, terminal and schema-change barriers. */
     CheckpointType getCheckpointType();
 }

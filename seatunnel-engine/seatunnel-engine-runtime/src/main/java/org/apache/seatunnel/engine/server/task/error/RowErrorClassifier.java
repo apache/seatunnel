@@ -17,6 +17,10 @@
 
 package org.apache.seatunnel.engine.server.task.error;
 
+/**
+ * Decides whether a failure can be handled for an individual row. System failures must propagate so
+ * the task can fail or recover.
+ */
 public interface RowErrorClassifier<T> {
 
     /**

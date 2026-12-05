@@ -131,7 +131,9 @@ public final class HazelcastTaskGroupQueries {
         return NodeEngineUtil.<T>sendOperationToMemberNode(engine, legacy.get(), target).get();
     }
 
+    /** Decodes the reply payload of a task-group query using that query's response format. */
     private interface ReplyDecoder<T> {
+        /** Reads one reply payload and returns the query result. */
         T decode(byte[] reply) throws ProtocolException;
     }
 }

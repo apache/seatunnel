@@ -25,97 +25,79 @@ import org.apache.seatunnel.engine.checkpoint.storage.exception.CheckpointStorag
 
 import java.util.List;
 
+/**
+ * Persists the state of individual pipeline checkpoints and savepoints. The coordinator supplies
+ * the job, pipeline and checkpoint identifiers. Implementations must be able to read state
+ * previously written in their storage format.
+ */
 public interface CheckpointStorage {
 
     /**
-     * save checkpoint to storage
+     * Persists a pipeline checkpoint before returning its storage identifier.
      *
-     * @param state PipelineState
-     * @throws CheckpointStorageException if save checkpoint failed
+     * @throws CheckpointStorageException if the state cannot be written
      */
     String storeCheckPoint(PipelineState state) throws CheckpointStorageException;
 
     /**
-     * async save checkpoint to storage
-     *
-     * @param state PipelineState
-     * @throws CheckpointStorageException if save checkpoint failed
+     * Submits a checkpoint write for asynchronous execution. Returning from this call does not
+     * acknowledge durable storage. Use {@link #storeCheckPoint} when completion must be observed.
      */
     void asyncStoreCheckPoint(PipelineState state) throws CheckpointStorageException;
 
     /**
-     * get all checkpoint from storage if no data found, return empty list
+     * Reads retained checkpoints for all pipelines in the job.
      *
-     * @param jobId job id
-     * @return All job's checkpoint data from storage
-     * @throws CheckpointStorageException if get checkpoint failed
+     * @return the retained states, or an empty list when the job has no entries
+     * @throws CheckpointStorageException if the stored checkpoints cannot be read
      */
     List<PipelineState> getAllCheckpoints(String jobId) throws CheckpointStorageException;
 
     /**
-     * get latest checkpoint of all pipelines If an exception occurs on an individual pipeline, it
-     * will be ignored. If all pipeline checkpoint data fails, an exception is throw
-     *
-     * @param jobId job id
-     * @return latest checkpoint data from storage
-     * @throws CheckpointStorageException if get checkpoint failed
+     * Returns the most recent readable state for each pipeline in the job. A pipeline with an
+     * unreadable latest entry may be absent from the result.
      */
     List<PipelineState> getLatestCheckpoint(String jobId) throws CheckpointStorageException;
 
     /**
-     * get latest checkpoint from storage if no data found, return empty list
+     * Reads the latest stored state for one pipeline.
      *
-     * @param jobId job id
-     * @param pipelineId pipeline id
-     * @return checkpoint data from storage
-     * @throws CheckpointStorageException if get checkpoint failed or no checkpoint found
+     * @return the pipeline state, or null when no checkpoint exists for that pipeline
+     * @throws CheckpointStorageException if the selected state cannot be read
      */
     PipelineState getLatestCheckpointByJobIdAndPipelineId(String jobId, String pipelineId)
             throws CheckpointStorageException;
 
     /**
-     * get checkpoint by pipeline id from storage
+     * Reads the retained checkpoints belonging to one pipeline.
      *
-     * <p>if no data found, return empty list
-     *
-     * @param jobId job id
-     * @param pipelineId pipeline id
-     * @return checkpoint data from storage
-     * @throws CheckpointStorageException if get checkpoint failed or no checkpoint found
+     * @return the matching pipeline states
+     * @throws CheckpointStorageException if the storage backend cannot read the requested
+     *     checkpoints
      */
     List<PipelineState> getCheckpointsByJobIdAndPipelineId(String jobId, String pipelineId)
             throws CheckpointStorageException;
 
-    /**
-     * Delete all checkpoint data under the job
-     *
-     * @param jobId job id
-     * @throws CheckpointStorageException if delete checkpoint failed
-     */
+    /** Removes the checkpoint data stored for all pipelines of the specified job. */
     void deleteCheckpoint(String jobId);
 
     /**
-     * get checkpoint state
+     * Reads the checkpoint identified by the job, pipeline and checkpoint IDs.
      *
-     * @param jobId job id
-     * @param pipelineId pipeline id
-     * @param checkpointId checkpoint id
-     * @return checkpoint state
-     * @throws CheckpointStorageException get checkpoint failed
+     * @return the stored state, or null when the job has no stored entries
+     * @throws CheckpointStorageException if the requested checkpoint cannot be retrieved
      */
     PipelineState getCheckpoint(String jobId, String pipelineId, String checkpointId)
             throws CheckpointStorageException;
 
-    /**
-     * Delete the checkpoint data.
-     *
-     * @param jobId job id
-     * @param pipelineId pipeline id
-     * @param checkpointId checkpoint id
-     */
+    /** Removes one checkpoint from the specified job and pipeline. */
     void deleteCheckpoint(String jobId, String pipelineId, String checkpointId)
             throws CheckpointStorageException;
 
+    /**
+     * Deletes the selected checkpoint IDs from one job and pipeline. Other pipelines and retained
+     * checkpoints keep their state.
+     */
     void deleteCheckpoint(String jobId, String pipelineId, List<String> checkpointIdList)
             throws CheckpointStorageException;
 }

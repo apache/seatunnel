@@ -59,6 +59,10 @@ public final class ApplicationPlatformLoader {
 
     /** Optional adapters expose existing deployment provider registrations to the engine. */
     public interface Compatibility {
+        /**
+         * Returns the legacy application factory for this deployment type, or null when the
+         * provider does not support it.
+         */
         ApplicationPlatformFactory<?> find(DeployType type);
     }
 

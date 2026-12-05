@@ -129,7 +129,12 @@ public final class TaskCommandService {
         }
     }
 
+    /** Operation to apply to the locally deployed task named in a checkpoint command. */
     private interface CheckpointCallback {
+        /**
+         * Runs the checkpoint operation against the resolved task and propagates task failures to
+         * the caller.
+         */
         void invoke(Task task) throws Exception;
     }
 }

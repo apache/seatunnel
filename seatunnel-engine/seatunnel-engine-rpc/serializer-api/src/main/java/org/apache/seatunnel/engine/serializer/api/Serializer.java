@@ -22,9 +22,23 @@ package org.apache.seatunnel.engine.serializer.api;
 
 import java.io.IOException;
 
+/**
+ * Encodes and decodes records used by engine storage. A reader must use the format and record type
+ * selected by the writer.
+ */
 public interface Serializer {
 
+    /**
+     * Encodes one record for storage.
+     *
+     * @throws IOException if the record cannot be encoded
+     */
     <T> byte[] serialize(T obj) throws IOException;
 
+    /**
+     * Decodes a record using the supplied target type.
+     *
+     * @throws IOException if the data cannot be decoded
+     */
     <T> T deserialize(byte[] data, Class<T> clz) throws IOException;
 }

@@ -21,20 +21,36 @@ import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 
-/** Job interface define the Running job apis */
+/**
+ * A client's handle to a submitted job. The ID identifies the same job across status queries,
+ * cancellation and waits for completion.
+ */
 public interface Job {
+    /** Returns the cluster job ID accepted at submission. */
     long getJobId();
 
+    /**
+     * Returns a read-only future for the terminal result. Callers may observe it without completing
+     * it themselves.
+     */
     PassiveCompletableFuture<JobResult> doWaitForJobComplete();
 
+    /** Requests cancellation of this job through its coordinator. */
     void cancelJob();
 
+    /** Queries the current status of the job. */
     JobStatus getJobStatus();
 
+    /**
+     * Waits for completion and returns the terminal status.
+     *
+     * @deprecated Use {@link #waitForJobCompleteV2()} to retain the failure detail.
+     */
     @Deprecated
     default JobStatus waitForJobComplete() {
         return waitForJobCompleteV2().getStatus();
     }
 
+    /** Waits for the job to finish and returns its terminal status and recorded failure detail. */
     JobResult waitForJobCompleteV2();
 }

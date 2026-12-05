@@ -21,19 +21,36 @@ import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfi
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerResources;
 
+/**
+ * Owns one worker's resource allocations. The coordinator requests and releases slots by job, and
+ * task deployment resolves each allocation to its worker-local context.
+ */
 public interface WorkerSlots {
 
+    /** Initializes the worker's available slots and starts reporting its resource profile. */
     void init();
 
+    /** Reinitializes the slot service when it is no longer active. */
     void reset();
 
+    /**
+     * Attempts to reserve the requested resources for the job and returns the allocation result
+     * with the worker profile.
+     */
     SlotAllocationResult requestSlot(long jobID, ResourceProfile resourceProfile);
 
+    /**
+     * Resolves a local allocation to the context that hosts its tasks. An unknown slot cannot
+     * accept a deployment.
+     */
     SlotContext getSlotContext(SlotAllocation slotProfile);
 
+    /** Returns the slot held by the specified job to the worker's available resources. */
     void releaseSlot(long jobId, SlotAllocation slotProfile);
 
+    /** Stops the local slot service and its resource reporting. */
     void close();
 
+    /** Returns the worker's resource profile, including its current slot assignments. */
     WorkerResources getWorkerProfile();
 }

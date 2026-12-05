@@ -26,24 +26,40 @@ import java.net.URL;
 import java.util.List;
 import java.util.Set;
 
+/**
+ * A source, transform or sink in the logical job graph. The planner links its inputs before
+ * creating tasks. Checkpoint state is matched by action name when a job is restored.
+ */
 public interface Action extends Serializable {
+    /** Returns the name used in the plan and to identify this action in checkpoint state. */
     @NonNull String getName();
 
+    /** Sets the display name used when the planner describes this action. */
     void setName(@NonNull String name);
 
+    /** Returns the direct inputs of this action in the order they were attached. */
     @NonNull List<Action> getUpstream();
 
+    /** Adds an input edge from the supplied action to this action. */
     void addUpstream(@NonNull Action action);
 
+    /** Returns the configured number of parallel instances for this action. */
     int getParallelism();
 
+    /** Sets the parallelism used when the logical graph is translated into tasks. */
     void setParallelism(int parallelism);
 
+    /** Returns the logical action ID used to identify this operator within the job. */
     long getId();
 
+    /** Returns the JAR locations required to load this action and its connector classes. */
     Set<URL> getJarUrls();
 
+    /**
+     * Returns the connector archive identifiers to resolve when deploying this action to a member.
+     */
     Set<ConnectorJarIdentifier> getConnectorJarIdentifiers();
 
+    /** Returns the action configuration carried with the logical graph. */
     Config getConfig();
 }

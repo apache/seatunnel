@@ -40,8 +40,13 @@ import com.hazelcast.spi.impl.operationservice.Operation;
 /** Maps scheduling calls to their existing 3.1.0 operation types and request/response payloads. */
 public final class HazelcastResourceManagerGateway extends HazelcastClusterMembership
         implements ResourceManagerGateway {
+    /** Sends a released resource-manager operation to a particular cluster member. */
     @FunctionalInterface
     interface Sender {
+        /**
+         * Returns the member's reply as a future. Invocation and remote failures are reported to
+         * the gateway caller.
+         */
         <T> CompletableFuture<T> send(Operation operation, Address destination);
     }
 

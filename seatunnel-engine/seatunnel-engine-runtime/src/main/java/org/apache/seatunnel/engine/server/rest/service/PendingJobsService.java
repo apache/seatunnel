@@ -23,5 +23,9 @@ import java.util.Map;
 
 /** Queries jobs that are waiting for resources, optionally filtered by job or worker tags. */
 public interface PendingJobsService {
+    /**
+     * Returns at most the requested number of queued jobs matching the resource tags and optional
+     * job ID.
+     */
     PendingJobsResponse getPendingJobs(Map<String, String> tags, Long jobId, int limit);
 }

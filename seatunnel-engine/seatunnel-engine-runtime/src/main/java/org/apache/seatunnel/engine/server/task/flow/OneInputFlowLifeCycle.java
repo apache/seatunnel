@@ -28,5 +28,6 @@ import java.io.IOException;
  */
 public interface OneInputFlowLifeCycle<T> extends FlowLifeCycle {
 
+    /** Processes a record delivered by the upstream flow. */
     void received(T record) throws IOException;
 }

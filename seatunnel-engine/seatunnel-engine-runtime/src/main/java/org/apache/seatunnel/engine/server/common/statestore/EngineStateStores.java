@@ -41,16 +41,25 @@ import org.apache.seatunnel.engine.store.SlotProfileStateStore;
  * accessors used by 3.1.0 callers.
  */
 public interface EngineStateStores extends org.apache.seatunnel.engine.store.EngineStateStores {
+    /**
+     * Returns the cluster state needed to schedule jobs and resume interrupted coordinator work.
+     */
     @Override
     AuthoritativeStateStores<PendingJobCleanup, PendingPipelineCleanup> authoritative();
 
+    /** Returns the monitoring and history stores available to this member. */
     @Override
     AuxiliaryStateStores auxiliary();
 
+    /**
+     * Returns the control records scoped to the specified job and pipeline. Checkpoint data itself
+     * is written to the configured checkpoint storage.
+     */
     @Override
     CheckpointControlStore<TaskLocation, TaskGroupLocation> checkpointControlStore(
             long jobId, int pipelineId);
 
+    /** Returns the task metric store selected for this member's reporting path. */
     @Override
     default MetricsSnapshotStateStore metricsSnapshotStore() {
         return auxiliary().metricsSnapshotStore();

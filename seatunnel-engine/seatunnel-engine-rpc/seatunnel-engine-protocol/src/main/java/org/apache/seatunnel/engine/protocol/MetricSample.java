@@ -43,6 +43,7 @@ public interface MetricSample {
      */
     @FunctionalInterface
     interface Reader {
+        /** Decodes the supplied metric payload and delivers its samples to the receiver. */
         void read(byte[] encoded, Receiver receiver);
     }
 

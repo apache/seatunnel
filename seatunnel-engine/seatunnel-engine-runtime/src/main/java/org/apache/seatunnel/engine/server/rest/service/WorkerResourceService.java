@@ -21,5 +21,6 @@ import org.apache.seatunnel.engine.server.diagnostic.WorkerResourceSnapshot;
 
 /** A consistent point-in-time view of worker resources from the current coordinator. */
 public interface WorkerResourceService {
+    /** Returns the worker resource view for a single REST response. */
     WorkerResourceSnapshot getWorkerResources();
 }

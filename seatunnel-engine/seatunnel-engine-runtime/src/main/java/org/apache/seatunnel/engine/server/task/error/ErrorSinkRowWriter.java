@@ -56,6 +56,7 @@ public interface ErrorSinkRowWriter<T> extends Serializable, AutoCloseable {
         flush();
     }
 
+    /** Releases this writer's resources after error-row processing ends. */
     @Override
     void close() throws Exception;
 }

@@ -19,5 +19,5 @@ package org.apache.seatunnel.engine.server.resourcemanager.resource;
 
 import java.io.Serializable;
 
-/** The mark of seatunnel worker resource */
+/** Serializable resource quantity used to express a worker's capacity or a slot request. */
 public interface Resource extends Serializable {}

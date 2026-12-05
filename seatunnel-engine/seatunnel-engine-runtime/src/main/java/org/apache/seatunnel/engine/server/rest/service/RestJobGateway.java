@@ -32,31 +32,54 @@ import java.util.List;
 
 /** Access to jobs on behalf of an HTTP client connected to any cluster member. */
 public interface RestJobGateway {
+    /**
+     * Returns the local engine member, or null if it is unavailable or coordinatorOnly requires a
+     * role that this member does not hold.
+     */
     EngineMember localServer(boolean coordinatorOnly);
 
+    /** Returns the store views used to read running jobs and retained history. */
     EngineStateStores stateStores();
 
+    /** Returns the codec for deployment bytes held in job registrations. */
     DeploymentPayloadCodec payloadCodec();
 
+    /** Decodes the full deployment stored in a job registration. */
     JobDeployment deployment(JobRegistration info);
 
+    /**
+     * Reads the job name and creation time for listing jobs. Returns null when the header is
+     * unavailable.
+     */
     JobHeader header(JobRegistration info);
 
+    /** Resolves the current coordinator's member address for this request. */
     ExecutionAddress coordinatorAddress();
 
+    /** Returns the serialized metrics response for a job from the coordinator. */
     String metrics(long jobId);
 
+    /** Queries the coordinator for the job's current status. */
     JobStatus status(long jobId);
 
+    /** Returns the diagnostic report collected by the coordinator for this job. */
     String diagnostics(long jobId);
 
+    /** Returns the job's graph information, or null when the coordinator has none. */
     JobDAGInfo dag(long jobId);
 
+    /** Lists per-pipeline state available to the requested restore mode. */
     List<JobPipelineCheckpointData> checkpoints(long jobId, RestoreMode mode);
 
+    /** Asks the coordinator to cancel the job using the requested force setting. */
     void cancel(long jobId, boolean force);
 
+    /** Requests a terminal savepoint through the coordinator. */
     void savepoint(long jobId);
 
+    /**
+     * Submits the prepared deployment to the coordinator, using the local member when it holds that
+     * role.
+     */
     void submit(JobDeployment job, EngineMember localServer);
 }

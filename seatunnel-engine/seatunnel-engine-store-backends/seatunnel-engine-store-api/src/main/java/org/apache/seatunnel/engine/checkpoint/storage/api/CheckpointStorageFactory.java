@@ -24,24 +24,24 @@ import org.apache.seatunnel.engine.checkpoint.storage.exception.CheckpointStorag
 
 import java.util.Map;
 
-/** All checkpoint storage plugins need to implement it */
+/**
+ * Creates checkpoint storage from the plugin configuration for a member. Providers are discovered
+ * through the factory SPI and selected by their configured identifier.
+ */
 public interface CheckpointStorageFactory {
 
     /**
-     * Returns a unique identifier among same factory interfaces.
-     *
-     * <p>For consistency, an identifier should be declared as one lower case word (e.g. {@code
-     * kafka}). If multiple factories exist for different versions, a version should be appended
-     * using "-" (e.g. {@code elasticsearch-7}).
+     * Returns the identifier matched against the checkpoint storage type in engine configuration.
      */
     String factoryIdentifier();
 
     /**
-     * create storage plugin instance
+     * Opens storage using the plugin-specific configuration.
      *
-     * @param configuration storage system config params key: storage system config key value:
-     *     storage system config value e.g. key: "FS_DEFAULT_NAME_KEY" value: "fs.defaultFS" return
-     *     storage plugin instance
+     * @param configuration settings for this storage instance, including its filesystem or
+     *     namespace where required
+     * @return a storage instance ready to read and write pipeline state
+     * @throws CheckpointStorageException if the plugin cannot initialize the storage
      */
     CheckpointStorage create(Map<String, String> configuration) throws CheckpointStorageException;
 }

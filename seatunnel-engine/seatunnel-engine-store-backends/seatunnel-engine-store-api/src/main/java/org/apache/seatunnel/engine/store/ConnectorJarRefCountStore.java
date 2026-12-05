@@ -33,6 +33,10 @@ public interface ConnectorJarRefCountStore<K> {
     /** Releases one reference. Repeated releases after the count reaches zero leave it at zero. */
     void release(K key);
 
+    /**
+     * Returns whether the archive has a reference-count entry, including an entry at zero awaiting
+     * cleanup.
+     */
     boolean contains(K key);
 
     /**
@@ -46,7 +50,9 @@ public interface ConnectorJarRefCountStore<K> {
      */
     void deleteIfUnused(K key, Runnable delete);
 
+    /** Returns the number of archive keys tracked by this store. */
     int size();
 
+    /** Returns the sum of the reference counts across all tracked archives. */
     long totalReferences();
 }

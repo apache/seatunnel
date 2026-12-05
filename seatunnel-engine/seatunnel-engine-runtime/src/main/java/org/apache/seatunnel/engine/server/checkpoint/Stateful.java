@@ -19,6 +19,11 @@ package org.apache.seatunnel.engine.server.checkpoint;
 
 import java.util.List;
 
+/** A task that can restore the action state assigned to its subtask before processing resumes. */
 public interface Stateful {
+    /**
+     * Installs this subtask's portions of the restored checkpoint. A failure prevents the task from
+     * resuming with partially restored state.
+     */
     void restoreState(List<ActionSubtaskState> actionStateList) throws Exception;
 }

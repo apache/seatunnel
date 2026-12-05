@@ -24,29 +24,45 @@ import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 
 /** Preserves the 3.1.0 method descriptors that return a native Hazelcast invocation future. */
 public interface LegacySchemaChangeTask {
+    /** Identifies the task requesting a schema-change checkpoint. */
     TaskLocation getTaskLocation();
 
+    /** Returns the transport used to request the schema-change barriers. */
     SchemaChangeGateway<TaskLocation> getWorkerTaskGateway();
 
     /** Schema RPC transport with the invocation future type required by the 3.1.0 API. */
     interface Transport extends SchemaChangeGateway<TaskLocation> {
+        /** {@inheritDoc} */
         @Override
         InvocationFuture<Object> schemaChangeBeforeCheckpoint(TaskLocation task);
 
+        /** {@inheritDoc} */
         @Override
         InvocationFuture<Object> schemaChangeAfterCheckpoint(TaskLocation task);
     }
 
+    /**
+     * Requests the barrier preceding a schema change and returns the released invocation future.
+     */
     default InvocationFuture<Object> triggerSchemaChangeBeforeCheckpoint() {
         return legacyTransport(getWorkerTaskGateway())
                 .schemaChangeBeforeCheckpoint(getTaskLocation());
     }
 
+    /**
+     * Requests the barrier following a schema change and returns the released invocation future.
+     */
     default InvocationFuture<Object> triggerSchemaChangeAfterCheckpoint() {
         return legacyTransport(getWorkerTaskGateway())
                 .schemaChangeAfterCheckpoint(getTaskLocation());
     }
 
+    /**
+     * Adapts the configured gateway to the released invocation API.
+     *
+     * @throws UnsupportedOperationException if the transport cannot supply released invocation
+     *     futures
+     */
     static Transport legacyTransport(SchemaChangeGateway<TaskLocation> gateway) {
         if (!(gateway instanceof Transport)) {
             throw new UnsupportedOperationException(

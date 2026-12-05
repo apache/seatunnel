@@ -19,5 +19,9 @@ package org.apache.seatunnel.engine.store;
 
 /** Identifies one independently selectable store for coordinator-local monitoring data. */
 public interface CoordinatorStoreProvider {
+    /**
+     * Returns the configured backend identifier used to select this coordinator-local store
+     * provider.
+     */
     String identifier();
 }

@@ -26,25 +26,30 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 
+/**
+ * Persistence contract for a named map. Bulk mutation results identify keys that were not stored or
+ * deleted and can be retried separately. Implementations that retain expiry metadata expose it
+ * through the expiration-aware methods.
+ */
 public interface IMapStorage {
 
+    /**
+     * Opens the storage namespace described by the map's configuration before any records are
+     * loaded or written.
+     */
     public void initialize(Map<String, Object> properties);
 
     /**
-     * Store a key-value pair in the map. todo: it's better add timeout parameter
+     * Persists one entry.
      *
-     * @param key storage key
-     * @param value storage value
-     * @return storage status, true is success, false is fail
+     * @return true if the write succeeded
      */
     public boolean store(Object key, Object value);
 
     /**
-     * Store a key-value pair in the map storage.
+     * Persists a batch of entries.
      *
-     * @param map storage key-value pair
-     * @return if some key-value pair is not stored, return this keys; if all key-value pair is
-     *     stored, return empty set.
+     * @return keys that could not be stored, or an empty set on complete success
      */
     public Set<Object> storeAll(Map<Object, Object> map);
 
@@ -65,12 +70,10 @@ public interface IMapStorage {
     }
 
     /**
-     * Store key-value pairs together with the times at which they expire.
+     * Persists entries with their absolute expiration times. The default delegates to {@link
+     * #storeAll(Map)} and discards expiry metadata.
      *
-     * @param map storage key to value and expiration time
-     * @return if some key-value pair is not stored, return this keys; if all key-value pair is
-     *     stored, return empty set.
-     * @see #store(Object, Object, long)
+     * @return keys that could not be stored, or an empty set on complete success
      */
     default Set<Object> storeAllWithExpirationTime(Map<Object, ExpirableValue> map) {
         Map<Object, Object> values = new HashMap<>(map.size());
@@ -79,22 +82,24 @@ public interface IMapStorage {
     }
 
     /**
-     * Delete a key in the map storage.
+     * Removes the persisted entry for a key.
      *
-     * @param key storage key
-     * @return storage status, true is success, false is fail
+     * @return true if the deletion succeeded
      */
     public boolean delete(Object key);
 
     /**
-     * Delete a collection of keys from the map storage.
+     * Removes the supplied keys from persistent storage.
      *
-     * @param keys delete keys
-     * @return if some keys delete fail, will return this keys if all keys delete success, will
-     *     return empty set
+     * @return keys that could not be deleted, or an empty set on complete success
      */
     public Set<Object> deleteAll(Collection<Object> keys);
 
+    /**
+     * Returns the map entries reconstructed from storage.
+     *
+     * @throws IOException if the persisted records cannot be read
+     */
     public Map<Object, Object> loadAll() throws IOException;
 
     /**
@@ -113,7 +118,13 @@ public interface IMapStorage {
         return result;
     }
 
+    /** Returns the keys present after replaying stored updates and deletions. */
     public Set<Object> loadAllKeys();
 
+    /**
+     * Releases the storage instance.
+     *
+     * @param deleteAllFileFlag whether to also delete the persistent files owned by this map
+     */
     public void destroy(boolean deleteAllFileFlag);
 }

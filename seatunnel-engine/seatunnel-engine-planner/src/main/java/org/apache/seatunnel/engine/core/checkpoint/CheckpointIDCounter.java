@@ -21,12 +21,15 @@ package org.apache.seatunnel.engine.core.checkpoint;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 
-/** A checkpoint ID counter. */
+/**
+ * Allocates checkpoint IDs for a pipeline. Recovery can restore the counter before the coordinator
+ * issues another ID.
+ */
 public interface CheckpointIDCounter {
 
     long INITIAL_CHECKPOINT_ID = 1;
 
-    /** Starts the {@link CheckpointIDCounter} service down. */
+    /** Starts the counter before the coordinator requests checkpoint IDs. */
     void start() throws Exception;
 
     /**

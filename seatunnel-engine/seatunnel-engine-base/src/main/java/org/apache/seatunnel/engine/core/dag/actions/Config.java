@@ -19,4 +19,8 @@ package org.apache.seatunnel.engine.core.dag.actions;
 
 import java.io.Serializable;
 
+/**
+ * Serializable configuration carried with an engine action or job. Values can cross the planning
+ * and deployment boundary.
+ */
 public interface Config extends Serializable {}

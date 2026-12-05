@@ -25,8 +25,10 @@ import com.hazelcast.cluster.Address;
 
 /** Binary entry point used by a 3.1.0 writer when it registers with the committer. */
 public interface LegacyWriterRegistration {
+    /** Registers the writer's task location and the member that hosts it with the committer. */
     void registerWriterAt(TaskLocation task, MemberEndpoint endpoint);
 
+    /** Accepts a writer registration using the member address from a 3.1 message. */
     default void receivedWriterRegister(TaskLocation task, Address address) {
         registerWriterAt(task, HazelcastMemberEndpoints.toEndpoint(address));
     }

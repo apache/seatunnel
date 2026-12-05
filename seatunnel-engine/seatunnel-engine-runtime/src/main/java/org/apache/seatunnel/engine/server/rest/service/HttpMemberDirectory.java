@@ -24,11 +24,15 @@ import java.util.concurrent.ExecutionException;
 
 /** Discovers HTTP listeners on current cluster members, including dynamically allocated ports. */
 public interface HttpMemberDirectory {
+    /** Returns the HTTP settings used by this member. */
     HttpConfig localConfig();
 
+    /** Returns the local member's host and the port bound by its HTTP service. */
     ExecutionAddress localHttpAddress();
 
+    /** Returns member transport addresses suitable for resolving their HTTP ports. */
     Iterable<ExecutionAddress> members();
 
+    /** Queries the HTTP listening port for the member at the supplied transport address. */
     int httpPort(ExecutionAddress member) throws InterruptedException, ExecutionException;
 }

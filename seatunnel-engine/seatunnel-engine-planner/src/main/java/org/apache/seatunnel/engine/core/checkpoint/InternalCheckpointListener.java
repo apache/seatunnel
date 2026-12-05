@@ -19,6 +19,10 @@ package org.apache.seatunnel.engine.core.checkpoint;
 
 import org.apache.seatunnel.api.state.CheckpointListener;
 
+/**
+ * Task-side checkpoint callbacks. Implementations can release or commit resources after the
+ * coordinator reports the outcome of a checkpoint.
+ */
 public interface InternalCheckpointListener extends CheckpointListener {
 
     /**

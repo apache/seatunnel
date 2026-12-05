@@ -25,8 +25,15 @@ import java.util.Set;
 
 /** Opens caller-owned client connections for the selected cluster. */
 public interface EngineClientProvider {
+    /** Returns the client transport identifier used for provider selection. */
     String identifier();
 
+    /**
+     * Opens a client to the named cluster. The caller owns the returned client.
+     *
+     * @param endpoint explicit member endpoint, or null to use configured discovery
+     * @param timeoutMillis connection timeout in milliseconds, or null to use the provider default
+     */
     EngineClient connect(String clusterName, MemberEndpoint endpoint, Long timeoutMillis);
 
     /** Prints the cluster membership report and closes the diagnostic connection. */
@@ -34,14 +41,23 @@ public interface EngineClientProvider {
 
     /** Binary compatibility for applications invoking the 3.1 CLI command as a Java API. */
     interface ReleasedMembership extends EngineClientProvider {
+        /**
+         * Displays the released CLI membership report and returns the members represented in it.
+         */
         Set<?> showClusterMembers(String clusterName);
 
+        /** {@inheritDoc} */
         @Override
         default void printClusterMembers(String clusterName) {
             showClusterMembers(clusterName);
         }
     }
 
+    /**
+     * Resolves a provider by backend identifier, falling back to its configured member transport.
+     *
+     * @throws IllegalArgumentException if no unique provider can be selected
+     */
     static EngineClientProvider select(String backend) {
         EngineClientProvider direct = find(backend);
         if (direct != null) {
@@ -56,6 +72,10 @@ public interface EngineClientProvider {
         return selected;
     }
 
+    /**
+     * Returns the single installed provider for the transport, or null when none is registered.
+     * Duplicate registrations fail selection.
+     */
     private static EngineClientProvider find(String transport) {
         EngineClientProvider selected = null;
         for (EngineClientProvider provider :

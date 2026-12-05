@@ -27,28 +27,36 @@ import java.util.concurrent.ExecutionException;
 
 /** Binary entry points used by 3.1.0 reader registrations and source tasks. */
 public interface LegacyReaderRegistration {
+    /** Registers a reader with the enumerator at the supplied member endpoint. */
     void registerReaderAt(TaskLocation reader, MemberEndpoint endpoint)
             throws InterruptedException, ExecutionException;
 
+    /** Records the member endpoint for a reader task so later requests can be routed to it. */
     void addReaderEndpoint(TaskLocation task, MemberEndpoint endpoint);
 
+    /** Resolves a registered reader's member using its task ID. */
     MemberEndpoint getReaderEndpoint(long taskId);
 
+    /** Resolves a registered reader's member using its subtask index. */
     MemberEndpoint getReaderEndpointByIndex(int index);
 
+    /** Accepts a reader registration sent with the 3.1 member address representation. */
     default void receivedReader(TaskLocation reader, Address address)
             throws InterruptedException, ExecutionException {
         registerReaderAt(reader, HazelcastMemberEndpoints.toEndpoint(address));
     }
 
+    /** Records the reader location received in a released member message. */
     default void addTaskMemberMapping(TaskLocation task, Address address) {
         addReaderEndpoint(task, HazelcastMemberEndpoints.toEndpoint(address));
     }
 
+    /** Returns the registered endpoint in the address representation expected by 3.1 callers. */
     default Address getTaskMemberAddress(long taskId) {
         return HazelcastMemberEndpoints.toAddress(getReaderEndpoint(taskId));
     }
 
+    /** Looks up a reader by subtask index and returns its released member address. */
     default Address getTaskMemberAddressByIndex(int index) {
         return HazelcastMemberEndpoints.toAddress(getReaderEndpointByIndex(index));
     }

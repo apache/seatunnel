@@ -186,23 +186,32 @@ public interface ResourceManager
      */
     RequestSlotOperationStats getRequestSlotOperationStats();
 
+    /** Bridges an engine slot request to the released {@link #applyResource} hook. */
     @Override
     default CompletableFuture<SlotAllocation> requestSlot(
             long job, ResourceProfile resource, Map<String, String> tags) {
         return applyResource(job, resource, tags).thenApply(slot -> slot);
     }
 
+    /**
+     * Bridges a batch request to {@link #applyResources} so released allocation strategies handle
+     * the whole batch.
+     */
     @Override
     default CompletableFuture<List<SlotAllocation>> requestSlots(
             long job, List<ResourceProfile> resources, Map<String, String> tags) {
         return applyResources(job, resources, tags).thenApply(java.util.ArrayList::new);
     }
 
+    /** Passes the released slot profile to the job owner's single-slot release hook. */
     @Override
     default CompletableFuture<Void> releaseSlot(long job, SlotAllocation slot) {
         return releaseResource(job, SlotProfile.forWire(slot));
     }
 
+    /**
+     * Converts each allocation to its released representation before delegating the batch release.
+     */
     @Override
     default CompletableFuture<Void> releaseSlots(long job, List<? extends SlotAllocation> slots) {
         return releaseResources(
@@ -212,32 +221,38 @@ public interface ResourceManager
                         .collect(java.util.stream.Collectors.toList()));
     }
 
+    /** Validates a slot against the released resource manager's current allocation record. */
     @Override
     default boolean isCurrentAllocation(SlotAllocation slot) {
         return slotActiveCheck(SlotProfile.forWire(slot));
     }
 
+    /** Passes the worker report to the released heartbeat hook. */
     @Override
     default void registerWorker(WorkerResources worker) {
         heartbeat(WorkerProfile.forWire(worker));
     }
 
+    /** Returns the released manager's reported assignments matching the worker tags. */
     @Override
     default List<SlotAllocation> assignedSlots(Map<String, String> tags) {
         return new java.util.ArrayList<>(getAssignedSlots(tags));
     }
 
+    /** Returns the released manager's reported free slots matching the worker tags. */
     @Override
     default List<SlotAllocation> unassignedSlots(Map<String, String> tags) {
         return new java.util.ArrayList<>(getUnassignedSlots(tags));
     }
 
+    /** Adapts the released worker registry to the engine's member endpoint keys. */
     @Override
     default Map<MemberEndpoint, WorkerResources> snapshotWorkers() {
         Map<MemberEndpoint, WorkerProfile> old = snapshotRegisteredWorkers();
         return old == null ? null : new java.util.HashMap<>(old);
     }
 
+    /** {@inheritDoc} */
     @Override
     default void memberRemoved(MemberEndpoint endpoint) {
         LegacyWorkerRegistrations.super.memberRemoved(endpoint);

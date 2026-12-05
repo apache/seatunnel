@@ -20,25 +20,23 @@ package org.apache.seatunnel.engine.core.classloader;
 import java.net.URL;
 import java.util.Collection;
 
-/** ClassLoaderService is used to manage the classloader of the connector plugin. */
+/**
+ * Manages connector class loaders scoped to a job and a set of archives. Planning and restoration
+ * must use the loader for the corresponding vertex or task.
+ */
 public interface ClassLoaderService {
     /**
-     * Get the classloader of the connector plugin.
-     *
-     * @param jobId the job id
-     * @param jars the jars of the connector plugin
-     * @return the classloader of the connector plugin
+     * Acquires a loader for the job's connector archives. Pair each acquisition with {@link
+     * #releaseClassLoader} using the same job and archives.
      */
     ClassLoader getClassLoader(long jobId, Collection<URL> jars);
 
     /**
-     * Release the classloader of the connector plugin.
-     *
-     * @param jobId the job id
-     * @param jars the jars of the connector plugin
+     * Releases the caller's use of this job and archive set after its plugin objects are no longer
+     * needed.
      */
     void releaseClassLoader(long jobId, Collection<URL> jars);
 
-    /** Close the classloader service. */
+    /** Releases the class loaders managed by this service. */
     void close();
 }

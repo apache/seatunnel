@@ -334,8 +334,10 @@ public class ConnectorMetricsCalcContext {
         throw new IllegalArgumentException("Unsupported metric class: " + metricClass.getName());
     }
 
+    /** Updates a connector metric after its table-specific metric instance has been selected. */
     @FunctionalInterface
     interface MetricProcessor<T> {
+        /** Applies the current observation to the supplied metric instance. */
         void process(T t);
     }
 

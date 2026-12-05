@@ -49,16 +49,19 @@ public interface AuxiliaryStateStores
      */
     CheckpointOverviewStateStore checkpointOverviewStateStore();
 
+    /** Returns the history store for terminal status, timestamps and failure details. */
     default FinishedJobStateStore<JobState, JobStatus> finishedJobStateStore() {
         throw new UnsupportedOperationException(
                 "This backend does not provide finishedJobStateStore");
     }
 
+    /** Returns the store for the final metric snapshots served after jobs stop. */
     default FinishedJobStore<JobMetrics> finishedJobMetricsStore() {
         throw new UnsupportedOperationException(
                 "This backend does not provide finishedJobMetricsStore");
     }
 
+    /** Returns the store for the execution graphs shown in finished-job history. */
     default FinishedJobStore<JobDAGInfo> finishedJobDAGInfoStore() {
         throw new UnsupportedOperationException(
                 "This backend does not provide finishedJobDAGInfoStore");

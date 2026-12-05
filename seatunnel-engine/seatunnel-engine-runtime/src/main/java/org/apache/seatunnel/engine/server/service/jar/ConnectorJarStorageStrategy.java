@@ -27,6 +27,10 @@ import java.util.List;
 import java.util.Optional;
 import java.util.function.Consumer;
 
+/**
+ * Stores connector archives used by jobs and their workers. The returned archive identifiers are
+ * carried into deployment and used again when the job releases its references.
+ */
 public interface ConnectorJarStorageStrategy extends Serializable, AutoCloseable {
     /** Retains an existing archive or installs a newly written archive on the workers. */
     default ConnectorJarIdentifier storeForJob(
@@ -39,91 +43,41 @@ public interface ConnectorJarStorageStrategy extends Serializable, AutoCloseable
         return id;
     }
 
+    /** Releases the storage resources held by this strategy. */
     @Override
     default void close() {}
 
-    /**
-     * Return the path for the connector jar.
-     *
-     * @param jobId jobId
-     * @param connectorJar connectorJar
-     * @return the storage path of connector jar
-     */
+    /** Returns the storage path selected for this job and connector archive. */
     String getStorageLocationPath(long jobId, ConnectorJar connectorJar);
 
-    /**
-     * Return the physical storage location of the connector jar.
-     *
-     * @param jobId ID of the job for the connector jar
-     * @param connectorJar connector jar
-     * @return the (designated) physical storage location of the connector jar
-     */
+    /** Resolves the physical file used to store this archive for the job. */
     File getStorageLocation(long jobId, ConnectorJar connectorJar);
 
-    /**
-     * Storage the connector jar package file.
-     *
-     * @param jobId ID of the job for the connector jar
-     * @param connectorJar connector jar
-     * @return the storage path of connector jar file
-     */
+    /** Stores the archive and returns the identifier used for deployment and cleanup. */
     ConnectorJarIdentifier storageConnectorJarFile(long jobId, ConnectorJar connectorJar);
 
     /**
-     * Storage the connector jar package file in the local file system.
-     *
-     * @param connectorJar connector jar
-     * @param storageLocation the storage location of the connector jar in the local file system
-     * @return the storage path of connector jar file
+     * Writes the archive to the supplied local file and returns the resulting path if one is
+     * available.
      */
     Optional<Path> storageConnectorJarFileInternal(ConnectorJar connectorJar, File storageLocation);
 
-    /**
-     * Check whether the same connector Jar package exists in the zeta engine.
-     *
-     * @param jobId ID of the job for the connector jar
-     * @param connectorJar connector jar
-     * @return true if the same connector Jar package exists in the engine, otherwise false
-     */
+    /** Returns whether the strategy already holds this connector archive for the job. */
     boolean checkConnectorJarExisted(long jobId, ConnectorJar connectorJar);
 
-    /**
-     * Obtain the unique identifier of the connector jar.
-     *
-     * @param jobId ID of the job for the connector jar
-     * @param connectorJar connector jar
-     * @return the unique identifier of the connector jar
-     */
+    /** Resolves the deployment identifier for this job and connector archive. */
     ConnectorJarIdentifier getConnectorJarIdentifier(long jobId, ConnectorJar connectorJar);
 
-    /**
-     * Delete the connector jar package by connectorJarIdentifier.
-     *
-     * @param connectorJarIdentifier the unique identifier of the connector jar.
-     */
+    /** Deletes the stored connector archive identified by the supplied deployment identifier. */
     void deleteConnectorJar(ConnectorJarIdentifier connectorJarIdentifier);
 
-    /**
-     * Delete the connector jar package in execution node by connectorJarIdentifier
-     *
-     * @param connectorJarIdentifier the unique identifier of the connector jar.
-     */
+    /** Removes the worker-local copy of the identified connector archive. */
     void deleteConnectorJarInExecutionNode(ConnectorJarIdentifier connectorJarIdentifier);
 
-    /**
-     * Delete the connector jar package in the local file system by connectorJarIdentifier.
-     *
-     * @param storageLocation the storage location of the connector jar
-     */
+    /** Deletes the local archive at the specified storage location. */
     void deleteConnectorJarInternal(File storageLocation);
 
-    /**
-     * Carry out the cleaning work after the task is finished.
-     *
-     * @param jobId ID of the job for the connector jar
-     * @param connectorJarIdentifierList List of all Jar package identifiers referenced by the
-     *     current task
-     */
+    /** Releases the listed connector archives on behalf of the finished job. */
     void cleanUpWhenJobFinished(
             long jobId, List<ConnectorJarIdentifier> connectorJarIdentifierList);
 }

@@ -26,8 +26,16 @@ import java.util.Optional;
 
 /** Observes checkpoint progress and retained history without mutating coordinator state. */
 public interface CheckpointReader {
+    /**
+     * Returns the retained monitoring overview, or an empty result when the job has no recorded
+     * checkpoints.
+     */
     Optional<CheckpointOverview> getOverview(long jobId);
 
+    /**
+     * Returns up to the requested number of retained entries, newest trigger first. A null pipeline
+     * ID or status leaves that filter unrestricted.
+     */
     List<CheckpointHistoryEntry> getHistory(
             long jobId, Integer pipelineId, int limit, CheckpointStatus status);
 }
