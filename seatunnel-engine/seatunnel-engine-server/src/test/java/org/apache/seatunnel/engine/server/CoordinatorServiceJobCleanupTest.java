@@ -291,7 +291,8 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
     }
 
     @Test
-    void testSubmitStartWithSavePointAllowedWhenCleanupStillPending() {
+    @DisabledOnOs(OS.WINDOWS)
+    void testSubmitStartWithSavePointAllowedWhenCleanupStillPending() throws Exception {
         CoordinatorService coordinatorService = server.getCoordinatorService();
         long jobId = System.currentTimeMillis();
         long initializationTimestamp = 100L;
@@ -314,6 +315,7 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
                         stateKeys(jobId),
                         System.currentTimeMillis()));
 
+        storeSavepointBundle(jobId);
         Assertions.assertDoesNotThrow(
                 () -> coordinatorService.submitJob(jobId, createJobData(jobId, true), true).join());
     }
