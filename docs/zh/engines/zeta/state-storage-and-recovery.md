@@ -68,7 +68,9 @@ seatunnel:
 
 在选主所在的命名空间，为 Master 的 ServiceAccount 授予 API 组 `coordination.k8s.io`、资源 `leases` 的 `get`、`create`、`update` 权限。仅运行 Worker 的 ServiceAccount 只需要 `get`。默认从 Pod 挂载的 ServiceAccount 读取命名空间，未挂载时使用 `default`。Lease 名称由集群名派生。同一命名空间内的不同集群须使用不同的 Lease 名称。
 
-需要自定义时，可在 `seatunnel.engine.cluster.kubernetes` 下配置 `namespace` 和 `lease-name`。集群外运行的成员也可在这里配置 `kubeconfig`。所有成员须使用相同的选主后端、命名空间及 Lease 名称。切换选主后端时，先停止集群，再用新配置启动。
+需要自定义时，可在 `seatunnel.engine.cluster.kubernetes` 下配置 `namespace` 和 `lease-name`。集群外运行的成员也可在这里配置 `kubeconfig`。所有成员应指向同一个 Kubernetes API 服务、命名空间和 Lease。
+
+不支持在滚动升级期间更换选主后端。同一集群的所有运行中成员必须使用同一种选主机制。混用 Hazelcast 选主和 Kubernetes Lease 选主可能产生两个同时调度作业的 Coordinator。更换后端须先停止所有成员，再启动新的部署。3.1.0 的滚动升级全程使用 Hazelcast 选主。
 
 ## 1. Checkpoint 存储
 

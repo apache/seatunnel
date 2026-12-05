@@ -73,7 +73,9 @@ Master-capable members compete for a single `coordination.k8s.io/v1` Lease. Work
 
 Grant the master ServiceAccount `get`, `create` and `update` on `leases` in API group `coordination.k8s.io` in the election namespace. A worker-only ServiceAccount needs `get`. The default namespace comes from the mounted ServiceAccount, falling back to `default`. The default Lease name is derived from the cluster name. Clusters sharing a namespace must use distinct Lease names.
 
-You can override `namespace` and `lease-name` under `seatunnel.engine.cluster.kubernetes`. Members outside Kubernetes can also set `kubeconfig` there. Keep the namespace, Lease name and backend selection consistent across members. To switch election backends, stop the cluster before restarting with the new selection.
+You can override `namespace` and `lease-name` under `seatunnel.engine.cluster.kubernetes`. Members outside Kubernetes can also set `kubeconfig` there. Use the same Kubernetes API server, namespace and Lease name for all members.
+
+Rolling changes between election backends are unsupported. Every running member of a cluster must use the same election backend. Mixing Hazelcast election and Kubernetes Lease election can produce two active coordinators. To change backends, stop all members before starting the new deployment. A 3.1.0 rolling upgrade keeps Hazelcast election on every member.
 
 ## 1. Checkpoint Storage
 
