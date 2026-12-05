@@ -439,23 +439,14 @@ public class JobCheckpointManager {
     }
 
     /**
-     * Call By JobController If all the tasks canceled or some task failed, JobController will call
-     * this method to cancel checkpoint coordinator.
-     *
-     * @param pipelineId
-     * @return
+     * Cancels outstanding checkpoints for the pipeline and returns its coordinator's terminal
+     * state. A coordinator that has already completed retains its outcome.
      */
     public PassiveCompletableFuture<CheckpointCoordinatorState> cancelCheckpoint(int pipelineId) {
         return getCheckpointCoordinator(pipelineId).cancelCheckpoint();
     }
 
-    /**
-     * Call By JobController If all the tasks is finished, JobController will call this method to
-     * wait checkpoint coordinator complete.
-     *
-     * @param pipelineId
-     * @return
-     */
+    /** Returns a read-only future for the pipeline's terminal checkpoint coordinator state. */
     public PassiveCompletableFuture<CheckpointCoordinatorState> waitCheckpointCoordinatorComplete(
             int pipelineId) {
         return getCheckpointCoordinator(pipelineId).waitCheckpointCoordinatorComplete();

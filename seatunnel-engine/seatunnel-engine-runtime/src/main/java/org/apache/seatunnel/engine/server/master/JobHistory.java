@@ -256,20 +256,12 @@ public abstract class JobHistory implements AutoCloseable {
     }
 
     /**
-     * Deregisters the finished-job expiration listeners registered by this instance.
+     * Deregisters the finished-job expiration listeners owned by this coordinator. A successor
+     * registers its own listeners with the same stores. Closing the previous instance prevents an
+     * expiration from sending duplicate worker log cleanup requests or incrementing counters twice.
      *
-     * <p>{@link org.apache.seatunnel.engine.server.JobDispatcher} creates a new JobHistory every
-     * time this node becomes the active master, while the finished-job Finished-job stores and
-     * their listener registrations are cluster-wide and outlive the coordinator lifecycle. This
-     * method must be called when the coordinator runtime is cleared, otherwise every master role
-     * switch leaks the previous listeners, keeps the old service instance reachable from the store
-     * listener registry and duplicates expiration side effects such as {@link CleanLogOperation}
-     * fan-out and cleanup counters.
-     *
-     * <p>Only listener registrations are removed here. Read methods of this instance keep working
-     * after close, so callers that still hold a reference, for example REST handlers on a node that
-     * just left the active master role, are not affected. Calling close more than once is safe
-     * because removing an already removed registration is a no-op.
+     * <p>REST handlers can still read retained jobs after the coordinator steps down. Calling this
+     * method again is safe.
      */
     @Override
     public void close() {
