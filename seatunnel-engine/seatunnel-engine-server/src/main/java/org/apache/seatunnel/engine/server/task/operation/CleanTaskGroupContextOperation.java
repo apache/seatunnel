@@ -17,8 +17,10 @@
 
 package org.apache.seatunnel.engine.server.task.operation;
 
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
 import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 
@@ -29,7 +31,7 @@ import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 import java.io.IOException;
 
 public class CleanTaskGroupContextOperation extends TracingOperation
-        implements IdentifiedDataSerializable {
+        implements IdentifiedDataSerializable, RpcOperation {
 
     private TaskGroupLocation taskGroupLocation;
 
@@ -69,5 +71,21 @@ public class CleanTaskGroupContextOperation extends TracingOperation
     protected void readInternal(ObjectDataInput in) throws IOException {
         super.readInternal(in);
         taskGroupLocation = in.readObject();
+    }
+
+    @Override
+    public RpcMethod rpcMethod() {
+        return TaskRpc.CLEAN_TASK_GROUP_CONTEXT;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return TaskRpc.encodeTaskGroupRequest(taskGroupLocation);
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        TaskRpc.decodeEmptyResponse(payload);
+        return null;
     }
 }

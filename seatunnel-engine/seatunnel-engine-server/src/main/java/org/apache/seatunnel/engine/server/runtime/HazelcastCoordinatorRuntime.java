@@ -50,7 +50,9 @@ public final class HazelcastCoordinatorRuntime implements CoordinatorRuntime {
 
     private final NodeEngine nodeEngine;
     private final SeaTunnelServer server;
-    private final EngineIdGenerator idGenerator;
+
+    /** Created on first use so that building a runtime does not require a Hazelcast instance. */
+    private volatile EngineIdGenerator idGenerator;
 
     /**
      * Creates the runtime of one Hazelcast coordinator.
@@ -61,7 +63,6 @@ public final class HazelcastCoordinatorRuntime implements CoordinatorRuntime {
     public HazelcastCoordinatorRuntime(NodeEngine nodeEngine, SeaTunnelServer server) {
         this.nodeEngine = Objects.requireNonNull(nodeEngine, "nodeEngine");
         this.server = Objects.requireNonNull(server, "server");
-        this.idGenerator = new HazelcastEngineIdGenerator(nodeEngine.getHazelcastInstance());
     }
 
     @Override
@@ -83,7 +84,17 @@ public final class HazelcastCoordinatorRuntime implements CoordinatorRuntime {
 
     @Override
     public EngineIdGenerator idGenerator() {
-        return idGenerator;
+        EngineIdGenerator generator = idGenerator;
+        if (generator == null) {
+            synchronized (this) {
+                generator = idGenerator;
+                if (generator == null) {
+                    generator = new HazelcastEngineIdGenerator(nodeEngine.getHazelcastInstance());
+                    idGenerator = generator;
+                }
+            }
+        }
+        return generator;
     }
 
     @Override

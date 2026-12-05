@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.rpc;
 
+import org.apache.seatunnel.api.common.metrics.RawJobMetrics;
 import org.apache.seatunnel.engine.cluster.exception.ClusterUnavailableException;
 import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.cluster.serialization.TaskPayloadSerializer;
@@ -37,7 +38,9 @@ import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.CancelTaskOperation;
 import org.apache.seatunnel.engine.server.task.operation.CheckTaskGroupIsExecutingOperation;
+import org.apache.seatunnel.engine.server.task.operation.CleanTaskGroupContextOperation;
 import org.apache.seatunnel.engine.server.task.operation.DeployTaskOperation;
+import org.apache.seatunnel.engine.server.task.operation.GetMetricsOperation;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
 import org.junit.jupiter.api.Assertions;
@@ -47,7 +50,10 @@ import org.mockito.Mockito;
 import com.hazelcast.cluster.Address;
 import com.hazelcast.spi.impl.operationservice.Operation;
 
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -278,6 +284,31 @@ class TaskRpcTransportTest {
         Assertions.assertEquals(TaskRpc.NOTIFY_TASK_START, start.rpcMethod());
         Assertions.assertEquals(location, TaskRpc.decodeTaskLocationRequest(start.encodeRequest()));
         Assertions.assertNull(start.decodeResponse(TaskRpc.encodeEmptyResponse()));
+    }
+
+    @Test
+    void theMetricsAndCleanupEnvelopesShareTheWorkerHandlers() {
+        TaskGroupLocation groupLocation = new TaskGroupLocation(5L, 6, 7L);
+
+        CleanTaskGroupContextOperation clean = new CleanTaskGroupContextOperation(groupLocation);
+        Assertions.assertEquals(TaskRpc.CLEAN_TASK_GROUP_CONTEXT, clean.rpcMethod());
+        Assertions.assertEquals(
+                groupLocation, TaskRpc.decodeTaskGroupRequest(clean.encodeRequest()).getLocation());
+        Assertions.assertNull(clean.decodeResponse(TaskRpc.encodeEmptyResponse()));
+
+        Set<Long> jobIds = new HashSet<>(Arrays.asList(1L, 2L));
+        GetMetricsOperation metrics = new GetMetricsOperation(jobIds, new String[] {"queue_"});
+        Assertions.assertEquals(TaskRpc.COLLECT_JOB_METRICS, metrics.rpcMethod());
+        TaskRpc.CollectJobMetricsRequest decoded =
+                TaskRpc.decodeCollectJobMetricsRequest(metrics.encodeRequest());
+        Assertions.assertEquals(jobIds, decoded.getRunningJobIds());
+        Assertions.assertArrayEquals(new String[] {"queue_"}, decoded.getMetricNamePrefixes());
+        RawJobMetrics collected =
+                (RawJobMetrics)
+                        metrics.decodeResponse(
+                                TaskRpc.encodeRawJobMetricsResponse(
+                                        RawJobMetrics.of(new byte[] {9})));
+        Assertions.assertArrayEquals(new byte[] {9}, collected.getBlob());
     }
 
     private static TaskPayloadSerializer payloadSerializer() {

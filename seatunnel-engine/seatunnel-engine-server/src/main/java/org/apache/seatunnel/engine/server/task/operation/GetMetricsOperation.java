@@ -18,7 +18,9 @@
 package org.apache.seatunnel.engine.server.task.operation;
 
 import org.apache.seatunnel.api.common.metrics.RawJobMetrics;
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
 import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 
@@ -35,7 +37,8 @@ import java.util.HashSet;
 import java.util.Objects;
 import java.util.Set;
 
-public class GetMetricsOperation extends Operation implements IdentifiedDataSerializable {
+public class GetMetricsOperation extends Operation
+        implements IdentifiedDataSerializable, RpcOperation {
     private RawJobMetrics response;
     private Set<Long> runningJobIds;
     /** Optional metric name prefixes for filtering (e.g. "intermediate_queue_"). */
@@ -129,5 +132,20 @@ public class GetMetricsOperation extends Operation implements IdentifiedDataSeri
     @Override
     public int getClassId() {
         return TaskDataSerializerHook.GET_METRICS_OPERATION;
+    }
+
+    @Override
+    public RpcMethod rpcMethod() {
+        return TaskRpc.COLLECT_JOB_METRICS;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return TaskRpc.encodeCollectJobMetricsRequest(runningJobIds, metricNamePrefixes);
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        return TaskRpc.decodeRawJobMetricsResponse(payload);
     }
 }

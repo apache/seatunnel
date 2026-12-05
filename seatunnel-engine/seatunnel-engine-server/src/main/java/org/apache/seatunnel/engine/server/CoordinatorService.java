@@ -88,12 +88,13 @@ import org.apache.seatunnel.engine.server.resourcemanager.NoEnoughResourceExcept
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.runtime.CoordinatorRuntime;
+import org.apache.seatunnel.engine.server.runtime.HazelcastCoordinatorRuntime;
 import org.apache.seatunnel.engine.server.service.jar.ConnectorPackageService;
 import org.apache.seatunnel.engine.server.task.operation.CleanTaskGroupContextOperation;
 import org.apache.seatunnel.engine.server.task.operation.GetMetricsOperation;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.JobCounter;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.ThreadPoolStatus;
-import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 import org.apache.seatunnel.engine.server.utils.PeekBlockingQueue;
 
 import org.slf4j.Logger;
@@ -240,6 +241,9 @@ public class CoordinatorService {
 
     private final SeaTunnelServer seaTunnelServer;
 
+    /** Control-plane services used to reach the workers of a running job. */
+    private final CoordinatorRuntime coordinatorRuntime;
+
     private final ScheduledExecutorService masterActiveListener;
 
     private final ScheduledExecutorService pipelineCleanupScheduler;
@@ -297,6 +301,7 @@ public class CoordinatorService {
                                 .build());
 
         this.seaTunnelServer = seaTunnelServer;
+        this.coordinatorRuntime = new HazelcastCoordinatorRuntime(nodeEngine, seaTunnelServer);
         masterActiveListener = Executors.newSingleThreadScheduledExecutor();
         masterActiveListener.scheduleAtFixedRate(
                 this::checkNewActiveMaster, 0, 100, TimeUnit.MILLISECONDS);
@@ -752,15 +757,14 @@ public class CoordinatorService {
                         continue;
                     }
                     Address workerAddress = taskGroup.getValue();
-                    if (workerAddress == null
-                            || nodeEngine.getClusterService().getMember(workerAddress) == null) {
+                    if (workerAddress == null || !coordinatorRuntime.isMember(workerAddress)) {
                         continue;
                     }
                     try {
-                        NodeEngineUtil.sendOperationToMemberNode(
-                                        nodeEngine,
-                                        new CleanTaskGroupContextOperation(taskGroupLocation),
-                                        workerAddress)
+                        coordinatorRuntime
+                                .callWorker(
+                                        workerAddress,
+                                        new CleanTaskGroupContextOperation(taskGroupLocation))
                                 .get();
                         updated.getCleanedTaskGroups().add(taskGroupLocation);
                     } catch (HazelcastInstanceNotActiveException e) {
@@ -1694,13 +1698,13 @@ public class CoordinatorService {
         addresses.forEach(
                 address -> {
                     try {
-                        if (nodeEngine.getClusterService().getMember(address) != null) {
+                        if (coordinatorRuntime.isMember(address)) {
                             RawJobMetrics rawJobMetrics =
                                     (RawJobMetrics)
-                                            NodeEngineUtil.sendOperationToMemberNode(
-                                                            nodeEngine,
-                                                            new GetMetricsOperation(runningJobIds),
-                                                            address)
+                                            coordinatorRuntime
+                                                    .callWorker(
+                                                            address,
+                                                            new GetMetricsOperation(runningJobIds))
                                                     .get();
                             metrics.add(rawJobMetrics);
                         }
@@ -1758,14 +1762,14 @@ public class CoordinatorService {
         List<RawJobMetrics> metrics = new ArrayList<>();
         for (Address address : addresses) {
             try {
-                if (nodeEngine.getClusterService().getMember(address) != null) {
+                if (coordinatorRuntime.isMember(address)) {
                     RawJobMetrics rawJobMetrics =
                             (RawJobMetrics)
-                                    NodeEngineUtil.sendOperationToMemberNode(
-                                                    nodeEngine,
+                                    coordinatorRuntime
+                                            .callWorker(
+                                                    address,
                                                     new GetMetricsOperation(
-                                                            runningJobIds, metricNamePrefixes),
-                                                    address)
+                                                            runningJobIds, metricNamePrefixes))
                                             .get(timeoutMs, TimeUnit.MILLISECONDS);
                     metrics.add(rawJobMetrics);
                 }
@@ -1912,14 +1916,14 @@ public class CoordinatorService {
             if (address == null) {
                 return null;
             }
-            if (nodeEngine.getClusterService().getMember(address) == null) {
+            if (!coordinatorRuntime.isMember(address)) {
                 return null;
             }
             return (RawJobMetrics)
-                    NodeEngineUtil.sendOperationToMemberNode(
-                                    nodeEngine,
-                                    new GetMetricsOperation(runningJobIds, metricNamePrefixes),
-                                    address)
+                    coordinatorRuntime
+                            .callWorker(
+                                    address,
+                                    new GetMetricsOperation(runningJobIds, metricNamePrefixes))
                             .get(timeoutMs, TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {
             logger.warn(String.format("get metrics timeout from worker %s", address));
