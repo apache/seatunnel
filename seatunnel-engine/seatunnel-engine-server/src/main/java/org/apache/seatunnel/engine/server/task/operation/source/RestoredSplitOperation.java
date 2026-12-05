@@ -17,8 +17,10 @@
 
 package org.apache.seatunnel.engine.server.task.operation.source;
 
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
 import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
@@ -30,7 +32,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 
-public class RestoredSplitOperation extends TaskOperation {
+public class RestoredSplitOperation extends TaskOperation implements RpcOperation {
 
     private List<byte[]> splits;
     private Integer subtaskIndex;
@@ -42,6 +44,22 @@ public class RestoredSplitOperation extends TaskOperation {
         super(enumeratorLocation);
         this.splits = splits;
         this.subtaskIndex = subtaskIndex;
+    }
+
+    @Override
+    public RpcMethod rpcMethod() {
+        return TaskRpc.RESTORED_SPLIT;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return TaskRpc.encodeRestoredSplitRequest(taskLocation, splits, subtaskIndex);
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        TaskRpc.decodeEmptyResponse(payload);
+        return null;
     }
 
     @Override

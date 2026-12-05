@@ -21,6 +21,7 @@ import org.apache.seatunnel.api.annotation.Experimental;
 import org.apache.seatunnel.api.event.Event;
 import org.apache.seatunnel.engine.cluster.exception.ClusterException;
 import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
+import org.apache.seatunnel.engine.core.protocol.CoordinatorClientProtocol;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 
@@ -53,23 +54,22 @@ import java.util.Set;
 public final class CoordinatorRpc {
 
     /** Reads the status of one job from the coordinator. */
-    public static final RpcMethod JOB_STATUS = new RpcMethod("Coordinator", "jobStatus");
+    public static final RpcMethod JOB_STATUS = CoordinatorClientProtocol.JOB_STATUS;
 
     /** Reads the REST HTTP port bound by this member. */
     public static final RpcMethod NODE_HTTP_PORT = new RpcMethod("Node", "httpPort");
 
     /** Reads the persisted detail of one finished job. */
-    public static final RpcMethod JOB_DETAIL_STATUS =
-            new RpcMethod("Coordinator", "jobDetailStatus");
+    public static final RpcMethod JOB_DETAIL_STATUS = CoordinatorClientProtocol.JOB_DETAIL_STATUS;
 
     /** Lists every finished job of this coordinator. */
-    public static final RpcMethod JOB_HISTORY = new RpcMethod("Coordinator", "jobHistory");
+    public static final RpcMethod JOB_HISTORY = CoordinatorClientProtocol.JOB_HISTORY;
 
     /** Renders the cluster health metrics of this member. */
-    public static final RpcMethod HEALTH_METRICS = new RpcMethod("Health", "metrics");
+    public static final RpcMethod HEALTH_METRICS = CoordinatorClientProtocol.HEALTH_METRICS;
 
     /** Echoes a message through the server, used as a connectivity probe. */
-    public static final RpcMethod PRINT_MESSAGE = new RpcMethod("Node", "printMessage");
+    public static final RpcMethod PRINT_MESSAGE = CoordinatorClientProtocol.PRINT_MESSAGE;
 
     /** Renders the runtime task-to-vertex mapping of one job. */
     public static final RpcMethod JOB_TASK_MAPPING = new RpcMethod("Coordinator", "jobTaskMapping");
@@ -78,11 +78,11 @@ public final class CoordinatorRpc {
     public static final RpcMethod JOB_DIAGNOSTICS = new RpcMethod("Coordinator", "jobDiagnostics");
 
     /** Renders the metrics of one job. */
-    public static final RpcMethod JOB_METRICS = new RpcMethod("Coordinator", "jobMetrics");
+    public static final RpcMethod JOB_METRICS = CoordinatorClientProtocol.JOB_METRICS;
 
     /** Renders the metrics of every running job. */
     public static final RpcMethod RUNNING_JOB_METRICS =
-            new RpcMethod("Coordinator", "runningJobMetrics");
+            CoordinatorClientProtocol.RUNNING_JOB_METRICS;
 
     /** Reports job lifecycle events to the event processor of the coordinator. */
     public static final RpcMethod REPORT_JOB_EVENTS =
@@ -90,6 +90,35 @@ public final class CoordinatorRpc {
 
     /** Reports the runtime metrics snapshots of tasks to the coordinator. */
     public static final RpcMethod REPORT_METRICS = new RpcMethod("Coordinator", "reportMetrics");
+
+    /** Submits a job description to the coordinator. */
+    public static final RpcMethod SUBMIT_JOB = CoordinatorClientProtocol.SUBMIT_JOB;
+
+    /** Waits for a job to reach a terminal state. */
+    public static final RpcMethod JOB_RESULT = CoordinatorClientProtocol.JOB_RESULT;
+
+    /** Cancels or stops a running job. */
+    public static final RpcMethod CANCEL_JOB = CoordinatorClientProtocol.CANCEL_JOB;
+
+    /** Triggers a savepoint and stops the job. */
+    public static final RpcMethod SAVEPOINT_JOB = CoordinatorClientProtocol.SAVEPOINT_JOB;
+
+    /** Reads the runtime DAG of one job. */
+    public static final RpcMethod JOB_INFO = CoordinatorClientProtocol.JOB_INFO;
+
+    /** Reads the latest checkpoint data of one job. */
+    public static final RpcMethod JOB_CHECKPOINT_DATA =
+            CoordinatorClientProtocol.JOB_CHECKPOINT_DATA;
+
+    /** Reads the checkpoint overview of one job. */
+    public static final RpcMethod CHECKPOINT_OVERVIEW =
+            CoordinatorClientProtocol.CHECKPOINT_OVERVIEW;
+
+    /** Reads the checkpoint history of one pipeline. */
+    public static final RpcMethod CHECKPOINT_HISTORY = CoordinatorClientProtocol.CHECKPOINT_HISTORY;
+
+    /** Allocates the identity of the next job. */
+    public static final RpcMethod NEW_JOB_ID = CoordinatorClientProtocol.NEW_JOB_ID;
 
     private static final Set<RpcMethod> COORDINATOR_METHODS =
             Collections.unmodifiableSet(
@@ -106,7 +135,16 @@ public final class CoordinatorRpc {
                                     JOB_METRICS,
                                     RUNNING_JOB_METRICS,
                                     REPORT_JOB_EVENTS,
-                                    REPORT_METRICS)));
+                                    REPORT_METRICS,
+                                    SUBMIT_JOB,
+                                    JOB_RESULT,
+                                    CANCEL_JOB,
+                                    SAVEPOINT_JOB,
+                                    JOB_INFO,
+                                    JOB_CHECKPOINT_DATA,
+                                    CHECKPOINT_OVERVIEW,
+                                    CHECKPOINT_HISTORY,
+                                    NEW_JOB_ID)));
 
     private static final int MAGIC = 0x53544331;
     private static final int FORMAT_VERSION = 1;

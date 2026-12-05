@@ -19,6 +19,8 @@ package org.apache.seatunnel.engine.server.rpc;
 
 import org.apache.seatunnel.api.annotation.Experimental;
 
+import com.hazelcast.cluster.Address;
+
 /**
  * Carries coordinator-directed operations of the data plane.
  *
@@ -40,4 +42,19 @@ public interface TaskRpcTransport {
      * @return future of the decoded response
      */
     java.util.concurrent.CompletableFuture<Object> callCoordinator(RpcOperation operation);
+
+    /**
+     * Sends one operation to another node of the data plane.
+     *
+     * <p>Source readers and sink writers talk to the task group that coordinates them, which can
+     * run on another worker. On the Hazelcast plane that route is the member operation service; a
+     * transport without member routing rejects the call instead of silently dropping it.
+     *
+     * @param member target node
+     * @param operation operation to send
+     * @return future of the decoded response
+     * @throws UnsupportedOperationException when this transport cannot reach a member directly
+     */
+    java.util.concurrent.CompletableFuture<Object> callMember(
+            Address member, RpcOperation operation);
 }

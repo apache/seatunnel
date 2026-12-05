@@ -34,10 +34,12 @@ import org.apache.seatunnel.engine.core.classloader.DefaultClassLoaderService;
 import org.apache.seatunnel.engine.rpc.GrpcRpcClient;
 import org.apache.seatunnel.engine.rpc.GrpcRpcServer;
 import org.apache.seatunnel.engine.rpc.NodeRole;
+import org.apache.seatunnel.engine.server.CheckpointService;
 import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.EngineRpcTarget;
 import org.apache.seatunnel.engine.server.SeaTunnelHealthMonitor;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.common.statestore.inmemory.InMemoryEngineStateStores;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
@@ -163,7 +165,6 @@ public final class QuorumWorkerNode implements EngineRpcTarget, AutoCloseable {
         engineContext = SeaTunnelEngineContext.builder(new InMemoryEngineStateStores()).build();
         classLoaderService =
                 new DefaultClassLoaderService(engineConfig.isClassloaderCacheMode(), null);
-        taskMetricsSource = new QuorumTaskMetricsSource();
         taskExecutionService =
                 new TaskExecutionService(
                         classLoaderService,
@@ -171,6 +172,10 @@ public final class QuorumWorkerNode implements EngineRpcTarget, AutoCloseable {
                         engineContext,
                         null,
                         new JavaTaskPayloadSerializer());
+        // Frames that name the sender carry this worker's advertised address.
+        taskExecutionService.setLocalAddress(new Address(advertisedHost, rpcServer.getPort()));
+        // A pull-based metrics request is answered from this worker's task contexts.
+        taskMetricsSource = new QuorumTaskMetricsSource(taskExecutionService);
         slotService =
                 new QuorumSlotService(
                         new Address(advertisedHost, rpcServer.getPort()),
@@ -187,6 +192,8 @@ public final class QuorumWorkerNode implements EngineRpcTarget, AutoCloseable {
         membership = QuorumWorkerMembership.start(discovery, workerAddress, seaTunnelConfig);
         membership.setIsolationListener(this::stopIsolatedDataPlane);
         discovery.close();
+        // The metric MEMBER tag carries the id the coordinator assigned this worker.
+        taskExecutionService.setLocalMemberId(membership.getWorkerId());
 
         GrpcRpcClient client = membership.getClient();
         long generation = membership.getCoordinatorGeneration();
@@ -287,6 +294,17 @@ public final class QuorumWorkerNode implements EngineRpcTarget, AutoCloseable {
     @Override
     public TaskMetricsSource getTaskMetricsSource() {
         return taskMetricsSource;
+    }
+
+    @Override
+    public CheckpointService getCheckpointService() {
+        // Checkpointing is coordinated by the controller; a worker only executes barriers.
+        return null;
+    }
+
+    @Override
+    public CheckpointMonitorService getCheckpointMonitorService() {
+        return null;
     }
 
     @Override

@@ -39,11 +39,13 @@ import org.apache.seatunnel.engine.rpc.NodeRole;
 import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.event.JobEventProcessor;
 import org.apache.seatunnel.engine.server.resourcemanager.QuorumResourceManager;
+import org.apache.seatunnel.engine.server.rpc.CheckpointRpcService;
 import org.apache.seatunnel.engine.server.rpc.CoordinatorRpc;
 import org.apache.seatunnel.engine.server.rpc.CoordinatorRpcService;
 import org.apache.seatunnel.engine.server.rpc.GrpcWorkerRpcTransport;
 import org.apache.seatunnel.engine.server.rpc.MembershipRpc;
 import org.apache.seatunnel.engine.server.rpc.MembershipRpcService;
+import org.apache.seatunnel.engine.server.rpc.TaskRpcService;
 import org.apache.seatunnel.engine.server.runtime.QuorumCoordinatorRuntime;
 
 import org.slf4j.Logger;
@@ -310,6 +312,10 @@ public class SeaTunnelQuorumController {
                                             plane.coordinator().membership(),
                                             transport)));
             CoordinatorRpcService.register(dispatcher, node);
+            // Workers report state and locate each other's task groups through the coordinator,
+            // and the checkpoint coordinator receives the reports tasks send to the master.
+            TaskRpcService.registerCoordinatorMethods(dispatcher, node);
+            CheckpointRpcService.register(dispatcher, node);
             rpcServer =
                     GrpcRpcServer.builder()
                             .setClusterId(clusterId)

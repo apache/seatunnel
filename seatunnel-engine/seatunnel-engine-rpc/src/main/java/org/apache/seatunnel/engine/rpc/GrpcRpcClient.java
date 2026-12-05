@@ -182,6 +182,34 @@ public final class GrpcRpcClient implements AutoCloseable {
      *     protocol
      */
     public String discoverClusterId(String address) {
+        HandshakeResponse handshake = discover(address);
+        if (handshake.getClusterId() == null || handshake.getClusterId().isEmpty()) {
+            throw new ClusterException(
+                    "Engine RPC handshake with "
+                            + address
+                            + " did not report a cluster id: "
+                            + handshake.getStatus()
+                            + " ("
+                            + handshake.getMessage()
+                            + ")");
+        }
+        return handshake.getClusterId();
+    }
+
+    /**
+     * Sends a discovery handshake and returns the raw answer.
+     *
+     * <p>Unlike {@link #handshake(String)} this does not require the pairing to be accepted: a
+     * process that does not know the cluster id yet asks for it, and a client also reads the
+     * coordinator address the node reports. Joining a cluster still needs a second handshake with
+     * the id that was read.
+     *
+     * @param address {@code host:port} of a controller's engine RPC listener
+     * @return decoded handshake answer, accepted or not
+     * @throws ClusterUnavailableException when the peer cannot be reached or does not speak this
+     *     protocol
+     */
+    public HandshakeResponse discover(String address) {
         HandshakeRequest request =
                 new HandshakeRequest(
                         "", protocolVersion, featureLevel, NodeRole.CLIENT, workerMode);
@@ -197,18 +225,7 @@ public final class GrpcRpcClient implements AutoCloseable {
         } catch (StatusRuntimeException e) {
             throw transportFailure(address, e, true);
         }
-        HandshakeResponse handshake = HandshakeResponse.decode(response);
-        if (handshake.getClusterId() == null || handshake.getClusterId().isEmpty()) {
-            throw new ClusterException(
-                    "Engine RPC handshake with "
-                            + address
-                            + " did not report a cluster id: "
-                            + handshake.getStatus()
-                            + " ("
-                            + handshake.getMessage()
-                            + ")");
-        }
-        return handshake.getClusterId();
+        return HandshakeResponse.decode(response);
     }
 
     private RpcReply invoke(String address, RpcEnvelope envelope) {

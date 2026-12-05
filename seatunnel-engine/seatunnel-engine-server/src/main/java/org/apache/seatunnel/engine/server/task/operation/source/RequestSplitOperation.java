@@ -17,8 +17,10 @@
 
 package org.apache.seatunnel.engine.server.task.operation.source;
 
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
 import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
@@ -29,7 +31,8 @@ import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 
 import java.io.IOException;
 
-public class RequestSplitOperation extends TracingOperation implements IdentifiedDataSerializable {
+public class RequestSplitOperation extends TracingOperation
+        implements IdentifiedDataSerializable, RpcOperation {
 
     private TaskLocation enumeratorTaskID;
 
@@ -55,6 +58,22 @@ public class RequestSplitOperation extends TracingOperation implements Identifie
     @Override
     public String getServiceName() {
         return SeaTunnelServer.SERVICE_NAME;
+    }
+
+    @Override
+    public RpcMethod rpcMethod() {
+        return TaskRpc.REQUEST_SPLIT;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return TaskRpc.encodeRequestSplitRequest(taskLocation, enumeratorTaskID);
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        TaskRpc.decodeEmptyResponse(payload);
+        return null;
     }
 
     @Override

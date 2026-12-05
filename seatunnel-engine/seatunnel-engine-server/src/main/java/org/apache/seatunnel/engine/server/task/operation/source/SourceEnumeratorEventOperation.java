@@ -18,8 +18,10 @@
 package org.apache.seatunnel.engine.server.task.operation.source;
 
 import org.apache.seatunnel.api.source.SourceEvent;
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
 import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 
@@ -27,7 +29,7 @@ import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
  * For {@link org.apache.seatunnel.api.source.SourceSplitEnumerator} send event to the {@link
  * org.apache.seatunnel.api.source.SourceReader}
  */
-public class SourceEnumeratorEventOperation extends SourceEventOperation {
+public class SourceEnumeratorEventOperation extends SourceEventOperation implements RpcOperation {
     public SourceEnumeratorEventOperation() {}
 
     public SourceEnumeratorEventOperation(
@@ -38,6 +40,22 @@ public class SourceEnumeratorEventOperation extends SourceEventOperation {
     @Override
     public int getClassId() {
         return TaskDataSerializerHook.SOURCE_ENUMERATOR_EVENT_TYPE;
+    }
+
+    @Override
+    public RpcMethod rpcMethod() {
+        return TaskRpc.SOURCE_ENUMERATOR_EVENT;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return TaskRpc.encodeSourceEventRequest(taskLocation, currentTaskLocation, sourceEvent);
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        TaskRpc.decodeEmptyResponse(payload);
+        return null;
     }
 
     @Override

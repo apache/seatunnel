@@ -63,13 +63,69 @@ public final class TaskRpcService {
     private TaskRpcService() {}
 
     /**
-     * Registers the task-group methods for one node.
+     * Registers every task method of one node.
+     *
+     * <p>This keeps a single-member deployment working. A split deployment registers only the half
+     * it serves: a controller the coordinator half, a worker the data-plane half.
+     *
+     * @param registry transport-neutral registry of the node
+     * @param server server that owns the task execution service and the coordinator
+     * @throws IllegalStateException when one of the methods is already registered
+     */
+    public static void register(RpcRegistry registry, EngineRpcTarget server) {
+        registerCoordinatorMethods(registry, server);
+        registerWorkerMethods(registry, server);
+    }
+
+    /**
+     * Registers the task methods a worker sends to the coordinator.
+     *
+     * @param registry transport-neutral registry of the node
+     * @param server server that owns the coordinator
+     * @throws IllegalStateException when one of the methods is already registered
+     */
+    public static void registerCoordinatorMethods(RpcRegistry registry, EngineRpcTarget server) {
+        Objects.requireNonNull(registry, "registry");
+        Objects.requireNonNull(server, "server");
+        registry.register(
+                TaskRpc.TASK_STATUS_UPDATE,
+                request -> {
+                    TaskRpc.TaskStatusUpdateRequest decoded =
+                            TaskRpc.decodeTaskStatusUpdateRequest(request);
+                    MDCContext context = decoded.getContext();
+                    try (MDCContext ignored = context == null ? null : context.activate()) {
+                        server.getCoordinatorService().updateTaskExecutionState(decoded.getState());
+                        return TaskRpc.encodeEmptyResponse();
+                    }
+                });
+        registry.register(
+                TaskRpc.TASK_GROUP_ADDRESS,
+                request -> {
+                    TaskLocation location = TaskRpc.decodeTaskLocationRequest(request);
+                    Address address =
+                            RetryUtils.retryWithException(
+                                    () ->
+                                            server.getCoordinatorService()
+                                                    .getJobMaster(location.getJobId())
+                                                    .queryTaskGroupAddress(
+                                                            location.getTaskGroupLocation()),
+                                    new RetryUtils.RetryMaterial(
+                                            Constant.OPERATION_RETRY_TIME,
+                                            true,
+                                            Objects::nonNull,
+                                            Constant.OPERATION_RETRY_SLEEP));
+                    return TaskRpc.encodeAddressResponse(address);
+                });
+    }
+
+    /**
+     * Registers the task methods the coordinator sends to a worker.
      *
      * @param registry transport-neutral registry of the node
      * @param server server that owns the task execution service
      * @throws IllegalStateException when one of the methods is already registered
      */
-    public static void register(RpcRegistry registry, EngineRpcTarget server) {
+    public static void registerWorkerMethods(RpcRegistry registry, EngineRpcTarget server) {
         Objects.requireNonNull(registry, "registry");
         Objects.requireNonNull(server, "server");
         registry.register(
@@ -120,17 +176,6 @@ public final class TaskRpcService {
                                                 TaskRpc.decodeCollectTaskGroupMetricsRequest(
                                                         request))));
         registry.register(
-                TaskRpc.TASK_STATUS_UPDATE,
-                request -> {
-                    TaskRpc.TaskStatusUpdateRequest decoded =
-                            TaskRpc.decodeTaskStatusUpdateRequest(request);
-                    MDCContext context = decoded.getContext();
-                    try (MDCContext ignored = context == null ? null : context.activate()) {
-                        server.getCoordinatorService().updateTaskExecutionState(decoded.getState());
-                        return TaskRpc.encodeEmptyResponse();
-                    }
-                });
-        registry.register(
                 TaskRpc.CANCEL_TASK_GROUP,
                 request -> {
                     TaskRpc.TaskGroupRequest decoded = TaskRpc.decodeTaskGroupRequest(request);
@@ -150,24 +195,6 @@ public final class TaskRpcService {
                                 .notifyCleanTaskGroupContext(decoded.getLocation());
                         return TaskRpc.encodeEmptyResponse();
                     }
-                });
-        registry.register(
-                TaskRpc.TASK_GROUP_ADDRESS,
-                request -> {
-                    TaskLocation location = TaskRpc.decodeTaskLocationRequest(request);
-                    Address address =
-                            RetryUtils.retryWithException(
-                                    () ->
-                                            server.getCoordinatorService()
-                                                    .getJobMaster(location.getJobId())
-                                                    .queryTaskGroupAddress(
-                                                            location.getTaskGroupLocation()),
-                                    new RetryUtils.RetryMaterial(
-                                            Constant.OPERATION_RETRY_TIME,
-                                            true,
-                                            Objects::nonNull,
-                                            Constant.OPERATION_RETRY_SLEEP));
-                    return TaskRpc.encodeAddressResponse(address);
                 });
         registry.register(
                 TaskRpc.CLOSE_READER,

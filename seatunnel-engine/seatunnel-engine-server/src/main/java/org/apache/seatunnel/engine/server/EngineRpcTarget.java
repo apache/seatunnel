@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server;
 
 import org.apache.seatunnel.api.annotation.Experimental;
 import org.apache.seatunnel.api.event.EventProcessor;
+import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
@@ -51,6 +52,23 @@ public interface EngineRpcTarget {
 
     /** @return coordinator service, or {@code null} when this node is not a master */
     CoordinatorService getCoordinatorService();
+
+    /**
+     * Returns the checkpoint service of this node.
+     *
+     * <p>Checkpointing is coordinated by the master, so a worker returns {@code null} and the
+     * coordinator handlers that read checkpoints are only registered on a master.
+     *
+     * @return checkpoint service, or {@code null} when this node does not coordinate checkpoints
+     */
+    CheckpointService getCheckpointService();
+
+    /**
+     * Returns the checkpoint monitor of this node.
+     *
+     * @return checkpoint monitor, or {@code null} when this node does not coordinate checkpoints
+     */
+    CheckpointMonitorService getCheckpointMonitorService();
 
     /**
      * Returns the processor that dispatches the job events workers report.

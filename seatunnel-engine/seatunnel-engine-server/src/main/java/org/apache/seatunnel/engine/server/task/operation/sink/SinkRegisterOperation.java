@@ -17,8 +17,10 @@
 
 package org.apache.seatunnel.engine.server.task.operation.sink;
 
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
 import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
@@ -30,10 +32,12 @@ import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 
 import java.io.IOException;
 
-public class SinkRegisterOperation extends TracingOperation implements IdentifiedDataSerializable {
+public class SinkRegisterOperation extends TracingOperation
+        implements IdentifiedDataSerializable, RpcOperation {
 
     private TaskLocation writerTaskID;
     private TaskLocation committerTaskID;
+    private Address callerAddress;
 
     public SinkRegisterOperation() {}
 
@@ -57,6 +61,27 @@ public class SinkRegisterOperation extends TracingOperation implements Identifie
     @Override
     public String getServiceName() {
         return SeaTunnelServer.SERVICE_NAME;
+    }
+
+    @Override
+    public void setCallerAddress(Address callerAddress) {
+        this.callerAddress = callerAddress;
+    }
+
+    @Override
+    public RpcMethod rpcMethod() {
+        return TaskRpc.SINK_REGISTER;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return TaskRpc.encodeSinkRegisterRequest(writerTaskID, committerTaskID, callerAddress);
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        TaskRpc.decodeEmptyResponse(payload);
+        return null;
     }
 
     @Override

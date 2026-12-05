@@ -23,17 +23,27 @@ import org.apache.seatunnel.api.event.EventProcessor;
 import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.cluster.exception.ClusterUnavailableException;
 import org.apache.seatunnel.engine.cluster.rpc.RpcRegistry;
+import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.core.checkpoint.CheckpointHistoryEntry;
+import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
+import org.apache.seatunnel.engine.core.checkpoint.CheckpointStatus;
+import org.apache.seatunnel.engine.core.job.JobPipelineCheckpointData;
+import org.apache.seatunnel.engine.core.job.RestoreMode;
+import org.apache.seatunnel.engine.core.protocol.CoordinatorClientProtocol;
 import org.apache.seatunnel.engine.server.EngineRpcTarget;
+import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
 import org.apache.seatunnel.engine.server.diagnostic.JobRuntimeDiagnostics;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.trace.TaskMappingBuilder;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * Registers the coordinator control surface in the engine RPC registry.
@@ -61,9 +71,9 @@ public final class CoordinatorRpcService {
         registry.register(
                 CoordinatorRpc.JOB_STATUS,
                 request -> {
-                    long jobId = CoordinatorRpc.decodeJobStatusRequest(request);
+                    long jobId = CoordinatorClientProtocol.decodeJobStatusRequest(request);
                     JobStatus status = server.getCoordinatorService().getJobStatus(jobId);
-                    return CoordinatorRpc.encodeJobStatusResponse(status.ordinal());
+                    return CoordinatorClientProtocol.encodeJobStatusResponse(status.ordinal());
                 });
         registry.register(
                 CoordinatorRpc.NODE_HTTP_PORT,
@@ -74,33 +84,34 @@ public final class CoordinatorRpcService {
         registry.register(
                 CoordinatorRpc.JOB_DETAIL_STATUS,
                 request -> {
-                    long jobId = CoordinatorRpc.decodeJobDetailStatusRequest(request);
+                    long jobId = CoordinatorClientProtocol.decodeJobDetailStatusRequest(request);
                     String detail =
                             server.getCoordinatorService()
                                     .getJobHistoryService()
                                     .getJobDetailStateAsString(jobId);
-                    return CoordinatorRpc.encodeTextResponse(detail);
+                    return CoordinatorClientProtocol.encodeTextResponse(detail);
                 });
         registry.register(
                 CoordinatorRpc.JOB_HISTORY,
                 request -> {
-                    CoordinatorRpc.decodeEmptyRequest(request);
+                    CoordinatorClientProtocol.decodeEmptyRequest(request);
                     String history =
                             server.getCoordinatorService().getJobHistoryService().listAllJob();
-                    return CoordinatorRpc.encodeTextResponse(history);
+                    return CoordinatorClientProtocol.encodeTextResponse(history);
                 });
         registry.register(
                 CoordinatorRpc.HEALTH_METRICS,
                 request -> {
-                    CoordinatorRpc.decodeEmptyRequest(request);
+                    CoordinatorClientProtocol.decodeEmptyRequest(request);
                     String metrics = server.getSeaTunnelHealthMonitor().getHealthMetrics().render();
-                    return CoordinatorRpc.encodeTextResponse(metrics);
+                    return CoordinatorClientProtocol.encodeTextResponse(metrics);
                 });
         registry.register(
                 CoordinatorRpc.PRINT_MESSAGE,
                 request -> {
-                    String message = CoordinatorRpc.decodeMessageRequest(request);
-                    return CoordinatorRpc.encodeTextResponse(server.printMessage(message));
+                    String message = CoordinatorClientProtocol.decodeMessageRequest(request);
+                    return CoordinatorClientProtocol.encodeTextResponse(
+                            server.printMessage(message));
                 });
         registry.register(
                 CoordinatorRpc.JOB_TASK_MAPPING,
@@ -119,8 +130,8 @@ public final class CoordinatorRpcService {
         registry.register(
                 CoordinatorRpc.JOB_METRICS,
                 request -> {
-                    long jobId = CoordinatorRpc.decodeJobStatusRequest(request);
-                    return CoordinatorRpc.encodeTextResponse(
+                    long jobId = CoordinatorClientProtocol.decodeJobStatusRequest(request);
+                    return CoordinatorClientProtocol.encodeTextResponse(
                             JobMetricsUtil.toJsonString(
                                     server.getCoordinatorService()
                                             .getJobMetrics(jobId)
@@ -129,8 +140,8 @@ public final class CoordinatorRpcService {
         registry.register(
                 CoordinatorRpc.RUNNING_JOB_METRICS,
                 request -> {
-                    CoordinatorRpc.decodeEmptyRequest(request);
-                    return CoordinatorRpc.encodeTextResponse(
+                    CoordinatorClientProtocol.decodeEmptyRequest(request);
+                    return CoordinatorClientProtocol.encodeTextResponse(
                             JobMetricsUtil.toJsonString(
                                     server.getCoordinatorService().getRunningJobMetrics()));
                 });
@@ -161,6 +172,108 @@ public final class CoordinatorRpcService {
                     }
                     return CoordinatorRpc.encodeEmptyResponse();
                 });
+        registry.register(
+                CoordinatorRpc.SUBMIT_JOB,
+                request -> {
+                    CoordinatorClientProtocol.SubmitJobRequest submission =
+                            CoordinatorClientProtocol.decodeSubmitJobRequest(request);
+                    server.getCoordinatorService()
+                            .submitJob(
+                                    submission.getJobId(),
+                                    submission.getJobImmutableInformation(),
+                                    submission.isStartWithSavePoint())
+                            .get();
+                    return CoordinatorClientProtocol.encodeEmptyResponse();
+                });
+        registry.register(
+                CoordinatorRpc.JOB_RESULT,
+                request -> {
+                    long jobId = CoordinatorClientProtocol.decodeJobIdRequest(request);
+                    // The caller polls the status first, so a terminal state is already known and
+                    // this call returns immediately.
+                    JobResult result =
+                            server.getCoordinatorService().waitForJobComplete(jobId).get();
+                    return CoordinatorClientProtocol.encodeJobResultResponse(result);
+                });
+        registry.register(
+                CoordinatorRpc.CANCEL_JOB,
+                request -> {
+                    CoordinatorClientProtocol.CancelJobRequest cancellation =
+                            CoordinatorClientProtocol.decodeCancelJobRequest(request);
+                    if (cancellation.isForce()) {
+                        server.getCoordinatorService().stopJob(cancellation.getJobId()).get();
+                    } else {
+                        server.getCoordinatorService().cancelJob(cancellation.getJobId()).get();
+                    }
+                    return CoordinatorClientProtocol.encodeEmptyResponse();
+                });
+        registry.register(
+                CoordinatorRpc.SAVEPOINT_JOB,
+                request -> {
+                    long jobId = CoordinatorClientProtocol.decodeJobIdRequest(request);
+                    server.getCoordinatorService().savePoint(jobId).get();
+                    return CoordinatorClientProtocol.encodeEmptyResponse();
+                });
+        registry.register(
+                CoordinatorRpc.JOB_INFO,
+                request -> {
+                    long jobId = CoordinatorClientProtocol.decodeJobIdRequest(request);
+                    return CoordinatorClientProtocol.encodeJobInfoResponse(
+                            server.getCoordinatorService().getJobInfo(jobId));
+                });
+        registry.register(
+                CoordinatorRpc.JOB_CHECKPOINT_DATA,
+                request -> {
+                    CoordinatorClientProtocol.JobCheckpointDataRequest dataRequest =
+                            CoordinatorClientProtocol.decodeJobCheckpointDataRequest(request);
+                    RestoreMode restoreMode =
+                            RestoreMode.fromCode(dataRequest.getRestoreModeCode());
+                    String jobId = String.valueOf(dataRequest.getJobId());
+                    List<JobPipelineCheckpointData> data =
+                            restoreMode.isRestore()
+                                    ? server.getCheckpointService()
+                                            .getLatestCheckpointData(jobId, restoreMode)
+                                    : server.getCheckpointService().getLatestCheckpointData(jobId);
+                    return CoordinatorClientProtocol.encodeJobCheckpointDataResponse(data);
+                });
+        registry.register(
+                CoordinatorRpc.CHECKPOINT_OVERVIEW,
+                request -> {
+                    long jobId = CoordinatorClientProtocol.decodeJobIdRequest(request);
+                    CheckpointMonitorService monitor = server.getCheckpointMonitorService();
+                    Optional<CheckpointOverview> overview =
+                            monitor == null ? Optional.empty() : monitor.getOverview(jobId);
+                    return CoordinatorClientProtocol.encodeCheckpointOverviewResponse(
+                            overview.orElse(null));
+                });
+        registry.register(
+                CoordinatorRpc.CHECKPOINT_HISTORY,
+                request -> {
+                    CoordinatorClientProtocol.CheckpointHistoryRequest historyRequest =
+                            CoordinatorClientProtocol.decodeCheckpointHistoryRequest(request);
+                    CheckpointMonitorService monitor = server.getCheckpointMonitorService();
+                    List<CheckpointHistoryEntry> entries =
+                            monitor == null
+                                    ? Collections.emptyList()
+                                    : monitor.getHistory(
+                                            historyRequest.getJobId(),
+                                            historyRequest.getPipelineId() < 0
+                                                    ? null
+                                                    : historyRequest.getPipelineId(),
+                                            historyRequest.getLimit(),
+                                            historyRequest.getStatusOrdinal() < 0
+                                                    ? null
+                                                    : CheckpointStatus.values()[
+                                                            historyRequest.getStatusOrdinal()]);
+                    return CoordinatorClientProtocol.encodeCheckpointHistoryResponse(entries);
+                });
+        registry.register(
+                CoordinatorRpc.NEW_JOB_ID,
+                request -> {
+                    CoordinatorClientProtocol.decodeEmptyRequest(request);
+                    return CoordinatorClientProtocol.encodeNewJobIdResponse(
+                            server.getCoordinatorService().getNewJobId());
+                });
     }
 
     /**
@@ -181,5 +294,14 @@ public final class CoordinatorRpcService {
         registry.unregister(CoordinatorRpc.RUNNING_JOB_METRICS);
         registry.unregister(CoordinatorRpc.REPORT_JOB_EVENTS);
         registry.unregister(CoordinatorRpc.REPORT_METRICS);
+        registry.unregister(CoordinatorRpc.SUBMIT_JOB);
+        registry.unregister(CoordinatorRpc.JOB_RESULT);
+        registry.unregister(CoordinatorRpc.CANCEL_JOB);
+        registry.unregister(CoordinatorRpc.SAVEPOINT_JOB);
+        registry.unregister(CoordinatorRpc.JOB_INFO);
+        registry.unregister(CoordinatorRpc.JOB_CHECKPOINT_DATA);
+        registry.unregister(CoordinatorRpc.CHECKPOINT_OVERVIEW);
+        registry.unregister(CoordinatorRpc.CHECKPOINT_HISTORY);
+        registry.unregister(CoordinatorRpc.NEW_JOB_ID);
     }
 }

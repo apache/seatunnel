@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.task.operation.sink;
 
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.rpc.CheckpointRpc;
@@ -65,6 +66,22 @@ public class SinkPrepareCommitOperation<CommitInfoT> extends BarrierFlowOperatio
     @Override
     public int getClassId() {
         return TaskDataSerializerHook.SINK_PREPARE_COMMIT_TYPE;
+    }
+
+    @Override
+    public RpcMethod rpcMethod() {
+        return CheckpointRpc.SINK_PREPARE_COMMIT;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return CheckpointRpc.encodeSinkPrepareCommitRequest(taskLocation, barrier, commitInfos);
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        CheckpointRpc.decodeEmptyResponse(payload);
+        return null;
     }
 
     @Override

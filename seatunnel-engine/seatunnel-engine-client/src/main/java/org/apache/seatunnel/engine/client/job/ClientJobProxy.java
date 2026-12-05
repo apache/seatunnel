@@ -19,7 +19,7 @@ package org.apache.seatunnel.engine.client.job;
 
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.RetryUtils;
-import org.apache.seatunnel.engine.client.SeaTunnelHazelcastClient;
+import org.apache.seatunnel.engine.client.EngineClient;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.job.JobResult;
@@ -28,33 +28,28 @@ import org.apache.seatunnel.engine.common.utils.ExceptionUtil;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.core.job.Job;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
-import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelCancelJobCodec;
-import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelGetJobStatusCodec;
-import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelSubmitJobCodec;
-import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelWaitForJobCompleteCodec;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.hazelcast.client.impl.protocol.ClientMessage;
 import lombok.NonNull;
 
 public class ClientJobProxy implements Job {
     private static final Logger LOGGER = LoggerFactory.getLogger(ClientJobProxy.class);
-    private final SeaTunnelHazelcastClient seaTunnelHazelcastClient;
+    private final EngineClient engineClient;
     private final Long jobId;
     private JobResult jobResult;
 
     public ClientJobProxy(
-            @NonNull SeaTunnelHazelcastClient seaTunnelHazelcastClient,
+            @NonNull EngineClient engineClient,
             @NonNull JobImmutableInformation jobImmutableInformation) {
-        this.seaTunnelHazelcastClient = seaTunnelHazelcastClient;
+        this.engineClient = engineClient;
         this.jobId = jobImmutableInformation.getJobId();
         submitJob(jobImmutableInformation);
     }
 
-    public ClientJobProxy(@NonNull SeaTunnelHazelcastClient seaTunnelHazelcastClient, Long jobId) {
-        this.seaTunnelHazelcastClient = seaTunnelHazelcastClient;
+    public ClientJobProxy(@NonNull EngineClient engineClient, Long jobId) {
+        this.engineClient = engineClient;
         this.jobId = jobId;
     }
 
@@ -69,16 +64,7 @@ public class ClientJobProxy implements Job {
                         "Start submit job, job id: %s, with plugin jar %s",
                         jobImmutableInformation.getJobId(),
                         jobImmutableInformation.getPluginJarsUrls()));
-        ClientMessage request =
-                SeaTunnelSubmitJobCodec.encodeRequest(
-                        jobImmutableInformation.getJobId(),
-                        seaTunnelHazelcastClient
-                                .getSerializationService()
-                                .toData(jobImmutableInformation),
-                        jobImmutableInformation.isStartWithSavePoint());
-        PassiveCompletableFuture<Void> submitJobFuture =
-                seaTunnelHazelcastClient.requestOnMasterAndGetCompletableFuture(request);
-        submitJobFuture.join();
+        engineClient.submitJob(jobImmutableInformation);
         LOGGER.info(
                 String.format(
                         "Submit job finished, job id: %s, job name: %s",
@@ -125,33 +111,16 @@ public class ClientJobProxy implements Job {
 
     @Override
     public PassiveCompletableFuture<JobResult> doWaitForJobComplete() {
-        return new PassiveCompletableFuture<>(
-                seaTunnelHazelcastClient
-                        .requestOnMasterAndGetCompletableFuture(
-                                SeaTunnelWaitForJobCompleteCodec.encodeRequest(jobId),
-                                SeaTunnelWaitForJobCompleteCodec::decodeResponse)
-                        .thenApply(
-                                jobResult ->
-                                        seaTunnelHazelcastClient
-                                                .getSerializationService()
-                                                .toObject(jobResult)));
+        return engineClient.waitForJobComplete(jobId);
     }
 
     @Override
     public void cancelJob() {
-        PassiveCompletableFuture<Void> cancelFuture =
-                seaTunnelHazelcastClient.requestOnMasterAndGetCompletableFuture(
-                        SeaTunnelCancelJobCodec.encodeRequest(jobId, false));
-
-        cancelFuture.join();
+        engineClient.cancelJob(jobId, false);
     }
 
     @Override
     public JobStatus getJobStatus() {
-        int jobStatusOrdinal =
-                seaTunnelHazelcastClient.requestOnMasterAndDecodeResponse(
-                        SeaTunnelGetJobStatusCodec.encodeRequest(jobId),
-                        SeaTunnelGetJobStatusCodec::decodeResponse);
-        return JobStatus.values()[jobStatusOrdinal];
+        return engineClient.getJobStatus(jobId);
     }
 }

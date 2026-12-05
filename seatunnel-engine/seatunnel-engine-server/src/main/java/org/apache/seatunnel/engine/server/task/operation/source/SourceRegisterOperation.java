@@ -17,8 +17,10 @@
 
 package org.apache.seatunnel.engine.server.task.operation.source;
 
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
 import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
@@ -35,10 +37,11 @@ import java.io.IOException;
  * org.apache.seatunnel.api.source.SourceSplitEnumerator}
  */
 public class SourceRegisterOperation extends TracingOperation
-        implements IdentifiedDataSerializable {
+        implements IdentifiedDataSerializable, RpcOperation {
 
     private TaskLocation readerTaskID;
     private TaskLocation enumeratorTaskID;
+    private Address callerAddress;
 
     public SourceRegisterOperation() {}
 
@@ -62,6 +65,27 @@ public class SourceRegisterOperation extends TracingOperation
     @Override
     public String getServiceName() {
         return SeaTunnelServer.SERVICE_NAME;
+    }
+
+    @Override
+    public void setCallerAddress(Address callerAddress) {
+        this.callerAddress = callerAddress;
+    }
+
+    @Override
+    public RpcMethod rpcMethod() {
+        return TaskRpc.SOURCE_REGISTER;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return TaskRpc.encodeSourceRegisterRequest(readerTaskID, enumeratorTaskID, callerAddress);
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        TaskRpc.decodeEmptyResponse(payload);
+        return null;
     }
 
     @Override

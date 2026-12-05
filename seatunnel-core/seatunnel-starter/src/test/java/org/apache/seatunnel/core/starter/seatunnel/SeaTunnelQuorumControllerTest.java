@@ -17,14 +17,18 @@
 
 package org.apache.seatunnel.core.starter.seatunnel;
 
+import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.cluster.metadata.MetadataDirectoryFormat;
 import org.apache.seatunnel.engine.cluster.raft.RatisControlPlane;
+import org.apache.seatunnel.engine.cluster.repository.BlockIdAllocator;
+import org.apache.seatunnel.engine.common.config.EngineClientConfig;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.cluster.ClusterBackend;
 import org.apache.seatunnel.engine.common.config.cluster.ClusterConfig;
 import org.apache.seatunnel.engine.common.config.cluster.ControllerConfig;
 import org.apache.seatunnel.engine.common.config.cluster.ControllerVoter;
+import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 import org.apache.seatunnel.engine.rpc.GrpcRpcClient;
 import org.apache.seatunnel.engine.rpc.HandshakeResponse;
@@ -38,6 +42,7 @@ import java.io.IOException;
 import java.net.ServerSocket;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
 
@@ -183,6 +188,43 @@ class SeaTunnelQuorumControllerTest {
                 assertTrue(worker.getEpoch() > 0);
                 assertFalse(worker.isIsolated());
                 assertEquals("127.0.0.1:0", worker.getWorkerAddress());
+            }
+        }
+    }
+
+    @Test
+    void servesTheClientProtocolOverTheEngineRpcTransport() throws Exception {
+        String raftAddress = "127.0.0.1:" + freePort();
+        Path metadataDirectory = tempDir.resolve("client");
+        SeaTunnelConfig config =
+                config(metadataDirectory, "1", ControllerVoter.parse("1@" + raftAddress));
+        config.getEngineConfig().getClusterConfig().getController().setRpcPort(freePort());
+
+        try (RatisControlPlane plane = SeaTunnelQuorumController.start(config);
+                SeaTunnelQuorumController.ControllerRpc rpcServer =
+                        SeaTunnelQuorumController.startRpc(config, plane)) {
+            await(plane::isCoordinator, 30_000, "controller leader");
+            await(
+                    rpcServer.getNode().getCoordinatorService()::isCoordinatorActive,
+                    30_000,
+                    "active coordinator on the controller");
+
+            EngineClientConfig clientConfig = new EngineClientConfig();
+            clientConfig.setClusterName("prod");
+            clientConfig.setControllers(
+                    Collections.singletonList("127.0.0.1:" + rpcServer.getPort()));
+            try (SeaTunnelClient client = new SeaTunnelClient(clientConfig)) {
+                assertEquals("ping", client.printMessageToMaster("ping"));
+
+                long jobId = client.getJobClient().getNewJobId();
+                assertTrue(
+                        jobId >= BlockIdAllocator.FIRST_ENGINE_ID,
+                        "job id " + jobId + " must come from the quorum id space");
+                long nextJobId = client.getJobClient().getNewJobId();
+                assertEquals(jobId + 1, nextJobId);
+                assertEquals(
+                        JobStatus.UNKNOWABLE,
+                        client.getJobClient().getJobProxy(jobId).getJobStatus());
             }
         }
     }

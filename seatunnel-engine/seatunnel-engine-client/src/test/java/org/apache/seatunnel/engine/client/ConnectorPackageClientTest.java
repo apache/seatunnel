@@ -128,6 +128,8 @@ public class ConnectorPackageClientTest {
         clientConfig.setClusterName(ContentFormatUtilTest.getClusterName(testClusterName));
         SeaTunnelHazelcastClient seaTunnelHazelcastClient =
                 new SeaTunnelHazelcastClient(clientConfig);
+        HazelcastEngineClient hazelcastEngineClient =
+                new HazelcastEngineClient(seaTunnelHazelcastClient);
 
         String filePath = ContentFormatUtilTest.getResource("/client_test.conf");
         Config seaTunnelJobConfig = ConfigBuilder.of(Paths.get(filePath));
@@ -139,7 +141,7 @@ public class ConnectorPackageClientTest {
         fillJobConfig(jobConfig, envOptions);
 
         ConnectorPackageClient connectorPackageClient =
-                new ConnectorPackageClient(seaTunnelHazelcastClient);
+                new ConnectorPackageClient(hazelcastEngineClient);
         List<URL> commonPluginJars = new ArrayList<>(searchPluginJars());
         commonPluginJars.addAll(
                 new ArrayList<URL>(
@@ -190,6 +192,8 @@ public class ConnectorPackageClientTest {
                 ContentFormatUtilTest.getClusterName("ConnectorPackageClientTest"));
         SeaTunnelHazelcastClient seaTunnelHazelcastClient =
                 new SeaTunnelHazelcastClient(clientConfig);
+        HazelcastEngineClient hazelcastEngineClient =
+                new HazelcastEngineClient(seaTunnelHazelcastClient);
 
         try {
             Common.setDeployMode(DeployMode.CLIENT);
@@ -203,7 +207,7 @@ public class ConnectorPackageClientTest {
             fillJobConfig(jobConfig, envOptions);
 
             ConnectorPackageClient connectorPackageClient =
-                    new ConnectorPackageClient(seaTunnelHazelcastClient);
+                    new ConnectorPackageClient(hazelcastEngineClient);
             Path connectorDir = Common.connectorDir();
             File[] files =
                     connectorDir

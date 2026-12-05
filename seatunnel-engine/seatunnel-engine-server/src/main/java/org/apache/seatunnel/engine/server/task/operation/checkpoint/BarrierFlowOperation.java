@@ -17,9 +17,11 @@
 
 package org.apache.seatunnel.engine.server.task.operation.checkpoint;
 
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.rpc.CheckpointRpc;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
@@ -31,7 +33,7 @@ import lombok.NoArgsConstructor;
 import java.io.IOException;
 
 @NoArgsConstructor
-public class BarrierFlowOperation extends TaskOperation {
+public class BarrierFlowOperation extends TaskOperation implements RpcOperation {
     protected Barrier barrier;
 
     public BarrierFlowOperation(Barrier barrier, TaskLocation taskLocation) {
@@ -47,6 +49,22 @@ public class BarrierFlowOperation extends TaskOperation {
     @Override
     public int getClassId() {
         return TaskDataSerializerHook.BARRIER_FLOW_OPERATOR;
+    }
+
+    @Override
+    public RpcMethod rpcMethod() {
+        return CheckpointRpc.TRIGGER_BARRIER;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return CheckpointRpc.encodeTaskBarrierRequest(taskLocation, barrier);
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        CheckpointRpc.decodeEmptyResponse(payload);
+        return null;
     }
 
     @Override

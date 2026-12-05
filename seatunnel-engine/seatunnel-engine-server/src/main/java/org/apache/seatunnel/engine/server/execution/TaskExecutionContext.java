@@ -42,6 +42,7 @@ public class TaskExecutionContext {
     private final SeaTunnelEngineContext engineContext;
     private final TaskExecutionService taskExecutionService;
     private final TaskRpcTransport rpcTransport;
+    private final Address localAddress;
 
     public TaskExecutionContext(
             Task task,
@@ -68,11 +69,35 @@ public class TaskExecutionContext {
             SeaTunnelEngineContext engineContext,
             TaskExecutionService taskExecutionService,
             TaskRpcTransport rpcTransport) {
+        this(task, nodeEngine, engineContext, taskExecutionService, rpcTransport, null);
+    }
+
+    /**
+     * Creates a context that may run without a Hazelcast node.
+     *
+     * @param task executing task
+     * @param nodeEngine Hazelcast node engine, or {@code null} when the task runs on the quorum
+     *     control plane
+     * @param engineContext engine services
+     * @param taskExecutionService task execution service
+     * @param rpcTransport transport for coordinator- and member-directed operations; when {@code
+     *     null} they take the Hazelcast path
+     * @param localAddress address this node advertises to other members, or {@code null} when the
+     *     Hazelcast operation context supplies it
+     */
+    public TaskExecutionContext(
+            Task task,
+            NodeEngineImpl nodeEngine,
+            SeaTunnelEngineContext engineContext,
+            TaskExecutionService taskExecutionService,
+            TaskRpcTransport rpcTransport,
+            Address localAddress) {
         this.task = task;
         this.nodeEngine = nodeEngine;
         this.engineContext = engineContext;
         this.taskExecutionService = taskExecutionService;
         this.rpcTransport = rpcTransport;
+        this.localAddress = localAddress;
     }
 
     /**
@@ -108,17 +133,26 @@ public class TaskExecutionContext {
     /**
      * Sends an operation to another member.
      *
-     * <p>Member-directed routing on the quorum control plane is not wired yet, so this path still
-     * needs the Hazelcast node. It fails with a control-plane error instead of a null pointer when
-     * a quorum worker reaches it.
+     * <p>An {@link RpcOperation} goes over the configured transport, which reaches the member
+     * directly; everything else, and every operation when no transport is configured, keeps using
+     * the Hazelcast operation service. A node without either fails with a control-plane error
+     * instead of a null pointer.
      *
      * @param operation operation to send
      * @param memberID target member
      * @param <E> response type
      * @return future of the response
      */
+    @SuppressWarnings("unchecked")
     public <E> java.util.concurrent.CompletableFuture<E> sendToMember(
             Operation operation, Address memberID) {
+        TaskRpcTransport transport = this.rpcTransport;
+        if (transport != null && operation instanceof RpcOperation) {
+            RpcOperation rpcOperation = (RpcOperation) operation;
+            rpcOperation.setCallerAddress(localAddress);
+            return (java.util.concurrent.CompletableFuture<E>)
+                    transport.callMember(memberID, rpcOperation);
+        }
         if (nodeEngine == null) {
             throw new ClusterUnavailableException(
                     "Task "

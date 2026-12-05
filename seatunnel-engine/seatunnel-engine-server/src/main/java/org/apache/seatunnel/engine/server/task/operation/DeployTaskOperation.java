@@ -50,6 +50,7 @@ public class DeployTaskOperation extends TracingOperation
     private byte[] taskImmutableInformation;
     private SlotProfile slotProfile;
     private TaskGroupImmutableInformation group;
+    private transient TaskPayloadSerializer serializer;
 
     private TaskDeployState state;
 
@@ -58,9 +59,15 @@ public class DeployTaskOperation extends TracingOperation
     /**
      * Creates a deployment from the live task group.
      *
+     * <p>The group is not serialized here: the quorum control plane sends the live group in its own
+     * frame, and only the Hazelcast envelope needs the bytes, which it produces when the envelope
+     * is written. Serializing eagerly would ask the quorum plane's codec to handle the group
+     * object, which is a Hazelcast {@code IdentifiedDataSerializable} and not a task payload.
+     *
      * @param slotProfile slot the coordinator scheduled the deployment on
      * @param group task group to deploy
-     * @param serializer codec of the active control plane, which produces the payload bytes
+     * @param serializer codec of the active control plane, used when the Hazelcast envelope is
+     *     written
      */
     public DeployTaskOperation(
             @NonNull SlotProfile slotProfile,
@@ -68,7 +75,7 @@ public class DeployTaskOperation extends TracingOperation
             @NonNull TaskPayloadSerializer serializer) {
         this.slotProfile = slotProfile;
         this.group = group;
-        this.taskImmutableInformation = serializer.serialize(group);
+        this.serializer = serializer;
     }
 
     @Override
@@ -128,6 +135,14 @@ public class DeployTaskOperation extends TracingOperation
     @Override
     protected void writeInternal(ObjectDataOutput out) throws IOException {
         super.writeInternal(out);
+        if (taskImmutableInformation == null) {
+            if (group == null || serializer == null) {
+                throw new IOException(
+                        "Cannot encode a task deployment without either the serialized group or "
+                                + "the group object and the control plane's codec");
+            }
+            taskImmutableInformation = serializer.serialize(group);
+        }
         IOUtil.writeData(out, new HeapData(taskImmutableInformation));
         out.writeObject(slotProfile);
     }

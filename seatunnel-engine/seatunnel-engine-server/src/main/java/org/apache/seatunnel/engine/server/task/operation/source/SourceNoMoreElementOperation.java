@@ -17,8 +17,10 @@
 
 package org.apache.seatunnel.engine.server.task.operation.source;
 
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
 import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
@@ -30,7 +32,7 @@ import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 import java.io.IOException;
 
 public class SourceNoMoreElementOperation extends TracingOperation
-        implements IdentifiedDataSerializable {
+        implements IdentifiedDataSerializable, RpcOperation {
 
     private TaskLocation currentTaskID;
     private TaskLocation enumeratorTaskID;
@@ -51,6 +53,22 @@ public class SourceNoMoreElementOperation extends TracingOperation
                                 TaskRpc.SOURCE_NO_MORE_ELEMENT,
                                 TaskRpc.encodeSourceNoMoreElementRequest(
                                         currentTaskID, enumeratorTaskID)));
+    }
+
+    @Override
+    public RpcMethod rpcMethod() {
+        return TaskRpc.SOURCE_NO_MORE_ELEMENT;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return TaskRpc.encodeSourceNoMoreElementRequest(currentTaskID, enumeratorTaskID);
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        TaskRpc.decodeEmptyResponse(payload);
+        return null;
     }
 
     @Override

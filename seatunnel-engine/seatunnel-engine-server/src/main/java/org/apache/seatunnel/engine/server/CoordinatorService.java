@@ -1454,6 +1454,19 @@ public class CoordinatorService {
      * @param isStartWithSavePoint whether the job restores from a savepoint
      * @return completion of the submission
      */
+    /**
+     * Allocates the identity of the next job on this control plane.
+     *
+     * <p>On the quorum control plane the id comes from a block committed to the metadata log before
+     * it is handed out, so a coordinator switch never reissues an id. On the Hazelcast control
+     * plane clients allocate their own ids from the shared FlakeId generator and do not call this.
+     *
+     * @return fresh job id
+     */
+    public long getNewJobId() {
+        return coordinatorRuntime.idGenerator().newId();
+    }
+
     public PassiveCompletableFuture<Void> submitJob(
             long jobId, Data jobImmutableInformation, boolean isStartWithSavePoint) {
         return submitJob(

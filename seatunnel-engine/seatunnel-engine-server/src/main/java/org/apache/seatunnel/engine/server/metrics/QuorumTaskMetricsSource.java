@@ -19,34 +19,43 @@ package org.apache.seatunnel.engine.server.metrics;
 
 import org.apache.seatunnel.api.annotation.Experimental;
 import org.apache.seatunnel.api.common.metrics.RawJobMetrics;
-import org.apache.seatunnel.engine.cluster.exception.ClusterUnavailableException;
+import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 
 /**
  * Metrics source of a node that runs without Hazelcast.
  *
- * <p>On the quorum control plane a worker pushes its metric snapshots to the coordinator with every
- * heartbeat interval instead of answering pull requests, so there is no second, pull-based copy to
- * return here. Failing loudly is deliberate: an empty blob would look like a worker that collected
- * nothing and hide the difference from a caller that is still using the Hazelcast API.
+ * <p>A quorum worker still pushes metric snapshots to the coordinator, but the coordinator also
+ * pulls the metrics of one task group or job through the same engine RPC methods the Hazelcast
+ * plane uses. This source answers those pulls from the metric contexts of the tasks the worker
+ * runs, so cleanup after a pipeline ends sees the same compressed payload on both planes.
  */
 @Experimental
 public final class QuorumTaskMetricsSource implements TaskMetricsSource {
 
-    private static final String MESSAGE =
-            "This node reports its task metrics to the coordinator on the quorum control plane; "
-                    + "collect them from the coordinator instead of the worker";
+    private final TaskExecutionService taskExecutionService;
+
+    /**
+     * Creates the source for one worker.
+     *
+     * @param taskExecutionService service that owns this worker's task metric contexts
+     */
+    public QuorumTaskMetricsSource(TaskExecutionService taskExecutionService) {
+        this.taskExecutionService =
+                Objects.requireNonNull(taskExecutionService, "taskExecutionService");
+    }
 
     @Override
     public RawJobMetrics collectJobMetrics(Set<Long> runningJobIds, String[] metricNamePrefixes) {
-        throw new ClusterUnavailableException(MESSAGE);
+        return taskExecutionService.collectJobMetrics(runningJobIds, metricNamePrefixes);
     }
 
     @Override
     public RawJobMetrics collectTaskGroupMetrics(List<TaskGroupLocation> taskGroupLocations) {
-        throw new ClusterUnavailableException(MESSAGE);
+        return taskExecutionService.collectTaskGroupMetrics(taskGroupLocations);
     }
 }

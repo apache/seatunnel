@@ -18,8 +18,10 @@
 package org.apache.seatunnel.engine.server.task.operation.source;
 
 import org.apache.seatunnel.api.source.SourceSplit;
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
 import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
@@ -33,7 +35,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class AssignSplitOperation<SplitT extends SourceSplit> extends TracingOperation
-        implements IdentifiedDataSerializable {
+        implements IdentifiedDataSerializable, RpcOperation {
 
     private List<byte[]> splits;
     private TaskLocation taskID;
@@ -53,6 +55,22 @@ public class AssignSplitOperation<SplitT extends SourceSplit> extends TracingOpe
                         .invoke(
                                 TaskRpc.ASSIGN_SPLIT,
                                 TaskRpc.encodeSplitAssignmentRequest(taskID, splits)));
+    }
+
+    @Override
+    public RpcMethod rpcMethod() {
+        return TaskRpc.ASSIGN_SPLIT;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return TaskRpc.encodeSplitAssignmentRequest(taskID, splits);
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        TaskRpc.decodeEmptyResponse(payload);
+        return null;
     }
 
     @Override

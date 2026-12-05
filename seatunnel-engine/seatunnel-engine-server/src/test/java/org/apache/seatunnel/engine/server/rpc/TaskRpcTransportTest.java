@@ -66,10 +66,12 @@ class TaskRpcTransportTest {
     void sendsAnRpcOperationThroughTheConfiguredTransport() {
         AtomicReference<RpcOperation> sent = new AtomicReference<>();
         TaskRpcTransport transport =
-                operation -> {
-                    sent.set(operation);
-                    return java.util.concurrent.CompletableFuture.completedFuture("accepted");
-                };
+                coordinatorOnly(
+                        operation -> {
+                            sent.set(operation);
+                            return java.util.concurrent.CompletableFuture.completedFuture(
+                                    "accepted");
+                        });
         TaskExecutionContext context = context(transport);
         TaskLocation location = new TaskLocation(new TaskGroupLocation(1L, 2, 3L), 4L, 0);
         TaskReportStatusOperation operation =
@@ -89,7 +91,11 @@ class TaskRpcTransportTest {
     @Test
     void aPlainOperationWithoutAHazelcastNodeFailsWithAControlPlaneError() {
         TaskExecutionContext context =
-                context(operation -> java.util.concurrent.CompletableFuture.completedFuture(null));
+                context(
+                        coordinatorOnly(
+                                operation ->
+                                        java.util.concurrent.CompletableFuture.completedFuture(
+                                                null)));
 
         ClusterUnavailableException failure =
                 Assertions.assertThrows(
@@ -102,7 +108,11 @@ class TaskRpcTransportTest {
     @Test
     void aMemberSendWithoutAHazelcastNodeFailsWithAControlPlaneError() {
         TaskExecutionContext context =
-                context(operation -> java.util.concurrent.CompletableFuture.completedFuture(null));
+                context(
+                        coordinatorOnly(
+                                operation ->
+                                        java.util.concurrent.CompletableFuture.completedFuture(
+                                                null)));
 
         ClusterUnavailableException failure =
                 Assertions.assertThrows(
@@ -348,5 +358,25 @@ class TaskRpcTransportTest {
                 Mockito.mock(SeaTunnelEngineContext.class),
                 Mockito.mock(TaskExecutionService.class),
                 transport);
+    }
+
+    private static TaskRpcTransport coordinatorOnly(
+            java.util.function.Function<
+                            RpcOperation, java.util.concurrent.CompletableFuture<Object>>
+                    coordinatorCall) {
+        return new TaskRpcTransport() {
+            @Override
+            public java.util.concurrent.CompletableFuture<Object> callCoordinator(
+                    RpcOperation operation) {
+                return coordinatorCall.apply(operation);
+            }
+
+            @Override
+            public java.util.concurrent.CompletableFuture<Object> callMember(
+                    Address member, RpcOperation operation) {
+                throw new UnsupportedOperationException(
+                        "member-directed routing is not configured in this test");
+            }
+        };
     }
 }

@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server;
 
+import org.apache.seatunnel.api.common.metrics.RawJobMetrics;
 import org.apache.seatunnel.api.source.event.ReaderOpenEvent;
 import org.apache.seatunnel.engine.cluster.exception.ClusterUnavailableException;
 import org.apache.seatunnel.engine.cluster.serialization.TaskPayloadSerializer;
@@ -26,6 +27,7 @@ import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.Memory;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
@@ -40,6 +42,8 @@ import org.mockito.Mockito;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.internal.serialization.Data;
+
+import java.util.Collections;
 
 class TaskExecutionServiceQuorumTest {
 
@@ -56,6 +60,29 @@ class TaskExecutionServiceQuorumTest {
 
             Assertions.assertTrue(
                     failure.getMessage().contains("deployTask(TaskGroupImmutableInformation)"));
+        } finally {
+            service.shutdown();
+        }
+    }
+
+    @Test
+    void aHazelcastFreeServiceAnswersMetricsPullsWithoutFailing() {
+        TaskExecutionService service = hazelcastFreeService();
+        try {
+            RawJobMetrics taskGroupMetrics =
+                    service.collectTaskGroupMetrics(
+                            Collections.singletonList(new TaskGroupLocation(1L, 1, 1L)));
+            RawJobMetrics jobMetrics =
+                    service.collectJobMetrics(Collections.singleton(1L), new String[] {"Source"});
+
+            Assertions.assertTrue(
+                    JobMetricsUtil.toJobMetrics(Collections.singletonList(taskGroupMetrics))
+                            .getMetrics()
+                            .isEmpty());
+            Assertions.assertTrue(
+                    JobMetricsUtil.toJobMetrics(Collections.singletonList(jobMetrics))
+                            .getMetrics()
+                            .isEmpty());
         } finally {
             service.shutdown();
         }

@@ -19,7 +19,10 @@ package org.apache.seatunnel.engine.server;
 
 import org.apache.seatunnel.shade.com.google.common.collect.Lists;
 
+import org.apache.seatunnel.api.common.metrics.Counter;
+import org.apache.seatunnel.api.common.metrics.Meter;
 import org.apache.seatunnel.api.common.metrics.MetricTags;
+import org.apache.seatunnel.api.common.metrics.RawJobMetrics;
 import org.apache.seatunnel.api.event.Event;
 import org.apache.seatunnel.api.tracing.MDCExecutorService;
 import org.apache.seatunnel.api.tracing.MDCScheduledExecutorService;
@@ -69,11 +72,15 @@ import org.apache.commons.collections4.CollectionUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.hazelcast.cluster.Address;
 import com.hazelcast.instance.impl.NodeState;
 import com.hazelcast.internal.metrics.DynamicMetricsProvider;
 import com.hazelcast.internal.metrics.MetricDescriptor;
 import com.hazelcast.internal.metrics.MetricsCollectionContext;
 import com.hazelcast.internal.metrics.MetricsRegistry;
+import com.hazelcast.internal.metrics.impl.DefaultMetricDescriptorSupplier;
+import com.hazelcast.internal.metrics.impl.MetricDescriptorImpl;
+import com.hazelcast.internal.metrics.impl.MetricsCompressor;
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
@@ -113,6 +120,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 import static java.lang.Thread.currentThread;
@@ -120,7 +128,9 @@ import static java.util.Collections.emptyList;
 import static java.util.concurrent.Executors.newCachedThreadPool;
 import static java.util.stream.Collectors.partitioningBy;
 import static java.util.stream.Collectors.toList;
+import static org.apache.seatunnel.api.common.metrics.MetricTags.ADDRESS;
 import static org.apache.seatunnel.api.common.metrics.MetricTags.JOB_ID;
+import static org.apache.seatunnel.api.common.metrics.MetricTags.MEMBER;
 import static org.apache.seatunnel.api.common.metrics.MetricTags.PIPELINE_ID;
 import static org.apache.seatunnel.api.common.metrics.MetricTags.TASK_GROUP_ID;
 import static org.apache.seatunnel.api.common.metrics.MetricTags.TASK_GROUP_LOCATION;
@@ -270,6 +280,18 @@ public class TaskExecutionService implements DynamicMetricsProvider {
     private volatile TaskRpcTransport taskRpcTransport;
 
     /**
+     * Address this node advertises to other members. A transport that sends frames directly needs
+     * it when a frame names the sender; Hazelcast supplies it from the operation context instead.
+     */
+    private volatile Address localAddress;
+
+    /**
+     * Identifier this node publishes in the MEMBER metric tag. Hazelcast uses the local member
+     * uuid; a node without Hazelcast uses the id the coordinator assigned it.
+     */
+    private volatile String localMemberId;
+
+    /**
      * Creates a new TaskExecutionService.
      *
      * @param classLoaderService service for managing class loaders
@@ -301,11 +323,6 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         }
 
         scheduledExecutorService = Executors.newSingleThreadScheduledExecutor();
-        scheduledExecutorService.scheduleAtFixedRate(
-                this::updateMetricsContextInImap,
-                0,
-                seaTunnelConfig.getEngineConfig().getJobMetricsBackupInterval(),
-                TimeUnit.SECONDS);
 
         serverConnectorPackageClient =
                 new ServerConnectorPackageClient(nodeEngine, seaTunnelConfig);
@@ -329,9 +346,20 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         return nodeEngine;
     }
 
-    /** Starts the task execution service by creating initial cooperative task worker threads. */
+    /**
+     * Starts the task execution service by creating initial cooperative task worker threads.
+     *
+     * <p>The periodic metrics backup starts here as well: a node without Hazelcast installs its
+     * coordinator reporter before calling this method, so the first backup never runs against a
+     * half-assembled node.
+     */
     public void start() {
         runBusWorkSupplier.runNewBusWork(false);
+        scheduledExecutorService.scheduleAtFixedRate(
+                this::updateMetricsContextInImap,
+                0,
+                seaTunnelConfig.getEngineConfig().getJobMetricsBackupInterval(),
+                TimeUnit.SECONDS);
     }
 
     /**
@@ -718,7 +746,8 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                                                         nodeEngine,
                                                         engineContext,
                                                         this,
-                                                        taskRpcTransport);
+                                                        taskRpcTransport,
+                                                        localAddress);
                                         task.setTaskExecutionContext(taskExecutionContext);
                                         taskExecutionContextMap.put(
                                                 task.getTaskID(), taskExecutionContext);
@@ -804,6 +833,31 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      */
     public void setTaskRpcTransport(TaskRpcTransport taskRpcTransport) {
         this.taskRpcTransport = taskRpcTransport;
+    }
+
+    /**
+     * Installs the address this node advertises to peers.
+     *
+     * <p>Frames that carry the sender address take it from here; the Hazelcast path ignores the
+     * value because the operation service reports the caller itself.
+     *
+     * @param localAddress advertised address of this node, or {@code null} to leave it unset
+     */
+    public void setLocalAddress(Address localAddress) {
+        this.localAddress = localAddress;
+    }
+
+    /**
+     * Installs the identifier this node publishes in the MEMBER metric tag.
+     *
+     * <p>A node without Hazelcast has no member uuid, so it publishes the id the coordinator
+     * assigned it. The Hazelcast path ignores the value: its member uuid already identifies the
+     * node.
+     *
+     * @param localMemberId member id of this node, or {@code null} to fall back to its address
+     */
+    public void setLocalMemberId(String localMemberId) {
+        this.localMemberId = localMemberId;
     }
 
     /**
@@ -1139,6 +1193,115 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 reportMetricsOperationLastPayloadTaskCount.get(),
                 reportMetricsOperationLastInvocationLatencyMs.get(),
                 reportMetricsOperationMaxInvocationLatencyMs.get());
+    }
+
+    /**
+     * Collects the metrics of the given task groups from this node's execution contexts.
+     *
+     * <p>The Hazelcast control plane answers the same request from its metrics registry. This
+     * method produces the identical compressed blob from the metric contexts the tasks own, so a
+     * node without Hazelcast can answer a pull-based metrics request with the payload the caller
+     * already parses. Finished task groups keep their contexts until cleanup, so metrics requested
+     * while a pipeline ends are still found.
+     *
+     * @param taskGroupLocations task groups to collect
+     * @return compressed metrics blob, empty when no task group is known here
+     */
+    public RawJobMetrics collectTaskGroupMetrics(List<TaskGroupLocation> taskGroupLocations) {
+        if (taskGroupLocations == null || taskGroupLocations.isEmpty()) {
+            return RawJobMetrics.of(new MetricsCompressor().getBlobAndReset());
+        }
+        Set<TaskGroupLocation> requested = new HashSet<>(taskGroupLocations);
+        return collectMetrics(
+                taskLocation -> requested.contains(taskLocation.getTaskGroupLocation()), null);
+    }
+
+    /**
+     * Collects the metrics of the running jobs whose names match the optional prefixes.
+     *
+     * <p>See {@link #collectTaskGroupMetrics(List)} for why this node answers the request locally.
+     *
+     * @param runningJobIds jobs the caller is interested in
+     * @param metricNamePrefixes optional metric name prefixes; {@code null} or empty keeps every
+     *     metric of those jobs
+     * @return compressed metrics blob, empty when no job of the set runs here
+     */
+    public RawJobMetrics collectJobMetrics(Set<Long> runningJobIds, String[] metricNamePrefixes) {
+        if (runningJobIds == null || runningJobIds.isEmpty()) {
+            return RawJobMetrics.of(new MetricsCompressor().getBlobAndReset());
+        }
+        return collectMetrics(
+                taskLocation -> runningJobIds.contains(taskLocation.getJobId()),
+                metricNamePrefixes);
+    }
+
+    private RawJobMetrics collectMetrics(
+            Predicate<TaskLocation> taskLocationFilter, String[] metricNamePrefixes) {
+        MetricsCompressor compressor = new MetricsCompressor();
+        collectLocalMetricsMap()
+                .forEach(
+                        (taskLocation, metricsContext) -> {
+                            if (!taskLocationFilter.test(taskLocation)) {
+                                return;
+                            }
+                            MetricDescriptor base = descriptorOf(taskLocation);
+                            metricsContext
+                                    .getMetrics()
+                                    .forEach(
+                                            (name, metric) -> {
+                                                if (!matchesPrefix(name, metricNamePrefixes)) {
+                                                    return;
+                                                }
+                                                MetricDescriptor descriptor =
+                                                        base.copy().withMetric(name);
+                                                if (metric instanceof Counter) {
+                                                    compressor.addLong(
+                                                            descriptor,
+                                                            ((Counter) metric).getCount());
+                                                } else if (metric instanceof Meter) {
+                                                    compressor.addDouble(
+                                                            descriptor, ((Meter) metric).getRate());
+                                                }
+                                            });
+                        });
+        return RawJobMetrics.of(compressor.getBlobAndReset());
+    }
+
+    private static boolean matchesPrefix(String metricName, String[] prefixes) {
+        if (prefixes == null || prefixes.length == 0) {
+            return true;
+        }
+        for (String prefix : prefixes) {
+            if (prefix != null && metricName.startsWith(prefix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Builds the descriptor of one task with the tags the Hazelcast registry attaches.
+     *
+     * @param taskLocation task whose metrics are being collected
+     * @return descriptor carrying the service, location and member tags
+     */
+    private MetricDescriptor descriptorOf(TaskLocation taskLocation) {
+        TaskGroupLocation taskGroupLocation = taskLocation.getTaskGroupLocation();
+        MetricDescriptor descriptor =
+                new MetricDescriptorImpl(
+                                DefaultMetricDescriptorSupplier.DEFAULT_DESCRIPTOR_SUPPLIER)
+                        .withTag(MetricTags.SERVICE, this.getClass().getSimpleName())
+                        .withTag(TASK_GROUP_LOCATION, taskGroupLocation.toString())
+                        .withTag(JOB_ID, String.valueOf(taskLocation.getJobId()))
+                        .withTag(PIPELINE_ID, String.valueOf(taskLocation.getPipelineId()))
+                        .withTag(TASK_GROUP_ID, String.valueOf(taskGroupLocation.getTaskGroupId()))
+                        .withTag(TASK_ID, String.valueOf(taskLocation.getTaskID()));
+        Address address = this.localAddress;
+        String addressString = address == null ? "" : address.toString();
+        String memberId = this.localMemberId;
+        descriptor.withTag(MEMBER, memberId == null ? addressString : memberId);
+        descriptor.withTag(ADDRESS, addressString);
+        return descriptor;
     }
 
     private HashMap<TaskLocation, SeaTunnelMetricsContext> collectLocalMetricsMap() {
