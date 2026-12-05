@@ -21,6 +21,7 @@ import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastEngineIdGenerator;
 import org.apache.seatunnel.engine.cluster.serialization.TaskPayloadSerializer;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
@@ -61,7 +62,6 @@ import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 
 /** {@link RestNodeContext} of a Hazelcast member; behaviour is unchanged from the old services. */
@@ -352,9 +352,19 @@ public final class HazelcastRestNodeContext implements RestNodeContext {
 
     @Override
     public CompletableFuture<String> healthMetrics(Address address) {
-        return NodeEngineUtil.sendOperationToMemberNode(
+        CompletableFuture<String> result = new CompletableFuture<>();
+        NodeEngineUtil.sendOperationToMemberNode(
                         nodeEngine, new GetClusterHealthMetricsOperation(), address)
-                .thenApply(response -> (String) response);
+                .thenApply(response -> (String) response)
+                .whenComplete(
+                        (value, error) -> {
+                            if (error == null) {
+                                result.complete(value);
+                            } else {
+                                result.completeExceptionally(error);
+                            }
+                        });
+        return result;
     }
 
     @Override
