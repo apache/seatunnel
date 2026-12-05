@@ -22,6 +22,7 @@ import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastClusterBackend;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.utils.ExceptionUtil;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
+import org.apache.seatunnel.engine.core.parse.JobDefinitionParser;
 
 import com.hazelcast.client.HazelcastClient;
 import com.hazelcast.client.config.ClientConfig;
@@ -37,6 +38,8 @@ import com.hazelcast.internal.util.Preconditions;
 import com.hazelcast.logging.ILogger;
 import lombok.NonNull;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import java.util.function.Function;
 
@@ -44,6 +47,8 @@ public class SeaTunnelHazelcastClient {
     private final HazelcastClientInstanceImpl hazelcastClient;
     private final SerializationService serializationService;
     private final ClusterIdGenerator idGenerator;
+    private final List<JobDefinitionParser> retainedPlans = new ArrayList<>();
+    private boolean closed;
 
     public SeaTunnelHazelcastClient(@NonNull ClientConfig clientConfig) {
         Preconditions.checkNotNull(clientConfig, "hazelcast client config cannot be null");
@@ -139,9 +144,23 @@ public class SeaTunnelHazelcastClient {
         return requestAndGetCompletableFuture(masterUuid, request);
     }
 
+    /** Keeps a DAG returned directly to an SDK caller usable until the client is closed. */
+    public synchronized void retainPlanningParser(JobDefinitionParser parser) {
+        Preconditions.checkState(!closed, "SeaTunnel client is closed");
+        retainedPlans.add(parser);
+    }
+
     public void shutdown() {
-        if (hazelcastClient != null) {
-            hazelcastClient.shutdown();
+        try {
+            if (hazelcastClient != null) {
+                hazelcastClient.shutdown();
+            }
+        } finally {
+            synchronized (this) {
+                closed = true;
+                retainedPlans.forEach(JobDefinitionParser::close);
+                retainedPlans.clear();
+            }
         }
     }
 }

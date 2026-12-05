@@ -206,7 +206,7 @@ public class SeaTunnelClient implements SeaTunnelClientInstance, EngineClient {
 
     @Override
     public void close() {
-        hazelcastClient.getHazelcastInstance().shutdown();
+        hazelcastClient.shutdown();
         MetadataProviderManager.closeProviders();
     }
 

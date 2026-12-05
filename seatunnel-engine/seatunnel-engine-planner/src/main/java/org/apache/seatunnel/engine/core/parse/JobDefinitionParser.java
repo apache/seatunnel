@@ -82,6 +82,8 @@ import org.apache.commons.collections4.CollectionUtils;
 import lombok.extern.slf4j.Slf4j;
 import scala.Tuple2;
 
+import java.io.Closeable;
+import java.io.IOException;
 import java.io.Serializable;
 import java.net.URL;
 import java.nio.file.Paths;
@@ -110,7 +112,7 @@ import static org.apache.seatunnel.engine.core.parse.ConfigParserUtil.getFactory
 import static org.apache.seatunnel.engine.core.parse.ConfigParserUtil.getInputIds;
 
 @Slf4j
-public class JobDefinitionParser {
+public class JobDefinitionParser implements Closeable {
 
     static {
         // Load DriverManager first to avoid deadlock between DriverManager's
@@ -124,6 +126,7 @@ public class JobDefinitionParser {
         DriverManager.getDrivers();
     }
 
+    private final List<SeaTunnelChildFirstClassLoader> localClassLoaders = new ArrayList<>();
     private final IdGenerator idGenerator;
     private final JobSettings jobConfig;
 
@@ -332,15 +335,31 @@ public class JobDefinitionParser {
             ClassLoaderService classLoaderService,
             ClassLoader parentClassLoader,
             List<URL> connectorJars) {
-        ClassLoader classLoader;
-        if (classLoaderService == null) {
-            classLoader = new SeaTunnelChildFirstClassLoader(connectorJars, parentClassLoader);
-        } else {
-            classLoader =
-                    classLoaderService.getClassLoader(
-                            Long.parseLong(jobConfig.getJobContext().getJobId()), connectorJars);
+        if (classLoaderService != null) {
+            return classLoaderService.getClassLoader(
+                    Long.parseLong(jobConfig.getJobContext().getJobId()), connectorJars);
         }
-        return classLoader;
+        SeaTunnelChildFirstClassLoader loader =
+                new SeaTunnelChildFirstClassLoader(connectorJars, parentClassLoader);
+        localClassLoaders.add(loader);
+        return loader;
+    }
+
+    /**
+     * Releases connector archives opened for local planning. The caller must finish using or
+     * serializing the returned actions before closing the parser. A member-supplied loader remains
+     * under the ownership of its class loader service.
+     */
+    @Override
+    public void close() {
+        for (SeaTunnelChildFirstClassLoader loader : localClassLoaders) {
+            try {
+                loader.close();
+            } catch (IOException failure) {
+                log.warn("Could not close a local planning class loader", failure);
+            }
+        }
+        localClassLoaders.clear();
     }
 
     public Set<URL> getUsedFactoryUrls(List<Action> sinkActions) {

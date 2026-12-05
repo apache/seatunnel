@@ -60,6 +60,9 @@ public class ClientJobExecutionEnvironment extends AbstractJobEnvironment {
 
     private final Long restoreSourceJobId;
 
+    // Populated during execute() while the returned graph still needs its connector classes.
+    private List<MultipleTableJobConfigParser> submissionParsers;
+
     /** If the JobId is not empty, it is used to restore job from savePoint */
     public ClientJobExecutionEnvironment(
             JobConfig jobConfig,
@@ -150,8 +153,24 @@ public class ClientJobExecutionEnvironment extends AbstractJobEnvironment {
 
     @VisibleForTesting
     @Override
-    public LogicalDag getLogicalDag() {
-        ImmutablePair<List<Action>, Set<URL>> immutablePair = getJobConfigParser().parse(null);
+    public synchronized LogicalDag getLogicalDag() {
+        MultipleTableJobConfigParser parser = getJobConfigParser();
+        try {
+            LogicalDag dag = buildLogicalDag(parser);
+            if (submissionParsers == null) {
+                seaTunnelHazelcastClient.retainPlanningParser(parser);
+            } else {
+                submissionParsers.add(parser);
+            }
+            return dag;
+        } catch (RuntimeException | Error failure) {
+            parser.close();
+            throw failure;
+        }
+    }
+
+    private LogicalDag buildLogicalDag(MultipleTableJobConfigParser parser) {
+        ImmutablePair<List<Action>, Set<URL>> immutablePair = parser.parse(null);
         actions.addAll(immutablePair.getLeft());
         // Enable upload connector jar package to engine server, automatically upload connector Jar
         // packages and dependent third-party Jar packages to the server before job execution.
@@ -218,19 +237,25 @@ public class ClientJobExecutionEnvironment extends AbstractJobEnvironment {
                 });
     }
 
-    public ClientJobProxy execute() throws ExecutionException, InterruptedException {
-        LogicalDag logicalDag = getLogicalDag();
-        JobImmutableInformation jobImmutableInformation =
-                new JobImmutableInformation(
-                        Long.parseLong(jobConfig.getJobContext().getJobId()),
-                        jobConfig.getName(),
-                        restoreMode,
-                        restoreSourceJobId,
-                        seaTunnelHazelcastClient.getSerializationService(),
-                        logicalDag,
-                        new ArrayList<>(jarUrls),
-                        new ArrayList<>(connectorJarIdentifiers));
+    public synchronized ClientJobProxy execute() throws ExecutionException, InterruptedException {
+        submissionParsers = new ArrayList<>();
+        try {
+            LogicalDag logicalDag = getLogicalDag();
+            JobImmutableInformation jobImmutableInformation =
+                    new JobImmutableInformation(
+                            Long.parseLong(jobConfig.getJobContext().getJobId()),
+                            jobConfig.getName(),
+                            restoreMode,
+                            restoreSourceJobId,
+                            seaTunnelHazelcastClient.getSerializationService(),
+                            logicalDag,
+                            new ArrayList<>(jarUrls),
+                            new ArrayList<>(connectorJarIdentifiers));
 
-        return jobClient.createJobProxy(jobImmutableInformation);
+            return jobClient.createJobProxy(jobImmutableInformation);
+        } finally {
+            submissionParsers.forEach(MultipleTableJobConfigParser::close);
+            submissionParsers = null;
+        }
     }
 }

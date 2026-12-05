@@ -66,10 +66,13 @@ public class JobGraphGeneratorTest {
         config = config.withValue("env", env.root());
         JobSettings settings = new JobSettings();
         settings.setJobContext(new JobContext(42L));
-        JobDefinitionParser parser = new JobDefinitionParser(config, new IdGenerator(), settings);
         DeploymentPayloadCodec codec = mock(DeploymentPayloadCodec.class);
-        JobDeployment job =
-                parser.parseJobGraph(null).deployment("test", RestoreMode.NONE, null, codec);
+        JobDeployment job;
+        try (JobDefinitionParser parser =
+                new JobDefinitionParser(config, new IdGenerator(), settings)) {
+            job = parser.parseJobGraph(null).deployment("test", RestoreMode.NONE, null, codec);
+        }
+        Files.delete(jar);
         Assertions.assertTrue(job.getPluginJarsUrls().contains(shared));
         Assertions.assertEquals(3, job.getLogicalVertexJarsList().size());
         job.getLogicalVertexJarsList()
