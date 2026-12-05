@@ -460,6 +460,30 @@ public class HttpIT extends TestSuiteBase implements TestResource {
         Assertions.assertIterableEquals(records, recordResponse);
     }
 
+    /**
+     * Invalid sizes fail source creation before any download, including values narrowing to zero.
+     */
+    @TestTemplate
+    public void testInvalidBinaryChunkSize(TestContainer container)
+            throws IOException, InterruptedException {
+        String path = "/regression/invalid-chunk";
+        mockServerClient
+                .when(request().withPath(path))
+                .respond(
+                        org.mockserver.model.HttpResponse.response()
+                                .withStatusCode(200)
+                                .withBody("unexpected"));
+        for (String size : new String[] {"zero", "overflow"}) {
+            Container.ExecResult result =
+                    container.executeJob("/http_binary_invalid_" + size + ".conf");
+            Assertions.assertNotEquals(0, result.getExitCode());
+            Assertions.assertTrue(
+                    (result.getStdout() + result.getStderr()).contains("binary_chunk_size"));
+        }
+        Assertions.assertEquals(
+                0, mockServerClient.retrieveRecordedRequests(request().withPath(path)).length);
+    }
+
     private void initializeJdbcTable() {
         try (Connection connection =
                 DriverManager.getConnection(
