@@ -206,6 +206,7 @@ public class CheckpointManager {
                                                 executorService,
                                                 runningJobStateIMap,
                                                 isRestoreJob,
+                                                masterFailoverRestore,
                                                 checkpointMonitorService);
                                     } catch (Exception e) {
                                         ExceptionUtil.sneakyThrow(e);

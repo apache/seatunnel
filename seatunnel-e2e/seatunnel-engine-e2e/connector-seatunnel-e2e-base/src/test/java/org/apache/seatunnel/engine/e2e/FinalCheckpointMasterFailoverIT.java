@@ -75,8 +75,8 @@ import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.ch
  * lost.
  *
  * <p><b>Why this is a boundary with real regression risk.</b> The final checkpoint is the only
- * durable proof that the whole batch was processed: the master stores it, then notifies the tasks
- * through {@code CheckpointFinishedOperation}, then the tasks close their writers and report
+ * durable proof that the whole batch was processed: the master completes it, then notifies the
+ * tasks through {@code CheckpointFinishedOperation}, then the tasks close their writers and report
  * FINISHED, and only then does the pipeline turn FINISHED. A master that dies inside that window is
  * replaced by a master that rebuilds the {@code JobMaster} from the running-job state map and its
  * {@code CheckpointManager} from checkpoint storage instead of memory. The new master cannot read
@@ -86,7 +86,7 @@ import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.ch
  * state map is the only other durable signal, so a coordinator that recreates itself as RUNNING
  * leaves {@code SubPlan#getPipelineEndState()} blocked forever in {@code
  * CheckpointManager#waitCheckpointCoordinatorComplete(pipelineId).join()}: every task of the
- * pipeline turns FINISHED while the pipeline and the job stay RUNNING (issue #13810). Re-triggering
+ * pipeline turns FINISHED while the pipeline and the job stay RUNNING (issue #13808). Re-triggering
  * the final checkpoint instead is not an alternative either - the barrier reaches tasks that are
  * already closing and cannot acknowledge it - and replaying the batch to recover duplicates rows in
  * the sink.
@@ -162,7 +162,7 @@ public class FinalCheckpointMasterFailoverIT {
 
     /**
      * Upper bound to wait for final-checkpoint-completed-but-writer-still-held; generous because
-     * the hold sink must first consume every row and the final checkpoint must be stored.
+     * the hold sink must first consume every row and the final checkpoint must be completed.
      */
     private static final long WINDOW_TIMEOUT_MINUTES = 3L;
 
@@ -237,7 +237,7 @@ public class FinalCheckpointMasterFailoverIT {
                             .getCheckpointManager()
                             .getCheckpointCoordinator(pipeline.getPipelineId());
 
-            // Window open: the final checkpoint was stored by the master, the sink writer is
+            // Window open: the final checkpoint was completed by the master, the sink writer is
             // parked inside close(), and the held sink task is the only task still RUNNING. This
             // is exactly the interval in which the master must be able to hand the job over.
             Awaitility.await()

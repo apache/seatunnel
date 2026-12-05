@@ -1097,7 +1097,7 @@ public class CheckpointCoordinatorTest
 
     /**
      * Regression: a coordinator that is recreated because the active master was lost must keep the
-     * terminal checkpoint status the run had already reached. A {@code COMPLETED_POINT_TYPE}
+     * completed checkpoint status the run had already reached. A {@code COMPLETED_POINT_TYPE}
      * checkpoint is not written to checkpoint storage, so the persisted status is the only proof
      * that the pipeline's checkpoint work finished; resetting it to RUNNING would leave the
      * pipeline end-state computation waiting on a coordinator future that can never complete.
@@ -1132,7 +1132,14 @@ public class CheckpointCoordinatorTest
                             executorService,
                             runningJobStateIMap,
                             true,
+                            true,
                             null);
+
+            // The coordinator built for the takeover must not downgrade the persisted status: until
+            // restoreCoordinator() runs it exists only in this master's memory, and a second master
+            // lost in that window would read RUNNING and hang the job again.
+            Mockito.verify(runningJobStateIMap, Mockito.never())
+                    .set("checkpoint_state_1_1", CheckpointCoordinatorStatus.RUNNING);
 
             coordinator.restoreCoordinator(false, true);
 
@@ -1143,6 +1150,15 @@ public class CheckpointCoordinatorTest
                             .get(10, TimeUnit.SECONDS)
                             .getCheckpointCoordinatorStatus(),
                     "A master-failover restore must keep the terminal status of the finished run");
+            // The coordinator has to look like one that completed its final checkpoint on the
+            // master
+            // it replaced, otherwise every guard built on these flags still treats it as live.
+            Assertions.assertTrue(
+                    coordinator.isCompleted(),
+                    "A coordinator that kept a completed status must report itself completed");
+            Assertions.assertTrue(
+                    coordinator.isNoErrorCompleted(),
+                    "A coordinator that kept a completed status must report no-error completion");
 
             // The same coordinator is also offered every ordinary pipeline retry. That retry is a
             // new attempt and must not inherit the terminal result of the run it follows.
@@ -1152,6 +1168,79 @@ public class CheckpointCoordinatorTest
             Assertions.assertFalse(
                     coordinator.waitCheckpointCoordinatorComplete().isDone(),
                     "An ordinary retry must not complete the new attempt with the old result");
+            Assertions.assertFalse(
+                    coordinator.isCompleted(),
+                    "An ordinary retry must not keep the completed state of the previous attempt");
+            Assertions.assertFalse(
+                    coordinator.isNoErrorCompleted(),
+                    "An ordinary retry must not keep the no-error completion of the previous attempt");
+        } finally {
+            executorService.shutdownNow();
+        }
+    }
+
+    /**
+     * Regression: only a completed run may be preserved by a master-failover takeover. {@code
+     * FAILED} and {@code CANCELED} are written before the pipeline leaves RUNNING, so a master lost
+     * between those two writes hands the new master a RUNNING pipeline whose error or cancel
+     * handling was never re-driven; keeping such a status would leave the pipeline running with a
+     * terminal coordinator that never restarts checkpointing.
+     */
+    @Test
+    void testMasterFailoverRestoreResetsFailedOrCanceledCheckpointStatus() throws Exception {
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        try {
+            CheckpointConfig checkpointConfig = new CheckpointConfig();
+            checkpointConfig.setStorage(new CheckpointStorageConfig());
+            TaskLocation taskLocation = new TaskLocation(new TaskGroupLocation(1L, 1, 1), 1, 1);
+            CheckpointPlan plan =
+                    CheckpointPlan.builder()
+                            .pipelineId(1)
+                            .pipelineSubtasks(Collections.singleton(taskLocation))
+                            .startingSubtasks(Collections.singleton(taskLocation))
+                            .build();
+
+            for (CheckpointCoordinatorStatus persistedStatus :
+                    new CheckpointCoordinatorStatus[] {
+                        CheckpointCoordinatorStatus.FAILED, CheckpointCoordinatorStatus.CANCELED
+                    }) {
+                @SuppressWarnings("unchecked")
+                IMap<Object, Object> runningJobStateIMap = Mockito.mock(IMap.class);
+                Mockito.when(runningJobStateIMap.get("checkpoint_state_1_1"))
+                        .thenReturn(persistedStatus);
+
+                CheckpointCoordinator coordinator =
+                        new CheckpointCoordinator(
+                                Mockito.mock(CheckpointManager.class),
+                                Mockito.mock(CheckpointStorage.class),
+                                checkpointConfig,
+                                1L,
+                                plan,
+                                Mockito.mock(CheckpointIDCounter.class),
+                                null,
+                                executorService,
+                                runningJobStateIMap,
+                                true,
+                                true,
+                                null);
+
+                coordinator.restoreCoordinator(false, true);
+
+                Assertions.assertFalse(
+                        coordinator.waitCheckpointCoordinatorComplete().isDone(),
+                        "A takeover must not complete the coordinator with a persisted "
+                                + persistedStatus);
+                Mockito.verify(runningJobStateIMap, Mockito.atLeastOnce())
+                        .set("checkpoint_state_1_1", CheckpointCoordinatorStatus.RUNNING);
+                Assertions.assertFalse(
+                        coordinator.isCompleted(),
+                        "A persisted " + persistedStatus + " must not be reported as completed");
+                Assertions.assertFalse(
+                        coordinator.isNoErrorCompleted(),
+                        "A persisted "
+                                + persistedStatus
+                                + " must not be reported as no-error completed");
+            }
         } finally {
             executorService.shutdownNow();
         }
