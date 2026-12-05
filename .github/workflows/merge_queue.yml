@@ -36,6 +36,8 @@ jobs:
     steps:
       - name: Checkout merge group
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.merge_group.head_sha }}
       - name: Set up JDK 11
         uses: actions/setup-java@v4
         with:
@@ -53,3 +55,5 @@ jobs:
         run: |
           ./mvnw -B -Pbenchmark -pl seatunnel-benchmarks clean install -DskipTests \
             -D"license.skipAddThirdParty"=true --no-snapshot-updates
+      - name: Verify Java architecture on the merge group
+        run: ./mvnw -B -pl :seatunnel-ci-tools '-Dtest=*ArchitectureTest' -Darchitecture.repoRoot="$PWD" test
