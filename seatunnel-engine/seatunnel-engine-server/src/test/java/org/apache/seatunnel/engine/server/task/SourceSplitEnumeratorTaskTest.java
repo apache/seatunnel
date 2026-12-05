@@ -94,11 +94,9 @@ public class SourceSplitEnumeratorTaskTest {
         TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
         WorkerTaskGateway gateway = Mockito.mock(WorkerTaskGateway.class);
         Mockito.when(context.taskGateway()).thenReturn(gateway);
-        java.util.concurrent.CompletableFuture<Object> future =
-                Mockito.mock(java.util.concurrent.CompletableFuture.class);
+        CompletableFuture<Object> future = CompletableFuture.completedFuture(null);
         Mockito.when(context.getOrCreateMetricsContext(Mockito.any())).thenReturn(null);
         Mockito.when(gateway.reportStatus(Mockito.any(), Mockito.any())).thenReturn(future);
-        Mockito.when(future.join()).thenReturn(null);
         TaskExecutionService taskExecutionService = Mockito.mock(TaskExecutionService.class);
         Mockito.when(context.getTaskExecutionService()).thenReturn(taskExecutionService);
 
@@ -150,13 +148,11 @@ public class SourceSplitEnumeratorTaskTest {
         TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
         WorkerTaskGateway gateway = Mockito.mock(WorkerTaskGateway.class);
         Mockito.when(context.taskGateway()).thenReturn(gateway);
-        java.util.concurrent.CompletableFuture<Object> future =
-                Mockito.mock(java.util.concurrent.CompletableFuture.class);
+        CompletableFuture<Object> future = CompletableFuture.completedFuture(null);
         Mockito.when(context.getOrCreateMetricsContext(Mockito.any())).thenReturn(null);
         Mockito.when(gateway.reportStatus(Mockito.any(), Mockito.any())).thenReturn(future);
         Mockito.when(gateway.assignSplits(Mockito.any(), Mockito.anyList(), Mockito.any()))
                 .thenReturn(future);
-        Mockito.when(future.join()).thenReturn(null);
         TaskExecutionService taskExecutionService = Mockito.mock(TaskExecutionService.class);
         Mockito.when(context.getTaskExecutionService()).thenReturn(taskExecutionService);
 
@@ -210,13 +206,11 @@ public class SourceSplitEnumeratorTaskTest {
         TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
         WorkerTaskGateway gateway = Mockito.mock(WorkerTaskGateway.class);
         Mockito.when(context.taskGateway()).thenReturn(gateway);
-        java.util.concurrent.CompletableFuture<Object> future =
-                Mockito.mock(java.util.concurrent.CompletableFuture.class);
+        CompletableFuture<Object> future = CompletableFuture.completedFuture(null);
         Mockito.when(context.getOrCreateMetricsContext(Mockito.any())).thenReturn(null);
         Mockito.when(gateway.reportStatus(Mockito.any(), Mockito.any())).thenReturn(future);
         Mockito.when(gateway.assignSplits(Mockito.any(), Mockito.anyList(), Mockito.any()))
                 .thenReturn(future);
-        Mockito.when(future.join()).thenReturn(null);
         TaskExecutionService taskExecutionService = Mockito.mock(TaskExecutionService.class);
         Mockito.when(context.getTaskExecutionService()).thenReturn(taskExecutionService);
 
@@ -279,8 +273,8 @@ public class SourceSplitEnumeratorTaskTest {
                             return enumerator;
                         });
 
-        CountDownLatch blockingJoinEntered = new CountDownLatch(1);
-        CountDownLatch allowBlockingJoin = new CountDownLatch(1);
+        CountDownLatch splitsSent = new CountDownLatch(1);
+        CompletableFuture<Object> splitsAcknowledged = new CompletableFuture<>();
         CountDownLatch secondReaderRegistered = new CountDownLatch(1);
 
         Mockito.doAnswer(
@@ -302,19 +296,14 @@ public class SourceSplitEnumeratorTaskTest {
         TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
         WorkerTaskGateway gateway = Mockito.mock(WorkerTaskGateway.class);
         Mockito.when(context.taskGateway()).thenReturn(gateway);
-        java.util.concurrent.CompletableFuture<Object> future =
-                Mockito.mock(java.util.concurrent.CompletableFuture.class);
         Mockito.when(context.getOrCreateMetricsContext(Mockito.any())).thenReturn(null);
-        Mockito.when(gateway.reportStatus(Mockito.any(), Mockito.any())).thenReturn(future);
+        Mockito.when(gateway.reportStatus(Mockito.any(), Mockito.any()))
+                .thenReturn(CompletableFuture.completedFuture(null));
         Mockito.when(gateway.assignSplits(Mockito.any(), Mockito.anyList(), Mockito.any()))
-                .thenReturn(future);
-        Mockito.when(future.join())
-                .thenAnswer(
-                        invocation -> {
-                            blockingJoinEntered.countDown();
-                            allowBlockingJoin.await(5, TimeUnit.SECONDS);
-                            return null;
-                        });
+                .thenAnswer(invocation -> {
+                    splitsSent.countDown();
+                    return splitsAcknowledged;
+                });
         TaskExecutionService taskExecutionService = Mockito.mock(TaskExecutionService.class);
         Mockito.when(context.getTaskExecutionService()).thenReturn(taskExecutionService);
 
@@ -343,7 +332,7 @@ public class SourceSplitEnumeratorTaskTest {
                                 }
                             });
 
-            Assertions.assertTrue(blockingJoinEntered.await(1, TimeUnit.SECONDS));
+            Assertions.assertTrue(splitsSent.await(1, TimeUnit.SECONDS));
 
             Future<?> concurrentRegistration =
                     executorService.submit(
@@ -357,10 +346,11 @@ public class SourceSplitEnumeratorTaskTest {
 
             Assertions.assertTrue(secondReaderRegistered.await(1, TimeUnit.SECONDS));
 
-            allowBlockingJoin.countDown();
+            splitsAcknowledged.complete(null);
             blockingFuture.get(1, TimeUnit.SECONDS);
             concurrentRegistration.get(1, TimeUnit.SECONDS);
         } finally {
+            splitsAcknowledged.complete(null);
             executorService.shutdownNow();
         }
 
