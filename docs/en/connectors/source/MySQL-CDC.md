@@ -390,6 +390,8 @@ will fail at the sink.
 
 > `table-pattern` and `table-names` are mutually exclusive
 
+The tables that match `table-pattern` are resolved once, when the job is submitted. A table that is created later and matches the pattern is not captured by the running job, and it is still not captured after the job recovers automatically from a failure: its changes are skipped and a warning names it. To capture it, stop the job with a savepoint and submit it again. The new table is then read from its snapshot, so check afterwards that the sink holds all of its rows.
+
 
 ```hocon
 env {
