@@ -110,8 +110,13 @@ Optional tls_trust_certificate provides one source-local inline PEM or Base64 DE
 
 ## Example
 
+Keep `shade.options = ["access_token"]` in the job environment to mask the access token in parsed configuration logs.
+
 ```hocon
-env { job.mode = "BATCH" }
+env {
+  job.mode = "BATCH"
+  shade.options = ["access_token"]
+}
 source {
   FacebookPages {
     access_token = ${FACEBOOK_PAGE_TOKEN}

@@ -110,8 +110,13 @@ post默认完整feed，不受start_date缩短。post_start_date显式开启post�
 
 ## 示例
 
+请在作业的环境配置中保留 `shade.options = ["access_token"]`，以遮蔽已解析配置日志中的访问令牌。
+
 ```hocon
-env { job.mode = "BATCH" }
+env {
+  job.mode = "BATCH"
+  shade.options = ["access_token"]
+}
 source {
   FacebookPages {
     access_token = ${FACEBOOK_PAGE_TOKEN}
