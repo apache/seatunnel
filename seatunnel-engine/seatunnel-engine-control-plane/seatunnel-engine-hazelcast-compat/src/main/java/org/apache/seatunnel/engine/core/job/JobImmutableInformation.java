@@ -48,6 +48,8 @@ import java.util.List;
  * restoreSourceJobId} values.
  */
 public class JobImmutableInformation extends JobDeployment implements IdentifiedDataSerializable {
+    private static final long serialVersionUID = -4855875816472110445L;
+
     public JobImmutableInformation() {}
 
     public JobImmutableInformation(

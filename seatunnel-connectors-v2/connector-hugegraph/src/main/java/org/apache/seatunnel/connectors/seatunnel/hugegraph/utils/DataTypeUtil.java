@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.connectors.seatunnel.hugegraph.utils;
 
+import org.apache.seatunnel.shade.com.google.common.base.Splitter;
+
 import org.apache.seatunnel.connectors.seatunnel.hugegraph.config.ListFormat;
 import org.apache.seatunnel.connectors.seatunnel.hugegraph.exception.HugeGraphConnectorErrorCode;
 import org.apache.seatunnel.connectors.seatunnel.hugegraph.exception.HugeGraphConnectorException;
@@ -491,7 +493,7 @@ public final class DataTypeUtil {
         }
 
         Set<String> ignoredElems = new HashSet<>(listFormat.getIgnoredElems());
-        com.google.common.base.Splitter.on(listFormat.getElemDelimiter())
+        Splitter.on(listFormat.getElemDelimiter())
                 .trimResults()
                 .omitEmptyStrings()
                 .split(value)

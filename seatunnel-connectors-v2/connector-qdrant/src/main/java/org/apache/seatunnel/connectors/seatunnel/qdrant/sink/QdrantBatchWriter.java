@@ -42,6 +42,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
 import java.util.stream.Collectors;
 
 import static io.qdrant.client.PointIdFactory.id;
@@ -127,13 +128,13 @@ public class QdrantBatchWriter {
 
     private void upsert() {
         try {
-            qdrantClient
-                    .upsertAsync(
+            Future<?> response =
+                    qdrantClient.upsertAsync(
                             Points.UpsertPoints.newBuilder()
                                     .setCollectionName(collectionName)
                                     .addAllPoints(qdrantDataCache)
-                                    .build())
-                    .get();
+                                    .build());
+            response.get();
         } catch (InterruptedException | ExecutionException e) {
             throw new RuntimeException("Upsert failed", e);
         }
