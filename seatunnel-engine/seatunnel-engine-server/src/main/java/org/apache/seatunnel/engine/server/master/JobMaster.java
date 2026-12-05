@@ -38,6 +38,8 @@ import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
+import org.apache.seatunnel.engine.checkpoint.storage.exception.CheckpointStorageException;
+import org.apache.seatunnel.engine.checkpoint.storage.savepoint.SavepointStorage;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.JobConfig;
@@ -84,6 +86,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.Sl
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotRatioStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SystemLoadStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.savepoint.SavepointSaveSession;
 import org.apache.seatunnel.engine.server.task.operation.CleanTaskGroupContextOperation;
 import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupMetricsOperation;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
@@ -334,6 +337,10 @@ public class JobMaster {
 
     public void initCheckPointManager(boolean restart) {
         CheckpointStorage checkpointStorage = resolveCheckpointStorageOrFallback(restart);
+        SavepointStorage savepointStorage =
+                checkpointStorage instanceof SavepointStorage
+                        ? (SavepointStorage) checkpointStorage
+                        : null;
         this.checkpointManager =
                 new CheckpointManager(
                         jobImmutableInformation.getJobId(),
@@ -346,6 +353,7 @@ public class JobMaster {
                         checkpointPlanMap,
                         jobCheckpointConfig,
                         checkpointStorage,
+                        savepointStorage,
                         executorService,
                         runningJobStateIMap,
                         seaTunnelServer.getEngineContext(),
@@ -1391,6 +1399,11 @@ public class JobMaster {
                         });
     }
 
+    /** Single-flight guard: concurrent savepoint requests reuse the in-flight savepoint. */
+    private final Object savepointLock = new Object();
+
+    private volatile SavepointSaveSession inFlightSavepoint;
+
     /** Execute savePoint, which will cause the job to end. */
     public CompletableFuture<Boolean> savePoint() {
         LOGGER.info(
@@ -1398,18 +1411,80 @@ public class JobMaster {
                         "Begin do save point for Job %s (%s) ",
                         jobImmutableInformation.getJobConfig().getName(),
                         jobImmutableInformation.getJobId()));
+        long jobId = jobImmutableInformation.getJobId();
         return CompletableFuture.supplyAsync(
                 () -> {
                     boolean savepointCompleted = false;
+                    boolean savepointPublished = false;
                     SavepointCompletionResult savepointCompletionResult = null;
+                    SavepointSaveSession savepointSaveSession = null;
                     try {
+                        // Single-flight: a savepoint request arriving while another one is in
+                        // progress reuses the in-flight session (and thus the same pending
+                        // checkpoints), matching the historical multiplexing behavior.
+                        synchronized (savepointLock) {
+                            savepointSaveSession = inFlightSavepoint;
+                            if (savepointSaveSession == null
+                                    && checkpointManager.getSavepointStorage() != null) {
+                                try {
+                                    savepointSaveSession =
+                                            new SavepointSaveSession(
+                                                    checkpointManager.getSavepointStorage(),
+                                                    jobId,
+                                                    checkpointManager.getPipelineIds());
+                                } catch (CheckpointStorageException e) {
+                                    throw new RuntimeException(
+                                            "Failed to open savepoint write attempt for job "
+                                                    + jobId,
+                                            e);
+                                }
+                                inFlightSavepoint = savepointSaveSession;
+                            }
+                        }
                         physicalPlan.savepointJob();
                         PassiveCompletableFuture<CheckpointCoordinatorState>[]
                                 passiveCompletableFutures =
-                                        checkpointManager.triggerSavePointsAndWaitComplete();
+                                        savepointSaveSession != null
+                                                ? checkpointManager
+                                                        .triggerSavePointsAndWaitComplete(
+                                                                savepointSaveSession.getWriter())
+                                                : checkpointManager
+                                                        .triggerSavePointsAndWaitComplete();
                         savepointCompletionResult =
                                 waitSavepointCompleted(passiveCompletableFutures);
                         savepointCompleted = savepointCompletionResult.isCompleted();
+                        if (savepointSaveSession != null) {
+                            if (savepointCompleted) {
+                                try {
+                                    savepointSaveSession.commit();
+                                    savepointPublished = true;
+                                } catch (CheckpointStorageException e) {
+                                    // A storage implementation may throw after publishing the
+                                    // commit marker (for example when the post-publication
+                                    // staging cleanup fails). Such a bundle is valid: preserve it
+                                    // and treat the savepoint as completed.
+                                    savepointPublished = savepointSaveSession.isPublished();
+                                    if (!savepointPublished) {
+                                        throw new RuntimeException(
+                                                "Failed to commit savepoint for job " + jobId, e);
+                                    }
+                                    LOGGER.warning(
+                                            String.format(
+                                                    "Savepoint %s for Job %s (%s) was published but post-publication cleanup failed; preserving the bundle",
+                                                    savepointSaveSession.getSavepointId(),
+                                                    jobImmutableInformation
+                                                            .getJobConfig()
+                                                            .getName(),
+                                                    jobId,
+                                                    e));
+                                }
+                            } else {
+                                savepointSaveSession.abort();
+                            }
+                        } else {
+                            // Legacy path (no SavepointStorage capability): nothing to publish.
+                            savepointPublished = savepointCompleted;
+                        }
                         Optional<Exception> failureException =
                                 getSavepointFailureException(savepointCompletionResult);
                         if (failureException.isPresent()) {
@@ -1417,8 +1492,16 @@ public class JobMaster {
                         }
                         return savepointCompleted;
                     } finally {
-                        if (!savepointCompleted) {
-                            if (isSavepointStartPreconditionFailure(savepointCompletionResult)) {
+                        synchronized (savepointLock) {
+                            inFlightSavepoint = null;
+                        }
+                        if (savepointSaveSession != null && !savepointPublished) {
+                            savepointSaveSession.abort();
+                        }
+                        if (!savepointPublished) {
+                            if (!savepointCompleted
+                                    && isSavepointStartPreconditionFailure(
+                                            savepointCompletionResult)) {
                                 LOGGER.info(
                                         String.format(
                                                 "Savepoint for Job %s (%s) could not start because the checkpoint coordinator is not ready; restore job status to RUNNING for retry.",
@@ -1426,10 +1509,19 @@ public class JobMaster {
                                                 jobImmutableInformation.getJobId()));
                                 restoreRunningAfterSavepointStartFailure();
                             } else {
-                                // At least one pipeline failed its final checkpoint. Some other
-                                // pipelines may already have completed the savepoint and stopped,
-                                // so the job must leave DOING_SAVEPOINT through a deterministic
-                                // stop path instead of being reported as RUNNING.
+                                // Either at least one pipeline failed its final checkpoint, or
+                                // every pipeline acknowledged the savepoint but the bundle could
+                                // not be published. Both cases must leave DOING_SAVEPOINT through
+                                // a deterministic stop path instead of being reported as RUNNING.
+                                if (savepointCompleted) {
+                                    LOGGER.severe(
+                                            String.format(
+                                                    "Savepoint for Job %s (%s) was acknowledged by every pipeline but the bundle was not published; stopping the job",
+                                                    jobImmutableInformation
+                                                            .getJobConfig()
+                                                            .getName(),
+                                                    jobImmutableInformation.getJobId()));
+                                }
                                 physicalPlan.savepointFailed();
                             }
                         }

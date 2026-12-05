@@ -135,6 +135,12 @@ public class ClientJobExecutionEnvironment extends AbstractJobEnvironment {
                     String.format(
                             "Start with %s, load checkpoint state from job client", restoreMode));
             pipelineCheckpoints = jobClient.getCheckpointData(restoreSourceJobId, restoreMode);
+            if (pipelineCheckpoints.isEmpty()) {
+                throw new IllegalStateException(
+                        String.format(
+                                "No %s state found for job %s; restore cannot continue without a savepoint bundle or checkpoint.",
+                                restoreMode, restoreSourceJobId));
+            }
         }
         MetadataConfig metaDataConfig = seaTunnelConfig.getEngineConfig().getMetadataConfig();
         return new MultipleTableJobConfigParser(
