@@ -4,6 +4,14 @@
 
 ## dev
 
+### Paimon source：稳定的分片标识
+
+Paimon source 改用已有生成 ID，而非底层 Paimon split 的字符串表示来分配 reader。
+这修复了 Spark reader 在不同 JVM 中独立枚举同一固定快照时的分片漏分配和重复分配。
+配置项和序列化分片字段不变，但 split ID 与哈希计算出的 reader 归属会改变。
+同一作业内不要混用新旧 connector。升级前先完成有界作业；有状态作业应单独验证
+checkpoint/savepoint 恢复及扩缩容，再执行升级。此修改仍要求独立枚举的分片计划顺序一致。
+
 ### 文件连接器：ORC ZSTD 输出需要兼容的读取器
 
 - **影响组件**：`connector-file-base` 及使用其 ORC 读写实现的文件连接器。
