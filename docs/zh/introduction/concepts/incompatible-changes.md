@@ -4,6 +4,16 @@
 
 ## dev
 
+### 脏数据收集器配置与扩展 SPI
+
+以下变化针对 #10502 引入的开发版脏数据 API。
+
+- `log` 收集器会拒绝未知配置项、null 值、不支持的 `log_level` 或 `log_payload`，以及未配置正数 `threshold` 的 `fail_on_threshold = true`。请删除未知配置项和 null 覆盖值，`log_level` 使用 `ERROR`、`WARN`、`INFO` 或 `DEBUG`，`log_payload` 使用 `false`、`fields` 或 `full`。如需在收集到第一条记录时失败，设置 `threshold = 1`；仅配置收集器不会校验记录。
+- `include_stack_trace` 默认值改为 `false`。需要异常诊断时请显式开启；当 `mask_fields` 非空时，自由文本诊断信息会被脱敏，异常仅输出类名，即使开启堆栈也不会输出异常消息。
+- 致命阈值异常改为直接抛出 `DirtyRecordThresholdExceededException`，不再使用嵌套的 `RuntimeException`。Flink 将其包装为 `SuppressRestartsException`，避免重启循环；Spark 重试仍由 `spark.task.maxFailures` 控制。请同步调整自定义异常处理。
+- 移除 `DirtyRecordCollector.init(Config, CatalogTable)` 和 `checkThreshold()`。请实现 `init(Config)`，在收集方法内执行自定义阈值检查，并使用收集方法接收的 `CatalogTable` 获取记录元数据。
+- 移除接收环境配置、Sink 配置和表元数据的六参数 `DefaultSinkWriterContext` 构造方法。请在规划阶段解析收集器，再传入四参数构造方法 `(subtask, parallelism, eventListener, collector)`。策略对象必须可序列化，Worker 资源应延迟创建；规划端和 Worker 的每个实例分别拥有自己的资源，并通过 `close()` 释放。
+
 ### 文件连接器：ORC ZSTD 输出需要兼容的读取器
 
 - **影响组件**：`connector-file-base` 及使用其 ORC 读写实现的文件连接器。

@@ -25,6 +25,14 @@ import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.factory.Factory;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.Logger;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Property;
+import org.apache.logging.log4j.core.layout.PatternLayout;
+
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -42,7 +50,9 @@ import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
 import java.util.Enumeration;
+import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * Verifies explicit dirty-handling policy selection and isolation between plugin classloaders.
@@ -79,6 +89,46 @@ class DirtyCollectorFactoryTest {
                     DirtyRecordCollectorFactory.createCollector(
                             ConfigFactory.empty()
                                     .withValue("type", ConfigValueFactory.fromAnyRef(type))));
+        }
+    }
+
+    @Test
+    void testCollectorOnlyConfigurationLogsPlanningWarning() throws Exception {
+        Logger logger = (Logger) LogManager.getLogger(DirtyCollectorConfigProcessor.class);
+        Level previousLevel = logger.getLevel();
+        List<String> warnings = new CopyOnWriteArrayList<>();
+        AbstractAppender appender =
+                new AbstractAppender(
+                        "collector-only-warn-test",
+                        null,
+                        PatternLayout.createDefaultLayout(),
+                        true,
+                        Property.EMPTY_ARRAY) {
+                    @Override
+                    public void append(LogEvent event) {
+                        if (event.getLevel() == Level.WARN) {
+                            warnings.add(event.getMessage().getFormattedMessage());
+                        }
+                    }
+                };
+        appender.start();
+        logger.addAppender(appender);
+        logger.setLevel(Level.WARN);
+        try {
+            DirtyRecordCollector collector =
+                    DirtyCollectorConfigProcessor.processConfig(
+                            ConfigFactory.parseString("dirty.collector { type = log }"), null);
+            collector.close();
+            Assertions.assertTrue(
+                    warnings.stream()
+                            .anyMatch(
+                                    msg ->
+                                            msg.contains(
+                                                    "dirty.collector is configured without dirty.validator")));
+        } finally {
+            logger.removeAppender(appender);
+            appender.stop();
+            logger.setLevel(previousLevel);
         }
     }
 

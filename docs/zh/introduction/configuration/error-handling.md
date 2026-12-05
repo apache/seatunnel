@@ -10,7 +10,7 @@ title: 错误数据处理
 
 > **状态：实验性（Experimental）**
 >
-> 目前该能力只接入 Zeta 引擎，且经过验证的 Sink 实现为 JDBC Sink。Flink/Spark translation 路径暂未使用这套机制。错误处理与行级错误路由默认关闭，配置和语义在后续版本中可能有调整。
+> 目前该能力只接入 Zeta 引擎，且经过验证的 Sink 实现为 JDBC Sink。Flink/Spark translation 路径暂未使用这套机制（Flink 与 Spark 上的写入前脏数据校验与收集请参见[脏数据收集与校验](dirty-data.md)）。错误处理与行级错误路由默认关闭，配置和语义在后续版本中可能有调整。
 
 ## 适用场景
 

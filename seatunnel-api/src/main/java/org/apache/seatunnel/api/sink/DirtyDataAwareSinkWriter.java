@@ -21,6 +21,7 @@ import org.apache.seatunnel.api.sink.multitablesink.MultiTableSinkWriter;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.schema.SchemaChangePolicy;
 import org.apache.seatunnel.api.table.schema.event.AlterTableEvent;
 import org.apache.seatunnel.api.table.schema.event.RestoreTableSchemaEvent;
 import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
@@ -30,6 +31,7 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import java.io.IOException;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Applies explicit pre-write validation while preserving every delegate write failure, checkpoint
@@ -39,9 +41,10 @@ import java.util.Optional;
 public class DirtyDataAwareSinkWriter<T, CommitInfoT, StateT>
         implements SinkWriter<T, CommitInfoT, StateT> {
 
-    private final SinkWriter<T, CommitInfoT, StateT> delegate;
+    protected final SinkWriter<T, CommitInfoT, StateT> delegate;
     private final DirtyRecordCollector collector;
     private final int subtaskIndex;
+    private final AtomicBoolean collectorClosed = new AtomicBoolean();
     private CatalogTable catalogTable;
     private final TableSchemaChangeEventDispatcher schemaChangeDispatcher =
             new TableSchemaChangeEventDispatcher();
@@ -65,10 +68,12 @@ public class DirtyDataAwareSinkWriter<T, CommitInfoT, StateT>
     }
 
     /**
-     * Selects a synchronous wrapper while retaining the delegate's schema-evolution capability.
+     * Selects a pre-write validation wrapper while retaining the delegate's schema-evolution
+     * capability.
      *
-     * <p>The no-feature path returns the original writer. Unsupported asynchronous and multi-table
-     * writers fail before accepting rows instead of hiding their terminal-outcome protocol.
+     * <p>The no-feature path returns the original writer. Multi-table writers and writers declaring
+     * row-error routing or deferred terminal outcomes are rejected. Internal asynchronous writes
+     * without those capabilities still use pre-write validation; their failures are not collected.
      */
     public static <T, CommitInfoT, StateT> SinkWriter<T, CommitInfoT, StateT> wrap(
             SinkWriter<T, CommitInfoT, StateT> writer,
@@ -102,6 +107,9 @@ public class DirtyDataAwareSinkWriter<T, CommitInfoT, StateT>
         if (writer instanceof SupportSchemaEvolutionSinkWriter) {
             return new SchemaAwareWriter<>(writer, collector, subtaskIndex, table);
         }
+        if (SchemaChangePolicy.overridesDeprecatedSchemaChangeMethod(writer)) {
+            return new LegacySchemaChangeWriter<>(writer, collector, subtaskIndex, table);
+        }
         return new DirtyDataAwareSinkWriter<>(writer, collector, subtaskIndex, table);
     }
 
@@ -126,12 +134,6 @@ public class DirtyDataAwareSinkWriter<T, CommitInfoT, StateT>
         }
         delegate.write(element);
         return true;
-    }
-
-    @Override
-    public void applySchemaChange(SchemaChangeEvent event) throws IOException {
-        delegate.applySchemaChange(event);
-        updateCatalogTable(event);
     }
 
     /**
@@ -193,7 +195,37 @@ public class DirtyDataAwareSinkWriter<T, CommitInfoT, StateT>
 
     @Override
     public void abortPrepare() {
-        delegate.abortPrepare();
+        Throwable abortException = null;
+        try {
+            delegate.abortPrepare();
+        } catch (RuntimeException | Error e) {
+            abortException = e;
+            throw e;
+        } finally {
+            if (collectorClosed.compareAndSet(false, true)) {
+                try {
+                    collector.close();
+                } catch (Exception e) {
+                    if (abortException != null) {
+                        abortException.addSuppressed(e);
+                    } else {
+                        throw new IllegalStateException(
+                                "Failed to close dirty record collector", e);
+                    }
+                }
+            }
+        }
+    }
+
+    /** Releases the wrapped dirty collector at most once without touching the delegate writer. */
+    public void closeCollector() throws IOException {
+        if (collectorClosed.compareAndSet(false, true)) {
+            try {
+                collector.close();
+            } catch (Exception e) {
+                throw new IOException("Failed to close dirty record collector", e);
+            }
+        }
     }
 
     @Override
@@ -201,17 +233,19 @@ public class DirtyDataAwareSinkWriter<T, CommitInfoT, StateT>
         Throwable closeException = null;
         try {
             delegate.close();
-        } catch (IOException | RuntimeException e) {
+        } catch (IOException | RuntimeException | Error e) {
             closeException = e;
             throw e;
         } finally {
-            try {
-                collector.close();
-            } catch (Exception e) {
-                if (closeException != null) {
-                    closeException.addSuppressed(e);
-                } else {
-                    throw new IOException("Failed to close dirty record collector", e);
+            if (collectorClosed.compareAndSet(false, true)) {
+                try {
+                    collector.close();
+                } catch (Exception e) {
+                    if (closeException != null) {
+                        closeException.addSuppressed(e);
+                    } else {
+                        throw new IOException("Failed to close dirty record collector", e);
+                    }
                 }
             }
         }
@@ -246,6 +280,29 @@ public class DirtyDataAwareSinkWriter<T, CommitInfoT, StateT>
         @Override
         public Optional<String> getPhysicalSinkTableIdentifier() {
             return schemaWriter.getPhysicalSinkTableIdentifier();
+        }
+    }
+
+    /**
+     * Preserves deprecated {@link SinkWriter#applySchemaChange(SchemaChangeEvent)} overrides
+     * without advertising that override on writers that inherit the default no-op implementation.
+     */
+    private static final class LegacySchemaChangeWriter<T, CommitInfoT, StateT>
+            extends DirtyDataAwareSinkWriter<T, CommitInfoT, StateT> {
+
+        private LegacySchemaChangeWriter(
+                SinkWriter<T, CommitInfoT, StateT> writer,
+                DirtyRecordCollector collector,
+                int subtaskIndex,
+                CatalogTable table) {
+            super(writer, collector, subtaskIndex, table);
+        }
+
+        @Override
+        @SuppressWarnings("deprecation")
+        public void applySchemaChange(SchemaChangeEvent event) throws IOException {
+            delegate.applySchemaChange(event);
+            updateCatalogTable(event);
         }
     }
 }

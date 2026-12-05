@@ -74,6 +74,9 @@ public final class MetricNames {
     /** Total row-level sink errors dropped after logging. */
     public static final String SINK_ERROR_RECORDS_DROPPED = "SinkErrorRecordsDropped";
 
+    /** Total records rejected before sink write by a dirty-data validator. */
+    public static final String SINK_DIRTY_RECORD_COUNT = "SinkDirtyRecordCount";
+
     /** Total nanoseconds spent in Sink writer.prepareCommit. */
     public static final String SINK_PREPARE_COMMIT_NANOS = "SinkPrepareCommitNs";
 
