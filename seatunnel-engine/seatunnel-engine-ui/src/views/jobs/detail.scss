@@ -18,6 +18,7 @@
 .job-detail-page {
   box-sizing: border-box;
   min-width: 0;
+  min-height: calc(100vh - 101px);
   min-height: calc(100dvh - 101px);
   container-type: inline-size;
   padding: clamp(16px, 1.667vw, 32px) clamp(16px, 3.333vw, 80px) clamp(24px, 3.333vw, 64px);
@@ -58,6 +59,8 @@
 
 .job-detail-overview {
   display: grid;
+  // Browsers without dynamic viewport units drop the next declaration and use this one.
+  height: max(576px, calc(90vh - 225px));
   height: max(576px, calc(90dvh - 225px));
   min-height: 0;
   gap: 8px;
