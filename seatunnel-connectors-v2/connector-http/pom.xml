@@ -62,6 +62,7 @@
         <module>connector-http-amplitude</module>
         <module>connector-http-aha</module>
         <module>connector-mem0</module>
+        <module>connector-http-facebookpages</module>
     </modules>
 
 </project>
