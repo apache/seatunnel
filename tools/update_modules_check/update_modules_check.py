@@ -76,11 +76,14 @@ _CONNECTOR_IT_MODULES_WITH_DEDICATED_JOB = set(
 ) - {"connector-jdbc-e2e"}
 
 
-# Paths that no other change filter in backend.yml covers, mapped to the module whose
-# tests exercise them. These tests only run in the unit-test job.
+# Route changes in these paths to modules exercised by the unit-test job.
 STANDALONE_MODULE_PATHS = (
     ("seatunnel-trace/", "seatunnel-trace-analyzer"),
     ("seatunnel-e2e/seatunnel-core-e2e/", "seatunnel-starter-e2e"),
+    (
+        "seatunnel-e2e/seatunnel-engine-e2e/seatunnel-engine-integration-tests/",
+        "seatunnel-engine-integration-tests",
+    ),
 )
 
 
@@ -107,7 +110,7 @@ def get_cv2_e2e_modules(files):
 
 def get_engine_modules():
     # We don't run all connector e2e when engine module update
-    print(",connector-seatunnel-e2e-base,connector-console-seatunnel-e2e,seatunnel-engine-integration-tests")
+    print(",connector-seatunnel-e2e-base,connector-console-seatunnel-e2e")
 
 
 def get_engine_e2e_modules(files):

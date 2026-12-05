@@ -380,13 +380,18 @@ class ConnectorItShardingTest(unittest.TestCase):
 
     def test_standalone_paths_map_to_their_test_modules(self) -> None:
         self.assertEqual(
-            ["seatunnel-trace-analyzer", "seatunnel-starter-e2e"],
+            [
+                "seatunnel-trace-analyzer",
+                "seatunnel-starter-e2e",
+                "seatunnel-engine-integration-tests",
+            ],
             build_standalone_modules(
                 json.dumps(
                     [
                         "seatunnel-trace/seatunnel-trace-analyzer/src/main/java/A.java",
                         "seatunnel-trace/pom.xml",
                         "seatunnel-e2e/seatunnel-core-e2e/seatunnel-starter-e2e/pom.xml",
+                        "seatunnel-e2e/seatunnel-engine-e2e/seatunnel-engine-integration-tests/src/test/java/EngineTest.java",
                     ]
                 )
             ),

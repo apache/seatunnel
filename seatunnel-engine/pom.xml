@@ -33,7 +33,6 @@
         <module>seatunnel-engine-base</module>
         <module>seatunnel-engine-planner</module>
         <module>seatunnel-engine-runtime</module>
-        <module>seatunnel-engine-integration-tests</module>
         <module>seatunnel-engine-ui</module>
         <module>maven-relocations/seatunnel-engine-common</module>
         <module>maven-relocations/seatunnel-engine-core</module>
