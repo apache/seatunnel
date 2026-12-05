@@ -26,28 +26,25 @@ import org.apache.seatunnel.api.table.connector.TableSource;
 import java.io.Serializable;
 import java.util.List;
 
-/**
- * This is an SPI interface, used to create {@link TableSource}. Each plugin need to have it own
- * implementation.
- */
+/** Creates a table source during job planning. */
 public interface TableSourceFactory extends Factory {
 
     /**
-     * We will never use this method now. So gave a default implement and return null.
+     * Creates the table source for a configured plugin instance. The planner supplies the options,
+     * connector class loader and metadata settings through the context. A factory that only
+     * describes a legacy source may inherit the default implementation.
      *
-     * @param context TableFactoryContext
+     * @param context the non-null planning context for this source
+     * @return the table source used to construct the connector
+     * @throws UnsupportedOperationException from the default implementation to select the legacy
+     *     source
      */
     default <T, SplitT extends SourceSplit, StateT extends Serializable>
             TableSource<T, SplitT, StateT> createSource(TableSourceFactoryContext context) {
-        throw new UnsupportedOperationException(
-                "The Factory has not been implemented and the deprecated Plugin will be used.");
+        throw new UnsupportedOperationException(FactoryUtil.LEGACY_FACTORY_MESSAGE);
     }
 
-    /**
-     * We can get the catalogTable list in the source configuration through this method
-     *
-     * @param context TableFactoryContext
-     */
+    /** Discovers the catalog tables described by the source configuration and metadata settings. */
     default List<CatalogTable> discoverTableSchemas(TableSourceFactoryContext context) {
         try (TableSchemaDiscoverer metaLakeSchemaDiscoverer =
                 new TableSchemaDiscoverer(context, factoryIdentifier())) {
@@ -55,9 +52,6 @@ public interface TableSourceFactory extends Factory {
         }
     }
 
-    /**
-     * TODO: Implement SupportParallelism in the TableSourceFactory instead of the SeaTunnelSource,
-     * Then deprecated the method
-     */
+    /** Returns the source class used to inspect capabilities such as parallel execution. */
     Class<? extends SeaTunnelSource> getSourceClass();
 }
