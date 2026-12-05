@@ -20,12 +20,21 @@ package org.apache.seatunnel.engine.server.metrics;
 import org.apache.seatunnel.api.common.metrics.AbstractMetricsContext;
 import org.apache.seatunnel.api.common.metrics.Counter;
 import org.apache.seatunnel.api.common.metrics.Meter;
+import org.apache.seatunnel.api.common.metrics.Metric;
 import org.apache.seatunnel.common.utils.SeaTunnelException;
 import org.apache.seatunnel.engine.cluster.metrics.ClusterMetricCollector;
+
+import java.util.Collections;
+import java.util.Map;
 
 public class SeaTunnelMetricsContext extends AbstractMetricsContext {
     // Formerly computed by ObjectStreamClass in SeaTunnel 3.1.0.
     private static final long serialVersionUID = -480930666083249041L;
+
+    /** Returns a read-only view of the live instruments, keyed by registration name. */
+    public Map<String, Metric> registeredMetrics() {
+        return Collections.unmodifiableMap(metrics);
+    }
 
     public void collectMetrics(ClusterMetricCollector collector) {
         metrics.forEach(

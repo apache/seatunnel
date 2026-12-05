@@ -490,6 +490,20 @@ The Google Analytics 4 connector also bundles these components:
 The existing CDDL entry for javax.annotation:javax.annotation-api:1.3.2 applies
 to this connector as well. Its license is retained in the connector JAR.
 
+========================================================================
+Zeta member RPC over gRPC
+========================================================================
+
+The gRPC transport bundles these Apache-2.0 components. The license text
+appears at the beginning of this file.
+
+     io.grpc:grpc-api, grpc-context, grpc-core, grpc-okhttp, grpc-stub, grpc-util (1.76.0) - https://github.com/grpc/grpc-java
+     io.perfmark:perfmark-api:0.27.0 - https://github.com/perfmark/perfmark
+     com.google.guava:guava:33.4.8-android and failureaccess:1.0.3 - https://github.com/google/guava
+     com.google.code.gson:gson:2.11.0 - https://github.com/google/gson
+     com.squareup.okio:okio and okio-jvm (3.4.0) - https://github.com/square/okio
+     org.jetbrains.kotlin:kotlin-stdlib, kotlin-stdlib-common, kotlin-stdlib-jdk7, kotlin-stdlib-jdk8 (1.8.0) - https://github.com/JetBrains/kotlin
+
 Kubernetes application resource manager
 
 The seatunnel-resource-manager-kubernetes and seatunnel-engine-cluster-kubernetes modules bundle the following dependencies.

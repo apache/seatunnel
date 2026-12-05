@@ -25,13 +25,21 @@ public class ThreadSafeCounter implements Counter, Serializable {
     private static final long serialVersionUID = 1L;
 
     private final String name;
+    private final Unit unit;
     private static final AtomicLongFieldUpdater<ThreadSafeCounter> VOLATILE_VALUE_UPDATER =
             AtomicLongFieldUpdater.newUpdater(ThreadSafeCounter.class, "value");
 
     private volatile long value;
 
     public ThreadSafeCounter(String name) {
+        this(name, Unit.COUNT, 0L);
+    }
+
+    /** Restores the measured value and unit without replaying counter increments. */
+    public ThreadSafeCounter(String name, Unit unit, long initialCount) {
         this.name = name;
+        this.unit = unit;
+        this.value = initialCount;
     }
 
     @Override
@@ -71,7 +79,8 @@ public class ThreadSafeCounter implements Counter, Serializable {
 
     @Override
     public Unit unit() {
-        return Unit.COUNT;
+        // Serialized counters written by 3.1.0 have no unit field.
+        return unit == null ? Unit.COUNT : unit;
     }
 
     @Override

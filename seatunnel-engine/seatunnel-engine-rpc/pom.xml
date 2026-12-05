@@ -27,6 +27,7 @@
     <modules>
         <module>seatunnel-engine-protocol</module>
         <module>seatunnel-engine-rpc-core</module>
+        <module>seatunnel-engine-rpc-grpc</module>
         <module>serializer-api</module>
         <module>serializer-protobuf</module>
         <module>serializer-java</module>
