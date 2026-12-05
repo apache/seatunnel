@@ -222,21 +222,23 @@ install_old_release_connectors() {
     stage "Install old-release scenario connectors"
     require_file "${SCENARIO_DIR}/plugin_config"
     cp "${SCENARIO_DIR}/plugin_config" "${OLD_DIST_DIR}/config/plugin_config"
-    mkdir -p "${OLD_DIST_DIR}/connectors"
+    mkdir -p "${OLD_DIST_DIR}/connectors" "${CURRENT_DIST_DIR}/connectors"
 
     while IFS= read -r connector || [ -n "${connector}" ]; do
         case "${connector}" in
             ""|\#*) continue ;;
         esac
-        if ls "${OLD_DIST_DIR}/connectors/${connector}-"*.jar >/dev/null 2>&1; then
-            echo "Already present: ${connector}"
-            continue
+        if ! compgen -G "${OLD_DIST_DIR}/connectors/${connector}-*.jar" > /dev/null; then
+            echo "Installing ${connector}:${OLD_SEATUNNEL_VERSION}"
+            "${ROOT_DIR}/mvnw" --batch-mode dependency:copy \
+                -Dartifact="org.apache.seatunnel:${connector}:${OLD_SEATUNNEL_VERSION}" \
+                -DoutputDirectory="${OLD_DIST_DIR}/connectors" \
+                -Dmdep.stripVersion=false
         fi
-        echo "Installing ${connector}:${OLD_SEATUNNEL_VERSION}"
-        "${ROOT_DIR}/mvnw" --batch-mode dependency:copy \
-            -Dartifact="org.apache.seatunnel:${connector}:${OLD_SEATUNNEL_VERSION}" \
-            -DoutputDirectory="${OLD_DIST_DIR}/connectors" \
-            -Dmdep.stripVersion=false
+        # A release upgrade preserves connectors installed separately from the binary.
+        if ! compgen -G "${CURRENT_DIST_DIR}/connectors/${connector}-*.jar" > /dev/null; then
+            cp "${OLD_DIST_DIR}/connectors/${connector}-"*.jar "${CURRENT_DIST_DIR}/connectors/"
+        fi
     done < "${SCENARIO_DIR}/plugin_config"
     end_stage
 }
@@ -621,6 +623,13 @@ EOF
     start_cluster "${released}" "${released}/logs/launch.log" OLD_SERVER_PID
     run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${released}/bin/seatunnel.sh" --async \
         --config "${job_conf}" --name "${name}" --set-job-id "${job}" > "${dir}/submit.log" 2>&1
+    local java_bin="${JAVA_HOME:+${JAVA_HOME}/bin/}"
+    local old_classpath="${released}/starter/seatunnel-starter.jar:${released}/lib/*:${released}/starter/logging/*"
+    "${java_bin}javac" --release 11 -cp "${old_classpath}" -d "${dir}" \
+        "${ROOT_DIR}/tools/upgrade_compatibility/fixtures/LegacyMapStoreExpiryProbe.java"
+    run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${java_bin}java" -cp "${dir}:${old_classpath}" \
+        LegacyMapStoreExpiryProbe write "${released}/config/hazelcast-client.yaml" "${dir}/expires-at" \
+        > "${dir}/release-expiry.log" 2>&1
     wait_for_log "${released}/logs/seatunnel-engine-server.log" \
         "start notify checkpoint completed, job id: ${job}, pipeline id: 1, checkpoint id: 2[.]" "${JOB_TIMEOUT_SECONDS}"
     kill -KILL "${OLD_SERVER_PID}"
@@ -652,6 +661,9 @@ EOF
     if grep -q 'Could not load keys from map store' "${log}"; then
         fail "A released MapStore record could not be loaded"
     fi
+    run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${java_bin}java" -cp "${dir}:${old_classpath}" \
+        LegacyMapStoreExpiryProbe verify "${upgraded}/config/hazelcast-client.yaml" "${dir}/expires-at" \
+        > "${dir}/recovered-expiry.log" 2>&1
     run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${released}/bin/seatunnel.sh" --list > "${dir}/list.log" 2>&1
     awk -v id="${job}" '"job:" $1 == "job:" id && $3 == "RUNNING" { found=1 } END { exit !found }' \
         "${dir}/list.log" || fail "The released client did not observe its recovered job"

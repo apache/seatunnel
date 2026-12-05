@@ -38,9 +38,11 @@ checkpoint storage, restores the same job id, and verifies the restored output
 with the `Assert` sink. For 3.1.0 it also stops a running release member, starts
 the upgraded member against its file MapStore, and checks that the recovered
 job advances its checkpoint sequence and remains visible to the release client.
-It then runs a batch job on a two-member
-cluster in both arrangements, first with the release master and current worker,
-then with the current master and release worker.
+The runner submits a batch job over REST and exercises submission, status and
+cancellation from a Java application compiled against 3.1.0. A mixed cluster
+runs a batch job with each version serving as master. For connectors installed
+separately from the binary, the runner carries the release JAR forward if the
+upgraded distribution does not already include that connector.
 
 `mysql-cdc-multitable-localfile` starts a MySQL 8 container, seeds two source
 tables, starts a multi-table `MySQL-CDC` job on the old release, writes through

@@ -94,6 +94,19 @@ test_rejects_multiple_regular_distributions() {
     assert_contains "Multiple current dev distributions found" "${output}"
 }
 
+test_carries_forward_external_connectors() {
+    local OLD_DIST_DIR="${TEST_ROOT}/plugins-old" CURRENT_DIST_DIR="${TEST_ROOT}/plugins-current"
+    local SCENARIO_DIR="${TEST_ROOT}/plugins-scenario"
+    mkdir -p "${OLD_DIST_DIR}/connectors" "${OLD_DIST_DIR}/config" "${CURRENT_DIST_DIR}/connectors" "${SCENARIO_DIR}"
+    printf '%s\n' connector-a connector-b > "${SCENARIO_DIR}/plugin_config"
+    touch "${OLD_DIST_DIR}/connectors/connector-a-3.1.0.jar" "${OLD_DIST_DIR}/connectors/connector-b-3.1.0.jar" \
+        "${CURRENT_DIST_DIR}/connectors/connector-b-current.jar"
+    install_old_release_connectors
+    [[ -f "${CURRENT_DIST_DIR}/connectors/connector-a-3.1.0.jar" ]]
+    [[ -f "${CURRENT_DIST_DIR}/connectors/connector-b-current.jar" ]]
+    [[ ! -e "${CURRENT_DIST_DIR}/connectors/connector-b-3.1.0.jar" ]]
+}
+
 test_waits_for_engine_log() {
     local dist_dir="${TEST_ROOT}/distribution"
     local launch_log="${TEST_ROOT}/cluster-launch.log"
@@ -139,6 +152,7 @@ test_selects_regular_distribution
 test_uses_explicit_distribution
 test_rejects_missing_regular_distribution
 test_rejects_multiple_regular_distributions
+test_carries_forward_external_connectors
 test_waits_for_engine_log
 
 echo "Upgrade compatibility runner tests passed"
