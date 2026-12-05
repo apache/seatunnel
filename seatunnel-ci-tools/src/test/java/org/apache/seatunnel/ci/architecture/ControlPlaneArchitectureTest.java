@@ -20,24 +20,19 @@ package org.apache.seatunnel.ci.architecture;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.TestFactory;
 
-import com.github.javaparser.JavaParser;
-import com.github.javaparser.ParseResult;
-import com.github.javaparser.ParserConfiguration;
-import com.github.javaparser.ast.CompilationUnit;
 import com.tngtech.archunit.base.DescribedPredicate;
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -48,11 +43,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ControlPlaneArchitectureTest {
     @TestFactory
     Stream<DynamicTest> productionDependencies() throws IOException {
-        String root =
-                Objects.requireNonNull(
-                        System.getProperty("architecture.repoRoot"),
-                        "Missing architecture.repoRoot");
-        Path engine = Paths.get(root).resolve("seatunnel-engine");
+        Path root = ReactorClasses.root();
+        Path engine = root.resolve("seatunnel-engine");
         Path control = engine.resolve("seatunnel-engine-control-plane");
         Path rpc = control.resolve("seatunnel-engine-rpc");
         Path stores = control.resolve("seatunnel-engine-store-backends");
@@ -83,7 +75,7 @@ class ControlPlaneArchitectureTest {
                                 engine.resolve("seatunnel-engine-server"),
                                 engine.resolve("seatunnel-engine-core"),
                                 engine.resolve("seatunnel-engine-common"),
-                                Paths.get(root).resolve("seatunnel-core/seatunnel-starter")));
+                                root.resolve("seatunnel-core/seatunnel-starter")));
         DescribedPredicate<JavaClass> backend =
                 DescribedPredicate.describe(
                         "are provided by a concrete backend, Hazelcast SDK or RocksDB JNI",
@@ -93,14 +85,12 @@ class ControlPlaneArchitectureTest {
                                     || name.startsWith("org.rocksdb.")
                                     || (name.startsWith("org.apache.seatunnel.")
                                             && name.contains(".hazelcast."))
-                                    || backendTypes.contains(topLevel(name));
+                                    || backendTypes.contains(name);
                         });
         DescribedPredicate<JavaClass> consumer =
                 DescribedPredicate.describe(
                         "are provided by the planner, RPC implementation, runtime or assembly modules",
-                        target ->
-                                upperTypes.contains(
-                                        topLevel(target.getBaseComponentType().getName())));
+                        target -> upperTypes.contains(target.getBaseComponentType().getName()));
 
         return Stream.concat(
                         publicApis.stream(),
@@ -144,22 +134,11 @@ class ControlPlaneArchitectureTest {
         }
     }
 
-    private static String topLevel(String name) {
-        int nested = name.indexOf('$');
-        return nested < 0 ? name : name.substring(0, nested);
-    }
-
     /**
-     * Indexes ownership without compiling the providers into the protected reactor. Released
-     * adapters share Java packages with native types. Include package-private top-level types;
-     * nested and generated members are attributed to their enclosing declaration.
+     * Legacy adapters share Java packages with core types. Index ownership by the producing module.
      */
     private static Set<String> declaredTypes(Collection<Path> modules) throws IOException {
         Set<String> names = new HashSet<>();
-        JavaParser parser =
-                new JavaParser(
-                        new ParserConfiguration()
-                                .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_11));
         for (Path module : modules) {
             assertTrue(
                     Files.isRegularFile(module.resolve("pom.xml")),
@@ -169,18 +148,29 @@ class ControlPlaneArchitectureTest {
                 continue;
             }
             try (Stream<Path> files = Files.walk(sources)) {
-                for (Path file :
-                        files.filter(p -> p.toString().endsWith(".java"))
-                                .collect(Collectors.toList())) {
-                    ParseResult<CompilationUnit> parsed = parser.parse(file);
-                    assertTrue(
-                            parsed.isSuccessful(),
-                            () -> "Cannot index " + file + ": " + parsed.getProblems());
-                    parsed.getResult()
-                            .get()
-                            .getTypes()
-                            .forEach(type -> type.getFullyQualifiedName().ifPresent(names::add));
+                if (files.noneMatch(
+                        path ->
+                                path.toString().endsWith(".java")
+                                        && !path.endsWith("package-info.java"))) {
+                    continue;
                 }
+            }
+            Path output = module.resolve("target/classes");
+            assertTrue(
+                    Files.isDirectory(output),
+                    () -> "Missing compiled production classes: " + output);
+            try (Stream<Path> files = Files.walk(output)) {
+                Set<String> owned =
+                        files.filter(path -> path.toString().endsWith(".class"))
+                                .map(output::relativize)
+                                .map(Path::toString)
+                                .map(
+                                        name ->
+                                                name.substring(0, name.length() - ".class".length())
+                                                        .replace(File.separatorChar, '.'))
+                                .collect(Collectors.toSet());
+                assertTrue(!owned.isEmpty(), () -> "No production classes in " + output);
+                names.addAll(owned);
             }
         }
         return names;

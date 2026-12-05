@@ -37,8 +37,6 @@ import java.util.Objects;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-import static org.apache.seatunnel.api.ImportClassCheckTest.isWindows;
-
 @Slf4j
 public class UTClassNameCheckTest {
 
@@ -46,7 +44,7 @@ public class UTClassNameCheckTest {
 
     @Test
     public void checkUTClassName() {
-        String testPathFragment = isWindows ? "src\\test\\java" : "src/test/java";
+        String testPathFragment = Paths.get("src", "test", "java").toString();
 
         try (Stream<Path> paths = Files.walk(Paths.get(".."), FileVisitOption.FOLLOW_LINKS)) {
             List<String> collect =

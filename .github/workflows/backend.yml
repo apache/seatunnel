@@ -63,10 +63,10 @@ jobs:
       - name: Check license header
         uses: apache/skywalking-eyes@v0.5.0
 
-  control-plane-architecture:
-    name: Control plane architecture
+  java-architecture:
+    name: Java architecture
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -76,11 +76,11 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
           cache: maven
-      - name: Compile protected engine modules and enforce their Maven dependencies
-        # Typesafe Config is relocated by seatunnel-config-base during package.
-        run: ./mvnw -B -pl :seatunnel-engine-runtime,:serializer-api -am -Dskip.ui=true -DskipTests package
-      - name: Check production bytecode against control-plane boundaries
-        run: ./mvnw -B -pl :seatunnel-ci-tools -Dtest=ControlPlaneArchitectureTest -Darchitecture.repoRoot="$PWD" test
+      - name: Compile Java sources and enforce Maven dependency boundaries
+        # Typesafe Config is relocated during package. ArchUnit also reads connector and test classes.
+        run: ./mvnw -B -T 1C -Pci,benchmark -Dskip.ui=true -DskipTests -Dlicense.skipAddThirdParty=true package
+      - name: Verify Java architecture
+        run: ./mvnw -B -pl :seatunnel-ci-tools '-Dtest=*ArchitectureTest' -Darchitecture.repoRoot="$PWD" test
 
   code-style:
     name: Code style
@@ -219,7 +219,7 @@ jobs:
 
   sanity-check:
     name: Sanity check results
-    needs: [ license-header, code-style, control-plane-architecture ]
+    needs: [ license-header, code-style, java-architecture ]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -228,7 +228,7 @@ jobs:
         run: |
           [[ ${{ needs.license-header.result }} == 'success' ]] || exit 1;
           [[ ${{ needs.code-style.result }} == 'success' ]] || exit 1;
-          [[ ${{ needs.control-plane-architecture.result }} == 'success' ]] || exit 1;
+          [[ ${{ needs.java-architecture.result }} == 'success' ]] || exit 1;
 
   changes:
     runs-on: ubuntu-latest

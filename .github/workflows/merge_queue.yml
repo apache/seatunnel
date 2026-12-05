@@ -32,7 +32,7 @@ jobs:
     # Required checks are shared by pull requests and merge groups.
     name: Build
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Checkout merge group
         uses: actions/checkout@v4
