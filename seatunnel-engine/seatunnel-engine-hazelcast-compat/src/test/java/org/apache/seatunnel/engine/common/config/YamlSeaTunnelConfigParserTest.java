@@ -38,6 +38,23 @@ import static com.hazelcast.internal.config.DeclarativeConfigUtil.YAML_ACCEPTED_
 public class YamlSeaTunnelConfigParserTest {
 
     @Test
+    void isolatesDefaultHttpConfigurationBetweenMembers() {
+        String yaml = "seatunnel:\n  engine: {}\n";
+        HttpConfig first =
+                ConfigProvider.locateAndGetSeaTunnelConfigFromString(yaml)
+                        .getEngineConfig()
+                        .getHttpConfig();
+        HttpConfig second =
+                ConfigProvider.locateAndGetSeaTunnelConfigFromString(yaml)
+                        .getEngineConfig()
+                        .getHttpConfig();
+
+        Assertions.assertNotSame(first, second);
+        first.setEnabled(true);
+        Assertions.assertFalse(second.isEnabled());
+    }
+
+    @Test
     public void testBackendSelection() {
         EngineConfig defaults = parseBackends("    cluster: {}\n");
         Assertions.assertEquals("hazelcast", defaults.getClusterBackend());

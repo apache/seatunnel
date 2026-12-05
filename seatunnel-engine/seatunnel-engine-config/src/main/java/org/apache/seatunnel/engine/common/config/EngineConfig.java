@@ -198,8 +198,7 @@ public class EngineConfig {
     private ScheduleStrategy scheduleStrategy =
             ServerConfigOptions.MasterServerConfigOptions.JOB_SCHEDULE_STRATEGY.defaultValue();
 
-    private HttpConfig httpConfig =
-            ServerConfigOptions.MasterServerConfigOptions.HTTP.defaultValue();
+    private HttpConfig httpConfig = new HttpConfig();
 
     private int healthMetricsTimeoutSeconds =
             ServerConfigOptions.MasterServerConfigOptions.HEALTH_METRICS_TIMEOUT_SECONDS
