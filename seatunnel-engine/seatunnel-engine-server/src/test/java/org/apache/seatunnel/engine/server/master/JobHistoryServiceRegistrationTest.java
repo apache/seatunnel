@@ -23,6 +23,7 @@ import org.apache.seatunnel.engine.server.common.statestore.finished.hazelcast.H
 import org.apache.seatunnel.engine.server.common.statestore.finished.hazelcast.HazelcastFinishedJobMetricsStore;
 import org.apache.seatunnel.engine.server.common.statestore.finished.hazelcast.HazelcastFinishedJobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.jobstate.hazelcast.HazelcastJobStateStore;
+import org.apache.seatunnel.engine.server.runtime.HazelcastCoordinatorRuntime;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -185,7 +186,7 @@ class JobHistoryServiceRegistrationTest {
      */
     private JobHistoryService newService() {
         return new JobHistoryService(
-                nodeEngine,
+                new HazelcastCoordinatorRuntime(nodeEngine),
                 new HazelcastJobStateStore(runningState),
                 logger,
                 Collections.emptyMap(),

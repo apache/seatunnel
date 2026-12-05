@@ -103,6 +103,7 @@ import org.slf4j.LoggerFactory;
 import com.hazelcast.cluster.Address;
 import com.hazelcast.core.HazelcastInstanceNotActiveException;
 import com.hazelcast.internal.serialization.Data;
+import com.hazelcast.internal.serialization.impl.HeapData;
 import com.hazelcast.internal.services.MembershipServiceEvent;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.Getter;
@@ -141,7 +142,8 @@ import static org.apache.seatunnel.engine.server.metrics.JobMetricsUtil.toJobMet
 /** Coordinates job submission, scheduling, recovery, and event reporting on the master node. */
 public class CoordinatorService {
     private static final int PIPELINE_CLEANUP_INTERVAL_SECONDS = 60;
-    private final NodeEngineImpl nodeEngine;
+    private final CoordinatorRuntime coordinatorRuntime;
+    private final CoordinatorHost seaTunnelServer;
     private final SeaTunnelEngineContext engineContext;
     private final Logger logger;
 
@@ -239,18 +241,13 @@ public class CoordinatorService {
     private ExecutorService executorService;
     private final ExecutorService metricsFetchExecutor;
 
-    private final SeaTunnelServer seaTunnelServer;
-
-    /** Control-plane services used to reach the workers of a running job. */
-    private final CoordinatorRuntime coordinatorRuntime;
-
     private final ScheduledExecutorService masterActiveListener;
 
     private final ScheduledExecutorService pipelineCleanupScheduler;
 
     private final EngineConfig engineConfig;
 
-    private final ResourceManagerFactory resourceManagerFactory;
+    private final java.util.function.Supplier<ResourceManager> resourceManagerSupplier;
 
     private ConnectorPackageService connectorPackageService;
 
@@ -283,10 +280,38 @@ public class CoordinatorService {
             @NonNull SeaTunnelEngineContext engineContext,
             EngineConfig engineConfig,
             ResourceManagerFactory resourceManagerFactory) {
-        this.nodeEngine = nodeEngine;
+        this(
+                new HazelcastCoordinatorRuntime(nodeEngine),
+                seaTunnelServer,
+                engineContext,
+                engineConfig,
+                () -> resourceManagerFactory.createResourceManager(nodeEngine, engineConfig));
+    }
+
+    /**
+     * Creates a coordinator on any control plane.
+     *
+     * <p>The runtime reaches the workers and allocates ids; the host supplies the services of the
+     * process the coordinator runs in; the supplier creates the resource manager on first use, so a
+     * coordinator that never schedules a job never touches the worker set.
+     *
+     * @param coordinatorRuntime control plane the coordinator runs on
+     * @param coordinatorHost services of the hosting process
+     * @param engineContext shared engine context
+     * @param engineConfig engine configuration
+     * @param resourceManagerSupplier creates the resource manager on first use
+     */
+    public CoordinatorService(
+            @NonNull CoordinatorRuntime coordinatorRuntime,
+            @NonNull CoordinatorHost coordinatorHost,
+            @NonNull SeaTunnelEngineContext engineContext,
+            EngineConfig engineConfig,
+            @NonNull java.util.function.Supplier<ResourceManager> resourceManagerSupplier) {
+        this.coordinatorRuntime = coordinatorRuntime;
+        this.seaTunnelServer = coordinatorHost;
         this.engineContext = engineContext;
         this.engineConfig = engineConfig;
-        this.resourceManagerFactory = resourceManagerFactory;
+        this.resourceManagerSupplier = resourceManagerSupplier;
         this.logger = LoggerFactory.getLogger(getClass());
         this.executorService = createCoordinatorExecutor();
 
@@ -300,8 +325,6 @@ public class CoordinatorService {
                                 .setDaemon(true)
                                 .build());
 
-        this.seaTunnelServer = seaTunnelServer;
-        this.coordinatorRuntime = new HazelcastCoordinatorRuntime(nodeEngine, seaTunnelServer);
         masterActiveListener = Executors.newSingleThreadScheduledExecutor();
         masterActiveListener.scheduleAtFixedRate(
                 this::checkNewActiveMaster, 0, 100, TimeUnit.MILLISECONDS);
@@ -629,7 +652,7 @@ public class CoordinatorService {
         // while requests already holding that view may still finish their reads.
         jobHistoryService =
                 new JobHistoryService(
-                        nodeEngine,
+                        coordinatorRuntime,
                         runningJobStateStore,
                         logger,
                         pendingJobQueue.getJobIdMap(),
@@ -658,7 +681,14 @@ public class CoordinatorService {
         ConnectorJarStorageConfig connectorJarStorageConfig =
                 engineConfig.getConnectorJarStorageConfig();
         if (connectorJarStorageConfig.getEnable()) {
-            connectorPackageService = new ConnectorPackageService(seaTunnelServer);
+            if (seaTunnelServer instanceof SeaTunnelServer) {
+                connectorPackageService =
+                        new ConnectorPackageService((SeaTunnelServer) seaTunnelServer);
+            } else {
+                logger.warn(
+                        "Connector jar storage is enabled, but this node has no connector package "
+                                + "storage; jars must already be reachable by the workers");
+            }
         }
 
         reschedulePendingJobCleanup();
@@ -1154,8 +1184,8 @@ public class CoordinatorService {
         JobMaster jobMaster =
                 new JobMaster(
                         jobId,
-                        jobInfo.getJobImmutableInformation(),
-                        nodeEngine,
+                        jobInfo.getJobImmutableInformation().toByteArray(),
+                        coordinatorRuntime,
                         MDCTracer.tracing(jobId, executorService),
                         getResourceManager(),
                         getJobHistoryService(),
@@ -1391,8 +1421,7 @@ public class CoordinatorService {
         if (resourceManager == null) {
             synchronized (this) {
                 if (resourceManager == null) {
-                    ResourceManager manager =
-                            resourceManagerFactory.createResourceManager(nodeEngine, engineConfig);
+                    ResourceManager manager = resourceManagerSupplier.get();
                     manager.init();
                     resourceManager = manager;
                 }
@@ -1414,9 +1443,35 @@ public class CoordinatorService {
         return resourceManager;
     }
 
-    /** call by client to submit job */
+    /**
+     * Submits a job whose description is still an opaque payload of the control plane.
+     *
+     * <p>The bytes are decoded with the codec of the active control plane, so the same entry point
+     * serves a Hazelcast member and a quorum controller.
+     *
+     * @param jobId job id
+     * @param jobImmutableInformation job description bytes
+     * @param isStartWithSavePoint whether the job restores from a savepoint
+     * @return completion of the submission
+     */
     public PassiveCompletableFuture<Void> submitJob(
             long jobId, Data jobImmutableInformation, boolean isStartWithSavePoint) {
+        return submitJob(
+                jobId,
+                jobImmutableInformation == null ? null : jobImmutableInformation.toByteArray(),
+                isStartWithSavePoint);
+    }
+
+    /**
+     * Submits a job described by another control plane's payload bytes.
+     *
+     * @param jobId job id
+     * @param jobImmutableInformation job description bytes
+     * @param isStartWithSavePoint whether the job restores from a savepoint
+     * @return completion of the submission
+     */
+    public PassiveCompletableFuture<Void> submitJob(
+            long jobId, byte[] jobImmutableInformation, boolean isStartWithSavePoint) {
         CompletableFuture<Void> jobSubmitFuture = new CompletableFuture<>();
 
         // Check if the current jobID is already running. If so, complete the submission
@@ -1463,7 +1518,7 @@ public class CoordinatorService {
                                 new JobMaster(
                                         jobId,
                                         jobImmutableInformation,
-                                        this.nodeEngine,
+                                        coordinatorRuntime,
                                         mdcExecutorService,
                                         getResourceManager(),
                                         getJobHistoryService(),
@@ -1482,7 +1537,9 @@ public class CoordinatorService {
                         }
                         long initializationTimestamp = System.currentTimeMillis();
                         submittedJobInfo =
-                                new JobInfo(initializationTimestamp, jobImmutableInformation);
+                                new JobInfo(
+                                        initializationTimestamp,
+                                        new HeapData(jobImmutableInformation));
                         runningJobInfoStore.put(jobId, submittedJobInfo);
                         jobMaster.init(initializationTimestamp, false);
                         // Initialize the JobMaster and add it to the pendingJobQueue, ensuring that
@@ -1523,8 +1580,12 @@ public class CoordinatorService {
     }
 
     private JobImmutableInformation deserializeJobImmutableInformation(
-            Data jobImmutableInformation) {
-        return nodeEngine.getSerializationService().toObject(jobImmutableInformation);
+            byte[] jobImmutableInformation) {
+        if (jobImmutableInformation == null) {
+            return null;
+        }
+        return (JobImmutableInformation)
+                coordinatorRuntime.taskPayloadSerializer().deserialize(jobImmutableInformation);
     }
 
     private JobStatus resolveSourceJobStatusForRestore(long sourceJobId) {
@@ -1986,13 +2047,16 @@ public class CoordinatorService {
                 engineConfig,
                 true,
                 new ExecutionAddress(
-                        nodeEngine.getMasterAddress().getHost(),
-                        nodeEngine.getMasterAddress().getPort()),
+                        coordinatorRuntime.localAddress().getHost(),
+                        coordinatorRuntime.localAddress().getPort()),
                 new HashSet<>());
     }
 
     private JobImmutableInformation restoreJobImmutableInformation(JobInfo jobInfo) {
-        return nodeEngine.getSerializationService().toObject(jobInfo.getJobImmutableInformation());
+        return (JobImmutableInformation)
+                coordinatorRuntime
+                        .taskPayloadSerializer()
+                        .deserialize(jobInfo.getJobImmutableInformation().toByteArray());
     }
 
     private void cleanupTerminalZombieCheckpointIfNecessary(

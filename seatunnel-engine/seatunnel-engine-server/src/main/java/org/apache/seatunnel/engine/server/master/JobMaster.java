@@ -59,8 +59,8 @@ import org.apache.seatunnel.engine.core.job.ExecutionAddress;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
+import org.apache.seatunnel.engine.server.CoordinatorHost;
 import org.apache.seatunnel.engine.server.CoordinatorService;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCloseReason;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinator;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorState;
@@ -159,7 +159,7 @@ public class JobMaster {
 
     private volatile JobDAGInfo jobDAGInfo;
 
-    private SeaTunnelServer seaTunnelServer;
+    private CoordinatorHost seaTunnelServer;
 
     /**
      * we need store slot used by task in Hazelcast IMap and release or reuse it when a new master
@@ -211,11 +211,12 @@ public class JobMaster {
             @NonNull StateTimestampStateStore runningJobStateTimestampsIMap,
             @NonNull SlotProfileStateStore ownedSlotProfilesStore,
             EngineConfig engineConfig,
-            SeaTunnelServer seaTunnelServer) {
+            CoordinatorHost seaTunnelServer) {
         this(
                 jobId,
                 jobImmutableInformationData.toByteArray(),
-                new HazelcastCoordinatorRuntime(nodeEngine, seaTunnelServer),
+                new HazelcastCoordinatorRuntime(
+                        nodeEngine, seaTunnelServer.getTaskPayloadSerializer()),
                 executorService,
                 resourceManager,
                 jobHistoryService,
@@ -237,7 +238,7 @@ public class JobMaster {
             @NonNull StateTimestampStateStore runningJobStateTimestampsIMap,
             @NonNull SlotProfileStateStore ownedSlotProfilesStore,
             EngineConfig engineConfig,
-            SeaTunnelServer seaTunnelServer) {
+            CoordinatorHost seaTunnelServer) {
         this.jobId = jobId;
         this.jobImmutableInformationData = jobImmutableInformationData;
         this.coordinatorRuntime = coordinatorRuntime;
@@ -332,7 +333,7 @@ public class JobMaster {
                             runningJobStateTimestampsIMap,
                             engineConfig.getQueueType(),
                             engineConfig,
-                            seaTunnelServer.getTaskPayloadSerializer());
+                            coordinatorRuntime.taskPayloadSerializer());
             this.physicalPlan = planTuple.f0();
             this.physicalPlan.setJobMaster(this);
             this.checkpointPlanMap = planTuple.f1();

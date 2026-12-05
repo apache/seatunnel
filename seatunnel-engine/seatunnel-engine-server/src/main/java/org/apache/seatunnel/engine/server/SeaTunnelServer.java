@@ -85,7 +85,11 @@ import java.util.concurrent.TimeUnit;
 
 @Slf4j
 public class SeaTunnelServer
-        implements ManagedService, MembershipAwareService, LiveOperationsTracker, EngineRpcTarget {
+        implements ManagedService,
+                MembershipAwareService,
+                LiveOperationsTracker,
+                EngineRpcTarget,
+                CoordinatorHost {
 
     static {
         // Load DriverManager first to avoid deadlock between DriverManager's
@@ -453,7 +457,9 @@ public class SeaTunnelServer
         }
     }
 
-    synchronized void startRealtimeMetricsService(CoordinatorService activeCoordinatorService) {
+    @Override
+    public synchronized void startRealtimeMetricsService(
+            CoordinatorService activeCoordinatorService) {
         if (realtimeMetricsService != null) {
             return;
         }
@@ -462,7 +468,8 @@ public class SeaTunnelServer
         realtimeMetricsService.start();
     }
 
-    synchronized void stopRealtimeMetricsService() {
+    @Override
+    public synchronized void stopRealtimeMetricsService() {
         if (realtimeMetricsService != null) {
             realtimeMetricsService.shutdown();
             realtimeMetricsService = null;

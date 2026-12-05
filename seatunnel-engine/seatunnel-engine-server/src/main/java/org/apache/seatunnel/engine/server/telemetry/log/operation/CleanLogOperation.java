@@ -17,7 +17,9 @@
 
 package org.apache.seatunnel.engine.server.telemetry.log.operation;
 
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
 import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
@@ -28,7 +30,8 @@ import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 
 import java.io.IOException;
 
-public class CleanLogOperation extends TracingOperation implements IdentifiedDataSerializable {
+public class CleanLogOperation extends TracingOperation
+        implements IdentifiedDataSerializable, RpcOperation {
 
     private long jobId;
 
@@ -72,5 +75,21 @@ public class CleanLogOperation extends TracingOperation implements IdentifiedDat
     @Override
     public String getServiceName() {
         return SeaTunnelServer.SERVICE_NAME;
+    }
+
+    @Override
+    public RpcMethod rpcMethod() {
+        return TaskRpc.CLEAN_LOG;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return TaskRpc.encodeJobIdRequest(jobId);
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        TaskRpc.decodeEmptyResponse(payload);
+        return null;
     }
 }

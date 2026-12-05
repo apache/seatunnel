@@ -31,6 +31,7 @@ import org.apache.seatunnel.engine.server.common.statestore.finished.hazelcast.H
 import org.apache.seatunnel.engine.server.common.statestore.finished.hazelcast.HazelcastFinishedJobMetricsStore;
 import org.apache.seatunnel.engine.server.common.statestore.finished.hazelcast.HazelcastFinishedJobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.jobstate.hazelcast.HazelcastJobStateStore;
+import org.apache.seatunnel.engine.server.runtime.HazelcastCoordinatorRuntime;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -160,7 +161,7 @@ public class JobHistoryServiceListenerCleanupTest
      */
     private JobHistoryService newJobHistoryService() {
         return new JobHistoryService(
-                nodeEngine,
+                new HazelcastCoordinatorRuntime(nodeEngine),
                 new HazelcastJobStateStore(instance.getMap(Constant.IMAP_RUNNING_JOB_STATE)),
                 LoggerFactory.getLogger(JobHistoryServiceListenerCleanupTest.class),
                 new ConcurrentHashMap<>(),

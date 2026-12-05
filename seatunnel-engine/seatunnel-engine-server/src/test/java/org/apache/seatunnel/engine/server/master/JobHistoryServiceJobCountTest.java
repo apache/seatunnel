@@ -32,6 +32,7 @@ import org.apache.seatunnel.engine.server.execution.PendingJobInfo;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobHistoryService.JobState;
 import org.apache.seatunnel.engine.server.master.JobHistoryService.PipelineStateData;
+import org.apache.seatunnel.engine.server.runtime.HazelcastCoordinatorRuntime;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.JobCounter;
 
 import org.junit.jupiter.api.AfterAll;
@@ -277,7 +278,7 @@ class JobHistoryServiceJobCountTest {
     private JobHistoryService history(IMap<Long, JobState> finished) {
         HazelcastInstanceProxy proxy = (HazelcastInstanceProxy) members.get(0);
         return new JobHistoryService(
-                proxy.getOriginal().node.nodeEngine,
+                new HazelcastCoordinatorRuntime(proxy.getOriginal().node.nodeEngine),
                 new HazelcastJobStateStore(runningStates),
                 LoggerFactory.getLogger(JobHistoryServiceJobCountTest.class),
                 pendingJobs,

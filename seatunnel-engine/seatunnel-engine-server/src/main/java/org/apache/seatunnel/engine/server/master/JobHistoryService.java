@@ -41,14 +41,13 @@ import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.PendingJobInfo;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.runtime.CoordinatorRuntime;
 import org.apache.seatunnel.engine.server.telemetry.log.operation.CleanLogOperation;
-import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import org.slf4j.Logger;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.core.HazelcastInstanceNotActiveException;
-import com.hazelcast.spi.impl.NodeEngine;
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.Getter;
@@ -72,7 +71,7 @@ import java.util.stream.Stream;
 
 public class JobHistoryService implements AutoCloseable {
 
-    private final NodeEngine nodeEngine;
+    private final CoordinatorRuntime coordinatorRuntime;
 
     /**
      * The key is one of jobId {@link
@@ -138,7 +137,7 @@ public class JobHistoryService implements AutoCloseable {
     private final UUID finishedJobDAGInfoListenerId;
 
     public JobHistoryService(
-            NodeEngine nodeEngine,
+            CoordinatorRuntime coordinatorRuntime,
             JobStateStore runningJobStateStore,
             Logger logger,
             Map<Long, PendingJobInfo> pendingJobMasterMap,
@@ -147,7 +146,7 @@ public class JobHistoryService implements AutoCloseable {
             FinishedJobMetricsStore finishedJobMetricsStore,
             FinishedJobDAGInfoStore finishedJobDAGInfoStore,
             int finishedJobExpireTime) {
-        this.nodeEngine = nodeEngine;
+        this.coordinatorRuntime = coordinatorRuntime;
         this.runningJobStateStore = runningJobStateStore;
         this.logger = logger;
         this.pendingJobInfoMap = pendingJobMasterMap;
@@ -567,12 +566,12 @@ public class JobHistoryService implements AutoCloseable {
                                 logger.info(
                                         "clean job log, jobId: " + jobId + ", address: " + address);
                                 try {
-                                    NodeEngineUtil.sendOperationToMemberNode(
-                                                    nodeEngine,
-                                                    new CleanLogOperation(jobId),
+                                    coordinatorRuntime
+                                            .callWorker(
                                                     new Address(
                                                             address.getHostname(),
-                                                            address.getPort()))
+                                                            address.getPort()),
+                                                    new CleanLogOperation(jobId))
                                             .join();
                                 } catch (UnknownHostException e) {
                                     throw new RuntimeException(e);

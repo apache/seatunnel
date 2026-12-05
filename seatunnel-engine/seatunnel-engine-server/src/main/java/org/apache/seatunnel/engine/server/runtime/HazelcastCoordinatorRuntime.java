@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server.runtime;
 import org.apache.seatunnel.api.annotation.Experimental;
 import org.apache.seatunnel.engine.cluster.exception.ClusterUnavailableException;
 import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastEngineIdGenerator;
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastTaskPayloadSerializer;
 import org.apache.seatunnel.engine.cluster.identity.EngineIdGenerator;
 import org.apache.seatunnel.engine.cluster.serialization.TaskPayloadSerializer;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
@@ -49,7 +50,9 @@ import java.util.stream.Collectors;
 public final class HazelcastCoordinatorRuntime implements CoordinatorRuntime {
 
     private final NodeEngine nodeEngine;
-    private final SeaTunnelServer server;
+
+    /** Created on first use so that building a runtime does not require a Hazelcast instance. */
+    private volatile TaskPayloadSerializer payloadSerializer;
 
     /** Created on first use so that building a runtime does not require a Hazelcast instance. */
     private volatile EngineIdGenerator idGenerator;
@@ -61,8 +64,28 @@ public final class HazelcastCoordinatorRuntime implements CoordinatorRuntime {
      * @param server engine server of the member
      */
     public HazelcastCoordinatorRuntime(NodeEngine nodeEngine, SeaTunnelServer server) {
+        this(nodeEngine, server.getTaskPayloadSerializer());
+    }
+
+    /**
+     * Creates the runtime with the member's Hazelcast payload codec.
+     *
+     * @param nodeEngine node engine of the member
+     */
+    public HazelcastCoordinatorRuntime(NodeEngine nodeEngine) {
         this.nodeEngine = Objects.requireNonNull(nodeEngine, "nodeEngine");
-        this.server = Objects.requireNonNull(server, "server");
+    }
+
+    /**
+     * Creates the runtime with an explicit payload codec.
+     *
+     * @param nodeEngine node engine of the member
+     * @param payloadSerializer codec of task and job payloads
+     */
+    public HazelcastCoordinatorRuntime(
+            NodeEngine nodeEngine, TaskPayloadSerializer payloadSerializer) {
+        this(nodeEngine);
+        this.payloadSerializer = Objects.requireNonNull(payloadSerializer, "payloadSerializer");
     }
 
     @Override
@@ -117,7 +140,19 @@ public final class HazelcastCoordinatorRuntime implements CoordinatorRuntime {
 
     @Override
     public TaskPayloadSerializer taskPayloadSerializer() {
-        return server.getTaskPayloadSerializer();
+        TaskPayloadSerializer serializer = payloadSerializer;
+        if (serializer == null) {
+            synchronized (this) {
+                serializer = payloadSerializer;
+                if (serializer == null) {
+                    serializer =
+                            new HazelcastTaskPayloadSerializer(
+                                    nodeEngine.getSerializationService());
+                    payloadSerializer = serializer;
+                }
+            }
+        }
+        return serializer;
     }
 
     @Override

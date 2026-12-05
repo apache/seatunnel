@@ -1401,7 +1401,11 @@ public abstract class BaseService {
             JobImmutableInformation jobImmutableInformation,
             JobConfig jobConfig) {
         CoordinatorService coordinatorService = seaTunnelServer.getCoordinatorService();
-        Data data = node.nodeEngine.getSerializationService().toData(jobImmutableInformation);
+        byte[] data =
+                node.nodeEngine
+                        .getSerializationService()
+                        .toData(jobImmutableInformation)
+                        .toByteArray();
         PassiveCompletableFuture<Void> voidPassiveCompletableFuture =
                 coordinatorService.submitJob(
                         Long.parseLong(jobConfig.getJobContext().getJobId()),
