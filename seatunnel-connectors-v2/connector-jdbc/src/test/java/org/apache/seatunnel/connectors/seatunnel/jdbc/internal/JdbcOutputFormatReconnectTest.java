@@ -19,9 +19,11 @@ package org.apache.seatunnel.connectors.seatunnel.jdbc.internal;
 
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcConnectionConfig;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.exception.JdbcConnectorErrorCode;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.exception.JdbcConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.connection.JdbcConnectionProvider;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.connection.JdbcTransactionStateManager;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.executor.BufferedBatchStatementExecutor;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.executor.JdbcBatchStatementExecutor;
 
 import org.junit.jupiter.api.Assertions;
@@ -33,7 +35,12 @@ import org.mockito.Mockito;
 import java.sql.BatchUpdateException;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.Optional;
+import java.util.function.Function;
 
 /** Tests JDBC output retry decisions for nested SQLExceptions thrown by batch execution. */
 public class JdbcOutputFormatReconnectTest {
@@ -96,6 +103,162 @@ public class JdbcOutputFormatReconnectTest {
         Assertions.assertEquals(1, executor.closeStatementsCalls);
         Mockito.verify(provider).reestablishConnection();
         Mockito.verify(provider, Mockito.never()).isConnectionValid();
+    }
+
+    @Test
+    public void testFlushRetryShouldReconnectWhenBindingFailsBecauseStatementHasBeenClosed()
+            throws Exception {
+        JdbcConnectionProvider provider = Mockito.mock(JdbcConnectionProvider.class);
+        Connection connection = Mockito.mock(Connection.class);
+        Mockito.when(provider.getOrEstablishConnection()).thenReturn(connection);
+        Mockito.when(provider.getConnection()).thenReturn(connection);
+        Mockito.when(provider.reestablishConnection()).thenReturn(connection);
+
+        int[] prepareStatementsCalls = new int[1];
+        int[] executeBatchCalls = new int[1];
+        int[] closeStatementsCalls = new int[1];
+        JdbcBatchStatementExecutor<SeaTunnelRow> executor =
+                new JdbcBatchStatementExecutor<SeaTunnelRow>() {
+                    @Override
+                    public void prepareStatements(Connection ignored) {
+                        prepareStatementsCalls[0]++;
+                    }
+
+                    @Override
+                    public void addToBatch(SeaTunnelRow record) {}
+
+                    @Override
+                    public void executeBatch() {
+                        executeBatchCalls[0]++;
+                        if (executeBatchCalls[0] == 1) {
+                            throw new JdbcConnectorException(
+                                    JdbcConnectorErrorCode.DATA_TYPE_CAST_FAILED,
+                                    "error field:id",
+                                    new SQLException("This statement has been closed."));
+                        }
+                    }
+
+                    @Override
+                    public void closeStatements() {
+                        closeStatementsCalls[0]++;
+                    }
+                };
+
+        JdbcOutputFormat<SeaTunnelRow, JdbcBatchStatementExecutor<SeaTunnelRow>> outputFormat =
+                new JdbcOutputFormat<>(provider, buildConnectionConfig(), () -> executor);
+        outputFormat.open();
+        outputFormat.writeRecord(new SeaTunnelRow(new Object[] {"AA"}));
+
+        outputFormat.flush();
+
+        Assertions.assertEquals(2, prepareStatementsCalls[0]);
+        Assertions.assertEquals(2, executeBatchCalls[0]);
+        Assertions.assertEquals(1, closeStatementsCalls[0]);
+        Mockito.verify(provider).reestablishConnection();
+    }
+
+    @Test
+    public void testBufferedRowsAreReplayedOnceWhenSecondRowBindHitsClosedStatement()
+            throws Exception {
+        JdbcConnectionProvider provider = Mockito.mock(JdbcConnectionProvider.class);
+        Connection connection = Mockito.mock(Connection.class);
+        Mockito.when(provider.getOrEstablishConnection()).thenReturn(connection);
+        Mockito.when(provider.getConnection()).thenReturn(connection);
+        Mockito.when(provider.reestablishConnection()).thenReturn(connection);
+
+        List<String> events = new ArrayList<>();
+        List<List<Integer>> executedBatches = new ArrayList<>();
+        List<Integer> currentBatch = new ArrayList<>();
+        boolean[] failedOnce = new boolean[1];
+        JdbcBatchStatementExecutor<SeaTunnelRow> delegate =
+                new JdbcBatchStatementExecutor<SeaTunnelRow>() {
+                    @Override
+                    public void prepareStatements(Connection ignored) {
+                        currentBatch.clear();
+                    }
+
+                    @Override
+                    public void addToBatch(SeaTunnelRow record) {
+                        int id = (Integer) record.getField(0);
+                        events.add("bind:" + id);
+                        if (!failedOnce[0] && id == 2) {
+                            failedOnce[0] = true;
+                            throw new JdbcConnectorException(
+                                    JdbcConnectorErrorCode.DATA_TYPE_CAST_FAILED,
+                                    "error field:id",
+                                    new SQLException("This statement has been closed."));
+                        }
+                        currentBatch.add(id);
+                    }
+
+                    @Override
+                    public void executeBatch() {
+                        executedBatches.add(new ArrayList<>(currentBatch));
+                        currentBatch.clear();
+                    }
+
+                    @Override
+                    public void closeStatements() {
+                        events.add("close");
+                    }
+                };
+        BufferedBatchStatementExecutor buffered =
+                new BufferedBatchStatementExecutor(delegate, Function.identity());
+
+        JdbcOutputFormat<SeaTunnelRow, BufferedBatchStatementExecutor> outputFormat =
+                new JdbcOutputFormat<>(provider, buildConnectionConfig(), () -> buffered);
+        outputFormat.open();
+        outputFormat.writeRecord(new SeaTunnelRow(new Object[] {1}));
+        outputFormat.writeRecord(new SeaTunnelRow(new Object[] {2}));
+
+        outputFormat.flush();
+
+        Assertions.assertEquals(Collections.singletonList(Arrays.asList(1, 2)), executedBatches);
+        Assertions.assertEquals(
+                Arrays.asList("bind:1", "bind:2", "close", "bind:1", "bind:2"), events);
+        Mockito.verify(provider).reestablishConnection();
+    }
+
+    @Test
+    public void testFlushShouldNotReconnectWhenBindingFailsWithADataError() throws Exception {
+        JdbcConnectionProvider provider = Mockito.mock(JdbcConnectionProvider.class);
+        Connection connection = Mockito.mock(Connection.class);
+        Mockito.when(provider.getOrEstablishConnection()).thenReturn(connection);
+        Mockito.when(provider.getConnection()).thenReturn(connection);
+
+        int[] executeBatchCalls = new int[1];
+        JdbcBatchStatementExecutor<SeaTunnelRow> executor =
+                new JdbcBatchStatementExecutor<SeaTunnelRow>() {
+                    @Override
+                    public void prepareStatements(Connection ignored) {}
+
+                    @Override
+                    public void addToBatch(SeaTunnelRow record) {}
+
+                    @Override
+                    public void executeBatch() {
+                        executeBatchCalls[0]++;
+                        throw new JdbcConnectorException(
+                                JdbcConnectorErrorCode.DATA_TYPE_CAST_FAILED,
+                                "error field:id",
+                                new SQLException("invalid integer", "22003"));
+                    }
+
+                    @Override
+                    public void closeStatements() {}
+                };
+
+        JdbcOutputFormat<SeaTunnelRow, JdbcBatchStatementExecutor<SeaTunnelRow>> outputFormat =
+                new JdbcOutputFormat<>(provider, buildConnectionConfig(), () -> executor);
+        outputFormat.open();
+        outputFormat.writeRecord(new SeaTunnelRow(new Object[] {"AA"}));
+
+        JdbcConnectorException failure =
+                Assertions.assertThrows(JdbcConnectorException.class, outputFormat::flush);
+
+        Assertions.assertEquals("22003", ((SQLException) failure.getCause()).getSQLState());
+        Assertions.assertEquals(1, executeBatchCalls[0]);
+        Mockito.verify(provider, Mockito.never()).reestablishConnection();
     }
 
     @Test
@@ -372,20 +535,51 @@ public class JdbcOutputFormatReconnectTest {
     }
 
     @Test
-    public void testFlushShouldRetryRolledBackBatchWhenNothingIsPending() throws Exception {
+    public void testCheckpointOwnedConflictFailsFastEvenWhenNothingIsPending() throws Exception {
         JdbcConnectionProvider provider = manualCommitProvider();
         Mockito.when(provider.isConnectionValid()).thenReturn(true);
+        Connection connection = provider.getConnection();
         TrackingJdbcBatchExecutor executor =
                 new TrackingJdbcBatchExecutor(new SQLException("deadlock detected", "40001"), 1);
         JdbcOutputFormat<SeaTunnelRow, TrackingJdbcBatchExecutor> outputFormat =
                 new JdbcOutputFormat<>(provider, buildConnectionConfig(), () -> executor);
         outputFormat.open();
 
-        // Nothing was flushed into the transaction yet, so the deadlock discarded only this batch
-        // and re-sending it is safe.
+        // Nothing was flushed into the transaction yet, but this flush does not own its commit
+        // boundary (checkpoint-owned) and the executor cannot replay its records, so the local
+        // retry is rejected: re-running executeBatch() would continue inside an already aborted
+        // transaction. The conflict fails fast for checkpoint recovery instead.
+        outputFormat.writeRecord(new SeaTunnelRow(new Object[] {"AA"}));
+        Assertions.assertThrows(JdbcConnectorException.class, outputFormat::flush);
+
+        Assertions.assertEquals(1, executor.executeBatchCalls);
+        Mockito.verify(connection, Mockito.never()).rollback();
+        // The failed batch was never recorded as flushed, so no shared uncommitted work is lost.
+        Assertions.assertDoesNotThrow(
+                () -> outputFormat.checkUncommittedBatchesOn(provider.getConnection()));
+    }
+
+    @Test
+    public void testFlushOwnedConflictReplaysBatchWithReplayCapableExecutor() throws Exception {
+        JdbcConnectionProvider provider = manualCommitProvider();
+        Mockito.when(provider.isConnectionValid()).thenReturn(true);
+        Connection connection = provider.getConnection();
+        TrackingJdbcBatchExecutor executor =
+                new TrackingJdbcBatchExecutor(
+                        new SQLException("deadlock detected", "40001"), 1, true);
+        NoSleepJdbcOutputFormat<SeaTunnelRow, TrackingJdbcBatchExecutor> outputFormat =
+                new NoSleepJdbcOutputFormat<>(
+                        provider, buildConnectionConfig(), () -> executor, true);
+        outputFormat.open();
+
+        // This flush owns its commit boundary and the executor retains its logical records while
+        // clearing only the driver batch, so the conflict is rolled back and the whole flush is
+        // replayed on the same executor.
         outputFormat.writeRecord(new SeaTunnelRow(new Object[] {"AA"}));
         outputFormat.flush();
 
+        Mockito.verify(connection, Mockito.times(1)).rollback();
+        Assertions.assertEquals(1, executor.resetCalls);
         Assertions.assertEquals(2, executor.executeBatchCalls);
         Assertions.assertDoesNotThrow(
                 () -> outputFormat.checkUncommittedBatchesOn(provider.getConnection()));
@@ -542,18 +736,26 @@ public class JdbcOutputFormatReconnectTest {
             implements JdbcBatchStatementExecutor<SeaTunnelRow> {
         private final SQLException firstFailure;
         private final int failOnCall;
+        private final boolean replayCapable;
         private boolean failedOnce;
         private int prepareStatementsCalls;
         private int executeBatchCalls;
         private int closeStatementsCalls;
+        private int resetCalls;
 
         private TrackingJdbcBatchExecutor(SQLException firstFailure) {
             this(firstFailure, 1);
         }
 
         private TrackingJdbcBatchExecutor(SQLException firstFailure, int failOnCall) {
+            this(firstFailure, failOnCall, false);
+        }
+
+        private TrackingJdbcBatchExecutor(
+                SQLException firstFailure, int failOnCall, boolean replayCapable) {
             this.firstFailure = firstFailure;
             this.failOnCall = failOnCall;
+            this.replayCapable = replayCapable;
         }
 
         @Override
@@ -574,8 +776,37 @@ public class JdbcOutputFormatReconnectTest {
         }
 
         @Override
+        public boolean supportsTransactionConflictRetry() {
+            return replayCapable;
+        }
+
+        @Override
+        public void resetForTransactionConflictRetry() {
+            resetCalls++;
+        }
+
+        @Override
         public void closeStatements() {
             closeStatementsCalls++;
         }
+    }
+
+    /** A format without retry backoff sleep, so conflict-retry tests stay fast. */
+    private static class NoSleepJdbcOutputFormat<I, E extends JdbcBatchStatementExecutor<I>>
+            extends JdbcOutputFormat<I, E> {
+        private NoSleepJdbcOutputFormat(
+                JdbcConnectionProvider connectionProvider,
+                JdbcConnectionConfig jdbcConnectionConfig,
+                StatementExecutorFactory<E> statementExecutorFactory,
+                boolean commitOnFlush) {
+            super(
+                    connectionProvider,
+                    jdbcConnectionConfig,
+                    statementExecutorFactory,
+                    commitOnFlush);
+        }
+
+        @Override
+        protected void sleepBeforeFlushRetry(long sleepMs) throws InterruptedException {}
     }
 }

@@ -52,14 +52,18 @@
         <module>connector-cassandra-e2e</module>
         <module>connector-neo4j-e2e</module>
         <module>connector-asana-e2e</module>
+        <module>connector-datadog-e2e</module>
+        <module>connector-azure-iot-hub-e2e</module>
         <module>connector-intercom-e2e</module>
         <module>connector-typeform-e2e</module>
         <module>connector-mailchimp-e2e</module>
         <module>connector-amplitude-e2e</module>
-        <module>connector-azure-iot-hub-e2e</module>
+        <module>connector-aha-e2e</module>
         <module>connector-http-e2e</module>
+        <module>connector-http-solr-e2e</module>
         <module>connector-paypal-e2e</module>
         <module>connector-woocommerce-e2e</module>
+        <module>connector-wordpress-e2e</module>
         <module>connector-tiktok-ads-e2e</module>
         <module>connector-rabbitmq-e2e</module>
         <module>connector-kafka-e2e</module>
