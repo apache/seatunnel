@@ -33,16 +33,25 @@ import org.apache.seatunnel.engine.common.config.cluster.ClusterWorkerConfig;
 import org.apache.seatunnel.engine.common.config.cluster.ControllerConfig;
 import org.apache.seatunnel.engine.common.config.cluster.ControllerVoter;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
+import org.apache.seatunnel.engine.rpc.GrpcRpcClient;
 import org.apache.seatunnel.engine.rpc.GrpcRpcServer;
 import org.apache.seatunnel.engine.rpc.NodeRole;
+import org.apache.seatunnel.engine.server.CoordinatorService;
+import org.apache.seatunnel.engine.server.event.JobEventProcessor;
+import org.apache.seatunnel.engine.server.resourcemanager.QuorumResourceManager;
 import org.apache.seatunnel.engine.server.rpc.CoordinatorRpc;
 import org.apache.seatunnel.engine.server.rpc.CoordinatorRpcService;
+import org.apache.seatunnel.engine.server.rpc.GrpcWorkerRpcTransport;
 import org.apache.seatunnel.engine.server.rpc.MembershipRpc;
 import org.apache.seatunnel.engine.server.rpc.MembershipRpcService;
+import org.apache.seatunnel.engine.server.runtime.QuorumCoordinatorRuntime;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.hazelcast.cluster.Address;
+
+import java.net.UnknownHostException;
 import java.nio.file.Paths;
 import java.util.List;
 import java.util.Locale;
@@ -250,15 +259,57 @@ public class SeaTunnelQuorumController {
         RatisCoordinatorDirectory directory =
                 new RatisCoordinatorDirectory(plane.server(), controller.getRpcPort());
         InMemoryRpcDispatcher dispatcher = new InMemoryRpcDispatcher();
-        QuorumControllerNode node =
-                eventProcessor == null
-                        ? QuorumControllerNode.create(seaTunnelConfig)
-                        : QuorumControllerNode.create(seaTunnelConfig, eventProcessor);
         MembershipRpcService.register(dispatcher, plane.coordinator());
-        CoordinatorRpcService.register(dispatcher, node);
 
+        GrpcRpcClient workerClient = null;
+        GrpcWorkerRpcTransport workerTransport = null;
+        QuorumControllerNode node = null;
         GrpcRpcServer rpcServer;
         try {
+            workerClient =
+                    GrpcRpcClient.builder()
+                            .setClusterId(clusterId)
+                            .setRole(NodeRole.CONTROLLER)
+                            .setCoordinatorDirectory(directory)
+                            .build();
+            workerTransport =
+                    new GrpcWorkerRpcTransport(workerClient, () -> plane.coordinator().epoch());
+            EventProcessor processor =
+                    eventProcessor == null
+                            ? new JobEventProcessor(
+                                    EventProcessor.loadEventHandlers(
+                                            Thread.currentThread().getContextClassLoader()))
+                            : eventProcessor;
+            node =
+                    QuorumControllerNode.create(
+                            seaTunnelConfig, processor, plane.coordinator()::isCoordinator);
+            Address coordinatorAddress;
+            try {
+                coordinatorAddress = new Address(self.getHost(), controller.getRpcPort());
+            } catch (UnknownHostException e) {
+                throw new IllegalStateException(
+                        "Cannot resolve the host of controller " + clusterConfig.getNodeId(), e);
+            }
+            GrpcWorkerRpcTransport transport = workerTransport;
+            QuorumCoordinatorRuntime coordinatorRuntime =
+                    new QuorumCoordinatorRuntime(
+                            plane.coordinator().membership(),
+                            coordinatorAddress,
+                            plane.coordinator().idGenerator(),
+                            transport,
+                            node.getEngineContext().getStateStores());
+            node.attachCoordinatorService(
+                    new CoordinatorService(
+                            coordinatorRuntime,
+                            node,
+                            node.getEngineContext(),
+                            engineConfig,
+                            () ->
+                                    new QuorumResourceManager(
+                                            engineConfig,
+                                            plane.coordinator().membership(),
+                                            transport)));
+            CoordinatorRpcService.register(dispatcher, node);
             rpcServer =
                     GrpcRpcServer.builder()
                             .setClusterId(clusterId)
@@ -277,7 +328,15 @@ public class SeaTunnelQuorumController {
                             .setGeneration(directory::generation)
                             .build();
         } catch (RuntimeException e) {
-            node.close();
+            if (node != null) {
+                node.close();
+            }
+            if (workerTransport != null) {
+                workerTransport.close();
+            }
+            if (workerClient != null) {
+                workerClient.close();
+            }
             throw e;
         }
         LOG.info(
@@ -285,7 +344,7 @@ public class SeaTunnelQuorumController {
                 clusterConfig.getNodeId(),
                 self.getHost(),
                 controller.getRpcPort());
-        return new ControllerRpc(rpcServer, node);
+        return new ControllerRpc(rpcServer, node, workerTransport, workerClient);
     }
 
     /**
@@ -299,10 +358,18 @@ public class SeaTunnelQuorumController {
 
         private final GrpcRpcServer server;
         private final QuorumControllerNode node;
+        private final GrpcWorkerRpcTransport workerTransport;
+        private final GrpcRpcClient workerClient;
 
-        private ControllerRpc(GrpcRpcServer server, QuorumControllerNode node) {
+        private ControllerRpc(
+                GrpcRpcServer server,
+                QuorumControllerNode node,
+                GrpcWorkerRpcTransport workerTransport,
+                GrpcRpcClient workerClient) {
             this.server = server;
             this.node = node;
+            this.workerTransport = workerTransport;
+            this.workerClient = workerClient;
         }
 
         /** @return the engine RPC listener */
@@ -329,6 +396,8 @@ public class SeaTunnelQuorumController {
         public void close() {
             server.close();
             node.close();
+            workerTransport.close();
+            workerClient.close();
         }
     }
 

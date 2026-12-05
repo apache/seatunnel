@@ -43,6 +43,7 @@ import java.util.function.BooleanSupplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -137,6 +138,30 @@ class SeaTunnelQuorumControllerTest {
                 assertTrue(registered.getEpoch() > 0);
                 assertEquals("worker-1", registered.getWorkerId());
             }
+        }
+    }
+
+    @Test
+    void assemblesTheJobCoordinatorOfALeadingController() throws Exception {
+        String raftAddress = "127.0.0.1:" + freePort();
+        Path metadataDirectory = tempDir.resolve("coordinator");
+        SeaTunnelConfig config =
+                config(metadataDirectory, "1", ControllerVoter.parse("1@" + raftAddress));
+        config.getEngineConfig().getClusterConfig().getController().setRpcPort(freePort());
+
+        try (RatisControlPlane plane = SeaTunnelQuorumController.start(config);
+                SeaTunnelQuorumController.ControllerRpc rpcServer =
+                        SeaTunnelQuorumController.startRpc(config, plane)) {
+            QuorumControllerNode node = rpcServer.getNode();
+            await(plane.server()::isLeaderReady, 30_000, "ready leader");
+            assertNotNull(node.getCoordinatorService());
+
+            await(node::isMasterNode, 30_000, "coordinator role of the controller");
+            await(
+                    node.getCoordinatorService()::isCoordinatorActive,
+                    30_000,
+                    "active coordinator on the controller");
+            assertTrue(node.getCheckpointService() == null);
         }
     }
 

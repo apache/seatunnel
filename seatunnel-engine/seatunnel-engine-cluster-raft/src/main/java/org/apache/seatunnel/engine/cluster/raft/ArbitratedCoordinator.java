@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.cluster.raft;
 
 import org.apache.seatunnel.api.annotation.Experimental;
 import org.apache.seatunnel.engine.cluster.exception.ClusterUnavailableException;
+import org.apache.seatunnel.engine.cluster.identity.EngineIdGenerator;
 import org.apache.seatunnel.engine.cluster.lease.LeaseWorkerMembership;
 import org.apache.seatunnel.engine.cluster.lease.WorkerLeaseConfig;
 import org.apache.seatunnel.engine.cluster.lease.WorkerLeaseManager;
@@ -127,6 +128,18 @@ public final class ArbitratedCoordinator implements WorkerRegistrationService {
 
     public LeaseWorkerMembership membership() {
         return membership;
+    }
+
+    /**
+     * Returns the cluster-unique id generator backed by the id blocks this coordinator commits.
+     *
+     * <p>Ids stay unique across coordinator switches because a block is committed before any id in
+     * it is handed out.
+     *
+     * @return generator for pipeline, checkpoint and task identifiers
+     */
+    public EngineIdGenerator idGenerator() {
+        return idAllocator::nextId;
     }
 
     /**
