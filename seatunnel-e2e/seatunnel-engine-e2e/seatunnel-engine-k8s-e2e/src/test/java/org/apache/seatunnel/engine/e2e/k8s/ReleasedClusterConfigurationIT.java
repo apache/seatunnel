@@ -19,12 +19,14 @@ package org.apache.seatunnel.engine.e2e.k8s;
 
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
+import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.EngineYaml;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.server.HttpConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
 import org.apache.seatunnel.engine.core.checkpoint.PipelineCheckpointOverview;
@@ -41,12 +43,19 @@ import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.client.config.YamlClientConfigBuilder;
 
 import java.io.InputStream;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Runs the published 3.1.0 cluster YAML files byte-for-byte without a backend selector. */
 class ReleasedClusterConfigurationIT {
@@ -92,7 +101,14 @@ class ReleasedClusterConfigurationIT {
                 Awaitility.await()
                         .atMost(Duration.ofMinutes(1))
                         .until(() -> node.getServer().isCoordinatorActive());
+                HttpClient http = HttpClient.newHttpClient();
+                int masterHttpPort = node.getServer().getHttpPort();
+                assertEquals(8080, masterHttpPort);
+                verifyWorkerResourceEndpoint(http, masterHttpPort);
                 if (separated) {
+                    int workerHttpPort = worker.getServer().getHttpPort();
+                    assertNotEquals(masterHttpPort, workerHttpPort);
+                    verifyWorkerResourceEndpoint(http, workerHttpPort);
                     assertEquals(
                             5801, node.getServer().getClusterBackend().localEndpoint().getPort());
                     assertEquals(
@@ -152,11 +168,29 @@ class ReleasedClusterConfigurationIT {
 
     private static SeaTunnelConfig releasedMember(EngineConfig.ClusterRole role) {
         SeaTunnelConfig config = (SeaTunnelConfig) EngineYaml.load(role);
+        HttpConfig http = config.getEngineConfig().getHttpConfig();
+        assertTrue(http.isEnabled());
+        assertEquals(8080, http.getPort());
+        assertFalse(http.isEnableDynamicPort());
         config.getEngineConfig().setClusterRole(role);
         if (role == EngineConfig.ClusterRole.WORKER) {
+            // Both members share this JVM's network namespace. Keep HTTP enabled on the worker
+            // and have Jetty select a free port alongside the master's released port.
+            http.setEnableDynamicPort(true);
             config.configureWorkerRole();
         }
         return config;
+    }
+
+    private static void verifyWorkerResourceEndpoint(HttpClient http, int port) throws Exception {
+        HttpRequest request =
+                HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/resource/workers"))
+                        .timeout(Duration.ofSeconds(10))
+                        .build();
+        HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, response.statusCode(), response.body());
+        assertTrue(
+                JsonUtils.parseObject(response.body()).path("workers").isArray(), response.body());
     }
 
     private static void restore(String key, String previous) {

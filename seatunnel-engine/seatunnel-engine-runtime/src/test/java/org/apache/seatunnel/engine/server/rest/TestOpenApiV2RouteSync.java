@@ -26,6 +26,8 @@ import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.server.diagnostic.WorkerResourceDiagnostic;
 import org.apache.seatunnel.engine.server.diagnostic.WorkerResourceSnapshot;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.OverviewInfo;
+import org.apache.seatunnel.engine.server.rest.servlet.OverviewServlet;
+import org.apache.seatunnel.engine.server.rest.servlet.WorkerResourceHttpServlet;
 
 import org.junit.jupiter.api.Test;
 
@@ -67,8 +69,8 @@ class TestOpenApiV2RouteSync {
                     Pattern.DOTALL);
     private static final Map<String, String> COVERED_ROUTES =
             Map.of(
-                    "REST_URL_OVERVIEW", "OverviewServlet",
-                    "REST_URL_WORKER_RESOURCES", "WorkerResourceServlet");
+                    "REST_URL_OVERVIEW", OverviewServlet.class.getSimpleName(),
+                    "REST_URL_WORKER_RESOURCES", WorkerResourceHttpServlet.class.getSimpleName());
     private static final ObjectMapper JSON = new ObjectMapper();
 
     @Test
