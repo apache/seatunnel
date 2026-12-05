@@ -307,6 +307,20 @@ public final class ContainerUtil {
                 Paths.get(seatunnelHomeInContainer, "starter", "logging").toString());
     }
 
+    /** Returns the loose backend and storage JARs selected by the Zeta distribution assembly. */
+    public static Path getZetaRuntimeLibDir() {
+        Path lib =
+                Paths.get(
+                        PROJECT_ROOT_PATH,
+                        "seatunnel-core",
+                        "seatunnel-starter",
+                        "target",
+                        "zeta-runtime",
+                        "lib");
+        checkPathExist(lib.toString());
+        return lib;
+    }
+
     public static void copySeaTunnelStarterToContainer(
             GenericContainer<?> container,
             String startModuleName,
@@ -324,6 +338,12 @@ public final class ContainerUtil {
         container.withCopyFileToContainer(
                 MountableFile.forHostPath(startJarPath),
                 Paths.get(seatunnelHomeInContainer, "starter", startJarName).toString());
+
+        if ("seatunnel-starter".equals(startModuleName)) {
+            container.withCopyFileToContainer(
+                    MountableFile.forHostPath(getZetaRuntimeLibDir()),
+                    Paths.get(seatunnelHomeInContainer, "lib").toString());
+        }
 
         // copy transform
         String transformJar = "seatunnel-transforms-v2.jar";

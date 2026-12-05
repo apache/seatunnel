@@ -17,13 +17,10 @@
 
 package org.apache.seatunnel.engine.e2e.k8s;
 
+import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.e2e.common.util.MavenJarUtil;
 
-import org.apache.maven.model.Model;
-import org.apache.maven.model.io.xpp3.MavenXpp3Reader;
-
 import org.codehaus.plexus.util.FileUtils;
-import org.codehaus.plexus.util.xml.pull.XmlPullParserException;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.DockerClientFactory;
@@ -31,9 +28,6 @@ import org.testcontainers.shaded.org.awaitility.Awaitility;
 import org.testcontainers.shaded.org.awaitility.core.ConditionTimeoutException;
 
 import com.github.dockerjava.api.DockerClient;
-import com.github.dockerjava.api.command.BuildImageCmd;
-import com.github.dockerjava.api.model.Image;
-import com.github.dockerjava.api.model.Info;
 import io.kubernetes.client.openapi.ApiClient;
 import io.kubernetes.client.openapi.ApiException;
 import io.kubernetes.client.openapi.Configuration;
@@ -48,17 +42,19 @@ import io.kubernetes.client.util.Yaml;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.File;
-import java.io.FileReader;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 import static org.apache.seatunnel.e2e.common.util.ContainerUtil.PROJECT_ROOT_PATH;
+import static org.apache.seatunnel.e2e.common.util.ContainerUtil.getZetaRuntimeLibDir;
 
 @Slf4j
 public class KubernetesIT {
@@ -68,19 +64,17 @@ public class KubernetesIT {
     private static final String podName = "seatunnel-0";
 
     @Test
-    public void testTcpDiscovery()
-            throws IOException, XmlPullParserException, ApiException, InterruptedException {
-        runDiscoveryTest("hazelcast-tcp-discovery.yaml");
+    public void testTcpDiscovery() throws IOException, ApiException, InterruptedException {
+        runDiscoveryTest("tcp");
     }
 
     @Test
-    public void testKubernetesDiscovery()
-            throws IOException, XmlPullParserException, ApiException, InterruptedException {
-        runDiscoveryTest("hazelcast-kubernetes-discovery.yaml");
+    public void testKubernetesDiscovery() throws IOException, ApiException, InterruptedException {
+        runDiscoveryTest("kubernetes");
     }
 
-    private void runDiscoveryTest(String hazelCastConfigFile)
-            throws IOException, XmlPullParserException, ApiException, InterruptedException {
+    private void runDiscoveryTest(String discovery)
+            throws IOException, ApiException, InterruptedException {
         ApiClient client = Config.defaultClient();
         AppsV1Api appsV1Api = new AppsV1Api(client);
         CoreV1Api coreV1Api = new CoreV1Api(client);
@@ -88,58 +82,34 @@ public class KubernetesIT {
         String targetPath =
                 PROJECT_ROOT_PATH
                         + "/seatunnel-e2e/seatunnel-engine-e2e/seatunnel-engine-k8s-e2e/src/test/resources";
-        // If the Docker BaseDirectory is set as the root directory of the project, the image
-        // created is too large, so choose to copy the files that need to be created as images
-        // to the same level as the dockerfile.
-        String pomPath = PROJECT_ROOT_PATH + "/pom.xml";
-        MavenXpp3Reader pomReader = new MavenXpp3Reader();
-        Model model = pomReader.read(new FileReader(pomPath), true);
-        String artifactId = model.getArtifactId();
-        String tag = artifactId + ":latest";
-        Info info = dockerClient.infoCmd().exec();
-        log.info("Docker's environmental information");
-        log.info(info.toString());
-        List<Image> matchedImages = dockerClient.listImagesCmd().withReferenceFilter(tag).exec();
-        log.info(
-                "Check image existence with withReferenceFilter({}): matched {} images, isEmpty={}",
-                tag,
-                matchedImages.size(),
-                matchedImages.isEmpty());
-        if (matchedImages.isEmpty()) {
-            log.info("Image '{}' not found in Docker daemon, starting manual docker build...", tag);
-            copyFileToCurrentResources(hazelCastConfigFile, targetPath);
-            File file =
-                    new File(
-                            PROJECT_ROOT_PATH
-                                    + "/seatunnel-e2e/seatunnel-engine-e2e/seatunnel-engine-k8s-e2e/src/test/resources/seatunnel_dockerfile");
-            BuildImageCmd buildImageCmd = dockerClient.buildImageCmd(file);
-            buildImageCmd.withTags(Collections.singleton(tag));
-            String imageId = buildImageCmd.start().awaitImageId();
-            Assertions.assertNotNull(imageId);
-            log.info("Image '{}' built successfully, imageId={}", tag, imageId);
-        } else {
-            log.info(
-                    "Image '{}' already exists in Docker daemon (matched {} images), skipping manual build",
-                    tag,
-                    matchedImages.size());
+        String tag = "seatunnel-discovery-e2e:" + discovery;
+        File fixtures = new File(targetPath);
+        File context = Files.createTempDirectory("seatunnel-discovery-image-").toFile();
+        try {
+            stageImageContext("hazelcast-" + discovery + "-discovery.yaml", fixtures, context);
+            File dockerfile = new File(context, "Dockerfile");
+            Files.copy(new File(fixtures, "seatunnel_dockerfile").toPath(), dockerfile.toPath());
+            String imageId =
+                    dockerClient
+                            .buildImageCmd(dockerfile)
+                            .withTags(Collections.singleton(tag))
+                            .start()
+                            .awaitImageId();
+            log.info("Built {} from the {} discovery configuration: {}", tag, discovery, imageId);
+        } finally {
+            FileUtils.deleteDirectory(context);
         }
         Configuration.setDefaultApiClient(client);
-        V1Service yamlSvc =
-                (V1Service)
-                        Yaml.load(
-                                new File(
-                                        PROJECT_ROOT_PATH
-                                                + "/seatunnel-e2e/seatunnel-engine-e2e/seatunnel-engine-k8s-e2e/src/test/resources/seatunnel-service.yaml"));
+        V1Service yamlSvc = (V1Service) Yaml.load(new File(fixtures, "seatunnel-service.yaml"));
         V1StatefulSet yamlStatefulSet =
-                (V1StatefulSet)
-                        Yaml.load(
-                                new File(
-                                        PROJECT_ROOT_PATH
-                                                + "/seatunnel-e2e/seatunnel-engine-e2e/seatunnel-engine-k8s-e2e/src/test/resources/seatunnel-statefulset.yaml"));
+                (V1StatefulSet) Yaml.load(new File(fixtures, "seatunnel-statefulset.yaml"));
+        yamlStatefulSet.getSpec().getTemplate().getSpec().getContainers().get(0).setImage(tag);
+        String rbac = new File(fixtures, "discovery-rbac.yaml").getPath();
         // Drop resources left over from a previous (possibly aborted) run so the creates below
         // do not fail with a 409 Conflict.
         cleanupResources(appsV1Api, coreV1Api);
         try {
+            Assertions.assertEquals(0, runKubectl("apply", "-f", rbac));
             coreV1Api.createNamespacedService(namespace, yamlSvc, null, null, null, null);
             appsV1Api.createNamespacedStatefulSet(
                     namespace, yamlStatefulSet, null, null, null, null);
@@ -153,6 +123,23 @@ public class KubernetesIT {
                                                     stsName, namespace, null);
                                     Assertions.assertEquals(
                                             2, v1StatefulSet.getStatus().getReadyReplicas());
+                                    Process overview =
+                                            new ProcessBuilder(
+                                                            "kubectl",
+                                                            "get",
+                                                            "--raw",
+                                                            "/api/v1/namespaces/"
+                                                                    + namespace
+                                                                    + "/pods/"
+                                                                    + podName
+                                                                    + ":8080/proxy/overview")
+                                                    .redirectError(ProcessBuilder.Redirect.INHERIT)
+                                                    .start();
+                                    byte[] response = overview.getInputStream().readAllBytes();
+                                    Assertions.assertEquals(0, overview.waitFor());
+                                    Assertions.assertEquals(
+                                            2,
+                                            JsonUtils.readTree(response).path("workers").asInt());
                                 });
             } catch (ConditionTimeoutException e) {
                 // Dump pod state so a timeout is diagnosable instead of a bare
@@ -161,44 +148,40 @@ public class KubernetesIT {
                 logPodStates(coreV1Api);
                 throw e;
             }
-            // submit job
-            String command =
-                    "/opt/seatunnel/bin/seatunnel.sh --config /opt/seatunnel/config/v2.batch.config.template";
-            Process process =
-                    Runtime.getRuntime()
-                            .exec(
-                                    "kubectl exec -it "
-                                            + podName
-                                            + " -n "
-                                            + namespace
-                                            + " -- "
-                                            + command);
-            Assertions.assertEquals(0, process.waitFor());
-            // submit an error job
-            String commandError =
-                    "/opt/seatunnel/bin/seatunnel.sh --config /opt/seatunnel/config/v2.batch.config.template.error";
-            process =
-                    Runtime.getRuntime()
-                            .exec(
-                                    "kubectl exec -it "
-                                            + podName
-                                            + " -n "
-                                            + namespace
-                                            + " -- "
-                                            + commandError);
-            Assertions.assertEquals(1, process.waitFor());
+            Assertions.assertEquals(0, submitJob("v2.batch.config.template"));
+            Assertions.assertEquals(1, submitJob("v2.batch.config.template.error"));
         } finally {
-            appsV1Api.deleteNamespacedStatefulSet(
-                    stsName, namespace, null, null, null, null, null, null);
-            coreV1Api.deleteNamespacedService(
-                    svcName, namespace, null, null, null, null, null, null);
+            try {
+                cleanupResources(appsV1Api, coreV1Api);
+            } finally {
+                Assertions.assertEquals(0, runKubectl("delete", "--ignore-not-found", "-f", rbac));
+            }
         }
+    }
+
+    private int submitJob(String config) throws IOException, InterruptedException {
+        return runKubectl(
+                "exec",
+                podName,
+                "-n",
+                namespace,
+                "--",
+                "/opt/seatunnel/bin/seatunnel.sh",
+                "--config",
+                "/opt/seatunnel/config/" + config);
+    }
+
+    private int runKubectl(String... args) throws IOException, InterruptedException {
+        List<String> command = new ArrayList<>();
+        command.add("kubectl");
+        Collections.addAll(command, args);
+        return new ProcessBuilder(command).inheritIO().start().waitFor();
     }
 
     private void cleanupResources(AppsV1Api appsV1Api, CoreV1Api coreV1Api) throws ApiException {
         try {
             appsV1Api.deleteNamespacedStatefulSet(
-                    stsName, namespace, null, null, null, null, null, null);
+                    stsName, namespace, null, null, null, null, "Foreground", null);
         } catch (ApiException e) {
             if (e.getCode() != 404) {
                 throw e;
@@ -275,88 +258,63 @@ public class KubernetesIT {
         }
     }
 
-    private void copyFileToCurrentResources(String hazelCastConfigFile, String targetPath)
+    private void stageImageContext(String hazelcastConfig, File fixtures, File context)
             throws IOException {
-        File jarsPath = new File(targetPath + "/jars");
-        jarsPath.mkdirs();
-        File binPath = new File(targetPath + "/bin");
-        binPath.mkdirs();
-        File connectorsPath = new File(targetPath + "/connectors");
-        connectorsPath.mkdirs();
-        FileUtils.copyDirectory(
-                new File(PROJECT_ROOT_PATH + "/config"), new File(targetPath + "/config"));
-        // replace hazelcast.yaml and hazelcast-client.yaml
+        Path home = context.toPath().resolve("seatunnel");
+        Path root = Paths.get(PROJECT_ROOT_PATH);
+        Path starterModule = root.resolve("seatunnel-core/seatunnel-starter");
+        Path lib = Files.createDirectories(home.resolve("lib"));
+        Path starter = Files.createDirectories(home.resolve("starter"));
+        Path bin = Files.createDirectories(home.resolve("bin"));
+        Path connectors = Files.createDirectories(home.resolve("connectors"));
+        Path config = home.resolve("config");
+        Path custom = fixtures.toPath().resolve("custom_config");
+
+        FileUtils.copyDirectory(root.resolve("config").toFile(), config.toFile());
         Files.copy(
-                Paths.get(targetPath + "/custom_config/" + hazelCastConfigFile),
-                Paths.get(targetPath + "/config/hazelcast.yaml"),
+                custom.resolve(hazelcastConfig),
+                config.resolve("hazelcast.yaml"),
                 StandardCopyOption.REPLACE_EXISTING);
         Files.copy(
-                Paths.get(targetPath + "/custom_config/hazelcast-client.yaml"),
-                Paths.get(targetPath + "/config/hazelcast-client.yaml"),
+                custom.resolve("hazelcast-client.yaml"),
+                config.resolve("hazelcast-client.yaml"),
                 StandardCopyOption.REPLACE_EXISTING);
-        // Copy the Hadoop3 Uber JAR from the local Maven repository to the Docker build context,
-        // and rename it to an unversioned name (seatunnel-shade-hadoop3-uber.jar).
-        //
-        // Why unversioned: the Dockerfile COPY directive cannot dynamically resolve the host's
-        // Maven local repository path (~/.m2/repository). The jar must be pre-copied into the
-        // build context with a stable filename so the Dockerfile does not need to change when
-        // the seatunnel-shade artifact version is bumped. When a new seatunnel-shade version
-        // is released, only the Maven coordinate in pom.xml needs updating — the Dockerfile,
-        // the container path, and this test code remain unchanged.
-        //
-        // Other E2E tests (non-k8s) use testcontainers which resolve Maven coordinates directly,
-        // so they use the versioned jar name.
+        FileUtils.copyDirectory(getZetaRuntimeLibDir().toFile(), lib.toFile());
         Files.copy(
                 Paths.get(MavenJarUtil.getHadoop3UberJarPath()),
-                Paths.get(targetPath + "/jars/seatunnel-shade-hadoop3-uber.jar"),
-                StandardCopyOption.REPLACE_EXISTING);
+                lib.resolve("seatunnel-shade-hadoop3-uber.jar"));
         Files.copy(
-                Paths.get(
-                        PROJECT_ROOT_PATH
-                                + "/seatunnel-core/seatunnel-starter/target/seatunnel-starter.jar"),
-                Paths.get(targetPath + "/jars/seatunnel-starter.jar"),
-                StandardCopyOption.REPLACE_EXISTING);
+                root.resolve("seatunnel-transforms-v2/target/seatunnel-transforms-v2.jar"),
+                lib.resolve("seatunnel-transforms-v2.jar"));
         Files.copy(
-                Paths.get(
-                        PROJECT_ROOT_PATH
-                                + "/seatunnel-transforms-v2/target/seatunnel-transforms-v2.jar"),
-                Paths.get(targetPath + "/jars/seatunnel-transforms-v2.jar"),
-                StandardCopyOption.REPLACE_EXISTING);
+                starterModule.resolve("target/seatunnel-starter.jar"),
+                starter.resolve("seatunnel-starter.jar"));
+        for (String launcher : new String[] {"seatunnel.sh", "seatunnel-cluster.sh"}) {
+            Files.copy(
+                    starterModule.resolve("src/main/bin").resolve(launcher), bin.resolve(launcher));
+        }
         Files.copy(
-                Paths.get(
-                        PROJECT_ROOT_PATH
-                                + "/seatunnel-core/seatunnel-starter/src/main/bin/seatunnel.sh"),
-                Paths.get(targetPath + "/bin/seatunnel.sh"),
-                StandardCopyOption.REPLACE_EXISTING);
-        Files.copy(
-                Paths.get(
-                        PROJECT_ROOT_PATH
-                                + "/seatunnel-core/seatunnel-starter/src/main/bin/seatunnel-cluster.sh"),
-                Paths.get(targetPath + "/bin/seatunnel-cluster.sh"),
-                StandardCopyOption.REPLACE_EXISTING);
-        Files.copy(
-                Paths.get(targetPath + "/custom_config/plugin-mapping.properties"),
-                Paths.get(targetPath + "/connectors/plugin-mapping.properties"),
-                StandardCopyOption.REPLACE_EXISTING);
-        fuzzyCopy(
-                PROJECT_ROOT_PATH + "/seatunnel-connectors-v2/connector-fake/target/",
-                targetPath + "/connectors/",
-                "^connector-fake.*\\.jar$");
-        fuzzyCopy(
-                PROJECT_ROOT_PATH + "/seatunnel-connectors-v2/connector-console/target/",
-                targetPath + "/connectors/",
-                "^connector-console.*\\.jar$");
+                custom.resolve("plugin-mapping.properties"),
+                connectors.resolve("plugin-mapping.properties"));
+        for (String connector : new String[] {"connector-fake", "connector-console"}) {
+            fuzzyCopy(
+                    root.resolve("seatunnel-connectors-v2")
+                            .resolve(connector)
+                            .resolve("target")
+                            .toFile(),
+                    connectors,
+                    connector + ".*\\.jar");
+        }
     }
 
-    private void fuzzyCopy(String sourceUrl, String targetUrl, String pattern) throws IOException {
-        File dir = new File(sourceUrl);
+    private void fuzzyCopy(File dir, Path target, String pattern) throws IOException {
         File[] files = dir.listFiles();
         Assertions.assertNotNull(files);
         for (File file : files) {
             if (Pattern.matches(pattern, file.getName())) {
                 Files.copy(
                         file.toPath(),
-                        Paths.get(targetUrl + file.getName()),
+                        target.resolve(file.getName()),
                         StandardCopyOption.REPLACE_EXISTING);
             }
         }

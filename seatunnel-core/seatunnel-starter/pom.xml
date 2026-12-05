@@ -28,6 +28,7 @@
     <name>SeaTunnel : Core : Starter</name>
 
     <properties>
+        <zeta.runtime.library.scope>test</zeta.runtime.library.scope>
         <hadoop3.version>3.1.4</hadoop3.version>
         <!-- Shade replaces the main JAR. Recreate its input when only engine dependencies change. -->
         <maven.jar.forceCreation>true</maven.jar.forceCreation>
@@ -85,6 +86,14 @@
             <artifactId>disruptor</artifactId>
         </dependency>
         <!-- logger provider & bridges -->
+
+        <!-- The E2E launcher uses the same loose libraries as the binary distribution. -->
+        <dependency>
+            <groupId>org.apache.seatunnel</groupId>
+            <artifactId>seatunnel-engine-cluster-kubernetes</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
 
         <!-- test -->
         <dependency>
@@ -179,6 +188,50 @@
                         <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer" />
                     </transformers>
                 </configuration>
+            </plugin>
+            <plugin>
+                <artifactId>maven-assembly-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>stage-zeta-runtime-for-e2e</id>
+                        <goals>
+                            <goal>single</goal>
+                        </goals>
+                        <phase>package</phase>
+                        <configuration>
+                            <attach>false</attach>
+                            <finalName>zeta-runtime</finalName>
+                            <appendAssemblyId>false</appendAssemblyId>
+                            <descriptors>
+                                <descriptor>src/assembly/e2e-runtime.xml</descriptor>
+                            </descriptors>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+            <!-- The vendor classifier first exists at package; clean compile/test must not resolve it. -->
+            <plugin>
+                <artifactId>maven-dependency-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>stage-zeta-vendor-for-e2e</id>
+                        <goals>
+                            <goal>copy</goal>
+                        </goals>
+                        <phase>package</phase>
+                        <configuration>
+                            <artifactItems>
+                                <artifactItem>
+                                    <groupId>org.apache.seatunnel</groupId>
+                                    <artifactId>seatunnel-engine-cluster-hazelcast</artifactId>
+                                    <version>${project.version}</version>
+                                    <classifier>vendor</classifier>
+                                    <outputDirectory>${project.build.directory}/zeta-runtime/lib</outputDirectory>
+                                </artifactItem>
+                            </artifactItems>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
         </plugins>
     </build>

@@ -30,6 +30,7 @@
     <name>SeaTunnel : Dist</name>
 
     <properties>
+        <zeta.runtime.library.scope>provided</zeta.runtime.library.scope>
         <!-- disable mvn deploy to central maven repo by default -->
         <maven.deploy.skip>true</maven.deploy.skip>
     </properties>

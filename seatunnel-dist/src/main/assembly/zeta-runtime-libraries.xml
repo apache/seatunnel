@@ -26,7 +26,7 @@
             <unpack>false</unpack>
             <outputDirectory>/lib</outputDirectory>
             <outputFileNameMapping>${artifact.file.name}</outputFileNameMapping>
-            <scope>provided</scope>
+            <scope>${zeta.runtime.library.scope}</scope>
             <includes>
                 <include>org.apache.seatunnel:seatunnel-engine-cluster-hazelcast:jar</include>
                 <include>org.apache.seatunnel:seatunnel-engine-cluster-kubernetes:jar</include>
@@ -36,7 +36,6 @@
                 <include>org.apache.seatunnel:seatunnel-engine-store-hazelcast-imap-file:jar</include>
                 <include>org.apache.seatunnel:seatunnel-engine-store-checkpoint-local-file:jar</include>
                 <include>org.apache.seatunnel:seatunnel-engine-store-checkpoint-hdfs:jar</include>
-                <include>org.apache.seatunnel:seatunnel-engine-cluster-hazelcast:jar:vendor</include>
             </includes>
         </dependencySet>
         <dependencySet>
@@ -45,7 +44,7 @@
             <unpack>false</unpack>
             <outputDirectory>/lib</outputDirectory>
             <outputFileNameMapping>seatunnel-engine-${artifact.file.name}</outputFileNameMapping>
-            <scope>provided</scope>
+            <scope>${zeta.runtime.library.scope}</scope>
             <includes>
                 <include>org.rocksdb:rocksdbjni:jar</include>
             </includes>
