@@ -53,6 +53,7 @@ import static org.hamcrest.Matchers.matchesRegex;
 public class MasterWorkerClusterSeaTunnelWithTelemetryIT extends SeaTunnelContainer {
 
     private GenericContainer<?> secondServer;
+    private String submittedJobId;
 
     private final Network NETWORK = Network.newNetwork();
 
@@ -109,6 +110,7 @@ public class MasterWorkerClusterSeaTunnelWithTelemetryIT extends SeaTunnelContai
                         .jsonPath()
                         .getString("jobId");
 
+        submittedJobId = JobId;
         Awaitility.await()
                 .atMost(2, TimeUnit.MINUTES)
                 .untilAsserted(
@@ -161,6 +163,42 @@ public class MasterWorkerClusterSeaTunnelWithTelemetryIT extends SeaTunnelContai
                         // cluster_time
                         .body(containsString("cluster_time{cluster=\"" + testClusterName));
 
+        // Exercise both registered HTTP serializers, not only collector objects.
+        for (String endpoint : new String[] {"metrics", "openmetrics"}) {
+            String text =
+                    given().get(
+                                    http
+                                            + server.getHost()
+                                            + colon
+                                            + server.getFirstMappedPort()
+                                            + "/hazelcast/rest/instance/"
+                                            + endpoint)
+                            .then()
+                            .statusCode(200)
+                            .extract()
+                            .asString();
+            Assertions.assertFalse(
+                    text.contains("seatunnel_cluster_slots_"),
+                    "Dynamic workers have no finite fixed-slot capacity");
+            if (isMaster) {
+                String labels =
+                        "cluster=\""
+                                + testClusterName
+                                + "\",job_id=\""
+                                + submittedJobId
+                                + "\",job_name=\""
+                                + paramJobName
+                                + "\"";
+                Assertions.assertTrue(text.contains("seatunnel_job_status{" + labels));
+                // Prometheus 0.0.4 adds a trailing label comma; OpenMetrics does not.
+                Assertions.assertTrue(
+                        text.contains("seatunnel_job_status{" + labels + ",} 5.0")
+                                || text.contains("seatunnel_job_status{" + labels + "} 5.0"));
+                Assertions.assertTrue(text.contains("seatunnel_job_submit_time_seconds{" + labels));
+            } else {
+                Assertions.assertFalse(text.contains("seatunnel_job_status{"));
+            }
+        }
         if (isMaster) {
             validatableResponse
                     // Job thread pool metrics

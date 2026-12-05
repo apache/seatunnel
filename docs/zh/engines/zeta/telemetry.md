@@ -285,3 +285,12 @@ scrape_configs:
 - 将 `Seatunnel Cluster` 监控仪表板 JSON 导入到 Grafana 中。
 
 监控[效果图](../../../images/grafana.png)
+
+### Fixed-slot capacity and per-job status
+
+The active master exports `seatunnel_cluster_slots_total`, `seatunnel_cluster_slots_assigned`,
+and `seatunnel_cluster_slots_unassigned` for fixed-slot workers. Per-job status and submission-time
+metrics require `engine.telemetry.metric.job-status-enabled: true` (default: `false`).
+Recent terminal metrics have a five-minute window and a 1000-record cap; names do not define logical
+job identity or recovery. See the [metric contract and alerting guidance](../../../en/engines/zeta/telemetry.md#fixed-slot-capacity-and-per-job-status)
+for status codes, truncation, master failover, and explicit current-attempt matching.

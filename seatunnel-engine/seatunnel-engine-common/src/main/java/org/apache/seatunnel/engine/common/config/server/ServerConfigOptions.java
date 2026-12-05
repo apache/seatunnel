@@ -106,6 +106,17 @@ public class ServerConfigOptions {
                     .defaultValue(false)
                     .withDescription("Whether open metrics export.");
 
+    /**
+     * Opt-in job identity labels and bounded terminal history collection. Existing deployments
+     * retain aggregate-only job metrics and avoid the additional history query.
+     */
+    public static final Option<Boolean> TELEMETRY_JOB_STATUS_ENABLED =
+            Options.key("job-status-enabled")
+                    .booleanType()
+                    .defaultValue(false)
+                    .withDescription(
+                            "Export per-job status and submission time metrics with job ID and name labels.");
+
     public static final Option<TelemetryMetricConfig> TELEMETRY_METRIC =
             Options.key("metric")
                     .type(new TypeReference<TelemetryMetricConfig>() {})

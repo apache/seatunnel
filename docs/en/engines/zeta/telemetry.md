@@ -252,6 +252,93 @@ This metric is exported by the active master only. It reports only an aggregate 
 | jvm_buffer_pool_capacity_bytes             | Gauge   | **pool**, including: "direct" "mapped"                                                                                                                | Bytes capacity of a given JVM buffer pool                                                              |
 | jvm_buffer_pool_used_buffers               | Gauge   | **pool**, including: "direct" "mapped"                                                                                                                | Used buffers of a given JVM buffer pool                                                                |
 
+
+### Fixed-slot capacity and per-job status
+
+The active master exports the following fixed-slot gauges whenever telemetry is enabled:
+
+| Metric | Type | Labels | Meaning |
+| --- | --- | --- | --- |
+| `seatunnel_cluster_slots_total` | Gauge | `cluster` | Total fixed slots across all registered workers |
+| `seatunnel_cluster_slots_assigned` | Gauge | `cluster` | Assigned fixed slots |
+| `seatunnel_cluster_slots_unassigned` | Gauge | `cluster` | Unassigned fixed slots |
+
+All three values come from the same observed worker profiles and satisfy `total = assigned + unassigned`
+within a scrape. They reflect the master's latest heartbeat-derived view, not an atomic cluster-wide
+resource reservation. Worker tags do not filter these cluster totals. Dynamic-slot or mixed-mode worker
+sets omit the three families: dynamic slots have no finite capacity. In a fixed-slot cluster with no
+registered workers, the gauges are zero. Standby masters and workers omit these families.
+
+Per-job status is a separate opt-in because submission identity labels increase series cardinality
+and querying recent terminal records adds history scan work. Configure every master candidate:
+
+```yaml
+seatunnel:
+  engine:
+    telemetry:
+      metric:
+        enabled: true
+        job-status-enabled: true # default: false
+```
+
+| Metric | Type | Labels | Meaning |
+| --- | --- | --- | --- |
+| `seatunnel_job_status` | Gauge | `cluster`, `job_id`, `job_name` | Numeric status of this job submission |
+| `seatunnel_job_submit_time_seconds` | Gauge | `cluster`, `job_id`, `job_name` | Submission Unix timestamp in seconds |
+| `seatunnel_job_terminal_metrics_truncated` | Gauge | `cluster` | 1 if terminal candidates exceeded the 1000-record limit; otherwise 0 |
+
+Status values are stable and independent of Java enum ordinals:
+
+| Code | Status | Code | Status |
+| --- | --- | --- | --- |
+| 0 | Unknown / `UNKNOWABLE` | 1 | `INITIALIZING` |
+| 2 | `CREATED` | 3 | `PENDING` |
+| 4 | `SCHEDULED` | 5 | `RUNNING` |
+| 6 | `FAILING` | 7 | `FAILED` |
+| 8 | `DOING_SAVEPOINT` | 9 | `SAVEPOINT_DONE` |
+| 10 | `CANCELING` | 11 | `CANCELED` |
+| 12 | `FINISHED` | | |
+
+Only the active master exports these job families. Each scrape reads current coordinator state;
+there is no collector cache. Live submissions are deduplicated by job ID, with running state taking
+precedence over pending and retained state during dispatch or same-ID restore. Terminal submissions
+are included only while their finish time is within the last five minutes and coordinator-owned or retained history state
+still exists. At most 1000 terminal records are emitted per scrape. The bounded page uses ascending
+job ID, not latest finish time; the truncation signal is conservative when live IDs overlap history.
+Coordinator-owned terminal records take precedence over paged records and share the same time window
+and terminal cap. Only the selected IDs and six projected status fields are returned; nested task state and error
+payloads are not fetched by telemetry. Selection and projection are separate queries, so records can
+expire or change between them. Paging bounds returned history records, not owner-side history scans;
+the projection query also examines selected-key membership on owners. Existing
+`job_count` metrics, REST history and `history-job-expire-minutes` behavior are unchanged.
+
+Both Prometheus and OpenMetrics endpoints use these collectors. After master failover, the old
+master stops exporting the families and the ready new master rebuilds them from restored state.
+Scrape all master candidates; account for Prometheus staleness and target changes in alert rules.
+
+For example, `seatunnel_cluster_slots_unassigned < 2` detects low fixed-slot headroom, and
+`seatunnel_job_status == 7` identifies recent failed submissions with their IDs and names.
+Also alert on `seatunnel_job_terminal_metrics_truncated == 1`: terminal metrics are incomplete when
+the page overflows. A disappearing terminal series means the window expired, history expired or
+the page changed; it does not prove recovery. A five-minute window is not a durable failure event log.
+
+`job_name` is a display label, not a unique logical-job identity. A resubmission with a new ID has a
+new series; it does not mutate the old failed submission. To alert only on a logical job's current
+attempt, match these metrics against the current job ID maintained by the submitting application.
+For example, if that application exposes `seatunnel_current_job{cluster, job_id, job_name}=1`:
+
+```promql
+(seatunnel_job_status == 7)
+and on (cluster, job_id, job_name) (seatunnel_current_job == 1)
+```
+
+Update that mapping to the replacement ID only according to your recovery policy (for example,
+after confirming it is running). This clears the old attempt's alert without deleting its history.
+Selecting the newest visible submission by name alone cannot guarantee recovery semantics, even
+with unique names: an older attempt can finish failing after a newer one has left the terminal
+window. Full logical-job recovery tracking therefore requires explicit attempt ownership.
+
+
 ## Cluster Monitoring By Prometheus & Grafana
 
 ### Install Prometheus

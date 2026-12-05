@@ -42,8 +42,11 @@ import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.master.JobHistoryService.JobState;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.telemetry.metrics.exports.JobStatusMetricExports;
+import org.apache.seatunnel.engine.server.telemetry.metrics.exports.SlotMetricExports;
 
 import org.awaitility.Awaitility;
 import org.jetbrains.annotations.NotNull;
@@ -55,6 +58,7 @@ import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.cluster.Address;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import com.hazelcast.map.IMap;
+import io.prometheus.client.Collector;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.File;
@@ -185,6 +189,16 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
         configurePendingLifecycleTest(masterNode2Config);
         configurePendingLifecycleTest(workerNode1Config);
         configurePendingLifecycleTest(workerNode2Config);
+        masterNode1Config
+                .getEngineConfig()
+                .getTelemetryConfig()
+                .getMetric()
+                .setJobStatusEnabled(true);
+        masterNode2Config
+                .getEngineConfig()
+                .getTelemetryConfig()
+                .getMetric()
+                .setJobStatusEnabled(true);
         // Both jobs enter the restore queue after master failover. Provide enough capacity for
         // their resource pre-allocation regardless of the restore queue order.
         workerNode2Config.getEngineConfig().getSlotServiceConfig().setSlotNum(8);
@@ -228,6 +242,15 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
             final long pendingJobId = finalPendingJob.getJobId();
             assertJobStatusWithTimeout(pendingJob, JobStatus.PENDING, 120);
             assertPendingQueueState(activeMaster, pendingJobId, 1);
+            assertOperationalMetrics(
+                    activeMaster, pendingJobId, "pending_job_lifecycle_pending", 3, 4, 4D);
+            HazelcastInstanceImpl initialStandby =
+                    activeMaster == masterNode1 ? masterNode2 : masterNode1;
+            Assertions.assertEquals(
+                    Collections.emptyList(), new SlotMetricExports(initialStandby.node).collect());
+            Assertions.assertEquals(
+                    Collections.emptyList(),
+                    new JobStatusMetricExports(initialStandby.node).collect());
             activeMaster.shutdown();
             HazelcastInstanceImpl standbyMaster =
                     activeMaster == masterNode1 ? masterNode2 : masterNode1;
@@ -272,10 +295,18 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
             assertJobStatusWithTimeout(pendingJobAfterFailover, JobStatus.RUNNING, 180);
             assertPendingQueueNotContainsJob(standbyMaster, pendingJobId);
             assertRunningJobGraphWithTimeout(standbyMaster, pendingJobId, 120);
+            assertOperationalMetrics(
+                    standbyMaster, pendingJobId, "pending_job_lifecycle_pending", 5, 12, 8D);
 
             pendingJobAfterFailover.cancelJob();
             assertEventuallyCanceled(pendingJobAfterFailover);
-            engineClient.createJobClient().getJobProxy(holderJob.getJobId()).cancelJob();
+            ClientJobProxy restoredHolder =
+                    engineClient.createJobClient().getJobProxy(holderJob.getJobId());
+            restoredHolder.cancelJob();
+            assertEventuallyCanceled(restoredHolder);
+            assertOperationalMetrics(
+                    standbyMaster, pendingJobId, "pending_job_lifecycle_pending", 11, 12, 0D);
+
         } finally {
             if (engineClient != null) {
                 engineClient.close();
@@ -1405,6 +1436,179 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
                 workerNode.shutdown();
             }
         }
+    }
+
+    /**
+     * Real failed execution and same-name resubmission keep distinct IDs and leave job_count
+     * intact. The new gauges describe submissions; business identity must not be inferred from
+     * names.
+     */
+    @Test
+    public void testFailedSubmissionMetricsAndRecovery() {
+        String clusterName = "SplitClusterPendingJobLifecycleFailoverIT_operationalMetrics";
+        SeaTunnelConfig masterConfig = getSeaTunnelConfig(clusterName);
+        SeaTunnelConfig workerConfig = getSeaTunnelConfig(clusterName);
+        configurePendingLifecycleTest(masterConfig);
+        configurePendingLifecycleTest(workerConfig);
+        masterConfig.getEngineConfig().getTelemetryConfig().getMetric().setJobStatusEnabled(true);
+        HazelcastInstanceImpl master = null;
+        HazelcastInstanceImpl worker = null;
+        SeaTunnelClient client = null;
+        try {
+            master = SeaTunnelServerStarter.createMasterHazelcastInstance(masterConfig);
+            worker = SeaTunnelServerStarter.createWorkerHazelcastInstance(workerConfig);
+            Common.setDeployMode(DeployMode.CLUSTER);
+            ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+            clientConfig.setClusterName(TestUtils.getClusterName(clusterName));
+            client = new SeaTunnelClient(clientConfig);
+            ClientJobProxy failed =
+                    submitJob(
+                            client,
+                            masterConfig,
+                            "same-logical-name",
+                            TestUtils.getResource(
+                                    "retry-times/stream_fake_to_inmemory_with_error_retry_1.conf"));
+            assertJobStatusWithTimeout(failed, JobStatus.FAILED, 120);
+            assertOperationalMetrics(master, failed.getJobId(), "same-logical-name", 7, 4);
+            ClientJobProxy recovered =
+                    submitJob(
+                            client,
+                            masterConfig,
+                            "same-logical-name",
+                            TestUtils.getResource(JOB_CONFIG_FILE));
+            Assertions.assertNotEquals(failed.getJobId(), recovered.getJobId());
+            assertJobStatusWithTimeout(recovered, JobStatus.RUNNING, 120);
+            assertOperationalMetrics(master, recovered.getJobId(), "same-logical-name", 5, 4);
+            assertOperationalMetrics(master, failed.getJobId(), "same-logical-name", 7, 4);
+            SeaTunnelServer service =
+                    master.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+            Assertions.assertEquals(
+                    1L, service.getCoordinatorService().getJobCountMetrics().getFailedJobCount());
+            // A same-ID restore can overlap retained history with live state. It must emit one
+            // live sample, even if the retained record has a different display name and state.
+            service.getCoordinatorService()
+                    .getJobHistoryService()
+                    .getFinishedJobStateImap()
+                    .put(
+                            recovered.getJobId(),
+                            new JobState(
+                                    recovered.getJobId(),
+                                    "stale-history-name",
+                                    JobStatus.FAILED,
+                                    System.currentTimeMillis() - 1000,
+                                    null,
+                                    System.currentTimeMillis(),
+                                    null,
+                                    null));
+            assertOperationalMetrics(master, recovered.getJobId(), "same-logical-name", 5, 4);
+            List<Collector.MetricFamilySamples> metrics =
+                    new JobStatusMetricExports(master.node).collect();
+            Assertions.assertTrue(
+                    metricValue(
+                                    metrics,
+                                    "seatunnel_job_submit_time_seconds",
+                                    recovered.getJobId(),
+                                    "same-logical-name")
+                            > metricValue(
+                                    metrics,
+                                    "seatunnel_job_submit_time_seconds",
+                                    failed.getJobId(),
+                                    "same-logical-name"));
+            recovered.cancelJob();
+            assertEventuallyCanceled(recovered);
+        } finally {
+            if (client != null) {
+                client.close();
+            }
+            if (master != null) {
+                master.shutdown();
+            }
+            if (worker != null) {
+                worker.shutdown();
+            }
+        }
+    }
+
+    /**
+     * Waits for heartbeat-derived capacity and a unique per-job state sample to converge. Heartbeat
+     * lag must not turn a correct allocation or failover transition into a flaky assertion.
+     */
+    private static void assertOperationalMetrics(
+            HazelcastInstanceImpl master,
+            long jobId,
+            String jobName,
+            double status,
+            double totalSlots) {
+        assertOperationalMetrics(master, jobId, jobName, status, totalSlots, null);
+    }
+
+    private static void assertOperationalMetrics(
+            HazelcastInstanceImpl master,
+            long jobId,
+            String jobName,
+            double status,
+            double totalSlots,
+            Double assignedSlots) {
+        Awaitility.await()
+                .atMost(30, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            List<Collector.MetricFamilySamples> slots =
+                                    new SlotMetricExports(master.node).collect();
+                            Assertions.assertEquals(
+                                    totalSlots,
+                                    metricValue(
+                                            slots, "seatunnel_cluster_slots_total", null, null));
+                            double assigned =
+                                    metricValue(
+                                            slots, "seatunnel_cluster_slots_assigned", null, null);
+                            double unassigned =
+                                    metricValue(
+                                            slots,
+                                            "seatunnel_cluster_slots_unassigned",
+                                            null,
+                                            null);
+                            Assertions.assertEquals(totalSlots, assigned + unassigned);
+                            if (assignedSlots != null) {
+                                Assertions.assertEquals(assignedSlots.doubleValue(), assigned);
+                                Assertions.assertEquals(totalSlots - assignedSlots, unassigned);
+                            }
+                            Assertions.assertEquals(
+                                    status,
+                                    metricValue(
+                                            new JobStatusMetricExports(master.node).collect(),
+                                            "seatunnel_job_status",
+                                            jobId,
+                                            jobName));
+                        });
+    }
+
+    /**
+     * Exact label/value assertions also reject duplicate samples from dispatch/history overlap.
+     * Matching by ID first ensures a stale history name cannot hide a duplicate submission.
+     */
+    private static double metricValue(
+            List<Collector.MetricFamilySamples> metrics, String name, Long jobId, String jobName) {
+        List<Collector.MetricFamilySamples.Sample> matches = new ArrayList<>();
+        for (Collector.MetricFamilySamples family : metrics) {
+            for (Collector.MetricFamilySamples.Sample sample : family.samples) {
+                if (name.equals(sample.name)
+                        && (jobId == null
+                                || sample.labelValues
+                                        .get(sample.labelNames.indexOf("job_id"))
+                                        .equals(jobId.toString()))) {
+                    matches.add(sample);
+                }
+            }
+        }
+        Assertions.assertEquals(
+                1, matches.size(), "Expected one sample for " + name + " / " + jobId);
+        if (jobId != null) {
+            Assertions.assertEquals(
+                    jobName,
+                    matches.get(0).labelValues.get(matches.get(0).labelNames.indexOf("job_name")));
+        }
+        return matches.get(0).value;
     }
 
     @NotNull private static SeaTunnelConfig getSeaTunnelConfig(String testClusterName) {
