@@ -49,9 +49,11 @@ REST v2 is served on both control planes with the same paths and response bodies
 plane the leader answers coordinator-bound requests; a follower proxies them to the leader's REST
 port, which it discovers over the coordinator RPC surface, so a dynamic REST port works. Node-local
 endpoints such as logs, thread dumps, logger levels and local metrics are answered by the
-controller or worker the client called. The cluster-wide log listing (`/logs/all`) aggregates only
-nodes whose REST port can be resolved: the node that answered and the leader. A worker's REST port
-is not part of the lease registry yet, so it does not appear in another node's listing.
+controller or worker the client called. The cluster-wide log listing (`/logs`) is answered by the
+leader and fans out to every member whose REST port can be resolved: controllers and workers each
+bind their own listener and answer the node-local port lookup, so a worker's logs are included no
+matter which node served the request. Reading a single log file (`/logs/<file>`) stays on the node
+the client called.
 
 The following remain Hazelcast-only:
 

@@ -21,7 +21,7 @@ seatunnel:
     # Hazelcast control plane, for example when upgrading an existing cluster or when running on
     # Kubernetes. The single-node controller below is the distribution default; for a multi-node
     # cluster list every controller and initialize each metadata directory first, see
-    # docs/en/engines/zeta/quorum-cluster.md.
+    # docs/en/engines/zeta/cluster-control-plane.md.
     cluster:
       backend: raft
       name: seatunnel
