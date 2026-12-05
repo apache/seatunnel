@@ -185,6 +185,14 @@ public class CheckpointCoordinator {
     private volatile boolean shutdown;
 
     /**
+     * Completed when this run of the coordinator is cancelled, and replaced on restore. A
+     * completion notification that is still waiting for its workers returns as soon as it
+     * completes, because the notification is sent while holding the coordinator monitor and a
+     * departed worker only answers after the invocation retries are exhausted.
+     */
+    private volatile CompletableFuture<Void> notifyAbortFuture = new CompletableFuture<>();
+
+    /**
      * Marks whether all pipeline subtasks have reached the READY state.
      *
      * <p>This flag is set exactly once during a checkpoint cycle to prevent duplicate invocations
@@ -496,6 +504,11 @@ public class CheckpointCoordinator {
     @VisibleForTesting
     protected boolean notifyCompleted(CompletedCheckpoint completedCheckpoint) {
         if (completedCheckpoint != null) {
+            CompletableFuture<Void> abortFuture = notifyAbortFuture;
+            if (abortFuture.isDone()) {
+                // Cancelled and not restored yet: the restored run notifies this checkpoint again.
+                return false;
+            }
             try {
                 LOG.info(
                         "start notify checkpoint completed, job id: {}, pipeline id: {}, checkpoint id: {}.",
@@ -504,19 +517,58 @@ public class CheckpointCoordinator {
                         completedCheckpoint.getCheckpointId());
                 InvocationFuture<?>[] invocationFutures =
                         notifyCheckpointCompleted(completedCheckpoint);
-                CompletableFuture.allOf(invocationFutures).join();
+                if (!awaitNotification(invocationFutures, abortFuture, completedCheckpoint)) {
+                    return false;
+                }
                 // Execution to this point means that all notifyCheckpointCompleted have been
                 // completed
                 InvocationFuture<?>[] invocationFuturesForEnd =
                         notifyCheckpointEnd(completedCheckpoint);
-                CompletableFuture.allOf(invocationFuturesForEnd).join();
+                if (!awaitNotification(invocationFuturesForEnd, abortFuture, completedCheckpoint)) {
+                    return false;
+                }
             } catch (Throwable e) {
+                if (abortFuture.isDone()) {
+                    // The coordinator was cancelled while this notification was in flight. Its
+                    // failure belongs to the cancelled run and must not fail a restored one.
+                    LOG.warn(
+                            "ignore the failed notification of checkpoint {}, the checkpoint"
+                                    + " coordinator of job {} pipeline {} was cancelled.",
+                            completedCheckpoint.getCheckpointId(),
+                            jobId,
+                            pipelineId,
+                            e);
+                    return false;
+                }
                 handleCoordinatorError(
                         "notify checkpoint completed failed",
                         e,
                         CheckpointCloseReason.CHECKPOINT_NOTIFY_COMPLETE_FAILED);
                 return false;
             }
+        }
+        return true;
+    }
+
+    /**
+     * Waits until every worker answered the notification or the coordinator is cancelled.
+     *
+     * @return {@code false} when the coordinator was cancelled, in which case the caller must not
+     *     continue with the bookkeeping of the completed checkpoint
+     */
+    private boolean awaitNotification(
+            InvocationFuture<?>[] invocationFutures,
+            CompletableFuture<Void> abortFuture,
+            CompletedCheckpoint completedCheckpoint) {
+        CompletableFuture.anyOf(CompletableFuture.allOf(invocationFutures), abortFuture).join();
+        if (abortFuture.isDone()) {
+            LOG.info(
+                    "stop waiting for the notification of checkpoint {}, the checkpoint"
+                            + " coordinator of job {} pipeline {} was cancelled.",
+                    completedCheckpoint.getCheckpointId(),
+                    jobId,
+                    pipelineId);
+            return false;
         }
         return true;
     }
@@ -727,6 +779,7 @@ public class CheckpointCoordinator {
         LOG.info("received restore CheckpointCoordinator with alreadyStarted: {}", alreadyStarted);
         errorByPhysicalVertex = new AtomicReference<>();
         checkpointCoordinatorFuture = new CompletableFuture<>();
+        notifyAbortFuture = new CompletableFuture<>();
         updateStatus(CheckpointCoordinatorStatus.RUNNING);
 
         Set<TaskLocation> restoredReadyToClose = loadReadyToCloseStartingTask();
@@ -1561,6 +1614,9 @@ public class CheckpointCoordinator {
     }
 
     public PassiveCompletableFuture<CheckpointCoordinatorState> cancelCheckpoint() {
+        // Release a completion notification that still waits for its workers before anything
+        // below needs the coordinator monitor that the notifying thread holds.
+        notifyAbortFuture.complete(null);
         // checkpoint maybe already failed before all tasks complete.
         if (checkpointCoordinatorFuture.isDone()) {
             return new PassiveCompletableFuture<>(checkpointCoordinatorFuture);

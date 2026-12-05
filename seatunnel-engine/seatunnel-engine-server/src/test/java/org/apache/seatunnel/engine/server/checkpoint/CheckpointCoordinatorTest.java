@@ -1136,6 +1136,114 @@ public class CheckpointCoordinatorTest
         }
     }
 
+    /**
+     * A completion notification waits for its workers while it holds the coordinator monitor.
+     * Cancelling the coordinator must end that wait instead of queueing behind it: a worker that
+     * left the cluster only answers once the invocation retries are exhausted.
+     */
+    @Test
+    void testCancelReleasesCompletionNotificationWaitingForWorker() throws Exception {
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        try {
+            CheckpointCoordinator spy = Mockito.spy(buildMinimalCoordinator(executorService));
+            CountDownLatch notificationSent = new CountDownLatch(1);
+            // A mocked invocation future never completes, like a call to a departed worker.
+            Mockito.doAnswer(
+                            invocation -> {
+                                notificationSent.countDown();
+                                return new InvocationFuture<?>[] {
+                                    Mockito.mock(InvocationFuture.class)
+                                };
+                            })
+                    .when(spy)
+                    .notifyCheckpointCompleted(Mockito.any());
+            AtomicInteger pendingCounter =
+                    (AtomicInteger)
+                            ReflectionUtils.getField(spy, "pendingCounter")
+                                    .orElseThrow(
+                                            () ->
+                                                    new IllegalStateException(
+                                                            "pendingCounter field not found"));
+            pendingCounter.set(1);
+
+            Future<?> completion =
+                    executorService.submit(
+                            () -> spy.completePendingCheckpoint(newCompletedCheckpoint(1L)));
+            Assertions.assertTrue(
+                    notificationSent.await(10, TimeUnit.SECONDS),
+                    "the completion notification was never sent");
+
+            Future<CheckpointCoordinatorState> cancellation =
+                    executorService.submit(() -> spy.cancelCheckpoint().join());
+            CheckpointCoordinatorState state;
+            try {
+                state = cancellation.get(10, TimeUnit.SECONDS);
+            } catch (TimeoutException e) {
+                throw new AssertionError(
+                        "cancelCheckpoint is blocked behind the completion notification", e);
+            }
+            Assertions.assertEquals(
+                    CheckpointCoordinatorStatus.CANCELED, state.getCheckpointCoordinatorStatus());
+
+            completion.get(10, TimeUnit.SECONDS);
+            Assertions.assertEquals(
+                    0,
+                    pendingCounter.get(),
+                    "a cancelled notification must not run the completion bookkeeping");
+        } finally {
+            executorService.shutdownNow();
+        }
+    }
+
+    /**
+     * A notification failure that surfaces after the coordinator was cancelled and restored belongs
+     * to the cancelled run and must not fail the restored coordinator.
+     */
+    @Test
+    void testNotificationFailureAfterCancelDoesNotFailRestoredCoordinator() {
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        try {
+            CheckpointCoordinator spy = Mockito.spy(buildMinimalCoordinator(executorService));
+            CheckpointManager manager =
+                    (CheckpointManager)
+                            ReflectionUtils.getField(spy, "checkpointManager")
+                                    .orElseThrow(
+                                            () ->
+                                                    new IllegalStateException(
+                                                            "checkpointManager field not found"));
+            Mockito.doAnswer(
+                            invocation -> {
+                                spy.cancelCheckpoint().join();
+                                spy.restoreCoordinator(false);
+                                throw new IllegalStateException("the target worker left");
+                            })
+                    .when(spy)
+                    .notifyCheckpointCompleted(Mockito.any());
+
+            spy.completePendingCheckpoint(newCompletedCheckpoint(1L));
+
+            Assertions.assertFalse(
+                    spy.waitCheckpointCoordinatorComplete().isDone(),
+                    "the restored coordinator must not be completed by the cancelled run");
+            Mockito.verify(manager, Mockito.never())
+                    .handleCheckpointError(Mockito.anyInt(), Mockito.anyBoolean());
+        } finally {
+            executorService.shutdownNow();
+        }
+    }
+
+    private static CompletedCheckpoint newCompletedCheckpoint(long checkpointId) {
+        return new CompletedCheckpoint(
+                1L,
+                1,
+                checkpointId,
+                System.currentTimeMillis(),
+                CheckpointType.CHECKPOINT_TYPE,
+                System.currentTimeMillis(),
+                new HashMap<>(),
+                new HashMap<>());
+    }
+
     @Test
     void testCancelDoesNotRecreateScheduler() {
         ExecutorService executorService = Executors.newCachedThreadPool();
