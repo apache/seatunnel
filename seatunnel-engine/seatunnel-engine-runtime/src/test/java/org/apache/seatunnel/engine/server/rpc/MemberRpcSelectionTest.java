@@ -80,7 +80,9 @@ public class MemberRpcSelectionTest {
         when(member.getClusterBackend()).thenReturn(membership);
         when(membership.localEndpoint()).thenReturn(new MemberEndpoint("localhost", 5801));
         try (MemberRpcServices services = MemberRpcServices.open(member, config);
-                EngineStateStores states = IndependentMemberStateStores.open(config, membership)) {
+                EngineStateStores states =
+                        IndependentMemberStateStores.open(
+                                config, membership, services.commands().workerErrorCounters())) {
             assertEquals(STORE, states.backendIdentifier());
             verify(membership).advertiseRpcListener(6103, "test-peer");
             verify(member, never()).getMemberBindings();

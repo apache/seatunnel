@@ -22,10 +22,12 @@ import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.core.job.JobGraphInfo;
 import org.apache.seatunnel.engine.core.job.JobGraphSnapshot;
+import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobHistory.JobState;
+import org.apache.seatunnel.engine.server.master.JobHistory.JobStateSnapshot;
 import org.apache.seatunnel.engine.server.master.cleanup.PendingJobCleanup;
 import org.apache.seatunnel.engine.server.master.cleanup.PendingPipelineCleanup;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
@@ -48,9 +50,13 @@ public final class IndependentMemberStateStores implements EngineStateStores {
                     PendingJobCleanup, PendingPipelineCleanup, JobState, JobGraphInfo>
             stores;
     private final AuxiliaryStateStores auxiliary;
+    private final CounterStateStore<String> workerErrorCounters;
 
     /** Opens all families from the configured provider. The member closes the returned handle. */
-    public static EngineStateStores open(EngineConfig config, ZetaClusterBackend membership) {
+    public static EngineStateStores open(
+            EngineConfig config,
+            ZetaClusterBackend membership,
+            CounterStateStore<String> workerErrorCounters) {
         MemberStateStoreProvider.Context<
                         PendingJobCleanup, PendingPipelineCleanup, JobState, JobGraphInfo>
                 context =
@@ -62,14 +68,15 @@ public final class IndependentMemberStateStores implements EngineStateStores {
                                 config.getStoreOptions(),
                                 PendingJobCleanup.class,
                                 PendingPipelineCleanup.class,
-                                JobState.class,
+                                JobStateSnapshot.class,
                                 JobGraphSnapshot.class,
-                                JobState::getJobStatus);
+                                JobState::getJobStatus,
+                                JobState::getJobId);
         org.apache.seatunnel.engine.store.EngineStateStores<
                         PendingJobCleanup, PendingPipelineCleanup, JobState, JobGraphInfo>
                 stores = MemberStateStoreProvider.load(config.getStoreBackend()).open(context);
         try {
-            return new IndependentMemberStateStores(stores);
+            return new IndependentMemberStateStores(stores, workerErrorCounters);
         } catch (RuntimeException | Error failure) {
             stores.close();
             throw failure;
@@ -79,8 +86,10 @@ public final class IndependentMemberStateStores implements EngineStateStores {
     private IndependentMemberStateStores(
             org.apache.seatunnel.engine.store.EngineStateStores<
                             PendingJobCleanup, PendingPipelineCleanup, JobState, JobGraphInfo>
-                    stores) {
+                    stores,
+            CounterStateStore<String> workerErrorCounters) {
         this.stores = stores;
+        this.workerErrorCounters = workerErrorCounters;
         this.auxiliary =
                 new DefaultAuxiliaryStateStores(
                         stores.metricsSnapshotStore(),
@@ -109,6 +118,12 @@ public final class IndependentMemberStateStores implements EngineStateStores {
     @Override
     public AuthoritativeStateStores<PendingJobCleanup, PendingPipelineCleanup> authoritative() {
         return stores.authoritative();
+    }
+
+    /** Worker error handlers can outlive an election. Each operation resolves the current owner. */
+    @Override
+    public CounterStateStore<String> errorHandlerCounterStore() {
+        return workerErrorCounters;
     }
 
     @Override

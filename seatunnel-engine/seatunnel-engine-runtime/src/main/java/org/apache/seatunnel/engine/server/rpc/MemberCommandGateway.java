@@ -33,6 +33,7 @@ import org.apache.seatunnel.engine.rpc.WorkerTaskGateway;
 import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
+import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
@@ -40,6 +41,7 @@ import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
+import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -159,6 +161,37 @@ public final class MemberCommandGateway implements WorkerTaskGateway, WorkerExec
                     .coordinatorUnavailable("No coordinator elected for worker RPC");
         }
         return elected;
+    }
+
+    /** Looks up a task's terminal state on the current coordinator. */
+    public boolean coordinatorTaskIsEnded(TaskGroupLocation group) {
+        return call(
+                        this::coordinator,
+                        Command.TASK_ENDED,
+                        out -> writeGroup(out, group),
+                        DataInputStream::readBoolean)
+                .join();
+    }
+
+    /** Returns an error-counter handle that follows the elected owner across task callbacks. */
+    public CounterStateStore<String> workerErrorCounters() {
+        return new CoordinatorErrorCounters(this);
+    }
+
+    <T> T counterCall(
+            Command command,
+            String key,
+            MemberRpcFrame.Writer arguments,
+            MemberRpcFrame.ReplyDecoder<T> result) {
+        return call(
+                        this::coordinator,
+                        command,
+                        out -> {
+                            MemberRpcFrame.writeBytes(out, key.getBytes(StandardCharsets.UTF_8));
+                            arguments.write(out);
+                        },
+                        result)
+                .join();
     }
 
     @Override

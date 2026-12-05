@@ -20,10 +20,34 @@ package org.apache.seatunnel.engine.store.rocksdb;
 import org.apache.seatunnel.api.annotation.Experimental;
 import org.apache.seatunnel.engine.config.BackendOptions;
 
-/** Configuration for the member-local checkpoint monitoring store. */
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.Map;
+
+/**
+ * RocksDB settings for the complete control database and the optional member-local monitoring
+ * views.
+ */
 @Experimental
 public final class RocksDbBackendOptions implements BackendOptions {
     static final String IDENTIFIER = "rocksdb";
+
+    private static final String CONTROL_PATH = "rocksdb.control-state-path";
+
+    /** Every coordinator candidate must mount the same lockable, durable POSIX directory. */
+    static Path controlDirectory(Map<String, String> options) {
+        String location = options.get(CONTROL_PATH);
+        if (location == null || location.trim().isEmpty()) {
+            throw new IllegalArgumentException(
+                    "Configure " + CONTROL_PATH + " with the shared control-state directory");
+        }
+        Path path = Paths.get(location);
+        if (!path.isAbsolute()) {
+            throw new IllegalArgumentException(
+                    CONTROL_PATH + " requires an absolute filesystem path");
+        }
+        return path;
+    }
 
     @Override
     public String identifier() {

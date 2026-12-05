@@ -52,7 +52,15 @@ public final class MemberObservationProtocol {
         WORKERS(17),
         CHECKPOINT_OVERVIEW(18),
         CHECKPOINT_HISTORY(19),
-        TASK_MAPPING(20);
+        TASK_MAPPING(20),
+        /** Job ID to the job detail document, including the unknown-job response. */
+        JOB_DETAIL(21),
+        /** A summary flag selects the full or abbreviated running-job array. */
+        RUNNING_JOBS(22),
+        /** A state name, or an empty string for every state, selects the retained-job array. */
+        FINISHED_JOBS(23),
+        /** State, zero-based start and row count to a document containing data and total. */
+        FINISHED_JOB_PAGE(24);
         private final int id;
 
         Operation(int id) {

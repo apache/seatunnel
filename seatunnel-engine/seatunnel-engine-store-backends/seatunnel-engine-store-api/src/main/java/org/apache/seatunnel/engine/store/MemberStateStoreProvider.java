@@ -28,6 +28,7 @@ import java.util.ServiceLoader;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.function.ToLongFunction;
 
 /**
  * Installs a complete set of control-state stores for one member. Coordinator changes must preserve
@@ -64,10 +65,16 @@ public interface MemberStateStoreProvider {
         private final Map<String, String> options;
         private final Class<J> jobCleanupType;
         private final Class<P> pipelineCleanupType;
-        private final Class<S> finishedJobStateType;
+        private final Class<? extends S> finishedJobStateType;
         private final Class<? extends D> finishedJobGraphType;
         private final Function<S, JobStatus> jobStatus;
+        private final ToLongFunction<S> jobId;
 
+        /**
+         * Supplies the engine record types and the two fields used to count jobs in retained
+         * history. The ID in the record is the one reported to clients and used to exclude jobs
+         * that are still running, even when a storage key differs from that ID.
+         */
         public Context(
                 MemberEndpoint member,
                 Supplier<MemberEndpoint> coordinator,
@@ -76,9 +83,10 @@ public interface MemberStateStoreProvider {
                 Map<String, String> options,
                 Class<J> jobCleanupType,
                 Class<P> pipelineCleanupType,
-                Class<S> finishedJobStateType,
+                Class<? extends S> finishedJobStateType,
                 Class<? extends D> finishedJobGraphType,
-                Function<S, JobStatus> jobStatus) {
+                Function<S, JobStatus> jobStatus,
+                ToLongFunction<S> jobId) {
             this.member = member;
             this.coordinator = coordinator;
             this.localCoordinator = localCoordinator;
@@ -89,6 +97,7 @@ public interface MemberStateStoreProvider {
             this.finishedJobStateType = finishedJobStateType;
             this.finishedJobGraphType = finishedJobGraphType;
             this.jobStatus = jobStatus;
+            this.jobId = jobId;
         }
     }
 

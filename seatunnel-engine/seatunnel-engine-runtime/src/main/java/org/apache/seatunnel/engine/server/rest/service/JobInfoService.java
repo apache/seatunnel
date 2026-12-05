@@ -59,7 +59,7 @@ import java.util.stream.Collectors;
 import static org.apache.seatunnel.engine.server.rest.RestApiConstants.CONFIG_FORMAT;
 
 @Slf4j
-public class JobInfoService extends JobRestService {
+public class JobInfoService extends JobRestService implements JobInfoQuery {
 
     private volatile JobInfoStateStore<JobRegistration> runningJobInfoStateStore;
     private volatile JobStateStore runningJobStateStore;
@@ -69,7 +69,12 @@ public class JobInfoService extends JobRestService {
         super(jobs);
     }
 
+    @Override
     public ObjectNode getJobInfoJson(Long jobId) {
+        JobInfoQuery owner = jobs.remoteJobReader();
+        if (owner != null) {
+            return owner.getJobInfoJson(jobId);
+        }
         JobRegistration jobInfo = stateStores().jobInfoStateStore().get(jobId);
 
         if (jobInfo != null) {
@@ -97,7 +102,12 @@ public class JobInfoService extends JobRestService {
         }
     }
 
+    @Override
     public ArrayNode getJobsByStateJson(String state) {
+        JobInfoQuery owner = jobs.remoteJobReader();
+        if (owner != null) {
+            return owner.getJobsByStateJson(state);
+        }
         FinishedJobStore<JobGraphInfo> finishedJobDAGInfo = stateStores().finishedJobDAGInfoStore();
 
         return matchingJobStates(state).stream()
@@ -113,7 +123,12 @@ public class JobInfoService extends JobRestService {
      * those two point lookups and the metric aggregation only for the rows it actually returns
      * rather than for every retained job.
      */
+    @Override
     public JobPage getJobsByStateJson(String state, int start, int rows) {
+        JobInfoQuery owner = jobs.remoteJobReader();
+        if (owner != null) {
+            return owner.getJobsByStateJson(state, start, rows);
+        }
         // checked here rather than left to Stream.skip/limit, so any caller gets a message naming
         // the argument instead of an exception from inside the stream pipeline
         if (state == null) {
@@ -210,7 +225,12 @@ public class JobInfoService extends JobRestService {
         }
     }
 
+    @Override
     public ArrayNode getRunningJobsJson() {
+        JobInfoQuery owner = jobs.remoteJobReader();
+        if (owner != null) {
+            return owner.getRunningJobsJson();
+        }
         JobInfoStateStore<JobRegistration> values = getRunningJobInfoStore();
         EngineMember seaTunnelServer = getSeaTunnelServer(true);
         return values.entrySet().stream()
@@ -231,7 +251,12 @@ public class JobInfoService extends JobRestService {
      *
      * <p>It avoids rebuilding DAG and fetching full metrics to prevent occasional long latency.
      */
+    @Override
     public ArrayNode getRunningJobsSummaryJson() {
+        JobInfoQuery owner = jobs.remoteJobReader();
+        if (owner != null) {
+            return owner.getRunningJobsSummaryJson();
+        }
         long startNs = System.nanoTime();
         JobInfoStateStore<JobRegistration> values = getRunningJobInfoStore();
         JobStateStore jobStateStore = getRunningJobStateStore();

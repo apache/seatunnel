@@ -175,19 +175,26 @@ final class RocksDbTaskMetricsStore<T, V extends Serializable> implements TaskMe
     }
 
     private byte[] key(T task) {
-        TaskGroupLocation location = group.apply(task);
+        return key(ROWS[0], group.apply(task), taskId.applyAsLong(task));
+    }
+
+    static byte[] key(byte family, TaskGroupLocation location, long taskId) {
         return ByteBuffer.allocate(1 + 3 * Long.BYTES + Integer.BYTES)
-                .put(ROWS[0])
+                .put(family)
                 .putLong(location.getJobId())
                 .putInt(location.getPipelineId())
                 .putLong(location.getTaskGroupId())
-                .putLong(taskId.applyAsLong(task))
+                .putLong(taskId)
                 .array();
     }
 
     private static byte[] prefix(PipelineLocation pipeline) {
+        return prefix(ROWS[0], pipeline);
+    }
+
+    static byte[] prefix(byte family, PipelineLocation pipeline) {
         return ByteBuffer.allocate(1 + Long.BYTES + Integer.BYTES)
-                .put(ROWS[0])
+                .put(family)
                 .putLong(pipeline.getJobId())
                 .putInt(pipeline.getPipelineId())
                 .array();

@@ -33,7 +33,6 @@ import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
 import org.apache.seatunnel.engine.server.common.statestore.IndependentMemberStateStores;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
-import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
@@ -42,6 +41,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDeploym
 import org.apache.seatunnel.engine.server.rest.service.JobRestService;
 import org.apache.seatunnel.engine.server.rpc.MemberRpcGateways;
 import org.apache.seatunnel.engine.server.rpc.MemberRpcServices;
+import org.apache.seatunnel.engine.server.rpc.TaskGroupQueryService;
 import org.apache.seatunnel.engine.server.service.jar.JobConnectorPackages;
 import org.apache.seatunnel.engine.server.service.slot.WorkerSlots;
 import org.apache.seatunnel.engine.server.telemetry.log.TaskLogManagerService;
@@ -181,7 +181,10 @@ public class EngineMember {
         EngineStateStores stateStores =
                 engineConfig.usesNativeMemberServices()
                         ? memberBindings.stateStores(engineConfig.getJobMetricsPartitionCount())
-                        : IndependentMemberStateStores.open(engineConfig, clusterBackend);
+                        : IndependentMemberStateStores.open(
+                                engineConfig,
+                                clusterBackend,
+                                rpcServices.commands().workerErrorCounters());
         if (!engineConfig.getStoreBackend().equals(stateStores.backendIdentifier())) {
             stateStores.close();
             throw new IllegalStateException(
@@ -223,7 +226,12 @@ public class EngineMember {
         if (seaTunnelConfig.getEngineConfig().getHttpConfig().isEnabled()
                 || seaTunnelConfig.getEngineConfig().getHttpConfig().isEnableHttps()) {
             jettyService = new JettyHttpServer(seaTunnelConfig.getEngineConfig().getHttpConfig());
-            jettyService.createJettyServer(memberBindings.restServices());
+            jettyService.createJettyServer(
+                    engineConfig.usesNativeMemberServices()
+                            ? memberBindings.restServices()
+                            : rpcServices
+                                    .observability()
+                                    .routeOwnerReads(memberBindings.restServices()));
         }
 
         // a trick way to fix StatisticsDataReferenceCleaner thread class loader leak.
@@ -464,8 +472,11 @@ public class EngineMember {
      * @param taskGroupLocation taskGroupLocation
      */
     public boolean taskIsEnded(@NonNull TaskGroupLocation taskGroupLocation) {
-        Object taskState = engineContext.getStateStores().jobStateStore().get(taskGroupLocation);
-        return taskState != null && ((ExecutionState) taskState).isEndState();
+        if (!seaTunnelConfig.getEngineConfig().usesNativeMemberServices()
+                && !clusterBackend.isLocalCoordinator()) {
+            return rpcServices.commands().coordinatorTaskIsEnded(taskGroupLocation);
+        }
+        return TaskGroupQueryService.isEnded(this, taskGroupLocation);
     }
 
     public boolean isMasterNode() {

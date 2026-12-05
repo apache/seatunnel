@@ -573,7 +573,7 @@ public class JobDispatcher {
         jobHistoryService =
                 seaTunnelServer
                         .getMemberBindings()
-                        .jobHistoryFactory()
+                        .jobHistoryFactory(seaTunnelServer)
                         .create(
                                 runningJobStateStore,
                                 pendingJobQueue.getJobIdMap(),

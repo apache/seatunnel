@@ -66,7 +66,7 @@ public final class ZetaDistributionProbe {
                 "cluster-hazelcast");
         check(
                 lib,
-                "org.apache.seatunnel.engine.store.rocksdb.RocksDbCheckpointOverviewStoreProvider",
+                "org.apache.seatunnel.engine.store.rocksdb.RocksDbMemberStateStoreProvider",
                 "store-rocksdb");
         check(
                 lib,
@@ -135,6 +135,8 @@ public final class ZetaDistributionProbe {
             for (String backend : List.of("etcd", "kubernetes")) {
                 election.getMethod("provider", String.class).invoke(null, backend);
             }
+            Class.forName("org.apache.seatunnel.engine.store.MemberStateStoreProvider", true, core)
+                    .getMethod("load", String.class).invoke(null, "rocksdb");
             Class.forName("org.apache.seatunnel.engine.server.WorkerTaskExecutor", false, core);
             Class.forName("org.apache.seatunnel.engine.server.JobDispatcher", false, core);
             System.out.println(

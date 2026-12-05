@@ -51,6 +51,10 @@ public class TaskExecutionContext {
     }
 
     public SeaTunnelMetricsContext getOrCreateMetricsContext(TaskLocation taskLocation) {
+        if (!taskExecutionService.getEngineConfig().usesNativeMemberServices()) {
+            SeaTunnelMetricsContext restored = taskGateway.readCoordinatorTaskMetrics(taskLocation);
+            return restored == null ? new SeaTunnelMetricsContext() : restored;
+        }
         return engineContext
                 .getStateStores()
                 .metricsSnapshotStore()

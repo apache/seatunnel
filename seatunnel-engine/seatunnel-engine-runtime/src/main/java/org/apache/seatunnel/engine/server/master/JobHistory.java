@@ -43,7 +43,9 @@ import org.apache.seatunnel.engine.store.JobStateStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import lombok.AllArgsConstructor;
 import lombok.Getter;
+import lombok.Setter;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -61,7 +63,8 @@ import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-public abstract class JobHistory implements AutoCloseable {
+/** Combines live jobs with terminal records retained by the configured control-state store. */
+public class JobHistory implements AutoCloseable {
 
     /** Record layout is supplied by the active backend so retained 3.1.0 data stays readable. */
     public interface JobState {
@@ -102,6 +105,28 @@ public abstract class JobHistory implements AutoCloseable {
         Map<TaskGroupLocation, ExecutionState> getExecutionStateMap();
     }
 
+    /** Engine-owned terminal record persisted by independent store providers. */
+    @Getter
+    @AllArgsConstructor
+    public static final class JobStateSnapshot implements JobState {
+        private final Long jobId;
+        private final String jobName;
+        private final JobStatus jobStatus;
+        private final long submitTime;
+        private final Long startTime;
+        private final Long finishTime;
+        private final Map<PipelineLocation, PipelineStateSnapshot> pipelineStateMapperMap;
+        @Setter private String errorMessage;
+    }
+
+    /** Pipeline and task-group states captured together when the job terminates. */
+    @Getter
+    @AllArgsConstructor
+    public static final class PipelineStateSnapshot implements PipelineStateData {
+        private final PipelineStatus pipelineStatus;
+        private final Map<TaskGroupLocation, ExecutionState> executionStateMap;
+    }
+
     /** Creates the coordinator term's history service over the stores selected at bootstrap. */
     @FunctionalInterface
     public interface Factory {
@@ -121,8 +146,26 @@ public abstract class JobHistory implements AutoCloseable {
                 int expireMinutes);
     }
 
+    /**
+     * Builds the engine history service and binds expiry-driven worker log cleanup to its
+     * transport.
+     */
+    public static Factory factory(BiConsumer<Long, ExecutionAddress> removeJobLogs) {
+        return (running, pending, active, states, metrics, plans, retention) ->
+                new JobHistory(
+                        removeJobLogs,
+                        logger::warn,
+                        running,
+                        pending,
+                        active,
+                        states,
+                        metrics,
+                        plans,
+                        retention);
+    }
+
     /** Creates the stored form shared with other members and historical jobs. */
-    public abstract JobState createJobState(
+    public JobState createJobState(
             Long jobId,
             String jobName,
             JobStatus jobStatus,
@@ -130,10 +173,37 @@ public abstract class JobHistory implements AutoCloseable {
             Long startTime,
             Long finishTime,
             Map<PipelineLocation, PipelineStateData> pipelines,
-            String errorMessage);
+            String errorMessage) {
+        Map<PipelineLocation, PipelineStateSnapshot> snapshots = null;
+        if (pipelines != null) {
+            snapshots = new HashMap<>(pipelines.size());
+            for (Map.Entry<PipelineLocation, PipelineStateData> entry : pipelines.entrySet()) {
+                PipelineStateData pipeline = entry.getValue();
+                snapshots.put(
+                        entry.getKey(),
+                        snapshot(pipeline.getPipelineStatus(), pipeline.getExecutionStateMap()));
+            }
+        }
+        return new JobStateSnapshot(
+                jobId,
+                jobName,
+                jobStatus,
+                submitTime,
+                startTime,
+                finishTime,
+                snapshots,
+                errorMessage);
+    }
 
-    protected abstract PipelineStateData createPipelineState(
-            PipelineStatus status, Map<TaskGroupLocation, ExecutionState> tasks);
+    protected PipelineStateData createPipelineState(
+            PipelineStatus status, Map<TaskGroupLocation, ExecutionState> tasks) {
+        return snapshot(status, tasks);
+    }
+
+    private static PipelineStateSnapshot snapshot(
+            PipelineStatus status, Map<TaskGroupLocation, ExecutionState> tasks) {
+        return new PipelineStateSnapshot(status, tasks == null ? null : new HashMap<>(tasks));
+    }
 
     private static final Logger logger = LoggerFactory.getLogger(JobHistory.class);
     private final BiConsumer<Long, ExecutionAddress> removeJobLogs;

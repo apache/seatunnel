@@ -156,7 +156,7 @@ public final class HazelcastMemberBindings implements MemberBindings, MemberRpcG
     }
 
     @Override
-    public JobHistory.Factory jobHistoryFactory() {
+    public JobHistory.Factory jobHistoryFactory(EngineMember member) {
         return (running, pending, active, states, metrics, plans, retention) ->
                 new JobHistoryService(
                         nodeEngine,

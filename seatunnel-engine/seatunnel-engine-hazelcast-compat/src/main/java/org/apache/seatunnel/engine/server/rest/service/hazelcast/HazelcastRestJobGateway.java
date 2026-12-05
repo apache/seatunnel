@@ -39,6 +39,7 @@ import org.apache.seatunnel.engine.server.operation.GetJobStatusOperation;
 import org.apache.seatunnel.engine.server.operation.SavePointJobOperation;
 import org.apache.seatunnel.engine.server.operation.SubmitJobOperation;
 import org.apache.seatunnel.engine.server.rest.service.JobHeader;
+import org.apache.seatunnel.engine.server.rest.service.JobInfoQuery;
 import org.apache.seatunnel.engine.server.rest.service.RestJobGateway;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 import org.apache.seatunnel.engine.store.JobRegistration;
@@ -62,6 +63,12 @@ public final class HazelcastRestJobGateway implements RestJobGateway {
     @Override
     public SeaTunnelServer localServer(boolean coordinatorOnly) {
         return HazelcastRestServices.findServer(nodeEngine, coordinatorOnly);
+    }
+
+    @Override
+    public JobInfoQuery remoteJobReader() {
+        // The released maps are shared and can also be read during member startup.
+        return null;
     }
 
     @Override

@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.rpc;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.seatunnel.shade.com.typesafe.config.Config;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
 
@@ -36,6 +38,7 @@ import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.cluster.ZetaClusterBackend;
 import org.apache.seatunnel.engine.cluster.metrics.ClusterMetricCollector;
+import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.job.JobStateEvent;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
@@ -52,7 +55,9 @@ import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.server.JobDispatcher;
 import org.apache.seatunnel.engine.server.MemberBindings;
 import org.apache.seatunnel.engine.server.WorkerTaskExecutor;
+import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
 import org.apache.seatunnel.engine.server.metrics.WorkerMetricQueries;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.OverviewInfo;
 import org.apache.seatunnel.engine.server.rest.service.JobInfoService;
 import org.apache.seatunnel.engine.server.rest.service.RestJobGateway;
 import org.apache.seatunnel.engine.server.rest.service.RestServices;
@@ -69,11 +74,14 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -126,6 +134,79 @@ class MemberObservabilityGatewayTest {
         jobs.cancel(id, false);
         verify(dispatcher).cancelJob(id);
         verifyNoInteractions(legacy);
+    }
+
+    @Test
+    void readsJobViewsAndSlicesHistoryOnTheStoreOwner() {
+        EngineConfig config = mock(EngineConfig.class);
+        when(source.getSeaTunnelConfig()).thenReturn(() -> config);
+        MemberRpcServices rpc = mock(MemberRpcServices.class);
+        when(source.getRpcServices()).thenReturn(rpc);
+        when(rpc.observability()).thenReturn(gateway);
+        RestServices services = mock(RestServices.class);
+        JobInfoService owner = mock(JobInfoService.class);
+        when(bindings.restServices()).thenReturn(services);
+        when(services.getJobInfo()).thenReturn(owner);
+
+        long id = Long.MAX_VALUE;
+        ObjectNode detail = JsonUtils.createObjectNode().put("jobId", id);
+        ArrayNode rows = JsonUtils.createArrayNode().add(detail);
+        ArrayNode summary = JsonUtils.createArrayNode().add(id);
+        when(owner.getJobInfoJson(id)).thenReturn(detail);
+        when(owner.getRunningJobsJson()).thenReturn(rows);
+        when(owner.getRunningJobsSummaryJson()).thenReturn(summary);
+        when(owner.getJobsByStateJson("FINISHED")).thenReturn(rows);
+        when(owner.getJobsByStateJson("FINISHED", 3, 1))
+                .thenReturn(new JobInfoService.JobPage(rows, 5));
+
+        MemberJobRequests requests = new MemberJobRequests(gateway, legacy, () -> true);
+        JobInfoService worker = requests.service();
+        assertEquals(detail, worker.getJobInfoJson(id));
+        assertEquals(rows, worker.getRunningJobsJson());
+        assertEquals(summary, worker.getRunningJobsSummaryJson());
+        assertEquals(rows, worker.getJobsByStateJson("FINISHED"));
+        JobInfoService.JobPage page = worker.getJobsByStateJson("FINISHED", 3, 1);
+        assertEquals(rows, page.getData());
+        assertEquals(5, page.getTotal());
+        verify(source, never()).getEngineContext();
+        verifyNoInteractions(legacy);
+
+        when(source.getClusterBackend().isLocalCoordinator()).thenReturn(true);
+        assertNull(requests.remoteJobReader());
+        when(source.getClusterBackend().isLocalCoordinator()).thenReturn(false);
+        when(config.usesNativeMemberServices()).thenReturn(true);
+        assertNull(requests.remoteJobReader());
+    }
+
+    @Test
+    void routesIndependentOverviewAndCheckpointReadsToTheirOwner() {
+        RestServices services =
+                gateway.routeOwnerReads(mock(RestServices.class, CALLS_REAL_METHODS));
+        Map<String, String> tags = Map.of("region", "west");
+        OverviewInfo counts = new OverviewInfo();
+        counts.setFinishedJobs(Long.MAX_VALUE);
+        when(dispatcher.getOverviewInfo(tags)).thenReturn(counts);
+        assertEquals(
+                Long.MAX_VALUE, services.getOverview().getOverviewInfo(tags).getFinishedJobs());
+
+        long jobId = 42L;
+        assertEquals(
+                "42", services.getCheckpointMonitorRest().getOverview(jobId).get("jobId").asText());
+        CheckpointMonitorService monitor = mock(CheckpointMonitorService.class);
+        when(target.getCheckpointMonitorService()).thenReturn(monitor);
+        services.getCheckpointMonitorRest().getOverview(jobId);
+        verify(monitor).getOverview(jobId);
+        verify(source, never()).getCheckpointMonitorService();
+    }
+
+    @Test
+    void rejectsJobReadsDeliveredToTheFormerCoordinator() {
+        when(target.getCoordinatorService())
+                .thenThrow(new IllegalStateException("ownership changed"));
+        assertThrows(
+                java.util.concurrent.CompletionException.class,
+                () -> gateway.jobReader().getRunningJobsJson());
+        verifyNoInteractions(bindings);
     }
 
     @Test

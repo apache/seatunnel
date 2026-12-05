@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.rpc;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigParseOptions;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigSyntax;
@@ -40,9 +41,13 @@ import org.apache.seatunnel.engine.server.diagnostic.WorkerResourceSnapshot;
 import org.apache.seatunnel.engine.server.event.JobEventReporter;
 import org.apache.seatunnel.engine.server.metrics.WorkerMetricQueries;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.OverviewInfo;
+import org.apache.seatunnel.engine.server.rest.service.CheckpointMonitorRestService;
+import org.apache.seatunnel.engine.server.rest.service.JobInfoQuery;
 import org.apache.seatunnel.engine.server.rest.service.JobInfoService;
+import org.apache.seatunnel.engine.server.rest.service.OverviewService;
 import org.apache.seatunnel.engine.server.rest.service.PendingJobsQuery;
 import org.apache.seatunnel.engine.server.rest.service.RestJobGateway;
+import org.apache.seatunnel.engine.server.rest.service.RestServices;
 import org.apache.seatunnel.engine.server.trace.TaskMappingBuilder;
 
 import com.google.gson.Gson;
@@ -73,6 +78,7 @@ import java.util.function.Predicate;
 public final class MemberObservabilityGateway implements CheckpointReader, PendingJobsQuery {
     static final Gson JSON = jsonCodec().create();
     private static final Type TAGS = new TypeToken<Map<String, String>>() {}.getType();
+    private final JobInfoQuery jobReader = new MemberJobQueries(this);
     private final EngineMember member;
     private final MemberRpcTransport transport;
     private final Function<MemberEndpoint, MemberEndpoint> endpoints;
@@ -115,6 +121,34 @@ public final class MemberObservabilityGateway implements CheckpointReader, Pendi
     /** Selects job-control requests per coordinator, including restore reads by legacy planners. */
     public RestJobGateway jobGateway(RestJobGateway local, BooleanSupplier modern) {
         return new MemberJobRequests(this, local, modern);
+    }
+
+    /**
+     * Installs the authoritative readers for an independently stored member. Each HTTP request
+     * observes the current election, including requests that arrive after a coordinator change.
+     */
+    public RestServices routeOwnerReads(RestServices services) {
+        return services.withCheckpointMonitorRest(
+                        new CheckpointMonitorRestService(
+                                () ->
+                                        member.getClusterBackend().isLocalCoordinator()
+                                                ? member.getCheckpointMonitorService()
+                                                : this))
+                .withOverview(
+                        new OverviewService(
+                                tags ->
+                                        member.getClusterBackend().isLocalCoordinator()
+                                                ? member.getCoordinatorService()
+                                                        .getOverviewInfo(tags)
+                                                : coordinator(
+                                                        Operation.OVERVIEW,
+                                                        tags,
+                                                        OverviewInfo.class)));
+    }
+
+    /** Reads job details and listings from the coordinator selected for each request. */
+    public JobInfoQuery jobReader() {
+        return jobReader;
     }
 
     public JobInfoService jobInfo(RestJobGateway local, BooleanSupplier modern) {
@@ -214,13 +248,21 @@ public final class MemberObservabilityGateway implements CheckpointReader, Pendi
     }
 
     <T> T coordinator(Operation op, Object body, Type response) {
+        return atCoordinator(op, target -> this.<T>request(target, op, body, response));
+    }
+
+    String coordinatorJson(Operation op, Object body) {
+        return atCoordinator(op, target -> requestJson(target, op, body));
+    }
+
+    private <T> T atCoordinator(Operation op, Function<MemberEndpoint, CompletableFuture<T>> call) {
         MemberEndpoint target = member.getClusterBackend().coordinatorEndpoint();
         if (target == null) {
             throw member.getClusterBackend()
                     .coordinatorUnavailable("Coordinator is unavailable for " + op);
         }
         try {
-            return this.<T>request(target, op, body, response).join();
+            return call.apply(target).join();
         } catch (CompletionException failure) {
             // HTTP maps a rejected user request to 400 on either member. A transport failure is
             // 500.
@@ -260,12 +302,18 @@ public final class MemberObservabilityGateway implements CheckpointReader, Pendi
             throws Exception {
         MemberObservationProtocol.Message message = MemberObservationProtocol.decode(frame);
         Object result = invoke(member, message.operation, message.json);
+        String json = result instanceof JsonNode ? result.toString() : JSON.toJson(result);
         return CompletableFuture.completedFuture(
-                MemberObservationProtocol.encode(message.operation, JSON.toJson(result)));
+                MemberObservationProtocol.encode(message.operation, json));
     }
 
     private static Object invoke(EngineMember member, Operation op, String body) throws Exception {
         switch (op) {
+            case JOB_DETAIL:
+            case RUNNING_JOBS:
+            case FINISHED_JOBS:
+            case FINISHED_JOB_PAGE:
+                return MemberJobQueries.read(member, op, body);
             case STATUS:
                 return member.getCoordinatorService().getJobStatus(id(body));
             case TASK_MAPPING:
@@ -351,12 +399,19 @@ public final class MemberObservabilityGateway implements CheckpointReader, Pendi
                 return PendingDiagnosticsCollector.collectWorkerResourceSnapshot(
                         member.getCoordinatorService().getResourceManager());
             case CHECKPOINT_OVERVIEW:
-                return member.getCheckpointMonitorService().getOverview(id(body)).orElse(null);
+                {
+                    member.getCoordinatorService();
+                    CheckpointReader monitor = member.getCheckpointMonitorService();
+                    return monitor == null ? null : monitor.getOverview(id(body)).orElse(null);
+                }
             case CHECKPOINT_HISTORY:
                 {
                     Query q = JSON.fromJson(body, Query.class);
-                    return member.getCheckpointMonitorService()
-                            .getHistory(q.jobId, q.pipelineId, q.limit, q.status);
+                    member.getCoordinatorService();
+                    CheckpointReader monitor = member.getCheckpointMonitorService();
+                    return monitor == null
+                            ? Collections.emptyList()
+                            : monitor.getHistory(q.jobId, q.pipelineId, q.limit, q.status);
                 }
             default:
                 throw new AssertionError(op);

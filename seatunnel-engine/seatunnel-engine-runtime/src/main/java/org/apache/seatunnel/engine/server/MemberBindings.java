@@ -39,6 +39,7 @@ import org.apache.seatunnel.engine.server.rpc.MemberRpcServices;
 import org.apache.seatunnel.engine.server.service.jar.JobConnectorPackages;
 import org.apache.seatunnel.engine.server.service.slot.WorkerSlots;
 import org.apache.seatunnel.engine.store.JobRegistration;
+import org.apache.seatunnel.engine.store.JobRegistrationSnapshot;
 import org.apache.seatunnel.engine.store.event.EventBufferFactory;
 
 import java.util.Collections;
@@ -110,7 +111,9 @@ public interface MemberBindings {
      * @param deployment bytes produced by the member's payload codec
      * @return the recoverable record for this submission
      */
-    JobRegistration registerDeployment(long timestamp, byte[] deployment);
+    default JobRegistration registerDeployment(long timestamp, byte[] deployment) {
+        return new JobRegistrationSnapshot(timestamp, deployment);
+    }
 
     /** Creates the job controller that owns one submission on the active coordinator. */
     JobController createJobController(
@@ -148,7 +151,11 @@ public interface MemberBindings {
     RealtimeJobMetrics realtimeMetricsService(JobDispatcher coordinator);
 
     /** Creates history records with the wire layout selected for this member. */
-    JobHistory.Factory jobHistoryFactory();
+    default JobHistory.Factory jobHistoryFactory(EngineMember member) {
+        return JobHistory.factory(
+                (jobId, worker) ->
+                        member.getRpcServices().observability().removeWorkerLogs(jobId, worker));
+    }
 
     /** Attaches the HTTP endpoints to the services and member transport selected at startup. */
     RestServices restServices();

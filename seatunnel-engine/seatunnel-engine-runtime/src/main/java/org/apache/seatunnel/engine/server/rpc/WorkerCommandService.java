@@ -93,6 +93,30 @@ final class WorkerCommandService {
     private Callable<MemberRpcFrame.Writer> decode(Command command, DataInputStream in)
             throws IOException {
         switch (command) {
+            case TASK_ENDED:
+                {
+                    TaskGroupLocation group = readGroup(in);
+                    return () -> {
+                        requireIndependentStateOwner();
+                        boolean ended = TaskGroupQueryService.isEnded(member, group);
+                        return out -> out.writeBoolean(ended);
+                    };
+                }
+            case ERROR_COUNTER_INITIALIZE:
+            case ERROR_COUNTER_GET:
+            case ERROR_COUNTER_ADD:
+            case ERROR_COUNTER_SET:
+            case ERROR_COUNTER_REMOVE:
+                return CoordinatorErrorCounters.decode(
+                        command,
+                        in,
+                        () -> {
+                            requireIndependentStateOwner();
+                            return member.getEngineContext()
+                                    .getStateStores()
+                                    .authoritative()
+                                    .errorHandlerCounterStore();
+                        });
             case ADDRESS:
                 {
                     TaskGroupLocation group = readGroup(in);
@@ -138,6 +162,15 @@ final class WorkerCommandService {
                 }
             default:
                 return decodeTask(command, readTask(in), in);
+        }
+    }
+
+    private void requireIndependentStateOwner() {
+        if (member.getSeaTunnelConfig().getEngineConfig().usesNativeMemberServices()
+                || !member.getClusterBackend().isLocalCoordinator()) {
+            throw member.getClusterBackend()
+                    .coordinatorUnavailable(
+                            "Independent control state must be accessed at its elected owner");
         }
     }
 

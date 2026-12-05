@@ -23,6 +23,7 @@ import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.protocol.TaskGroupProtocol;
 import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
+import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 
 import java.net.InetSocketAddress;
@@ -72,6 +73,12 @@ public final class TaskGroupQueryService {
         } catch (TaskGroupContextNotFoundException e) {
             return false;
         }
+    }
+
+    /** Reads the last recorded execution state without waiting for a running job master. */
+    public static boolean isEnded(EngineMember member, TaskGroupLocation group) {
+        Object state = member.getEngineContext().getStateStores().jobStateStore().get(group);
+        return state != null && ((ExecutionState) state).isEndState();
     }
 
     /**

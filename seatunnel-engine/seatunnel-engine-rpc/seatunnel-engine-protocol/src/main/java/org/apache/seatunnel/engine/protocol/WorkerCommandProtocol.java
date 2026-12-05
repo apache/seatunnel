@@ -70,7 +70,13 @@ public final class WorkerCommandProtocol {
         CHECKPOINT_ERROR(23),
         READ_METRICS(24),
         EXECUTION_STATE(25),
-        REPORT_METRICS(26);
+        REPORT_METRICS(26),
+        TASK_ENDED(27),
+        ERROR_COUNTER_INITIALIZE(28),
+        ERROR_COUNTER_GET(29),
+        ERROR_COUNTER_ADD(30),
+        ERROR_COUNTER_SET(31),
+        ERROR_COUNTER_REMOVE(32);
 
         public final int id;
 

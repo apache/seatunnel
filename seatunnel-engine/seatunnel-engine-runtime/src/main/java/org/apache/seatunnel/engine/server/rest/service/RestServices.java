@@ -22,6 +22,7 @@ import org.apache.seatunnel.engine.server.observability.RealtimeJobMetrics;
 
 import io.prometheus.client.Collector.MetricFamilySamples;
 import lombok.Value;
+import lombok.With;
 
 import java.util.Enumeration;
 import java.util.function.BooleanSupplier;
@@ -30,13 +31,13 @@ import java.util.function.Supplier;
 /** Node services injected into the HTTP endpoints when this node starts serving requests. */
 @Value
 public class RestServices {
-    CheckpointMonitorRestService checkpointMonitorRest;
+    @With CheckpointMonitorRestService checkpointMonitorRest;
     EncryptConfigService encryptConfig;
     JobInfoService jobInfo;
     MemberLogService log;
     LoggerLevelService loggerLevel;
     OptionRulesService optionRules;
-    OverviewService overview;
+    @With OverviewService overview;
     PendingJobsQuery pendingJobs;
     RunningThreadService runningThread;
     SystemMonitoringService systemMonitoring;

@@ -42,6 +42,23 @@ public interface RestJobGateway {
      */
     EngineMember localServer(boolean coordinatorOnly);
 
+    /**
+     * Returns the coordinator reader for a member whose store is local to its owner. A null result
+     * means this member can read its own stores. The owner is resolved anew for each request.
+     */
+    default JobInfoQuery remoteJobReader() {
+        EngineMember member = localServer(false);
+        if (member == null) {
+            throw new IllegalStateException(
+                    "The engine member is unavailable for reading job state");
+        }
+        if (member.getSeaTunnelConfig().getEngineConfig().usesNativeMemberServices()
+                || member.getClusterBackend().isLocalCoordinator()) {
+            return null;
+        }
+        return member.getRpcServices().observability().jobReader();
+    }
+
     /** Returns the store views used to read running jobs and retained history. */
     EngineStateStores stateStores();
 
