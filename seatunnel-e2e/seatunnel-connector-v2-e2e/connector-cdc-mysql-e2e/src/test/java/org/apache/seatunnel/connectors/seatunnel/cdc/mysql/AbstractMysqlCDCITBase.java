@@ -2099,7 +2099,7 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
                                         snapshotRows,
                                         query(getSinkQuerySQL(MYSQL_DATABASE, SINK_TABLE))));
 
-        // insert row 7, update row 5 and delete row 6 after the snapshot phase has been read
+        // The final value of row 7 depends on delivering its insert before the update.
         insertCopyOfRow(MYSQL_DATABASE, SOURCE_TABLE_1, 5, 7);
         executeSql(
                 "UPDATE "
@@ -2107,6 +2107,12 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
                         + "."
                         + SOURCE_TABLE_1
                         + " SET f_bigint = 20000 where id = 5");
+        executeSql(
+                "UPDATE "
+                        + MYSQL_DATABASE
+                        + "."
+                        + SOURCE_TABLE_1
+                        + " SET f_bigint = 30000 where id = 7");
         executeSql("DELETE FROM " + MYSQL_DATABASE + "." + SOURCE_TABLE_1 + " where id = 6");
         List<List<Object>> incrementalRows =
                 query(getSourceQuerySQL(MYSQL_DATABASE, SOURCE_TABLE_1));
