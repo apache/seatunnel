@@ -53,7 +53,7 @@
                         </includes>
                     </artifactSet>
                     <transformers>
-                        <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
+                        <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer" />
                     </transformers>
                 </configuration>
             </plugin>
@@ -64,8 +64,12 @@
                 <executions>
                     <execution>
                         <id>released-kubernetes-adapter</id>
-                        <goals><goal>jar</goal></goals>
-                        <configuration><classifier>hazelcast</classifier></configuration>
+                        <goals>
+                            <goal>jar</goal>
+                        </goals>
+                        <configuration>
+                            <classifier>hazelcast</classifier>
+                        </configuration>
                     </execution>
                 </executions>
             </plugin>
