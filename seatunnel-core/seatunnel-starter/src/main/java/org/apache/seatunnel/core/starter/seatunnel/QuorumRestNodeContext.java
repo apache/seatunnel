@@ -377,12 +377,14 @@ final class QuorumRestNodeContext implements RestNodeContext {
         // Only the leader exposes the REST API on the quorum control plane; workers have no HTTP
         // listener. The REST port is not derivable from the engine RPC address either, because
         // the listener may bind a dynamic port, so the leader is asked for the port it bound.
+        if (localAddress.equals(address)) {
+            // Every controller binds its own listener; only the leader's port needs discovery.
+            return node.getHttpPort();
+        }
         Address master = masterAddress();
         if (master == null || !master.equals(address)) {
             throw new ClusterUnavailableException(
-                    "Only the quorum coordinator leader serves REST; "
-                            + address
-                            + " has no HTTP endpoint");
+                    "The REST port of " + address + " cannot be discovered from this controller");
         }
         return CoordinatorRpc.decodeNodeHttpPortResponse(
                 callCoordinator(
