@@ -23,7 +23,6 @@ import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.protocol.MemberRpcFrame;
 
 import java.io.IOException;
-import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Map;
 import java.util.ServiceLoader;
@@ -61,14 +60,6 @@ public interface MemberRpcTransport extends AutoCloseable {
 
     /** @return the bound RPC port, including the OS-assigned port when bound to port zero */
     int localPort();
-
-    /**
-     * @return SHA-256 of the local TLS leaf certificate as lowercase hexadecimal, or null when the
-     *     carrier authenticates members by their cluster endpoint
-     */
-    default String localCertificateFingerprint() {
-        return null;
-    }
 
     /**
      * Closes this transport and releases the listeners and channels it owns. An in-band transport
@@ -133,64 +124,18 @@ public interface MemberRpcTransport extends AutoCloseable {
          *
          * @param bindAddress local interface and port, with zero requesting a free port
          * @param requestTimeout time allowed for one outbound call, including connection setup
-         * @param credentials PEM path holder, with null fields for unconfigured paths. The provider
-         *     validates the identity material its authentication mechanism requires.
-         * @param handler local engine dispatcher
+         * @param options provider-specific configuration under {@code rpc.options}, including any
+         *     settings the provider requires to authenticate its peers
+         * @param handler engine dispatcher; the transport must call it through {@link
+         *     MemberRpcCaller#fromMember} with the authenticated sender's cluster endpoint
          * @return running transport owned by the caller
-         * @throws IOException if identity material cannot be loaded or the listener cannot bind
+         * @throws IOException if the listener cannot bind or configure peer authentication
          */
         MemberRpcTransport bind(
                 MemberEndpoint bindAddress,
                 Duration requestTimeout,
-                Credentials credentials,
-                Handler handler)
-                throws IOException;
-
-        /**
-         * Starts this transport with its provider-specific settings. A provider that supports
-         * settings overrides this method and validates them before binding.
-         *
-         * @param bindAddress local interface and port
-         * @param requestTimeout deadline for outbound calls
-         * @param credentials PEM path holder, with null fields for unconfigured paths
-         * @param options settings under the selected RPC provider's configuration
-         * @param handler local engine dispatcher
-         * @return running transport owned by the caller
-         * @throws IOException if this member cannot start the listener
-         */
-        default MemberRpcTransport bind(
-                MemberEndpoint bindAddress,
-                Duration requestTimeout,
-                Credentials credentials,
                 Map<String, String> options,
                 Handler handler)
-                throws IOException {
-            if (!options.isEmpty()) {
-                throw new IllegalArgumentException(
-                        "Unsupported RPC options for " + identifier() + ": " + options.keySet());
-            }
-            return bind(bindAddress, requestTimeout, credentials, handler);
-        }
-    }
-
-    /**
-     * Optional PEM files mounted for a member. Providers using TLS validate their required paths
-     * before opening a listener. Other authenticated transports can use their own identity source.
-     */
-    final class Credentials {
-        public final Path certificateChain;
-        public final Path privateKey;
-        public final Path trustBundle;
-
-        /**
-         * @param certificateChain local member's X.509 chain with its leaf first, or null if unset
-         * @param privateKey PKCS#8 private key for the leaf certificate, or null if unset
-         * @param trustBundle trusted X.509 issuers for member connections, or null if unset
-         */
-        public Credentials(Path certificateChain, Path privateKey, Path trustBundle) {
-            this.certificateChain = certificateChain;
-            this.privateKey = privateKey;
-            this.trustBundle = trustBundle;
-        }
+                throws IOException;
     }
 }

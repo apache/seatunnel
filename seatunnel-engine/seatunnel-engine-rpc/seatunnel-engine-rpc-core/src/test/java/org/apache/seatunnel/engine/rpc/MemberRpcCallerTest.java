@@ -23,41 +23,11 @@ import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 
 import org.junit.jupiter.api.Test;
 
-import java.util.Arrays;
-
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 class MemberRpcCallerTest {
-    @Test
-    void authorizesOneRegisteredTlsIdentityOnlyDuringDispatch() throws Exception {
-        ZetaClusterBackend cluster = mock(ZetaClusterBackend.class);
-        MemberEndpoint a = new MemberEndpoint("localhost", 1101);
-        MemberEndpoint b = new MemberEndpoint("localhost", 1102);
-        when(cluster.memberEndpoints()).thenReturn(Arrays.asList(a, b));
-        when(cluster.rpcCertificateFingerprint(a)).thenThrow(new IllegalStateException("departed"));
-        when(cluster.rpcCertificateFingerprint(b)).thenReturn("b");
-        MemberRpcTransport.Handler handler =
-                frame -> {
-                    MemberRpcCaller.requireMember(cluster);
-                    return CompletableFuture.completedFuture(frame);
-                };
-        byte[] frame = {};
-        MemberRpcCaller.fromCertificate("b", handler, frame);
-        assertThrows(
-                SecurityException.class,
-                () -> MemberRpcCaller.fromCertificate("unregistered", handler, frame));
-        when(cluster.memberEndpoints())
-                .thenReturn(Arrays.asList(b, new MemberEndpoint("localhost", 1103)));
-        when(cluster.rpcCertificateFingerprint(new MemberEndpoint("localhost", 1103)))
-                .thenReturn("b");
-        assertThrows(
-                SecurityException.class,
-                () -> MemberRpcCaller.fromCertificate("b", handler, frame));
-        assertThrows(SecurityException.class, () -> MemberRpcCaller.requireMember(cluster));
-    }
-
     @Test
     void rejectsAnAuthenticatedAddressAfterItLeavesTheCluster() throws Exception {
         ZetaClusterBackend cluster = mock(ZetaClusterBackend.class);
@@ -69,9 +39,32 @@ class MemberRpcCallerTest {
                     return CompletableFuture.completedFuture(frame);
                 };
         byte[] frame = {};
+        assertThrows(SecurityException.class, () -> MemberRpcCaller.requireMember(cluster));
         MemberRpcCaller.fromMember(member, handler, frame);
         assertThrows(
                 SecurityException.class, () -> MemberRpcCaller.fromMember(member, handler, frame));
+        assertThrows(SecurityException.class, () -> MemberRpcCaller.require(member));
+    }
+
+    @Test
+    void nestedDispatchRestoresTheSenderAfterARejectedCommand() throws Exception {
+        MemberEndpoint outer = new MemberEndpoint("localhost", 1101);
+        MemberEndpoint inner = new MemberEndpoint("localhost", 1102);
+        MemberRpcTransport.Handler checkOuter =
+                frame -> {
+                    MemberRpcCaller.require(outer);
+                    return CompletableFuture.completedFuture(frame);
+                };
+        MemberRpcCaller.fromMember(
+                outer,
+                frame -> {
+                    assertThrows(
+                            SecurityException.class,
+                            () -> MemberRpcCaller.fromMember(inner, checkOuter, frame));
+                    return checkOuter.handle(frame);
+                },
+                new byte[0]);
+        assertThrows(SecurityException.class, () -> MemberRpcCaller.require(outer));
     }
 
     @Test

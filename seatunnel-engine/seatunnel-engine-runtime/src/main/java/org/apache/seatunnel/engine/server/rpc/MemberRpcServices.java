@@ -39,7 +39,6 @@ import org.apache.seatunnel.engine.server.metrics.WorkerMetricQueries;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.nio.file.Path;
 import java.time.Duration;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Future;
@@ -80,8 +79,7 @@ public final class MemberRpcServices implements MemberRpcGateways, AutoCloseable
                         : bindListener(cluster.localEndpoint(), config, member::handleMemberRpc);
         try {
             if (!inBand) {
-                cluster.advertiseRpcListener(
-                        transport.localPort(), transport.localCertificateFingerprint());
+                cluster.advertiseRpcListener(transport.localPort());
             }
             return new MemberRpcServices(
                     member, transport, inBand ? Function.identity() : cluster::rpcEndpoint);
@@ -96,26 +94,16 @@ public final class MemberRpcServices implements MemberRpcGateways, AutoCloseable
         String selected = config.getRpcTransport();
         MemberRpcTransport.Provider provider = MemberRpcTransport.load(selected);
         MemberEndpoint bind = new MemberEndpoint(local.getHost(), config.getRpcPort());
-        MemberRpcTransport.Credentials credentials =
-                new MemberRpcTransport.Credentials(
-                        configuredPath(config.getRpcCertificateChain()),
-                        configuredPath(config.getRpcPrivateKey()),
-                        configuredPath(config.getRpcTrustBundle()));
         try {
             return provider.bind(
                     bind,
                     Duration.ofMillis(config.getRpcRequestTimeoutMillis()),
-                    credentials,
                     config.getRpcOptions(),
                     handler);
         } catch (IOException failure) {
             throw new UncheckedIOException(
                     "Cannot start " + selected + " member RPC at " + bind, failure);
         }
-    }
-
-    private static Path configuredPath(String value) {
-        return value == null || value.isBlank() ? null : Path.of(value);
     }
 
     /**

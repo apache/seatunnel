@@ -89,7 +89,7 @@ class HazelcastMemberRpcOperationTest {
             when(receiver.handleMemberRpc(any(byte[].class)))
                     .thenAnswer(
                             call -> {
-                                MemberRpcCaller.require(local, null);
+                                MemberRpcCaller.require(local);
                                 assertEquals(MDCContext.of(73L, 4L, 9L), MDCContext.current());
                                 byte[] request = call.getArgument(0);
                                 return CompletableFuture.completedFuture(
@@ -134,7 +134,7 @@ class HazelcastMemberRpcOperationTest {
             when(service.handleMemberRpc(any(byte[].class)))
                     .thenAnswer(
                             call -> {
-                                MemberRpcCaller.require(local, null);
+                                MemberRpcCaller.require(local);
                                 byte[] frame = call.getArgument(0);
                                 if (frame.length == 1) {
                                     return CompletableFuture.completedFuture(frame);

@@ -49,10 +49,6 @@ public class MemberRpcSelectionTest {
 
     @Test
     void independentlyInstalledProvidersCanReplaceBothDefaults() {
-        EngineConfig config = new EngineConfig();
-        config.setClusterBackend(CLUSTER);
-        assertEquals("grpc", config.getRpcTransport());
-        assertEquals("rocksdb", config.getStoreBackend());
         String yaml =
                 String.join(
                         "\n",
@@ -68,7 +64,7 @@ public class MemberRpcSelectionTest {
                         "      backend: " + STORE,
                         "      options:",
                         "        database: testing");
-        config =
+        EngineConfig config =
                 new TestCluster()
                         .loadMemberConfiguration(
                                 yaml.getBytes(StandardCharsets.UTF_8),
@@ -84,7 +80,7 @@ public class MemberRpcSelectionTest {
                         IndependentMemberStateStores.open(
                                 config, membership, services.commands().workerErrorCounters())) {
             assertEquals(STORE, states.backendIdentifier());
-            verify(membership).advertiseRpcListener(6103, "test-peer");
+            verify(membership).advertiseRpcListener(6103);
             verify(member, never()).getMemberBindings();
         }
         assertThrows(
@@ -95,10 +91,33 @@ public class MemberRpcSelectionTest {
                 () -> MemberRpcTransport.load("uninstalled-transport"));
     }
 
+    @Test
+    void clusterDefaultsApplyOnlyWhenAServiceWasOmitted() {
+        EngineConfig config = new EngineConfig();
+        config.setClusterBackend(CLUSTER);
+        IllegalArgumentException missing =
+                assertThrows(IllegalArgumentException.class, config::validateBackends);
+        assertEquals(
+                "Cluster backend " + CLUSTER + " requires an explicit rpc.transport",
+                missing.getMessage());
+
+        config.setRpcTransport(CARRIER);
+        config.validateBackends();
+        assertEquals(STORE, config.getStoreBackend());
+        config.setStoreBackend("alternate-store");
+        config.validateBackends();
+        assertEquals("alternate-store", config.getStoreBackend());
+    }
+
     public static final class TestCluster implements ClusterConfigurationProvider {
         @Override
         public String identifier() {
             return CLUSTER;
+        }
+
+        @Override
+        public String defaultStoreBackend() {
+            return STORE;
         }
 
         @Override
@@ -117,22 +136,11 @@ public class MemberRpcSelectionTest {
         public MemberRpcTransport bind(
                 MemberEndpoint bindAddress,
                 Duration timeout,
-                MemberRpcTransport.Credentials credentials,
-                MemberRpcTransport.Handler handler) {
-            throw new AssertionError("Transport must receive its configured options");
-        }
-
-        @Override
-        public MemberRpcTransport bind(
-                MemberEndpoint bindAddress,
-                Duration timeout,
-                MemberRpcTransport.Credentials credentials,
                 Map<String, String> options,
                 MemberRpcTransport.Handler handler) {
             assertEquals(Map.of("identity", "service-account"), options);
             MemberRpcTransport transport = mock(MemberRpcTransport.class);
             when(transport.localPort()).thenReturn(6103);
-            when(transport.localCertificateFingerprint()).thenReturn("test-peer");
             return transport;
         }
     }
@@ -158,9 +166,10 @@ public class MemberRpcSelectionTest {
     }
 
     @Test
-    void missingGrpcProviderStopsStartupBeforeAnyNativeGatewayIsOpened() {
+    void missingTransportProviderStopsStartupBeforeAnyNativeGatewayIsOpened() {
         EngineConfig config = new EngineConfig();
         config.setClusterBackend(CLUSTER);
+        config.setRpcTransport("uninstalled-transport");
         EngineMember member = mock(EngineMember.class);
         ZetaClusterBackend cluster = mock(ZetaClusterBackend.class);
         when(member.getClusterBackend()).thenReturn(cluster);
@@ -169,7 +178,8 @@ public class MemberRpcSelectionTest {
                 assertThrows(
                         IllegalArgumentException.class,
                         () -> MemberRpcServices.open(member, config));
-        assertEquals("No installed member RPC transport: grpc", failure.getMessage());
+        assertEquals(
+                "No installed member RPC transport: uninstalled-transport", failure.getMessage());
         verify(member, never()).getMemberBindings();
     }
 }
