@@ -26,15 +26,19 @@ import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
 import org.apache.seatunnel.engine.cluster.metadata.MetadataDirectoryFormat;
 import org.apache.seatunnel.engine.cluster.raft.RatisControlPlane;
+import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.EngineClientConfig;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.SeatunnelApplicationConfig;
 import org.apache.seatunnel.engine.common.config.cluster.ClusterBackend;
 import org.apache.seatunnel.engine.common.config.cluster.ClusterConfig;
 import org.apache.seatunnel.engine.common.config.cluster.ClusterWorkerConfig;
 import org.apache.seatunnel.engine.common.config.cluster.ControllerConfig;
 import org.apache.seatunnel.engine.common.config.cluster.ControllerVoter;
+import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
+import org.apache.seatunnel.engine.common.config.server.CheckpointStorageConfig;
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
@@ -45,6 +49,7 @@ import org.apache.seatunnel.engine.core.job.ConnectorJarType;
 import org.apache.seatunnel.engine.rpc.GrpcRpcClient;
 import org.apache.seatunnel.engine.rpc.HandshakeResponse;
 import org.apache.seatunnel.engine.rpc.StaticCoordinatorDirectory;
+import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
@@ -59,9 +64,12 @@ import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.cluster.Address;
+import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 
 import java.io.IOException;
 import java.net.ServerSocket;
@@ -78,6 +86,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
@@ -225,6 +234,26 @@ class QuorumWorkerNodeTest {
 
                 HttpResponse<String> metrics = get(client, workerHttpPort, "/metrics");
                 Assertions.assertEquals(200, metrics.statusCode(), metrics.body());
+
+                // The controller discovers a worker's REST port from the worker itself, not from
+                // the leader, so cluster-wide log fan-out can reach this node.
+                String clusterId =
+                        MetadataDirectoryFormat.readClusterId(metadataDirectory).orElseThrow();
+                try (GrpcRpcClient rpc =
+                        GrpcRpcClient.builder()
+                                .setClusterId(clusterId)
+                                .setCoordinatorDirectory(
+                                        new StaticCoordinatorDirectory(false, null))
+                                .build()) {
+                    int discovered =
+                            CoordinatorRpc.decodeNodeHttpPortResponse(
+                                    rpc.call(
+                                            node.getWorkerAddress(),
+                                            CoordinatorRpc.NODE_HTTP_PORT,
+                                            0L,
+                                            CoordinatorRpc.encodeNodeHttpPortRequest()));
+                    Assertions.assertEquals(workerHttpPort, discovered);
+                }
 
                 // Coordinator-bound reads are proxied to the leader and must look identical.
                 HttpResponse<String> overview = get(client, workerHttpPort, "/overview");
@@ -556,6 +585,218 @@ class QuorumWorkerNodeTest {
                     Assertions.assertArrayEquals(jarData, Files.readAllBytes(stored));
                 }
             }
+        }
+    }
+
+    /**
+     * Runs one job on each control plane and compares the terminal status.
+     *
+     * <p>The Hazelcast fixture binds port 0 with auto-increment disabled so it does not scan the
+     * default 5801-5900 range, and the quorum fixture uses the same real controller and worker as
+     * the other tests. Both submissions use the same job description.
+     */
+    @Test
+    @Timeout(240)
+    void runsTheSameJobOnBothControlPlanes() throws Exception {
+        String jobPath =
+                Paths.get(
+                                getClass()
+                                        .getClassLoader()
+                                        .getResource("quorum_fake_to_console.conf")
+                                        .toURI())
+                        .toString();
+
+        JobStatus hazelcast = runOnHazelcast(jobPath);
+        JobStatus quorum = runOnQuorum(jobPath, tempDir.resolve("two-plane-raft"));
+
+        Assertions.assertEquals(JobStatus.FINISHED, hazelcast);
+        Assertions.assertEquals(hazelcast, quorum);
+    }
+
+    private JobStatus runOnHazelcast(String jobPath) throws Exception {
+        String clusterName = "two-plane-" + UUID.randomUUID();
+        HazelcastInstanceImpl master = null;
+        HazelcastInstanceImpl worker = null;
+        SeaTunnelConfig masterConfig = hazelcastConfig(clusterName, null);
+        try {
+            master = SeaTunnelServerStarter.createMasterHazelcastInstance(masterConfig);
+            Address masterAddress = master.getCluster().getLocalMember().getAddress();
+            String masterMember = masterAddress.getHost() + ":" + masterAddress.getPort();
+            SeaTunnelConfig workerConfig = hazelcastConfig(clusterName, masterMember);
+            // The physical plan places the enumerator and the source/sink group in separate
+            // slots; one slot would fail the second request with NoEnoughResourceException.
+            workerConfig.getEngineConfig().getSlotServiceConfig().setSlotNum(4);
+            worker = SeaTunnelServerStarter.createWorkerHazelcastInstance(workerConfig);
+            HazelcastInstanceImpl startedMaster = master;
+            await(
+                    () -> startedMaster.getCluster().getMembers().size() >= 2,
+                    60_000,
+                    "the Hazelcast worker to join");
+
+            ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+            clientConfig.setClusterName(clusterName);
+            clientConfig.getNetworkConfig().addAddress(masterMember);
+            Common.setDeployMode(DeployMode.CLIENT);
+            JobConfig jobConfig = new JobConfig();
+            jobConfig.setName("two-plane-hazelcast");
+
+            try (SeaTunnelClient client = new SeaTunnelClient(clientConfig)) {
+                return client.createExecutionContext(jobPath, jobConfig, masterConfig)
+                        .execute()
+                        .waitForJobCompleteV2()
+                        .getStatus();
+            }
+        } finally {
+            shutdown(worker);
+            shutdown(master);
+        }
+    }
+
+    private JobStatus runOnQuorum(String jobPath, Path metadataDirectory) throws Exception {
+        String raftAddress = "127.0.0.1:" + freePort();
+        SeaTunnelConfig controllerConfig =
+                controllerConfig(metadataDirectory, ControllerVoter.parse("1@" + raftAddress));
+
+        try (RatisControlPlane plane = SeaTunnelQuorumController.start(controllerConfig);
+                SeaTunnelQuorumController.ControllerRpc controllerRpc =
+                        SeaTunnelQuorumController.startRpc(controllerConfig, plane)) {
+            await(plane.server()::isLeaderReady, 30_000, "ready leader");
+            await(
+                    controllerRpc.getNode().getCoordinatorService()::isCoordinatorActive,
+                    30_000,
+                    "active coordinator");
+
+            try (QuorumWorkerNode worker = QuorumWorkerNode.start(workerConfig(controllerConfig))) {
+                await(
+                        () -> !plane.coordinator().membership().members().isEmpty(),
+                        30_000,
+                        "worker registered with the coordinator");
+
+                EngineClientConfig clientConfig = new EngineClientConfig();
+                clientConfig.setClusterName("prod");
+                clientConfig.setControllers(
+                        Collections.singletonList("127.0.0.1:" + controllerRpc.getPort()));
+                Common.setDeployMode(DeployMode.CLIENT);
+                JobConfig jobConfig = new JobConfig();
+                jobConfig.setName("two-plane-quorum");
+
+                try (SeaTunnelClient client = new SeaTunnelClient(clientConfig)) {
+                    return client.createExecutionContext(jobPath, jobConfig, controllerConfig)
+                            .execute()
+                            .waitForJobCompleteV2()
+                            .getStatus();
+                }
+            }
+        }
+    }
+
+    /**
+     * Runs a streaming job until two checkpoints are committed, then cancels it.
+     *
+     * <p>This is the quorum-plane checkpoint fixture: the controller owns the checkpoint
+     * coordinator and the worker reports barriers over the engine transport; the files must land in
+     * the configured local-file storage.
+     */
+    @Test
+    @Timeout(240)
+    void persistsCheckpointsForAStreamingJobOnTheQuorumPlane() throws Exception {
+        Path checkpointRoot = tempDir.resolve("quorum-checkpoints");
+        Path metadataDirectory = tempDir.resolve("checkpoint-metadata");
+        String raftAddress = "127.0.0.1:" + freePort();
+        SeaTunnelConfig controllerConfig =
+                controllerConfig(metadataDirectory, ControllerVoter.parse("1@" + raftAddress));
+        CheckpointStorageConfig storage = new CheckpointStorageConfig();
+        storage.setStorage("localfile");
+        Map<String, String> storageOptions = new HashMap<>();
+        storageOptions.put("namespace", checkpointRoot.toString());
+        storage.setStoragePluginConfig(storageOptions);
+        CheckpointConfig checkpointConfig = new CheckpointConfig();
+        checkpointConfig.setStorage(storage);
+        controllerConfig.getEngineConfig().setCheckpointConfig(checkpointConfig);
+
+        String jobPath =
+                Paths.get(
+                                getClass()
+                                        .getClassLoader()
+                                        .getResource("quorum_streaming_fake_to_console.conf")
+                                        .toURI())
+                        .toString();
+
+        try (RatisControlPlane plane = SeaTunnelQuorumController.start(controllerConfig);
+                SeaTunnelQuorumController.ControllerRpc controllerRpc =
+                        SeaTunnelQuorumController.startRpc(controllerConfig, plane)) {
+            await(plane.server()::isLeaderReady, 30_000, "ready leader");
+            await(
+                    controllerRpc.getNode().getCoordinatorService()::isCoordinatorActive,
+                    30_000,
+                    "active coordinator");
+
+            try (QuorumWorkerNode worker = QuorumWorkerNode.start(workerConfig(controllerConfig))) {
+                await(
+                        () -> !plane.coordinator().membership().members().isEmpty(),
+                        30_000,
+                        "worker registered with the coordinator");
+
+                EngineClientConfig clientConfig = new EngineClientConfig();
+                clientConfig.setClusterName("prod");
+                clientConfig.setControllers(
+                        Collections.singletonList("127.0.0.1:" + controllerRpc.getPort()));
+                Common.setDeployMode(DeployMode.CLIENT);
+                JobConfig jobConfig = new JobConfig();
+                jobConfig.setName("quorum-streaming-checkpoint");
+
+                try (SeaTunnelClient client = new SeaTunnelClient(clientConfig)) {
+                    ClientJobProxy proxy =
+                            client.createExecutionContext(jobPath, jobConfig, controllerConfig)
+                                    .execute();
+                    Path jobCheckpoints = checkpointRoot.resolve(Long.toString(proxy.getJobId()));
+                    await(
+                            () -> checkpointIds(jobCheckpoints).size() >= 2,
+                            60_000,
+                            "two committed checkpoints");
+                    Assertions.assertTrue(
+                            Collections.max(checkpointIds(jobCheckpoints)) >= 1L,
+                            "The checkpoint sequence must start from a committed checkpoint");
+
+                    proxy.cancelJob();
+                    Assertions.assertEquals(
+                            JobStatus.CANCELED, proxy.waitForJobCompleteV2().getStatus());
+                }
+            }
+        }
+    }
+
+    private static List<Long> checkpointIds(Path directory) {
+        if (!Files.isDirectory(directory)) {
+            return Collections.emptyList();
+        }
+        try (java.util.stream.Stream<Path> files = Files.list(directory)) {
+            return files.map(path -> path.getFileName().toString())
+                    .filter(name -> name.endsWith(".ser"))
+                    .map(
+                            name ->
+                                    Long.parseLong(
+                                            name.substring(
+                                                    name.lastIndexOf('-') + 1, name.length() - 4)))
+                    .collect(java.util.stream.Collectors.toList());
+        } catch (IOException e) {
+            throw new IllegalStateException("Cannot list checkpoints in " + directory, e);
+        }
+    }
+
+    private static SeaTunnelConfig hazelcastConfig(String clusterName, String masterMember) {
+        SeaTunnelConfig config = new SeaTunnelConfig();
+        config.getEngineConfig().setMode(ExecutionMode.CLUSTER);
+        config.getEngineConfig().getClusterConfig().setBackend(ClusterBackend.HAZELCAST);
+        SeatunnelApplicationConfig.configure(config, clusterName, masterMember, 1);
+        config.getHazelcastConfig().getNetworkConfig().setPort(0).setPortAutoIncrement(false);
+        config.getHazelcastConfig().setProperty("hazelcast.logging.type", "slf4j");
+        return config;
+    }
+
+    private static void shutdown(HazelcastInstanceImpl instance) {
+        if (instance != null) {
+            instance.shutdown();
         }
     }
 

@@ -40,6 +40,7 @@ import java.util.stream.Collectors;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -185,6 +186,42 @@ class RatisControlPlaneTest {
             if (fourth != null) {
                 fourth.close();
             }
+            for (RatisControlPlane plane : planes) {
+                plane.close();
+            }
+        }
+    }
+
+    @Test
+    void electsANewCoordinatorAfterTheLeaderStops() throws Exception {
+        String clusterId = UUID.randomUUID().toString();
+        Map<String, String> three = new LinkedHashMap<>();
+        for (int i = 1; i <= 3; i++) {
+            three.put("n" + i, "127.0.0.1:" + freePort());
+        }
+
+        List<RatisControlPlane> planes = new ArrayList<>();
+        try {
+            for (int i = 1; i <= 3; i++) {
+                Path directory = tempDir.resolve("failover-n" + i);
+                MetadataDirectoryFormat.initialize(directory, "prod", clusterId);
+                planes.add(startPlane(directory, "n" + i, three));
+            }
+            RatisControlPlane leader = awaitLeader(planes);
+
+            // A graceful stop is the strongest partition the metadata group can observe: the
+            // remaining two voters must elect a replacement and keep committing.
+            leader.close();
+            planes.remove(leader);
+
+            RatisControlPlane replacement = awaitLeader(planes);
+            assertNotSame(leader, replacement);
+            assertTrue(replacement.server().isLeaderReady());
+            replacement
+                    .coordinator()
+                    .registerWorker("w-after-failover", "process-after", "host-a:5801");
+            assertNotNull(replacement.server().snapshot().getWorkers().get("w-after-failover"));
+        } finally {
             for (RatisControlPlane plane : planes) {
                 plane.close();
             }

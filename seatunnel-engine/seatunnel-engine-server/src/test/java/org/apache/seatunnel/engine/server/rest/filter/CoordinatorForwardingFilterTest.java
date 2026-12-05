@@ -112,6 +112,62 @@ class CoordinatorForwardingFilterTest {
     }
 
     @Test
+    void followsTheNewLeaderAfterTheElectionMovesTheDirectory() throws Exception {
+        HttpServer replacement = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        AtomicReference<String> replacementPath = new AtomicReference<>();
+        replacement.createContext(
+                "/api/overview",
+                exchange -> {
+                    replacementPath.set(exchange.getRequestURI().getPath());
+                    byte[] body = "{\"leader\":\"new\"}".getBytes(StandardCharsets.UTF_8);
+                    exchange.sendResponseHeaders(200, body.length);
+                    exchange.getResponseBody().write(body);
+                    exchange.close();
+                });
+        replacement.start();
+        try {
+            Address firstLeader = new Address("127.0.0.1", 6001);
+            Address secondLeader = new Address("127.0.0.1", 6003);
+            AtomicReference<Address> leader = new AtomicReference<>(firstLeader);
+            RestNodeContext context = mock(RestNodeContext.class);
+            when(context.isHazelcast()).thenReturn(false);
+            when(context.isCoordinator()).thenReturn(false);
+            when(context.localAddress()).thenReturn(new Address("127.0.0.1", 6002));
+            when(context.masterAddress()).thenAnswer(invocation -> leader.get());
+            when(context.nodeHttpPort(firstLeader)).thenReturn(leaderPort);
+            when(context.nodeHttpPort(secondLeader)).thenReturn(replacement.getAddress().getPort());
+
+            CoordinatorForwardingFilter filter =
+                    new CoordinatorForwardingFilter(context, contextConfig());
+
+            HttpServletResponse firstResponse = servletResponse();
+            filter.doFilter(
+                    coordinatorRequest("/api/overview", null),
+                    firstResponse,
+                    mock(FilterChain.class));
+            assertEquals("/api/overview", receivedPath.get());
+            assertEquals(
+                    "{\"runningJobs\":\"0\"}",
+                    ((RecordingServletOutputStream) firstResponse.getOutputStream()).text());
+
+            // The directory now names the elected replacement; the next request must not be sent
+            // to the node that used to lead.
+            leader.set(secondLeader);
+            HttpServletResponse secondResponse = servletResponse();
+            filter.doFilter(
+                    coordinatorRequest("/api/overview", null),
+                    secondResponse,
+                    mock(FilterChain.class));
+            assertEquals("/api/overview", replacementPath.get());
+            assertEquals(
+                    "{\"leader\":\"new\"}",
+                    ((RecordingServletOutputStream) secondResponse.getOutputStream()).text());
+        } finally {
+            replacement.stop(0);
+        }
+    }
+
+    @Test
     void answersNodeLocalPathsOnTheFollower() throws Exception {
         RestNodeContext context = quorumFollower(new Address("127.0.0.1", 6001));
 
