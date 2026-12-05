@@ -18,6 +18,7 @@
 package org.apache.seatunnel.core.starter.utils;
 
 import org.apache.seatunnel.shade.com.typesafe.config.Config;
+import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigValueFactory;
 
 import org.apache.seatunnel.api.table.factory.Factory;
@@ -37,6 +38,21 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 class ConfigValidationUtilsTest {
+
+    @Test
+    void shouldValidateWindowWithoutInterval() {
+        for (String window : new String[] {"{ start = \"23:00\" }", "{}", "null"}) {
+            Config config =
+                    ConfigFactory.parseString(
+                            "env { job.mode = BATCH, sink.flush { window = " + window + " } }");
+            ConfigCheckException error =
+                    Assertions.assertThrows(
+                            ConfigCheckException.class,
+                            () -> ConfigValidationUtils.validate(config));
+            Assertions.assertTrue(
+                    error.getMessage().contains("sink.flush.window"), error::toString);
+        }
+    }
 
     @Test
     void shouldUseFactoryClassLoader() throws Exception {

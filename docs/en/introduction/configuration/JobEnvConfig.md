@@ -63,6 +63,30 @@ Interval (ms) at which the engine injects a `FlushSignal` into the pipeline to d
 
 Values below 100ms are not recommended — excessive signals consume pipeline queue capacity, crowding out normal data records, and trigger empty flushes when no data has been buffered yet, increasing Sink I/O overhead.
 
+### sink.flush.window
+
+Optional daily window for the Zeta sink flush timer in batch and streaming jobs. For example, attempt a timer flush every five seconds from 23:00 through the following morning.
+
+```hocon
+env {
+  job.mode = "STREAMING"
+  sink.flush {
+    interval = 5000
+    window {
+      start = "23:00"
+      end = "06:00"
+      timezone = "America/New_York"
+    }
+  }
+}
+```
+
+Set both bounds in 24-hour `HH:mm` format and provide an IANA time zone ID. The start is inclusive and the end is exclusive. A start later than the end crosses midnight. Zeta rejects incomplete windows, blank or invalid values, and equal bounds at submission.
+
+Each tick uses local time in the configured zone. Nonexistent times during a spring-forward transition have no ticks. Both occurrences of a repeated time during a fall-back transition are evaluated against the window. Outside the window the source skips the tick before acquiring the checkpoint lock. Skipped ticks are discarded and counted by the source metric `FlushWindowSkippedTicksTotal`. `FlushSignalTotal` counts only transmitted signals. A tick admitted inside the window can finish after the window closes.
+
+Omit the window to run the timer at its configured interval throughout the day. An interval of zero or less disables the timer regardless of the window. Checkpoints, connector batch-size triggers, and writer close can still flush at any hour.
+
 ## Flink Engine Parameter
 
 Here are some SeaTunnel parameter names corresponding to the names in Flink, not all of them. Please refer to the official [Flink Documentation](https://flink.apache.org/).

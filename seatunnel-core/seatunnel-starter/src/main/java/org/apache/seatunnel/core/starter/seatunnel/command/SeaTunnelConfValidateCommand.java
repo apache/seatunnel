@@ -107,7 +107,11 @@ public class SeaTunnelConfValidateCommand implements Command<ClientCommandArgs> 
             Config config = ConfigBuilder.of(configPath, clientCommandArgs.getVariables());
 
             if (config.hasPath("env")) {
-                ReadonlyConfig envConfig = ReadonlyConfig.fromConfig(config.getConfig("env"));
+                ReadonlyConfig envConfig =
+                        ReadonlyConfig.fromMap(
+                                EnvOptionRule.normalizeTimerOptions(
+                                        ReadonlyConfig.fromConfig(config.getConfig("env"))
+                                                .getSourceMap()));
                 OptionRule envRule = new EnvOptionRule().optionRule();
                 ConfigValidator.of(envConfig).validate(envRule);
                 validateOptionTypes(envConfig, envRule);
