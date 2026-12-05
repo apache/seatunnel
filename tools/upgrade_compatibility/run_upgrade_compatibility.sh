@@ -430,6 +430,28 @@ YAML
     grep -Fq "Started isolated worker" "${dist}/launcher.log" || fail "Isolated member startup failed; see ${dist}/launcher.log"
 }
 
+verify_storage_plugins() {
+    local classes="$1" old_classpath="$2" current_classpath="$3"
+    local java_bin="${JAVA_HOME:+${JAVA_HOME}/bin/}"
+    local plugin_dir="${classes}/release-plugins" plugin_jar="${classes}/release-storage-plugins.jar"
+    mkdir -p "${plugin_dir}"
+    # Run the unchanged implementation bytecode from the released distribution against the new SPI.
+    (cd "${plugin_dir}" && "${java_bin}jar" xf "${OLD_DIST_DIR}/starter/seatunnel-starter.jar" \
+        org/apache/seatunnel/engine/imap/storage/file org/apache/seatunnel/engine/checkpoint/storage/localfile \
+        org/apache/seatunnel/engine/checkpoint/storage/hdfs \
+        META-INF/services/org.apache.seatunnel.engine.imap.storage.api.IMapStorageFactory \
+        META-INF/services/org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorageFactory)
+    "${java_bin}jar" cf "${plugin_jar}" -C "${plugin_dir}" .
+    run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${java_bin}java" -cp "${classes}:${plugin_jar}:${current_classpath}" \
+        LegacyStorageSpiProbe write "${classes}/release-storage" release-storage-plugins.jar
+    run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${java_bin}java" -cp "${classes}:${current_classpath}" \
+        LegacyStorageSpiProbe read "${classes}/release-storage"
+    run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${java_bin}java" -cp "${classes}:${current_classpath}" \
+        LegacyStorageSpiProbe write "${classes}/current-storage"
+    run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${java_bin}java" -cp "${classes}:${old_classpath}" \
+        LegacyStorageSpiProbe read "${classes}/current-storage" seatunnel-starter.jar
+}
+
 verify_release_sdk() {
     local classes="${RUN_DIR}/release-sdk-classes"
     local old_classpath="${OLD_DIST_DIR}/starter/seatunnel-starter.jar:${OLD_DIST_DIR}/lib/*:${OLD_DIST_DIR}/starter/logging/*"
@@ -452,18 +474,7 @@ verify_release_sdk() {
         "${ROOT_DIR}/tools/upgrade_compatibility/fixtures/LegacySdkProbe.java" \
         "${ROOT_DIR}/tools/upgrade_compatibility/fixtures/LegacySlotProfileProbe.java" \
         "${ROOT_DIR}/tools/upgrade_compatibility/fixtures/LegacyStorageSpiProbe.java"
-    local plugin_dir="${classes}/release-plugins" plugin_jar="${classes}/release-storage-plugins.jar"
-    mkdir -p "${plugin_dir}"
-    # Run the unchanged implementation bytecode from the released distribution against the new SPI.
-    (cd "${plugin_dir}" && "${java_bin}jar" xf "${OLD_DIST_DIR}/starter/seatunnel-starter.jar" \
-        org/apache/seatunnel/engine/imap/storage/file org/apache/seatunnel/engine/checkpoint/storage/localfile \
-        META-INF/services/org.apache.seatunnel.engine.imap.storage.api.IMapStorageFactory \
-        META-INF/services/org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorageFactory)
-    "${java_bin}jar" cf "${plugin_jar}" -C "${plugin_dir}" .
-    run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${java_bin}java" -cp "${classes}:${plugin_jar}:${current_classpath}" \
-        LegacyStorageSpiProbe write "${classes}/storage"
-    run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${java_bin}java" -cp "${classes}:${current_classpath}" \
-        LegacyStorageSpiProbe read "${classes}/storage"
+    verify_storage_plugins "${classes}" "${old_classpath}" "${current_classpath}"
     local slot_fixture="${classes}/release-slot-allocation.bin"
     "${java_bin}java" -cp "${classes}:${old_classpath}" LegacySlotProfileProbe write "${slot_fixture}"
     "${java_bin}java" -cp "${classes}:${current_classpath}" LegacySlotProfileProbe verify "${slot_fixture}"

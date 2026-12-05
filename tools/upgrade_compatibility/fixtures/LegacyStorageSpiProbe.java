@@ -23,6 +23,7 @@ import org.apache.seatunnel.engine.imap.storage.api.IMapStorageFactory;
 
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.ServiceLoader;
 
@@ -30,38 +31,92 @@ import java.util.ServiceLoader;
 public final class LegacyStorageSpiProbe {
     public static void main(String[] args) throws Exception {
         boolean write = "write".equals(args[0]);
+        if (!write && !"read".equals(args[0])) {
+            throw new IllegalArgumentException("Unknown storage operation " + args[0]);
+        }
         Path root = Path.of(args[1]);
-        IMapStorageFactory maps = ServiceLoader.load(IMapStorageFactory.class).stream()
-                .map(ServiceLoader.Provider::get)
-                .filter(factory -> "hdfs".equals(factory.factoryIdentifier()))
-                .findFirst().orElseThrow();
-        CheckpointStorageFactory snapshots = ServiceLoader.load(CheckpointStorageFactory.class).stream()
-                .map(ServiceLoader.Provider::get)
-                .filter(factory -> "localfile".equals(factory.factoryIdentifier()))
-                .findFirst().orElseThrow();
-        checkProvider(maps, write ? "release-storage-plugins.jar" : "seatunnel-engine-store-hazelcast-imap-file-");
-        checkProvider(snapshots, write ? "release-storage-plugins.jar" : "seatunnel-engine-store-checkpoint-local-file-");
-        IMapStorage map = maps.create(Map.of("businessName", "spi", "clusterName", "upgrade",
-                "fs.defaultFS", "file:///", "namespace", root.resolve("map").toString()));
-        CheckpointStorage storage = snapshots.create(Map.of("namespace", root.resolve("checkpoint").toString()));
-        byte[] expected = {3, 1, 0};
+        String releasedJar = args.length == 3 ? args[2] : null;
+        IMapStorageFactory maps =
+                ServiceLoader.load(IMapStorageFactory.class).stream()
+                        .map(ServiceLoader.Provider::get)
+                        .filter(factory -> "hdfs".equals(factory.factoryIdentifier()))
+                        .findFirst()
+                        .orElseThrow();
+        checkProvider(maps, releasedJar, "seatunnel-engine-store-hazelcast-imap-file-");
+        IMapStorage map =
+                maps.create(
+                        Map.of(
+                                "businessName",
+                                "spi",
+                                "clusterName",
+                                "upgrade",
+                                "fs.defaultFS",
+                                "file:///",
+                                "namespace",
+                                root.resolve("map").toString()));
         try {
             if (write) {
-                map.store("released", 310L);
-                storage.storeCheckPoint(PipelineState.builder()
-                        .jobId("310").pipelineId(1).checkpointId(2).states(expected).build());
-            } else if (!Long.valueOf(310L).equals(map.loadAll().get("released"))
-                    || !Arrays.equals(expected, storage.getCheckpoint("310", "1", "2").getStates())) {
-                throw new AssertionError("Could not read the released plugins' records");
+                map.store("job", 310L);
+            } else if (!Long.valueOf(310L).equals(map.loadAll().get("job"))) {
+                throw new AssertionError("Could not recover the IMap record in " + root);
             }
         } finally {
             map.destroy(false);
         }
+        checkCheckpoint(
+                "localfile",
+                "seatunnel-engine-store-checkpoint-local-file-",
+                root,
+                releasedJar,
+                write);
+        checkCheckpoint(
+                "hdfs", "seatunnel-engine-store-checkpoint-hdfs-", root, releasedJar, write);
     }
 
-    private static void checkProvider(Object factory, String expected) throws Exception {
-        Path jar = Path.of(factory.getClass().getProtectionDomain().getCodeSource().getLocation().toURI());
-        if (!jar.getFileName().toString().startsWith(expected)) {
+    private static void checkCheckpoint(
+            String id, String artifact, Path root, String releasedJar, boolean write)
+            throws Exception {
+        CheckpointStorageFactory factory =
+                ServiceLoader.load(CheckpointStorageFactory.class).stream()
+                        .map(ServiceLoader.Provider::get)
+                        .filter(provider -> id.equals(provider.factoryIdentifier()))
+                        .findFirst()
+                        .orElseThrow();
+        checkProvider(factory, releasedJar, artifact);
+        // The 3.1.0 Hadoop provider consumes entries from its configuration during initialization.
+        Map<String, String> configuration = new HashMap<>();
+        configuration.put("namespace", root.resolve(id).toString());
+        CheckpointStorage storage = factory.create(configuration);
+        byte[] expected = {3, 1, 0};
+        if (write) {
+            storage.storeCheckPoint(
+                    PipelineState.builder()
+                            .jobId("310")
+                            .pipelineId(1)
+                            .checkpointId(2)
+                            .states(expected)
+                            .build());
+        } else {
+            PipelineState state = storage.getCheckpoint("310", "1", "2");
+            if (state == null || !Arrays.equals(expected, state.getStates())) {
+                throw new AssertionError("Could not recover the " + id + " checkpoint in " + root);
+            }
+        }
+    }
+
+    private static void checkProvider(Object factory, String releasedJar, String artifact)
+            throws Exception {
+        Path jar =
+                Path.of(
+                        factory.getClass()
+                                .getProtectionDomain()
+                                .getCodeSource()
+                                .getLocation()
+                                .toURI());
+        String name = jar.getFileName().toString();
+        boolean matches =
+                releasedJar == null ? name.startsWith(artifact) : name.equals(releasedJar);
+        if (!matches) {
             throw new AssertionError("Unexpected storage provider " + jar);
         }
     }

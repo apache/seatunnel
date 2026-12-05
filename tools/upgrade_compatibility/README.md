@@ -27,7 +27,10 @@ sink state from the older release and finish the restored job. For the 3.1.0
 baseline, the unmodified release CLI also lists the restored job, submits the
 output assertion job and cancels an endless restored job on the upgraded cluster.
 A Java client compiled against 3.1.0 runs with the current distribution's JARs
-to check binary linkage of the published SDK.
+to check binary linkage of the published SDK. The storage check loads the 3.1.0
+plugin classes against the current SPI. Each version then reads IMap file records
+and checkpoints written by the other. It exercises both the `localfile` and `hdfs`
+checkpoint providers on the local filesystem.
 
 ## Current Scenarios
 
