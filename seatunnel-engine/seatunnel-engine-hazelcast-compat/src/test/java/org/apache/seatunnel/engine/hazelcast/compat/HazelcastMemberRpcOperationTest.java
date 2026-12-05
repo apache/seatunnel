@@ -42,24 +42,33 @@ import com.hazelcast.core.Hazelcast;
 import com.hazelcast.instance.impl.HazelcastInstanceProxy;
 import com.hazelcast.internal.cluster.ClusterService;
 import com.hazelcast.internal.nio.BufferObjectDataInput;
+import com.hazelcast.internal.util.executor.ManagedExecutorService;
 import com.hazelcast.jet.impl.LiveOperationRegistry;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.spi.impl.NodeEngine;
+import com.hazelcast.spi.impl.executionservice.ExecutionService;
 import com.hazelcast.spi.impl.operationservice.ExceptionAction;
 import com.hazelcast.spi.impl.operationservice.OperationAccessor;
 
 import java.io.EOFException;
 import java.io.IOException;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyInt;
 import static org.mockito.Mockito.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -81,6 +90,7 @@ class HazelcastMemberRpcOperationTest {
                     .thenAnswer(
                             call -> {
                                 MemberRpcCaller.require(local, null);
+                                assertEquals(MDCContext.of(73L, 4L, 9L), MDCContext.current());
                                 byte[] request = call.getArgument(0);
                                 return CompletableFuture.completedFuture(
                                         new byte[] {request[1], request[0]});
@@ -93,8 +103,9 @@ class HazelcastMemberRpcOperationTest {
                 await().atMost(20, TimeUnit.SECONDS)
                         .until(() -> first.getCluster().getMembers().size() == 2);
                 try (MemberRpcTransport sender =
-                        new HazelcastMemberRpcTransport(
-                                first.getOriginal().node.getNodeEngine(), 10_000)) {
+                                new HazelcastMemberRpcTransport(
+                                        first.getOriginal().node.getNodeEngine(), 10_000);
+                        MDCContext ignored = MDCContext.of(73L, 4L, 9L).activate()) {
                     assertArrayEquals(
                             new byte[] {2, 4},
                             sender.request(remote, new byte[] {4, 2}).get(15, TimeUnit.SECONDS));
@@ -105,6 +116,45 @@ class HazelcastMemberRpcOperationTest {
             }
         } finally {
             first.getLifecycleService().terminate();
+        }
+    }
+
+    @Test
+    void concurrentHandlersCanWaitForNestedRequestsToTheSameMember() throws Exception {
+        SeaTunnelServer service = mock(SeaTunnelServer.class);
+        when(service.getLiveOperationRegistry()).thenReturn(new LiveOperationRegistry());
+        HazelcastInstanceProxy node =
+                start("nested-member-rpc-" + UUID.randomUUID(), null, service);
+        MemberEndpoint local =
+                HazelcastMemberEndpoints.toEndpoint(
+                        node.getCluster().getLocalMember().getAddress());
+        CountDownLatch bothHandlers = new CountDownLatch(2);
+        try (MemberRpcTransport transport =
+                new HazelcastMemberRpcTransport(node.getOriginal().node.getNodeEngine(), 10_000)) {
+            when(service.handleMemberRpc(any(byte[].class)))
+                    .thenAnswer(
+                            call -> {
+                                MemberRpcCaller.require(local, null);
+                                byte[] frame = call.getArgument(0);
+                                if (frame.length == 1) {
+                                    return CompletableFuture.completedFuture(frame);
+                                }
+                                // Hold as many outer handlers as there are Hazelcast generic
+                                // operation threads.
+                                bothHandlers.countDown();
+                                assertTrue(bothHandlers.await(5, TimeUnit.SECONDS));
+                                byte[] nested =
+                                        transport
+                                                .request(local, new byte[] {frame[1]})
+                                                .get(5, TimeUnit.SECONDS);
+                                return CompletableFuture.completedFuture(nested);
+                            });
+            CompletableFuture<byte[]> first = transport.request(local, new byte[] {0, 1});
+            CompletableFuture<byte[]> second = transport.request(local, new byte[] {0, 2});
+            assertArrayEquals(new byte[] {1}, first.get(10, TimeUnit.SECONDS));
+            assertArrayEquals(new byte[] {2}, second.get(10, TimeUnit.SECONDS));
+        } finally {
+            node.getLifecycleService().terminate();
         }
     }
 
@@ -134,7 +184,11 @@ class HazelcastMemberRpcOperationTest {
                                 .setEnabled(true)
                                 .setName(EngineMember.SERVICE_NAME)
                                 .setImplementation(service));
-        return (HazelcastInstanceProxy) Hazelcast.newHazelcastInstance(config);
+        HazelcastInstanceProxy node =
+                (HazelcastInstanceProxy) Hazelcast.newHazelcastInstance(config);
+        // These tests install a mock ManagedService, so register the dispatcher as init would.
+        HazelcastMemberRpcOperation.registerExecutor(node.getOriginal().node.getNodeEngine());
+        return node;
     }
 
     @Test
@@ -163,10 +217,38 @@ class HazelcastMemberRpcOperationTest {
         CompletableFuture<byte[]> engineReply = new CompletableFuture<>();
         when(engine.handleMemberRpc(frame)).thenReturn(engineReply);
         op.setService(engine);
+        ExecutionService execution = mock(ExecutionService.class);
+        ManagedExecutorService workers = mock(ManagedExecutorService.class);
+        when(node.getExecutionService()).thenReturn(execution);
+        when(execution.getExecutor(anyString())).thenReturn(workers);
+        AtomicReference<Runnable> submitted = new AtomicReference<>();
+        doAnswer(
+                        call -> {
+                            submitted.set(call.getArgument(0));
+                            return null;
+                        })
+                .when(workers)
+                .execute(any(Runnable.class));
         CompletableFuture<byte[]> pending = op.doRun();
+        verifyNoInteractions(engine);
+        submitted.get().run();
         byte[] reply = {11, 9};
         engineReply.complete(reply);
         assertArrayEquals(reply, pending.get());
+
+        CompletableFuture<byte[]> stale = op.doRun();
+        when(cluster.getMember(caller, callerId)).thenReturn(null);
+        submitted.get().run();
+        assertInstanceOf(
+                IllegalStateException.class,
+                assertThrows(ExecutionException.class, stale::get).getCause());
+        verify(engine).handleMemberRpc(frame);
+
+        when(cluster.getMember(caller, callerId)).thenReturn(mock(MemberImpl.class));
+        doThrow(new RejectedExecutionException("node stopping"))
+                .when(workers)
+                .execute(any(Runnable.class));
+        assertThrows(RejectedExecutionException.class, op::doRun);
     }
 
     @Test

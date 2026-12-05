@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server;
 import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.exception.EngineOperationException;
+import org.apache.seatunnel.engine.hazelcast.compat.HazelcastMemberRpcOperation;
 import org.apache.seatunnel.engine.server.observability.RealtimeMetricsService;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
 import org.apache.seatunnel.engine.server.service.jar.ConnectorPackageService;
@@ -91,6 +92,7 @@ public class SeaTunnelServer extends EngineMember
     @Override
     public void init(NodeEngine engine, Properties properties) {
         nodeEngine = (NodeEngineImpl) engine;
+        HazelcastMemberRpcOperation.registerExecutor(nodeEngine);
         seaTunnelHealthMonitor =
                 new SeaTunnelHealthMonitor(
                         nodeEngine.getNode(),

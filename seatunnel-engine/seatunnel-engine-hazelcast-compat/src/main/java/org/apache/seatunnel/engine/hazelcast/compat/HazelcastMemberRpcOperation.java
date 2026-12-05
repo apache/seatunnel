@@ -21,6 +21,7 @@ import org.apache.seatunnel.api.tracing.MDCContext;
 import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints;
 import org.apache.seatunnel.engine.cluster.hazelcast.MemberRpcCapabilities;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.rpc.MemberRpcCaller;
 import org.apache.seatunnel.engine.rpc.MemberRpcTransport;
 import org.apache.seatunnel.engine.server.EngineMember;
@@ -28,19 +29,33 @@ import org.apache.seatunnel.engine.server.operation.AsyncOperation;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.internal.nio.BufferObjectDataInput;
+import com.hazelcast.internal.util.executor.ExecutorType;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
+import com.hazelcast.spi.impl.NodeEngine;
 import com.hazelcast.spi.impl.operationservice.ExceptionAction;
 
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
 import java.util.UUID;
+import java.util.concurrent.CompletionStage;
+import java.util.function.Function;
 
 /** Delivers an opaque SeaTunnel RPC frame to the member incarnation observed before sending. */
 public final class HazelcastMemberRpcOperation extends AsyncOperation {
     /** First member-frame carrier in the service operation factory, following the 3.1.0 IDs. */
     public static final int TYPE = 18;
+
+    private static final String EXECUTOR_NAME = "seatunnel-member-rpc";
+
+    /** Registers the member's frame dispatcher with Hazelcast's node-owned cached worker pool. */
+    public static void registerExecutor(NodeEngine engine) {
+        // A handler may synchronously call another handler on this member, including itself.
+        // A fixed-size queueing executor can exhaust its workers waiting for those nested calls.
+        engine.getExecutionService()
+                .register(EXECUTOR_NAME, Integer.MAX_VALUE, Integer.MAX_VALUE, ExecutorType.CACHED);
+    }
 
     private UUID recipient;
     private byte[] frame;
@@ -60,33 +75,46 @@ public final class HazelcastMemberRpcOperation extends AsyncOperation {
     }
 
     @Override
-    protected PassiveCompletableFuture<byte[]> doRun() throws Exception {
+    protected PassiveCompletableFuture<byte[]> doRun() {
+        Address caller = getCallerAddress();
+        UUID callerId = getCallerUuid();
+        validateMembers(caller, callerId);
+        EngineMember member = getService();
+        return new PassiveCompletableFuture<>(
+                CompletableFuture.supplyAsync(
+                                () -> dispatch(member, caller, callerId),
+                                getNodeEngine().getExecutionService().getExecutor(EXECUTOR_NAME))
+                        .thenCompose(Function.identity())
+                        .thenApply(
+                                reply -> {
+                                    if (reply.length > MemberRpcTransport.MAX_FRAME_BYTES) {
+                                        throw new IllegalArgumentException(
+                                                "Member RPC reply exceeds the transport limit");
+                                    }
+                                    return reply;
+                                }));
+    }
+
+    private CompletionStage<byte[]> dispatch(EngineMember member, Address caller, UUID callerId) {
+        try (MDCContext ignored = context.activate()) {
+            // Recheck the incarnation after the handoff. The address can be reused by a new member.
+            validateMembers(caller, callerId);
+            return MemberRpcCaller.fromMember(
+                    HazelcastMemberEndpoints.toEndpoint(caller), member::handleMemberRpc, frame);
+        } catch (Exception failure) {
+            return CompletableFuture.failedFuture(failure);
+        }
+    }
+
+    private void validateMembers(Address caller, UUID callerId) {
         if (!recipient.equals(getNodeEngine().getLocalMember().getUuid())
                 || !MemberRpcCapabilities.supportsMemberFrames(getNodeEngine().getLocalMember())) {
             throw new IllegalStateException("Member RPC recipient changed before delivery");
         }
-        Address caller = getCallerAddress();
         if (caller == null
-                || getCallerUuid() == null
-                || getNodeEngine().getClusterService().getMember(caller, getCallerUuid()) == null) {
+                || callerId == null
+                || getNodeEngine().getClusterService().getMember(caller, callerId) == null) {
             throw new IllegalStateException("Member RPC caller is no longer a member");
-        }
-        EngineMember member = getService();
-        try (MDCContext ignored = context.activate()) {
-            return new PassiveCompletableFuture<>(
-                    MemberRpcCaller.fromMember(
-                                    HazelcastMemberEndpoints.toEndpoint(caller),
-                                    member::handleMemberRpc,
-                                    frame)
-                            .thenApply(
-                                    reply -> {
-                                        if (reply.length > MemberRpcTransport.MAX_FRAME_BYTES) {
-                                            throw new IllegalArgumentException(
-                                                    "Member RPC reply exceeds the transport limit");
-                                        }
-                                        return reply;
-                                    })
-                            .toCompletableFuture());
         }
     }
 
