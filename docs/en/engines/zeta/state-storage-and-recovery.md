@@ -24,7 +24,7 @@ SeaTunnel 3.1.0 configurations continue to start the Hazelcast backend. It owns 
 
 During a rolling upgrade with 3.1.0, old and new Hazelcast members can take either role. Rolling upgrades across coordination backends are unsupported. Two independent election systems can elect two active coordinators. Changing the backend requires a separate deployment.
 
-The additional coordinator election providers, gRPC transport and RocksDB stores are experimental components. Their component tests exercise each implementation separately. A complete Kubernetes, etcd, Raft or ZooKeeper engine backend is a future extension. Selecting an unavailable backend fails at startup. Independent backends default to gRPC and RocksDB. An implementation can select other installed transport and control-state providers through `rpc.transport` and `store.backend`. Options specific to these independent providers are set in the `rpc.options` and `store.options` mappings. Each provider owns its option names. One store owns the whole control state. Amazon S3 and Alibaba Cloud OSS are possible persistence options for a future RocksDB implementation.
+The additional coordinator election providers, gRPC transport and RocksDB stores are experimental components. Their component tests exercise each implementation separately. A complete Kubernetes, etcd or Raft engine backend is a future extension. Selecting an unavailable backend fails at startup. Independent backends default to gRPC and RocksDB. An implementation can select other installed transport and control-state providers through `rpc.transport` and `store.backend`. Options specific to these independent providers are set in the `rpc.options` and `store.options` mappings. Each provider owns its option names. One store owns the whole control state. Amazon S3 and Alibaba Cloud OSS are possible persistence options for a future RocksDB implementation.
 
 Applications that depend on the 3.1.0 Maven artifacts `seatunnel-engine-common`, `seatunnel-engine-core`, `seatunnel-engine-client` or `seatunnel-engine-server` can update the version in place. Maven resolves the released Java entry points and default embedded Hazelcast provider through `seatunnel-engine-hazelcast-compat`. For backend-independent planning, depend on `seatunnel-engine-planner`.
 
@@ -48,7 +48,6 @@ These providers implement the engine’s coordinator-election interface. The ele
 |---|---|
 | Kubernetes Lease | Uses a Kubernetes Lease in the configured namespace. Eligible members renew the lease. Workers observe the holder. |
 | etcd | Set `endpoints` to a comma-separated list of etcd v3 client URLs. The lease TTL defaults to 15 seconds (`lease-ttl-seconds`, minimum 5). For token-based authentication, set `auth-token-file` and use HTTPS endpoints. |
-| ZooKeeper | Set `connect-string` to the ensemble addresses. Each candidate creates an ephemeral sequential node under the deployment’s election path. The default root is `/seatunnel/election`. The default `acl-mode` is `creator`. |
 
 ## 1. Checkpoint Storage
 

@@ -1071,29 +1071,3 @@ at:
     * https://github.com/square/okhttp
   * LOCATION_IN_GRPC:
     * okhttp/third_party/okhttp
-
-Notices for the experimental ZooKeeper coordinator election
-
-Curator Client, Curator Framework, Curator Recipes
-Copyright 2011-2023 The Apache Software Foundation
-
-Apache ZooKeeper
-Copyright 2009-2023 The Apache Software Foundation
-
-This product includes software components originally developed for Airlift
-(https://github.com/airlift/airlift), licensed under the Apache 2.0 license.
-
-Apache Yetus - Audience Annotations
-Copyright 2015-2020 The Apache Software Foundation
-
-Apache Commons IO
-Copyright 2002-2021 The Apache Software Foundation
-
-The Netty Project
-Copyright 2014 The Netty Project
-
-Apache Harmony
-Copyright 2006, 2010 The Apache Software Foundation.
-
-This product includes software developed at
-The Apache Software Foundation (https://www.apache.org/).

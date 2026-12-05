@@ -27,6 +27,7 @@ import org.junit.jupiter.api.Test;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.client.config.YamlClientConfigBuilder;
+import com.hazelcast.config.InvalidConfigurationException;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -45,9 +46,9 @@ public class YamlSeaTunnelConfigParserTest {
                 IllegalArgumentException.class,
                 () -> parseBackends("    store:\n      backend: rocksdb\n"));
         Assertions.assertThrows(
-                IllegalArgumentException.class,
+                InvalidConfigurationException.class,
                 () -> parseBackends("    store:\n      task-metrics-backend: rocksdb\n"));
-        for (String backend : new String[] {"raft", "zookeeper", "kubernetes"}) {
+        for (String backend : new String[] {"raft", "etcd", "kubernetes"}) {
             Assertions.assertThrows(
                     IllegalArgumentException.class,
                     () -> parseBackends("    cluster:\n      backend: " + backend + "\n"));

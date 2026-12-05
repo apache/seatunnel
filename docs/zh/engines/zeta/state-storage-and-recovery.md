@@ -23,7 +23,7 @@ SeaTunnel 3.1.0 配置继续启动 Hazelcast 后端。该后端负责成员管�
 
 与 3.1.0 混合运行的滚动升级全程使用 Hazelcast 后端，新旧版本均可担任 Coordinator 或 Worker。不支持跨选主后端滚动升级，两套独立的选主系统可能同时选出各自的 Coordinator。更换后端需要单独部署。
 
-新增的选主实现、gRPC 传输和 RocksDB 存储均为实验性组件，各自有独立测试。Kubernetes、etcd、Raft 和 ZooKeeper 的完整引擎后端有待后续实现，选择尚未就绪的后端会在启动时明确报错。独立后端的默认成员传输为 gRPC，默认控制面存储为 RocksDB。后续实现也可通过 `rpc.transport` 和 `store.backend` 选择其他已安装的独立服务，整个控制面使用同一个存储。两个服务各自的专用参数分别填写在 `rpc.options` 和 `store.options` 中，由选中的实现解释。Amazon S3 和阿里云 OSS 可作为未来 RocksDB 实现的持久化选项。
+新增的选主实现、gRPC 传输和 RocksDB 存储均为实验性组件，各自有独立测试。Kubernetes、etcd 和 Raft 的完整引擎后端有待后续实现，选择尚未就绪的后端会在启动时明确报错。独立后端的默认成员传输为 gRPC，默认控制面存储为 RocksDB。后续实现也可通过 `rpc.transport` 和 `store.backend` 选择其他已安装的独立服务，整个控制面使用同一个存储。两个服务各自的专用参数分别填写在 `rpc.options` 和 `store.options` 中，由选中的实现解释。Amazon S3 和阿里云 OSS 可作为未来 RocksDB 实现的持久化选项。
 
 升级后仍可通过原有 3.1.0 Maven 坐标加载 SDK、嵌入式服务和存储 SPI。Checkpoint 和 Savepoint 使用 `checkpoint.storage.type` 选定的插件。
 
@@ -49,7 +49,6 @@ SeaTunnel 3.1.0 配置继续启动 Hazelcast 后端。该后端负责成员管�
 |---|---|
 | Kubernetes Lease | 在配置的命名空间内使用 Kubernetes Lease。候选成员续租，Worker 只观察持有者。 |
 | etcd | `endpoints` 接受用逗号分隔的 etcd v3 客户端 URL。`lease-ttl-seconds` 默认为 15 秒，最小为 5 秒。使用令牌认证时，通过 `auth-token-file` 指定令牌文件，并为所有端点启用 HTTPS。 |
-| ZooKeeper | `connect-string` 指定 ZooKeeper 集群地址。候选成员在当前部署的选主路径下创建临时顺序节点。默认根路径为 `/seatunnel/election`，默认 `acl-mode` 为 `creator`。 |
 
 ## 1. Checkpoint 存储
 

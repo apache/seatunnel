@@ -76,7 +76,6 @@ public final class ZetaDistributionProbe {
         check(lib, "org.apache.seatunnel.engine.checkpoint.storage.localfile.LocalFileStorageFactory", "store-checkpoint-local-file");
         check(lib, "org.apache.seatunnel.engine.checkpoint.storage.hdfs.HdfsStorageFactory", "store-checkpoint-hdfs");
         check(lib, "org.apache.seatunnel.engine.cluster.etcd.EtcdCoordinatorElection$Provider", "cluster-etcd");
-        check(lib, "org.apache.seatunnel.engine.cluster.zookeeper.ZooKeeperCoordinatorElection$Provider", "cluster-zookeeper");
         check(lib, "org.apache.seatunnel.engine.rpc.grpc.GrpcMemberRpcProvider", "rpc-grpc");
         check(lib, "org.rocksdb.RocksDB", "rocksdbjni");
         Path vendor = check(lib, "com.hazelcast.cluster.impl.MemberImpl", "cluster-hazelcast");
@@ -133,7 +132,7 @@ public final class ZetaDistributionProbe {
             Class.forName("org.apache.seatunnel.engine.rpc.MemberRpcTransport", true, core)
                     .getMethod("load", String.class).invoke(null, "grpc");
             Class<?> election = Class.forName("org.apache.seatunnel.engine.cluster.CoordinatorElection", true, core);
-            for (String backend : List.of("etcd", "zookeeper", "kubernetes")) {
+            for (String backend : List.of("etcd", "kubernetes")) {
                 election.getMethod("provider", String.class).invoke(null, backend);
             }
             Class.forName("org.apache.seatunnel.engine.server.WorkerTaskExecutor", false, core);
