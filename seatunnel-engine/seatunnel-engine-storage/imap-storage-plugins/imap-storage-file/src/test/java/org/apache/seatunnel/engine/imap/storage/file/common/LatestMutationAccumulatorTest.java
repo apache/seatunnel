@@ -19,10 +19,13 @@ package org.apache.seatunnel.engine.imap.storage.file.common;
 
 import org.apache.seatunnel.engine.imap.storage.file.bean.IMapFileData;
 
+import org.apache.hadoop.fs.Path;
+
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 
 class LatestMutationAccumulatorTest {
 
@@ -51,12 +54,91 @@ class LatestMutationAccumulatorTest {
         Assertions.assertEquals(20, accumulator.values().iterator().next().getTimestamp());
     }
 
+    @Test
+    void shouldKeepLastAppendedMutationWhenTimestampsCollideWithinOneFile() {
+        LatestMutationAccumulator accumulator = new LatestMutationAccumulator(null);
+
+        accumulator.startFile(new Path("region/wal.txt"));
+        // IMapFileData#compareTo would keep "a" for the first key and the tombstone for the second.
+        accumulator.accept(mutation("overwritten", "a", 10, false));
+        accumulator.accept(mutation("overwritten", "b", 10, false));
+        accumulator.accept(mutation("recreated", null, 10, true));
+        accumulator.accept(mutation("recreated", "a", 10, false));
+        accumulator.accept(mutation("removed", "a", 10, false));
+        accumulator.accept(mutation("removed", null, 10, true));
+
+        Assertions.assertEquals(3, accumulator.size());
+        Assertions.assertEquals("b", value(latest(accumulator, "overwritten")));
+        Assertions.assertEquals("a", value(latest(accumulator, "recreated")));
+        Assertions.assertTrue(latest(accumulator, "removed").isDeleted());
+    }
+
+    @Test
+    void shouldTakeMutationsAsOneFileWhenNoFileIsAnnounced() {
+        LatestMutationAccumulator accumulator = new LatestMutationAccumulator(null);
+
+        accumulator.accept(mutation("key", "a", 10, false));
+        accumulator.accept(mutation("key", "b", 10, false));
+
+        Assertions.assertEquals("b", value(latest(accumulator, "key")));
+    }
+
+    @Test
+    void shouldCompareFilesByFieldsWhenTimestampsCollideBetweenThem() {
+        IMapFileData[] first = {
+            mutation("overwritten", "a", 10, false),
+            mutation("overwritten", "c", 10, false),
+            mutation("removed", "a", 10, false),
+            mutation("updated", "a", 10, false)
+        };
+        IMapFileData[] second = {
+            mutation("overwritten", "b", 10, false),
+            mutation("removed", null, 10, true),
+            mutation("updated", "b", 10, false),
+            mutation("updated", "c", 11, false)
+        };
+
+        // The order in which the files are listed must not change the result.
+        for (IMapFileData[][] files : new IMapFileData[][][] {{first, second}, {second, first}}) {
+            LatestMutationAccumulator accumulator = new LatestMutationAccumulator(null);
+            for (IMapFileData[] file : files) {
+                accumulator.startFile(new Path(file == first ? "region-a" : "region-b", "wal.txt"));
+                for (IMapFileData mutation : file) {
+                    accumulator.accept(mutation);
+                }
+            }
+
+            Assertions.assertEquals(3, accumulator.size());
+            // "a" was overwritten in its own file, so only "c" is compared with "b".
+            Assertions.assertEquals("b", value(latest(accumulator, "overwritten")));
+            Assertions.assertTrue(latest(accumulator, "removed").isDeleted());
+            Assertions.assertEquals("c", value(latest(accumulator, "updated")));
+        }
+    }
+
+    private static IMapFileData latest(LatestMutationAccumulator accumulator, String key) {
+        byte[] serializedKey = key.getBytes(StandardCharsets.UTF_8);
+        return accumulator.values().stream()
+                .filter(mutation -> Arrays.equals(serializedKey, mutation.getKey()))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("No mutation is retained for " + key));
+    }
+
+    private static String value(IMapFileData mutation) {
+        return new String(mutation.getValue(), StandardCharsets.UTF_8);
+    }
+
     private static IMapFileData mutation(String key, long timestamp, boolean deleted) {
+        return mutation(key, "value-" + timestamp, timestamp, deleted);
+    }
+
+    private static IMapFileData mutation(
+            String key, String value, long timestamp, boolean deleted) {
         return IMapFileData.builder()
                 .key(key.getBytes(StandardCharsets.UTF_8))
                 .keyClassName(String.class.getName())
-                .value(("value-" + timestamp).getBytes(StandardCharsets.UTF_8))
-                .valueClassName(String.class.getName())
+                .value(value == null ? null : value.getBytes(StandardCharsets.UTF_8))
+                .valueClassName(value == null ? null : String.class.getName())
                 .timestamp(timestamp)
                 .deleted(deleted)
                 .build();

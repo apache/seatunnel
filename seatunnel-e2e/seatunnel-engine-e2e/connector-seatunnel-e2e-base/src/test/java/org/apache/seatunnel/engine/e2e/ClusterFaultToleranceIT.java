@@ -1041,6 +1041,17 @@ public class ClusterFaultToleranceIT {
                                 Assertions.assertTrue(lineNumberFromDir > 1);
                             });
 
+            // Two writes of one key in a row usually reach the IMap storage with the same
+            // timestamp. The restart below must bring back the one that was made last, although
+            // "value-a" sorts before "value-b".
+            String consecutiveWritesMapName = "engine_consecutiveWrites";
+            int consecutiveWriteKeyCount = 100;
+            IMap<String, String> consecutiveWrites = finalNode.getMap(consecutiveWritesMapName);
+            for (int i = 0; i < consecutiveWriteKeyCount; i++) {
+                consecutiveWrites.set("key-" + i, "value-a");
+                consecutiveWrites.set("key-" + i, "value-b");
+            }
+
             // engine_checkpoint_monitor matches the engine* map-store config, but it only holds
             // observability state: it keeps the job's checkpoint overview in memory and writes
             // nothing to the IMap storage, next to the engine maps that are persisted.
@@ -1084,6 +1095,13 @@ public class ClusterFaultToleranceIT {
 
             log.warn(
                     "==========================================All node is running========================================");
+            IMap<String, String> restoredConsecutiveWrites =
+                    restoreFinalNode.getMap(consecutiveWritesMapName);
+            Assertions.assertEquals(consecutiveWriteKeyCount, restoredConsecutiveWrites.size());
+            for (int i = 0; i < consecutiveWriteKeyCount; i++) {
+                Assertions.assertEquals("value-b", restoredConsecutiveWrites.get("key-" + i));
+            }
+
             engineClient = new SeaTunnelClient(clientConfig);
             ClientJobProxy newClientJobProxy = engineClient.createJobClient().getJobProxy(jobId);
             Awaitility.await()

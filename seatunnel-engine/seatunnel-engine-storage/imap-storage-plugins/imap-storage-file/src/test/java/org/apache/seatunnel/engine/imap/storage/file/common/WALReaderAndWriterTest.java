@@ -162,6 +162,60 @@ public class WALReaderAndWriterTest {
         Assertions.assertEquals(Collections.singleton("updated"), keys);
     }
 
+    /**
+     * A writer appends to its file in the order in which the map store was called, so two mutations
+     * of one key that carry the same timestamp are replayed in that order.
+     */
+    @Test
+    void shouldReplaySameTimestampMutationsOfOneFileInAppendOrder() throws IOException {
+        Path path = new Path(PARENT_PATH, "same-timestamp-one-file");
+        writeWalFile(
+                new Path(path, "region/same-timestamp-wal.txt"),
+                // "value-a" sorts before "value-b" and a tombstone before a value, which is what
+                // would be kept if these records came from two files.
+                mutation("overwritten", "value-a", 10, false),
+                mutation("overwritten", "value-b", 10, false),
+                mutation("recreated", null, 10, true),
+                mutation("recreated", "value-a", 10, false),
+                mutation("removed", "value-a", 10, false),
+                mutation("removed", null, 10, true));
+
+        WALReader reader = new WALReader(FS, FileConfiguration.HDFS, SERIALIZER);
+
+        Map<Object, Object> expected = new HashMap<>();
+        expected.put("overwritten", "value-b");
+        expected.put("recreated", "value-a");
+        Assertions.assertEquals(expected, reader.loadAllData(path, Collections.emptySet()));
+        Assertions.assertEquals(expected.keySet(), reader.loadAllKeys(path));
+    }
+
+    /**
+     * Two files are written by two writers, and nothing in the WAL tells which of them wrote first.
+     * A timestamp collision between them is still resolved by {@link IMapFileData#compareTo},
+     * whichever file is listed first.
+     */
+    @Test
+    void shouldResolveSameTimestampMutationsOfTwoFilesByTheirFields() throws IOException {
+        Path path = new Path(PARENT_PATH, "same-timestamp-two-files");
+        writeWalFile(
+                new Path(path, "region-a/same-timestamp-wal.txt"),
+                mutation("removed-in-b", "value", 10, false),
+                mutation("removed-in-a", null, 10, true),
+                mutation("updated", "value-b", 10, false));
+        writeWalFile(
+                new Path(path, "region-b/same-timestamp-wal.txt"),
+                mutation("removed-in-b", null, 10, true),
+                mutation("removed-in-a", "value", 10, false),
+                mutation("updated", "value-a", 10, false));
+
+        WALReader reader = new WALReader(FS, FileConfiguration.HDFS, SERIALIZER);
+
+        Assertions.assertEquals(
+                Collections.singletonMap("updated", "value-a"),
+                reader.loadAllData(path, Collections.emptySet()));
+        Assertions.assertEquals(Collections.singleton("updated"), reader.loadAllKeys(path));
+    }
+
     @Test
     void shouldRetainOnlyRequestedKeysWhileScanning() throws IOException {
         Path path = new Path(PARENT_PATH, "selective");
