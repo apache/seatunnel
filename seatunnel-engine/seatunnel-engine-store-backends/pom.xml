@@ -27,7 +27,6 @@
     <modules>
         <module>seatunnel-engine-store-api</module>
         <module>seatunnel-engine-store-hazelcast</module>
-        <module>seatunnel-engine-store-rocksdb</module>
         <module>seatunnel-engine-store-hazelcast-imap-file</module>
         <module>seatunnel-engine-store-checkpoint-local-file</module>
         <module>seatunnel-engine-store-checkpoint-hdfs</module>
