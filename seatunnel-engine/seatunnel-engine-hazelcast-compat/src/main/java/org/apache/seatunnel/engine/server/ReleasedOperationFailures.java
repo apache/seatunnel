@@ -29,9 +29,11 @@ import org.apache.seatunnel.engine.common.exception.SavepointException;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.protocol.MemberClientProtocol.Command;
 
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
 
 /** Preserves the exceptions encoded by the released client protocol. */
 public final class ReleasedOperationFailures {
@@ -39,30 +41,58 @@ public final class ReleasedOperationFailures {
 
     /** Returns a future with the exception classes understood by code compiled against 3.1. */
     public static <T> PassiveCompletableFuture<T> toWire(CompletionStage<T> source) {
+        return toWire(source, null);
+    }
+
+    /**
+     * Restores the error returned by the corresponding 3.1 SDK operation. Several synchronous
+     * operations waited on an executor future and exposed its ExecutionException to old callers.
+     * Transport failures retain their own type because no application response was received.
+     */
+    public static <T> PassiveCompletableFuture<T> toWire(
+            CompletionStage<T> source, Command command) {
         CompletableFuture<T> result = new CompletableFuture<>();
         source.whenComplete(
                 (value, failure) -> {
                     if (failure == null) {
                         result.complete(value);
                     } else {
-                        result.completeExceptionally(toWire(failure));
+                        result.completeExceptionally(toWire(failure, command));
                     }
                 });
         return new PassiveCompletableFuture<>(result);
     }
 
-    private static Throwable toWire(Throwable failure) {
+    private static Throwable toWire(Throwable failure, Command command) {
         if (failure instanceof CompletionException && failure.getCause() != null) {
-            return toWire(failure.getCause());
+            return toWire(failure.getCause(), command);
         }
-        return failure instanceof EngineOperationException
-                ? toWire((EngineOperationException) failure)
-                : failure;
+        if (!(failure instanceof EngineOperationException)) {
+            return failure;
+        }
+        RuntimeException released = toWire((EngineOperationException) failure);
+        if (command == null) {
+            return released;
+        }
+        switch (command) {
+            case JOB_INFO:
+            case JOB_DETAIL:
+            case JOB_CHECKPOINT:
+            case LIST_STATUS:
+            case UPLOAD:
+                return new SeaTunnelEngineException(new ExecutionException(released));
+            case JOB_STATUS:
+            case JOB_METRICS:
+            case RUNNING_METRICS:
+                return new RuntimeException(new ExecutionException(released));
+            default:
+                return released;
+        }
     }
 
     static RuntimeException toWire(EngineOperationException failure) {
         String message = failure.getMessage();
-        Throwable cause = failure.getCause() == null ? null : toWire(failure.getCause());
+        Throwable cause = failure.getCause() == null ? null : toWire(failure.getCause(), null);
         RuntimeException released;
         if (failure instanceof MissingJobException) {
             released = new JobNotFoundException(message, cause);

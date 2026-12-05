@@ -33,6 +33,7 @@ import org.apache.seatunnel.engine.hazelcast.compat.LegacyClientRequests;
 import org.apache.seatunnel.engine.protocol.MemberClientProtocol.Command;
 import org.apache.seatunnel.engine.protocol.MemberRpcFrame;
 import org.apache.seatunnel.engine.serializer.java.JavaDeploymentPayloadCodec;
+import org.apache.seatunnel.engine.server.ReleasedOperationFailures;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.rpc.MemberClientGateway;
 
@@ -79,7 +80,8 @@ final class ForwardedClientRequests implements LegacyClientRequests<CompletableF
 
     private CompletableFuture<Object> request(
             Command command, MemberRpcFrame.Writer args, Type response) {
-        return client.request(target, command, args, response);
+        return ReleasedOperationFailures.toWire(
+                client.request(target, command, args, response), command);
     }
 
     private CompletableFuture<Object> data(

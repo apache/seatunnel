@@ -19,10 +19,14 @@ package org.apache.seatunnel.engine.server.protocol.task;
 
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.cluster.ZetaClusterBackend;
+import org.apache.seatunnel.engine.common.exception.JobNotFoundException;
+import org.apache.seatunnel.engine.common.exception.MissingJobException;
+import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.protocol.MemberClientProtocol.Command;
 import org.apache.seatunnel.engine.server.MemberBindings;
+import org.apache.seatunnel.engine.server.ReleasedOperationFailures;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.rpc.MemberClientGateway;
 import org.apache.seatunnel.engine.server.rpc.MemberRpcServices;
@@ -32,10 +36,14 @@ import org.junit.jupiter.api.Test;
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.internal.serialization.SerializationService;
 
+import java.io.IOException;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -76,5 +84,40 @@ class ForwardedClientRequestsTest {
         assertSame(originalReply, requests.waitForJobComplete(92L).get(10, TimeUnit.SECONDS));
         verify(client).request(eq(first), eq(Command.WAIT), any(), eq(JobResult.class));
         verifyNoMoreInteractions(client);
+    }
+
+    @Test
+    void restoresBlockingOperationFailureWithoutWrappingTransportErrors() {
+        MissingJobException missing = new MissingJobException("Job 42 not found");
+        for (Command command : new Command[] {Command.JOB_INFO, Command.JOB_METRICS}) {
+            Throwable reply =
+                    assertThrows(
+                                    CompletionException.class,
+                                    () ->
+                                            ReleasedOperationFailures.toWire(
+                                                            CompletableFuture.failedFuture(missing),
+                                                            command)
+                                                    .join())
+                            .getCause();
+            assertEquals(
+                    command == Command.JOB_INFO
+                            ? SeaTunnelEngineException.class
+                            : RuntimeException.class,
+                    reply.getClass());
+            assertEquals(ExecutionException.class, reply.getCause().getClass());
+            assertEquals(JobNotFoundException.class, reply.getCause().getCause().getClass());
+            assertEquals(missing.getMessage(), reply.getCause().getCause().getMessage());
+        }
+        IOException lost = new IOException("lost connection");
+        assertSame(
+                lost,
+                assertThrows(
+                                CompletionException.class,
+                                () ->
+                                        ReleasedOperationFailures.toWire(
+                                                        CompletableFuture.failedFuture(lost),
+                                                        Command.JOB_INFO)
+                                                .join())
+                        .getCause());
     }
 }
