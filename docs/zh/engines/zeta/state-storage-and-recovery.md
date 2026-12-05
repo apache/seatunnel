@@ -29,6 +29,8 @@ SeaTunnel 3.1.0 配置继续启动 Hazelcast 后端。该后端负责成员管�
 
 依赖 3.1.0 Maven 坐标 `seatunnel-engine-common`、`seatunnel-engine-core`、`seatunnel-engine-client` 或 `seatunnel-engine-server` 的应用可以直接更新版本。Maven 通过 `seatunnel-engine-hazelcast-compat` 解析原有 Java 入口和默认的内嵌 Hazelcast 实现。独立规划作业可以依赖 `seatunnel-engine-planner`。
 
+升级时，Maven 会将 3.1.0 的 `serializer-api` 和 `serializer-protobuf` 分别解析到 `seatunnel-engine-serializer-api` 和 `seatunnel-engine-serializer-protobuf`。
+
 发行包在 `lib/` 装配存储实现。使用 Maven 的用户可以沿用 3.1.0 的存储坐标，更新版本后由 relocation POM 解析到对应的引擎制品。
 
 | 制品 | 职责 |

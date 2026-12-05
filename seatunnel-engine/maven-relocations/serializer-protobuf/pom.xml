@@ -18,42 +18,17 @@
     <modelVersion>4.0.0</modelVersion>
     <parent>
         <groupId>org.apache.seatunnel</groupId>
-        <artifactId>seatunnel-engine-rpc</artifactId>
+        <artifactId>seatunnel-engine</artifactId>
         <version>${revision}</version>
+        <relativePath>../../pom.xml</relativePath>
     </parent>
-    <artifactId>serializer-java</artifactId>
-    <name>SeaTunnel : Engine : Serializer : Java</name>
-    <dependencies>
-        <dependency>
+    <artifactId>serializer-protobuf</artifactId>
+    <packaging>pom</packaging>
+    <name>SeaTunnel : Maven relocation : serializer-protobuf</name>
+    <distributionManagement>
+        <relocation>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>serializer-api</artifactId>
-            <version>${project.version}</version>
-        </dependency>
-        <dependency>
-            <groupId>commons-io</groupId>
-            <artifactId>commons-io</artifactId>
-        </dependency>
-    </dependencies>
-    <build>
-        <plugins>
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-enforcer-plugin</artifactId>
-                <executions>
-                    <execution>
-                        <id>enforce-control-plane-boundaries</id>
-                        <goals>
-                            <goal>enforce</goal>
-                        </goals>
-                    </execution>
-                    <execution>
-                        <id>enforce-control-plane-api-direction</id>
-                        <goals>
-                            <goal>enforce</goal>
-                        </goals>
-                    </execution>
-                </executions>
-            </plugin>
-        </plugins>
-    </build>
+            <artifactId>seatunnel-engine-serializer-protobuf</artifactId>
+        </relocation>
+    </distributionManagement>
 </project>

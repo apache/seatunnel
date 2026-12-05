@@ -28,6 +28,8 @@ The additional coordinator election providers, gRPC transport and RocksDB stores
 
 Applications that depend on the 3.1.0 Maven artifacts `seatunnel-engine-common`, `seatunnel-engine-core`, `seatunnel-engine-client` or `seatunnel-engine-server` can update the version in place. Maven resolves the released Java entry points and default embedded Hazelcast provider through `seatunnel-engine-hazelcast-compat`. For backend-independent planning, depend on `seatunnel-engine-planner`.
 
+On upgrade, Maven resolves the 3.1.0 coordinates `serializer-api` and `serializer-protobuf` to `seatunnel-engine-serializer-api` and `seatunnel-engine-serializer-protobuf`, respectively.
+
 The distribution installs these providers in `lib/`. Maven users can keep the 3.1.0 storage coordinates when updating the version. Their relocation POMs resolve the corresponding engine artifacts.
 
 | Artifact | Responsibility |

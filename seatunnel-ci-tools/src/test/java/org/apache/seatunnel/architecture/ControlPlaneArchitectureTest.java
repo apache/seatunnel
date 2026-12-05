@@ -55,9 +55,9 @@ class ControlPlaneArchitectureTest {
                         control.resolve("seatunnel-engine-cluster-api"),
                         storeApi,
                         rpc.resolve("seatunnel-engine-protocol"),
-                        rpc.resolve("serializer-api"),
-                        rpc.resolve("serializer-java"),
-                        rpc.resolve("serializer-protobuf"));
+                        rpc.resolve("seatunnel-engine-serializer-api"),
+                        rpc.resolve("seatunnel-engine-serializer-java"),
+                        rpc.resolve("seatunnel-engine-serializer-protobuf"));
 
         List<Path> implementations =
                 backendModules(control.resolve("seatunnel-engine-cluster-backends"));

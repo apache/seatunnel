@@ -36,7 +36,7 @@
         </dependency>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>serializer-api</artifactId>
+            <artifactId>seatunnel-engine-serializer-api</artifactId>
             <version>${project.version}</version>
         </dependency>
         <dependency>

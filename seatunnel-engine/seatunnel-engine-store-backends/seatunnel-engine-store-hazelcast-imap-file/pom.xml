@@ -33,7 +33,7 @@
     <dependencies>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>serializer-protobuf</artifactId>
+            <artifactId>seatunnel-engine-serializer-protobuf</artifactId>
             <version>${project.version}</version>
         </dependency>
         <!-- WAL tests use the released job model classes to check persisted type names. -->

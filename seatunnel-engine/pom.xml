@@ -47,6 +47,8 @@
         <module>maven-relocations/checkpoint-storage-plugins</module>
         <module>maven-relocations/seatunnel-engine-storage</module>
         <module>maven-relocations/seatunnel-engine-serializer</module>
+        <module>maven-relocations/serializer-api</module>
+        <module>maven-relocations/serializer-protobuf</module>
     </modules>
     <properties>
         <!--  SeaTunnel Engine use     -->

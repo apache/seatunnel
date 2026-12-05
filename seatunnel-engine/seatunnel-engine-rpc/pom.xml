@@ -28,8 +28,8 @@
         <module>seatunnel-engine-protocol</module>
         <module>seatunnel-engine-rpc-core</module>
         <module>seatunnel-engine-rpc-grpc</module>
-        <module>serializer-api</module>
-        <module>serializer-protobuf</module>
-        <module>serializer-java</module>
+        <module>seatunnel-engine-serializer-api</module>
+        <module>seatunnel-engine-serializer-protobuf</module>
+        <module>seatunnel-engine-serializer-java</module>
     </modules>
 </project>
