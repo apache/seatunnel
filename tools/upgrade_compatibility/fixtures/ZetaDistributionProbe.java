@@ -47,6 +47,7 @@ public final class ZetaDistributionProbe {
         Path lib = home.resolve("lib");
         check(lib, "org.apache.seatunnel.engine.common.config.ConfigProvider", "hazelcast-compat");
         check(lib, "org.apache.seatunnel.engine.client.SeaTunnelClient", "hazelcast-compat");
+        check(lib, "org.apache.seatunnel.engine.core.job.JobDAGInfo", "hazelcast-compat");
         check(
                 lib,
                 "org.apache.seatunnel.engine.hazelcast.compat.LegacyJobOperations",

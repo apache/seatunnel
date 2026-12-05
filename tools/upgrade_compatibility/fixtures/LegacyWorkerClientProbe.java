@@ -23,6 +23,8 @@ import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
+import org.apache.seatunnel.engine.common.exception.JobNotFoundException;
+import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 
 import com.hazelcast.client.config.ClientConfig;
@@ -33,6 +35,7 @@ import com.hazelcast.cluster.Member;
 
 import java.util.Collections;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
 import java.util.function.Function;
 
 /** Submits a released SDK job to the worker's UUID and checks the released status and DAG replies. */
@@ -84,6 +87,18 @@ public final class LegacyWorkerClientProbe extends SeaTunnelHazelcastClient {
                     || dag.getJobId() != job.getJobId()
                     || !jobId.equals(dag.toJsonObject().getString("jobId", ""))) {
                 throw new AssertionError("Wrong list or DAG reply for " + job.getJobId());
+            }
+            long missing = -Math.abs(job.getJobId());
+            try {
+                queries.getJobInfo(missing);
+                throw new AssertionError("Missing job unexpectedly returned: " + missing);
+            } catch (SeaTunnelEngineException failure) {
+                Throwable wrapper = failure.getCause();
+                if (!(wrapper instanceof ExecutionException)
+                        || !(wrapper.getCause() instanceof JobNotFoundException)
+                        || !("Job " + missing + " not found").equals(wrapper.getCause().getMessage())) {
+                    throw new AssertionError("Changed missing-job failure", failure);
+                }
             }
         } finally {
             client.shutdown();

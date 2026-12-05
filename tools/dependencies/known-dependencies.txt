@@ -174,16 +174,7 @@ netty-common-4.1.105.Final.jar
 netty-common-4.1.17.Final.jar
 netty-handler-4.1.105.Final.jar
 netty-resolver-4.1.105.Final.jar
-netty-tcnative-boringssl-static-2.0.61.Final-linux-aarch_64.jar
-netty-tcnative-boringssl-static-2.0.61.Final-linux-x86_64.jar
-netty-tcnative-boringssl-static-2.0.61.Final-osx-aarch_64.jar
-netty-tcnative-boringssl-static-2.0.61.Final-osx-x86_64.jar
-netty-tcnative-boringssl-static-2.0.61.Final-windows-x86_64.jar
-netty-tcnative-boringssl-static-2.0.61.Final.jar
-netty-tcnative-classes-2.0.61.Final.jar
 netty-transport-4.1.105.Final.jar
-netty-transport-classes-epoll-4.1.105.Final.jar
-netty-transport-native-epoll-4.1.105.Final-linux-x86_64.jar
 netty-transport-native-unix-common-4.1.105.Final.jar
 ratis-client-3.2.2.jar
 ratis-common-3.2.2.jar
