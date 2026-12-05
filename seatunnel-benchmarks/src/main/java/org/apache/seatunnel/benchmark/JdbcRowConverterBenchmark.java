@@ -20,7 +20,6 @@ package org.apache.seatunnel.benchmark;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.benchmark.jdbc.JdbcRowConverterFixture;
 
-import org.openjdk.jmh.Main;
 import org.openjdk.jmh.annotations.Benchmark;
 import org.openjdk.jmh.annotations.Fork;
 import org.openjdk.jmh.annotations.Level;
@@ -28,8 +27,14 @@ import org.openjdk.jmh.annotations.OutputTimeUnit;
 import org.openjdk.jmh.annotations.Param;
 import org.openjdk.jmh.annotations.Setup;
 import org.openjdk.jmh.annotations.Threads;
+import org.openjdk.jmh.runner.Runner;
+import org.openjdk.jmh.runner.RunnerException;
+import org.openjdk.jmh.runner.options.CommandLineOptionException;
+import org.openjdk.jmh.runner.options.CommandLineOptions;
+import org.openjdk.jmh.runner.options.Options;
+import org.openjdk.jmh.runner.options.OptionsBuilder;
+import org.openjdk.jmh.runner.options.VerboseMode;
 
-import java.io.IOException;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.concurrent.TimeUnit;
@@ -54,11 +59,15 @@ public class JdbcRowConverterBenchmark extends BenchmarkBase {
 
     private JdbcRowConverterFixture fixture;
 
-    public static void main(String[] args) throws IOException {
-        String[] options = new String[args.length + 1];
-        options[0] = JdbcRowConverterBenchmark.class.getCanonicalName();
-        System.arraycopy(args, 0, options, 1, args.length);
-        Main.main(options);
+    public static void main(String[] args) throws RunnerException, CommandLineOptionException {
+        Options options =
+                new OptionsBuilder()
+                        .parent(new CommandLineOptions(args))
+                        .verbosity(VerboseMode.NORMAL)
+                        .include(JdbcRowConverterBenchmark.class.getCanonicalName())
+                        .build();
+
+        new Runner(options).run();
     }
 
     @Setup(Level.Trial)
