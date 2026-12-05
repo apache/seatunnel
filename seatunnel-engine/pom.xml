@@ -100,15 +100,15 @@
                                             <exclude>org.apache.seatunnel:zeta-*hazelcast*</exclude>
                                             <exclude>org.rocksdb:*</exclude>
                                             <exclude>io.grpc:*</exclude>
-                                            <exclude>org.apache.seatunnel:seatunnel-engine-rpc-grpc</exclude>
-                                            <exclude>org.apache.seatunnel:zeta-store-rocksdb</exclude>
                                             <exclude>org.apache.seatunnel:imap-storage-file</exclude>
                                             <exclude>org.apache.seatunnel:checkpoint-storage-local-file</exclude>
                                             <exclude>org.apache.seatunnel:checkpoint-storage-hdfs</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-engine-rpc-*</exclude>
                                             <exclude>org.apache.seatunnel:seatunnel-engine-cluster-*</exclude>
                                             <exclude>org.apache.seatunnel:seatunnel-engine-store-*</exclude>
                                         </excludes>
                                         <includes>
+                                            <include>org.apache.seatunnel:seatunnel-engine-rpc-core</include>
                                             <include>org.apache.seatunnel:seatunnel-engine-cluster-api</include>
                                             <include>org.apache.seatunnel:seatunnel-engine-store-api</include>
                                             <include>*:*:*:*:test</include>

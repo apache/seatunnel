@@ -88,24 +88,6 @@
         <!-- logger provider & bridges -->
 
         <!-- The E2E launcher uses the same loose libraries as the binary distribution. -->
-        <dependency>
-            <groupId>org.apache.seatunnel</groupId>
-            <artifactId>seatunnel-engine-cluster-kubernetes</artifactId>
-            <version>${project.version}</version>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
-            <groupId>org.apache.seatunnel</groupId>
-            <artifactId>seatunnel-engine-cluster-etcd</artifactId>
-            <version>${project.version}</version>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
-            <groupId>org.apache.seatunnel</groupId>
-            <artifactId>seatunnel-engine-rpc-grpc</artifactId>
-            <version>${project.version}</version>
-            <scope>test</scope>
-        </dependency>
 
         <!-- test -->
         <dependency>
@@ -163,14 +145,12 @@
                             <!-- The distribution installs these as separate lib/ artifacts. -->
                             <exclude>org.apache.seatunnel:seatunnel-engine-cluster-hazelcast</exclude>
                             <exclude>org.apache.seatunnel:seatunnel-engine-store-hazelcast</exclude>
-                            <exclude>org.apache.seatunnel:seatunnel-engine-store-rocksdb</exclude>
                             <exclude>org.apache.seatunnel:seatunnel-engine-store-hazelcast-imap-file</exclude>
                             <exclude>org.apache.seatunnel:seatunnel-engine-store-checkpoint-local-file</exclude>
                             <exclude>org.apache.seatunnel:seatunnel-engine-store-checkpoint-hdfs</exclude>
                             <exclude>org.apache.seatunnel:seatunnel-engine-hazelcast-compat</exclude>
                             <exclude>org.apache.seatunnel:seatunnel-shade-hazelcast</exclude>
                             <exclude>com.hazelcast:hazelcast</exclude>
-                            <exclude>org.rocksdb:rocksdbjni</exclude>
                             <exclude>org.slf4j:slf4j-jdk14</exclude>
                             <exclude>org.slf4j:slf4j-jcl</exclude>
                             <exclude>org.slf4j:slf4j-nop</exclude>

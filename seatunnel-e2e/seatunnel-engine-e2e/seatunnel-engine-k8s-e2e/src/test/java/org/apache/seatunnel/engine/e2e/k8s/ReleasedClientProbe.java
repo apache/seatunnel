@@ -41,7 +41,7 @@ final class ReleasedClientProbe {
         Path probe =
                 Path.of(
                         ReleasedClientProbe.class
-                                .getResource("/lease-election/ReleasedClient.java")
+                                .getResource("/released-client/ReleasedClient.java")
                                 .toURI());
         Path log = directory.resolve("released-client.log");
         Process process =

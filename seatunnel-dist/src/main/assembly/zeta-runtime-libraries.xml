@@ -29,26 +29,11 @@
             <scope>${zeta.runtime.library.scope}</scope>
             <includes>
                 <include>org.apache.seatunnel:seatunnel-engine-cluster-hazelcast:jar</include>
-                <include>org.apache.seatunnel:seatunnel-engine-cluster-kubernetes:jar</include>
-                <include>org.apache.seatunnel:seatunnel-engine-cluster-etcd:jar</include>
-                <include>org.apache.seatunnel:seatunnel-engine-rpc-grpc:jar</include>
                 <include>org.apache.seatunnel:seatunnel-engine-store-hazelcast:jar</include>
-                <include>org.apache.seatunnel:seatunnel-engine-store-rocksdb:jar</include>
                 <include>org.apache.seatunnel:seatunnel-engine-hazelcast-compat:jar</include>
                 <include>org.apache.seatunnel:seatunnel-engine-store-hazelcast-imap-file:jar</include>
                 <include>org.apache.seatunnel:seatunnel-engine-store-checkpoint-local-file:jar</include>
                 <include>org.apache.seatunnel:seatunnel-engine-store-checkpoint-hdfs:jar</include>
-            </includes>
-        </dependencySet>
-        <dependencySet>
-            <useProjectArtifact>false</useProjectArtifact>
-            <useTransitiveDependencies>true</useTransitiveDependencies>
-            <unpack>false</unpack>
-            <outputDirectory>/lib</outputDirectory>
-            <outputFileNameMapping>seatunnel-engine-${artifact.file.name}</outputFileNameMapping>
-            <scope>${zeta.runtime.library.scope}</scope>
-            <includes>
-                <include>org.rocksdb:rocksdbjni:jar</include>
             </includes>
         </dependencySet>
     </dependencySets>
