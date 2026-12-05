@@ -806,6 +806,23 @@ class FacebookPagesIT extends TestSuiteBase {
         try {
             Awaitility.await()
                     .atMost(45, TimeUnit.SECONDS)
+                    .failFast(
+                            () -> {
+                                if (running.isDone()) {
+                                    Container.ExecResult result = running.get();
+                                    assertEquals(
+                                            0,
+                                            result.getExitCode(),
+                                            () ->
+                                                    result.getStderr()
+                                                            .replace(
+                                                                    FacebookPagesPeer.SECRET,
+                                                                    "[redacted]")
+                                                            .replace(EXCHANGED, "[redacted]"));
+                                    throw new AssertionError(
+                                            "Facebook Pages terminal job finished before producing the expected output");
+                                }
+                            })
                     .until(() -> engine.rows(s.name).size() == 1);
             long baseline = engine.completedAcrossPipelines(id);
             Awaitility.await()
