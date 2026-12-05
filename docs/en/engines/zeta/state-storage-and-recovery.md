@@ -111,6 +111,59 @@ curl -X POST http://<master>:8080/stop-job \
   }'
 ```
 
+### Savepoint after master loss
+
+A stop-with-savepoint request sent through the SeaTunnel Engine client (CLI `-s <job-id>` and
+`SeaTunnelClient#savePointJob`) is **not replayed automatically when the connection to the member
+that owns the request is lost**. The request is sent to the master that owns the savepoint operation;
+if that member is lost while the request is in flight, the caller receives an error instead of the
+client quietly replaying the same request on the newly elected master.
+
+**The REST `stop-job` endpoint is not covered by this flag.** A REST stop-with-savepoint request
+never goes through the client codec: the receiving node either forwards `SavePointJobOperation` to
+the master or, on the master itself, calls `CoordinatorService#savePoint` directly, so the
+non-retryable flag does not apply and the server cannot tell a resubmission from a lost request
+either. A REST caller must inspect the job as described below before issuing another request.
+
+**A failed call does not prove that the savepoint was not persisted.** The error may be a
+client-side connection error rather than a savepoint failure: the savepoint may have failed before
+it started, it may have completed while its response was lost, or it may still have been in
+progress when the master disappeared. Because the client lost the connection to the member that
+owned the operation, it cannot tell these outcomes apart.
+
+**Do not resubmit the stop/savepoint blindly.** After a master loss the job is usually restored on
+the surviving master and can be running again; replaying the stop-with-savepoint then drives the
+recovered job into another savepoint and stops it a second time, although the earlier savepoint may
+already be complete. Resubmitting for a job that has already stopped fails as well, so a retry loop
+does not tell you which outcome you got. Inspect the job first, then retry explicitly only if it is
+still needed:
+
+1. Job status: `$SEATUNNEL_HOME/bin/seatunnel.sh -j <job-id>`. `SAVEPOINT_DONE` means the savepoint
+   completed and the job finished; `RUNNING` means the job is running again, typically restored on
+   the surviving master; `DOING_SAVEPOINT` means a savepoint is still in progress and should be left
+   to finish or fail.
+2. Checkpoint records: `$SEATUNNEL_HOME/bin/seatunnel.sh --checkpoint-history <job-id>` lists the
+   job's checkpoint history, where a savepoint appears as `SAVEPOINT_TYPE`. The latest savepoint per
+   pipeline is also reported by the REST API `GET /jobs/checkpoints/:jobId` (`latestSavepoint`, see
+   [job checkpoint overview](rest-api-v2.md#get-job-checkpoint-overview)), and the savepoint data
+   itself is under the job's checkpoint directory (see
+   [Savepoint path layout](#savepoint-path-layout)).
+3. Only if the job is still running and no completed savepoint matches what you need, issue a
+   **new** stop-with-savepoint explicitly. Treat it as a new request, not as a replay of the lost
+   one: it writes another savepoint and stops the job again, and older checkpoints remain subject
+   to `checkpoint.storage.max-retained`. Wait until the restored job has settled in `RUNNING`
+   before submitting it. The server cannot tell a manual resubmission from the automatic replay
+   this change removes, so a request that reaches the new master while the job is still being
+   restored puts it back into `DOING_SAVEPOINT`, its checkpoint is never acknowledged and the job
+   fails after `checkpoint.timeout` instead of being saved and stopped a second time.
+
+**Version scope.** Both the request protocol definition and its generated client codec carry the
+non-retryable flag, so the behavior applies to the SeaTunnel Engine client (CLI and Java client)
+built from a release that contains this correction; see the release notes of the first release that
+includes it. Client artifacts from older releases still mark the request retryable and keep their
+previous behavior, and a mixed-version client/cluster pair follows the client's own retry policy.
+This is a retry-policy correction, not a promise of consistent behavior for mixed-version clients.
+
 ### Restoring from a savepoint
 
 ```bash
