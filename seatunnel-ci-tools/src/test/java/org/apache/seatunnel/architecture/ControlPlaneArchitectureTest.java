@@ -50,12 +50,14 @@ class ControlPlaneArchitectureTest {
         Path rpc = engine.resolve("seatunnel-engine-rpc");
         Path stores = engine.resolve("seatunnel-engine-store-backends");
         Path storeApi = stores.resolve("seatunnel-engine-store-api");
-        List<Path> publicApis =
+        List<Path> independentModules =
                 Arrays.asList(
                         control.resolve("seatunnel-engine-cluster-api"),
                         storeApi,
                         rpc.resolve("seatunnel-engine-protocol"),
-                        rpc.resolve("serializer-api"));
+                        rpc.resolve("serializer-api"),
+                        rpc.resolve("serializer-java"),
+                        rpc.resolve("serializer-protobuf"));
 
         List<Path> implementations =
                 backendModules(control.resolve("seatunnel-engine-cluster-backends"));
@@ -90,7 +92,7 @@ class ControlPlaneArchitectureTest {
                         target -> upperTypes.contains(target.getBaseComponentType().getName()));
 
         return Stream.concat(
-                        publicApis.stream(),
+                        independentModules.stream(),
                         Stream.of(
                                 engine.resolve("seatunnel-engine-base"),
                                 planner,
@@ -104,7 +106,7 @@ class ControlPlaneArchitectureTest {
                                         () ->
                                                 checkProductionClasses(
                                                         module,
-                                                        publicApis.contains(module)
+                                                        independentModules.contains(module)
                                                                 ? backend.or(consumer)
                                                                 : backend)));
     }
