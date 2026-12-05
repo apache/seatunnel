@@ -53,6 +53,7 @@ import org.apache.seatunnel.engine.server.rpc.GrpcTaskRpcTransport;
 import org.apache.seatunnel.engine.server.rpc.QuorumCoordinatorReporter;
 import org.apache.seatunnel.engine.server.rpc.ResourceRpcService;
 import org.apache.seatunnel.engine.server.rpc.TaskRpcService;
+import org.apache.seatunnel.engine.server.service.jar.ConnectorPackageService;
 import org.apache.seatunnel.engine.server.service.slot.QuorumSlotService;
 import org.apache.seatunnel.engine.server.service.slot.SlotService;
 import org.apache.seatunnel.engine.server.telemetry.log.TaskLogManagerService;
@@ -344,6 +345,12 @@ public final class QuorumWorkerNode implements EngineRpcTarget, AutoCloseable {
     public int getHttpPort() {
         // The worker serves no REST endpoint on the quorum control plane yet.
         return -1;
+    }
+
+    @Override
+    public ConnectorPackageService getConnectorPackageService() {
+        // Jars are stored and distributed by the coordinator; a worker only receives them.
+        return null;
     }
 
     @Override

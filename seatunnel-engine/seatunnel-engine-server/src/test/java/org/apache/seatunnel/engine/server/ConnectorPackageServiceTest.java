@@ -317,7 +317,8 @@ public class ConnectorPackageServiceTest {
                             digest, ConnectorJarType.COMMON_PLUGIN_JAR, data, fileName);
             ConnectorJarIdentifier commonJarIdentifier =
                     connectorPackageService.storageConnectorJarFile(
-                            jobId, nodeEngine.getSerializationService().toData(connectorJar));
+                            jobId,
+                            (Data) nodeEngine.getSerializationService().toData(connectorJar));
             commonJarIdentifiers.add(commonJarIdentifier);
         }
 
@@ -461,7 +462,10 @@ public class ConnectorPackageServiceTest {
                     ConnectorJarIdentifier connectorJarIdentifier =
                             connectorPackageService.storageConnectorJarFile(
                                     jobId,
-                                    nodeEngine.getSerializationService().toData(connectorJar));
+                                    (Data)
+                                            nodeEngine
+                                                    .getSerializationService()
+                                                    .toData(connectorJar));
                     pluginJarIdentifiers.add(connectorJarIdentifier);
                 });
         return pluginJarIdentifiers;

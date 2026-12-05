@@ -44,11 +44,17 @@ member-directed task traffic and the metrics a pipeline still pulls while it cle
 The following remain Hazelcast-only, and `hazelcast` is therefore still the default backend:
 
 - REST v2 is not served by quorum controllers or workers; their node API reports no HTTP port.
-- Dynamic connector jar upload (`connector-jar-storage.enable`) is refused by the engine client on
-  this control plane; install connector jars on every node instead.
 - Kubernetes deployment and hybrid clusters are out of scope for the quorum plane.
 - A Hazelcast member refuses to start when `cluster.backend` is `raft`, so a node cannot silently
   run a second, unreplicated control plane.
+
+Dynamic connector jar upload works on this control plane. With
+`connector-jar-storage.enable`, an engine client sends the jar to the coordinator; the coordinator
+stores it under `connector-jar-storage-path` and sends the same identity to every registered
+worker over the engine RPC transport before the upload returns. A shared store counts references
+the same way it does on the Hazelcast plane. The identifier carries the coordinator's absolute
+path, so give the controller and the workers the same `connector-jar-storage-path` (or the same
+`SEATUNNEL_HOME`) and make it writable on every node.
 
 ## Quorum settings
 

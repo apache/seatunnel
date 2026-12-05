@@ -37,6 +37,7 @@ import org.apache.seatunnel.engine.server.diagnostic.JobRuntimeDiagnostics;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
+import org.apache.seatunnel.engine.server.service.jar.ConnectorPackageService;
 import org.apache.seatunnel.engine.server.trace.TaskMappingBuilder;
 
 import java.util.Collections;
@@ -274,6 +275,23 @@ public final class CoordinatorRpcService {
                     return CoordinatorClientProtocol.encodeNewJobIdResponse(
                             server.getCoordinatorService().getNewJobId());
                 });
+        registry.register(
+                CoordinatorRpc.UPLOAD_CONNECTOR_JAR,
+                request -> {
+                    CoordinatorClientProtocol.UploadConnectorJarRequest upload =
+                            CoordinatorClientProtocol.decodeUploadConnectorJarRequest(request);
+                    ConnectorPackageService connectorPackageService =
+                            server.getConnectorPackageService();
+                    if (connectorPackageService == null) {
+                        throw new ClusterUnavailableException(
+                                "This node stores no connector jars; enable "
+                                        + "seatunnel.engine.connector-jar-storage.enable on the "
+                                        + "coordinator to upload jars dynamically");
+                    }
+                    return CoordinatorClientProtocol.encodeUploadConnectorJarResponse(
+                            connectorPackageService.storageConnectorJarFile(
+                                    upload.getJobId(), upload.getConnectorJar()));
+                });
     }
 
     /**
@@ -303,5 +321,6 @@ public final class CoordinatorRpcService {
         registry.unregister(CoordinatorRpc.CHECKPOINT_OVERVIEW);
         registry.unregister(CoordinatorRpc.CHECKPOINT_HISTORY);
         registry.unregister(CoordinatorRpc.NEW_JOB_ID);
+        registry.unregister(CoordinatorRpc.UPLOAD_CONNECTOR_JAR);
     }
 }

@@ -38,6 +38,9 @@ import org.apache.seatunnel.engine.common.config.cluster.ControllerVoter;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
+import org.apache.seatunnel.engine.core.job.ConnectorJar;
+import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
+import org.apache.seatunnel.engine.core.job.ConnectorJarType;
 import org.apache.seatunnel.engine.rpc.GrpcRpcClient;
 import org.apache.seatunnel.engine.rpc.HandshakeResponse;
 import org.apache.seatunnel.engine.rpc.StaticCoordinatorDirectory;
@@ -61,6 +64,8 @@ import com.hazelcast.cluster.Address;
 
 import java.io.IOException;
 import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
@@ -373,6 +378,63 @@ class QuorumWorkerNodeTest {
                                     .execute();
                     JobResult result = proxy.waitForJobCompleteV2();
                     Assertions.assertEquals(JobStatus.FINISHED, result.getStatus());
+                }
+            }
+        }
+    }
+
+    @Test
+    void uploadsAndDistributesAConnectorJarOverTheQuorumPlane() throws Exception {
+        String raftAddress = "127.0.0.1:" + freePort();
+        Path metadataDirectory = tempDir.resolve("connector-jar");
+        Path storageDirectory = tempDir.resolve("connector-jar-storage");
+        SeaTunnelConfig controllerConfig =
+                controllerConfig(metadataDirectory, ControllerVoter.parse("1@" + raftAddress));
+        controllerConfig.getEngineConfig().getConnectorJarStorageConfig().setEnable(true);
+        controllerConfig
+                .getEngineConfig()
+                .getConnectorJarStorageConfig()
+                .setStoragePath(storageDirectory.toString());
+
+        try (RatisControlPlane plane = SeaTunnelQuorumController.start(controllerConfig);
+                SeaTunnelQuorumController.ControllerRpc controllerRpc =
+                        SeaTunnelQuorumController.startRpc(controllerConfig, plane)) {
+            await(plane.server()::isLeaderReady, 30_000, "ready leader");
+            await(
+                    controllerRpc.getNode().getCoordinatorService()::isCoordinatorActive,
+                    30_000,
+                    "active coordinator");
+            Assertions.assertNotNull(controllerRpc.getNode().getConnectorPackageService());
+
+            try (QuorumWorkerNode worker = QuorumWorkerNode.start(workerConfig(controllerConfig))) {
+                await(worker::isRunning, 30_000, "running worker");
+                await(
+                        () -> !plane.coordinator().membership().members().isEmpty(),
+                        30_000,
+                        "worker registered with the coordinator");
+
+                EngineClientConfig clientConfig = new EngineClientConfig();
+                clientConfig.setClusterName("prod");
+                clientConfig.setControllers(
+                        Collections.singletonList("127.0.0.1:" + controllerRpc.getPort()));
+                byte[] jarData = "connector-jar-bytes".getBytes(StandardCharsets.UTF_8);
+                ConnectorJar connectorJar =
+                        ConnectorJar.createConnectorJar(
+                                new byte[] {9, 8, 7},
+                                ConnectorJarType.CONNECTOR_PLUGIN_JAR,
+                                jarData,
+                                "demo-plugin.jar");
+
+                try (SeaTunnelClient client = new SeaTunnelClient(clientConfig)) {
+                    // The upload only returns after the worker handler acknowledged the file, so
+                    // a failure to distribute would surface here.
+                    ConnectorJarIdentifier identifier =
+                            client.getEngineClient().uploadConnectorJar(7L, connectorJar);
+                    Assertions.assertNotNull(identifier);
+                    Assertions.assertEquals("demo-plugin.jar", identifier.getFileName());
+                    Path stored = Paths.get(identifier.getStoragePath());
+                    Assertions.assertTrue(Files.exists(stored));
+                    Assertions.assertArrayEquals(jarData, Files.readAllBytes(stored));
                 }
             }
         }

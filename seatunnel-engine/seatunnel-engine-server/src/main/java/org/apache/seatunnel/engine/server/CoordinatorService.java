@@ -677,18 +677,11 @@ public class CoordinatorService {
                         engineConfig.getStainTraceFileFlushIntervalSeconds(),
                         eventBufferFactory);
 
-        // If the user has configured the connector package service, create it  on the master node.
+        // If the user has configured the connector package service, create it on the master node.
         ConnectorJarStorageConfig connectorJarStorageConfig =
                 engineConfig.getConnectorJarStorageConfig();
         if (connectorJarStorageConfig.getEnable()) {
-            if (seaTunnelServer instanceof SeaTunnelServer) {
-                connectorPackageService =
-                        new ConnectorPackageService((SeaTunnelServer) seaTunnelServer);
-            } else {
-                logger.warn(
-                        "Connector jar storage is enabled, but this node has no connector package "
-                                + "storage; jars must already be reachable by the workers");
-            }
+            connectorPackageService = new ConnectorPackageService(engineConfig, coordinatorRuntime);
         }
 
         reschedulePendingJobCleanup();

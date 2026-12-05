@@ -38,9 +38,14 @@ seatunnel:
 以下能力仍只在 Hazelcast 控制面上提供，因此默认后端目前仍是 `hazelcast`：
 
 - 仲裁控制器与 Worker 尚未提供 REST v2，节点接口报告没有 HTTP 端口。
-- 引擎客户端在仲裁控制面上拒绝动态上传连接器包（`connector-jar-storage.enable`），请把连接器包装到每个节点上。
 - 仲裁控制面本期不支持 Kubernetes 部署与混合集群。
 - `cluster.backend` 为 `raft` 时 Hazelcast 成员仍会拒绝启动，避免节点静默运行第二套未复制的控制面。
+
+动态上传连接器包在仲裁控制面上可用。开启 `connector-jar-storage.enable` 后，引擎客户端把包发给
+协调者，协调者写入 `connector-jar-storage-path`，并在上传返回前通过引擎 RPC 传输把同一标识发到每个
+已注册 Worker。共享存储模式下的引用计数与 Hazelcast 控制面一致。标识中携带的是协调者本机的绝对路径，
+因此控制器与 Worker 应配置相同的 `connector-jar-storage-path`（或相同的 `SEATUNNEL_HOME`），并保证
+每个节点都可写。
 
 ## 仲裁配置
 

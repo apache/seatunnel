@@ -90,6 +90,10 @@ public class ServerConnectorPackageClient {
         boolean success = false;
         try {
             if (!storageFile.exists()) {
+                File parent = storageFile.getParentFile();
+                if (parent != null && !parent.exists() && !parent.mkdirs() && !parent.exists()) {
+                    throw new IOException("Cannot create connector jar directory " + parent);
+                }
                 try (FileOutputStream fos = new FileOutputStream(storageFile)) {
                     fos.write(connectorJarByteData);
                 }

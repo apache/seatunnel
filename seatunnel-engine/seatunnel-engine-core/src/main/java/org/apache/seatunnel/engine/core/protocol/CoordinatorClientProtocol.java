@@ -23,6 +23,9 @@ import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointHistoryEntry;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
+import org.apache.seatunnel.engine.core.job.ConnectorJar;
+import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
+import org.apache.seatunnel.engine.core.job.ConnectorJarType;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobPipelineCheckpointData;
 
@@ -103,6 +106,10 @@ public final class CoordinatorClientProtocol {
 
     /** Allocates the identity of the next job. */
     public static final RpcMethod NEW_JOB_ID = new RpcMethod("Coordinator", "newJobId");
+
+    /** Stores one connector jar on the coordinator and distributes it to the workers. */
+    public static final RpcMethod UPLOAD_CONNECTOR_JAR =
+            new RpcMethod("Coordinator", "uploadConnectorJar");
 
     private static final int MAGIC = 0x53544331;
     private static final int FORMAT_VERSION = 1;
@@ -641,6 +648,117 @@ public final class CoordinatorClientProtocol {
                     readHeader(in);
                     return in.readLong();
                 });
+    }
+
+    /**
+     * Encodes an upload of one connector jar.
+     *
+     * @param jobId job the jar belongs to
+     * @param connectorJar jar package
+     * @return frame bytes
+     */
+    public static byte[] encodeUploadConnectorJarRequest(long jobId, ConnectorJar connectorJar) {
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    out.writeLong(jobId);
+                    writeBytes(out, connectorJar.getConnectorJarID());
+                    out.writeInt(connectorJar.getType().ordinal());
+                    writeBytes(out, connectorJar.getData());
+                    writeString(out, connectorJar.getFileName());
+                });
+    }
+
+    /**
+     * Decodes an upload of one connector jar.
+     *
+     * @param payload frame bytes produced by {@link #encodeUploadConnectorJarRequest}
+     * @return the upload request
+     * @throws ClusterException when the frame is malformed or names an unknown jar type
+     */
+    public static UploadConnectorJarRequest decodeUploadConnectorJarRequest(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    long jobId = in.readLong();
+                    byte[] jarId = readBytes(in);
+                    ConnectorJarType[] types = ConnectorJarType.values();
+                    int typeOrdinal = in.readInt();
+                    if (typeOrdinal < 0 || typeOrdinal >= types.length) {
+                        throw new ClusterException(
+                                "Unknown connector jar type ordinal " + typeOrdinal);
+                    }
+                    byte[] data = readBytes(in);
+                    String fileName = readString(in);
+                    ConnectorJar jar =
+                            jarId == null
+                                    ? ConnectorJar.createConnectorJar(
+                                            types[typeOrdinal], data, fileName)
+                                    : ConnectorJar.createConnectorJar(
+                                            jarId, types[typeOrdinal], data, fileName);
+                    return new UploadConnectorJarRequest(jobId, jar);
+                });
+    }
+
+    /**
+     * Encodes the identity assigned to an uploaded connector jar.
+     *
+     * @param identifier identity assigned by the coordinator
+     * @return frame bytes
+     */
+    public static byte[] encodeUploadConnectorJarResponse(ConnectorJarIdentifier identifier) {
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    writeBytes(out, identifier.getConnectorJarID());
+                    out.writeInt(identifier.getType().ordinal());
+                    writeString(out, identifier.getFileName());
+                    writeString(out, identifier.getStoragePath());
+                });
+    }
+
+    /**
+     * Decodes the identity assigned to an uploaded connector jar.
+     *
+     * @param payload frame bytes produced by {@link #encodeUploadConnectorJarResponse}
+     * @return identity assigned by the coordinator
+     * @throws ClusterException when the frame is malformed or names an unknown jar type
+     */
+    public static ConnectorJarIdentifier decodeUploadConnectorJarResponse(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    byte[] jarId = readBytes(in);
+                    ConnectorJarType[] types = ConnectorJarType.values();
+                    int typeOrdinal = in.readInt();
+                    if (typeOrdinal < 0 || typeOrdinal >= types.length) {
+                        throw new ClusterException(
+                                "Unknown connector jar type ordinal " + typeOrdinal);
+                    }
+                    return ConnectorJarIdentifier.of(
+                            jarId, types[typeOrdinal], readString(in), readString(in));
+                });
+    }
+
+    /** A connector jar upload decoded from its frame. */
+    public static final class UploadConnectorJarRequest {
+        private final long jobId;
+        private final ConnectorJar connectorJar;
+
+        public UploadConnectorJarRequest(long jobId, ConnectorJar connectorJar) {
+            this.jobId = jobId;
+            this.connectorJar = connectorJar;
+        }
+
+        public long getJobId() {
+            return jobId;
+        }
+
+        public ConnectorJar getConnectorJar() {
+            return connectorJar;
+        }
     }
 
     /** A job submission decoded from its frame. */

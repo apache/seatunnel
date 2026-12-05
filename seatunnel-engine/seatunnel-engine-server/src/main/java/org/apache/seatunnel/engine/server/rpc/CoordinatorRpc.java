@@ -120,6 +120,10 @@ public final class CoordinatorRpc {
     /** Allocates the identity of the next job. */
     public static final RpcMethod NEW_JOB_ID = CoordinatorClientProtocol.NEW_JOB_ID;
 
+    /** Stores one connector jar on the coordinator and distributes it to the workers. */
+    public static final RpcMethod UPLOAD_CONNECTOR_JAR =
+            CoordinatorClientProtocol.UPLOAD_CONNECTOR_JAR;
+
     private static final Set<RpcMethod> COORDINATOR_METHODS =
             Collections.unmodifiableSet(
                     new HashSet<>(
@@ -144,7 +148,8 @@ public final class CoordinatorRpc {
                                     JOB_CHECKPOINT_DATA,
                                     CHECKPOINT_OVERVIEW,
                                     CHECKPOINT_HISTORY,
-                                    NEW_JOB_ID)));
+                                    NEW_JOB_ID,
+                                    UPLOAD_CONNECTOR_JAR)));
 
     private static final int MAGIC = 0x53544331;
     private static final int FORMAT_VERSION = 1;

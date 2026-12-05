@@ -258,10 +258,11 @@ public class GrpcEngineClient implements EngineClient {
 
     @Override
     public ConnectorJarIdentifier uploadConnectorJar(long jobId, ConnectorJar connectorJar) {
-        throw new ClusterUnavailableException(
-                "Connector jar storage is not available on the engine control plane yet; either "
-                        + "disable seatunnel.engine.connector-jar-storage.enable or use a cluster "
-                        + "on the Hazelcast control plane");
+        return CoordinatorClientProtocol.decodeUploadConnectorJarResponse(
+                call(
+                        CoordinatorClientProtocol.UPLOAD_CONNECTOR_JAR,
+                        CoordinatorClientProtocol.encodeUploadConnectorJarRequest(
+                                jobId, connectorJar)));
     }
 
     @Override

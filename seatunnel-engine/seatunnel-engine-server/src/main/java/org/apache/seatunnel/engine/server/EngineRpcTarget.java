@@ -25,6 +25,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.metrics.TaskMetricsSource;
+import org.apache.seatunnel.engine.server.service.jar.ConnectorPackageService;
 import org.apache.seatunnel.engine.server.service.slot.SlotService;
 import org.apache.seatunnel.engine.server.telemetry.log.TaskLogManagerService;
 
@@ -121,4 +122,15 @@ public interface EngineRpcTarget {
 
     /** @return HTTP port of this node, or {@code -1} when the REST service is disabled */
     int getHttpPort();
+
+    /**
+     * Returns the connector package store of this node.
+     *
+     * <p>Storing a jar is a coordinator duty: the coordinator keeps the file and sends it to the
+     * workers that may run the job. A worker therefore returns {@code null}, and the upload handler
+     * is only reachable on a node that coordinates.
+     *
+     * @return connector package service, or {@code null} when this node stores no jars
+     */
+    ConnectorPackageService getConnectorPackageService();
 }

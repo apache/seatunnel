@@ -23,8 +23,8 @@ import org.apache.seatunnel.engine.core.job.ConnectorJar;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.core.job.ConnectorJarType;
 import org.apache.seatunnel.engine.core.job.RefCount;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.common.statestore.connectorjar.ConnectorJarRefCountStore;
+import org.apache.seatunnel.engine.server.runtime.CoordinatorRuntime;
 
 import java.io.File;
 import java.util.List;
@@ -48,11 +48,11 @@ public class SharedConnectorJarStorageStrategy extends AbstractConnectorJarStora
     private final Timer cleanupTimer;
 
     public SharedConnectorJarStorageStrategy(
-            ConnectorJarStorageConfig connectorJarStorageConfig, SeaTunnelServer seaTunnelServer) {
-        super(connectorJarStorageConfig, seaTunnelServer);
+            ConnectorJarStorageConfig connectorJarStorageConfig,
+            CoordinatorRuntime coordinatorRuntime) {
+        super(connectorJarStorageConfig, coordinatorRuntime);
         this.readWriteLock = new ReentrantReadWriteLock();
-        this.connectorJarRefCounters =
-                seaTunnelServer.getEngineContext().getStateStores().connectorJarRefCountStore();
+        this.connectorJarRefCounters = coordinatorRuntime.stateStores().connectorJarRefCountStore();
         // Initializing the cleanup task
         this.cleanupTimer = new Timer(true);
         this.cleanupInterval = connectorJarStorageConfig.getCleanupTaskInterval() * 1000;

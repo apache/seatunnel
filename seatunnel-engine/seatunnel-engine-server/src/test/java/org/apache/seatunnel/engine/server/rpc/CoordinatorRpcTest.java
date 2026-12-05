@@ -18,6 +18,10 @@
 package org.apache.seatunnel.engine.server.rpc;
 
 import org.apache.seatunnel.engine.cluster.exception.ClusterException;
+import org.apache.seatunnel.engine.core.job.ConnectorJar;
+import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
+import org.apache.seatunnel.engine.core.job.ConnectorJarType;
+import org.apache.seatunnel.engine.core.protocol.CoordinatorClientProtocol;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -25,6 +29,7 @@ import org.junit.jupiter.api.Test;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 
 class CoordinatorRpcTest {
 
@@ -62,6 +67,36 @@ class CoordinatorRpcTest {
                 CoordinatorRpc.decodeTextResponse(CoordinatorRpc.encodeTextResponse(null)));
         Assertions.assertNull(
                 CoordinatorRpc.decodeMessageRequest(CoordinatorRpc.encodeMessageRequest(null)));
+    }
+
+    @Test
+    void connectorJarUploadPayloadRoundTrips() {
+        byte[] jarId = {1, 2, 3};
+        byte[] jarData = "connector-jar-bytes".getBytes(StandardCharsets.UTF_8);
+        ConnectorJar jar =
+                ConnectorJar.createConnectorJar(
+                        jarId, ConnectorJarType.COMMON_PLUGIN_JAR, jarData, "demo.jar");
+
+        CoordinatorClientProtocol.UploadConnectorJarRequest request =
+                CoordinatorClientProtocol.decodeUploadConnectorJarRequest(
+                        CoordinatorClientProtocol.encodeUploadConnectorJarRequest(42L, jar));
+        Assertions.assertEquals(42L, request.getJobId());
+        Assertions.assertArrayEquals(jarId, request.getConnectorJar().getConnectorJarID());
+        Assertions.assertEquals(
+                ConnectorJarType.COMMON_PLUGIN_JAR, request.getConnectorJar().getType());
+        Assertions.assertArrayEquals(jarData, request.getConnectorJar().getData());
+        Assertions.assertEquals("demo.jar", request.getConnectorJar().getFileName());
+
+        ConnectorJarIdentifier identifier =
+                ConnectorJarIdentifier.of(
+                        jarId,
+                        ConnectorJarType.CONNECTOR_PLUGIN_JAR,
+                        "demo.jar",
+                        "/tmp/connectors/demo.jar");
+        Assertions.assertEquals(
+                identifier,
+                CoordinatorClientProtocol.decodeUploadConnectorJarResponse(
+                        CoordinatorClientProtocol.encodeUploadConnectorJarResponse(identifier)));
     }
 
     @Test
