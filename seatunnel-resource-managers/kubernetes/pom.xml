@@ -24,24 +24,12 @@
         <version>${revision}</version>
         <relativePath>../pom.xml</relativePath>
     </parent>
-    <artifactId>seatunnel-resource-manager-kubernetes</artifactId>
-    <name>SeaTunnel : Resource Managers : Kubernetes</name>
+    <artifactId>seatunnel-resource-manager-kubernetes-runtime</artifactId>
+    <name>SeaTunnel : Resource Managers : Kubernetes Runtime</name>
     <dependencies>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>zeta-hazelcast-config</artifactId>
-            <version>${project.version}</version>
-            <scope>provided</scope>
-        </dependency>
-        <dependency>
-            <groupId>org.apache.seatunnel</groupId>
-            <artifactId>seatunnel-engine-common</artifactId>
-            <version>${project.version}</version>
-            <scope>provided</scope>
-        </dependency>
-        <dependency>
-            <groupId>org.apache.seatunnel</groupId>
-            <artifactId>seatunnel-engine-client</artifactId>
+            <artifactId>seatunnel-engine-runtime</artifactId>
             <version>${project.version}</version>
             <scope>provided</scope>
         </dependency>
@@ -49,7 +37,13 @@
             <groupId>org.apache.seatunnel</groupId>
             <artifactId>seatunnel-engine-server</artifactId>
             <version>${project.version}</version>
-            <scope>provided</scope>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.seatunnel</groupId>
+            <artifactId>seatunnel-engine-client</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
         </dependency>
         <dependency>
             <groupId>io.kubernetes</groupId>

@@ -19,6 +19,8 @@ package org.apache.seatunnel.resource.kubernetes.exception;
 
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 
+import com.google.auto.service.AutoService;
+
 /**
  * Failure reported by the Kubernetes API or by the connection to it.
  *
@@ -26,7 +28,8 @@ import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
  * the shaded artifact they compile against never depend on a relocated SDK package. The original
  * SDK failure stays available as the cause.
  */
-public class KubernetesClientException extends SeaTunnelEngineException {
+public class KubernetesClientException extends SeaTunnelEngineException
+        implements KubernetesApiFailure {
 
     private static final long serialVersionUID = 1L;
 
@@ -49,7 +52,17 @@ public class KubernetesClientException extends SeaTunnelEngineException {
     }
 
     /** @return HTTP status code, or {@code 0} when the request never reached the API server */
+    @Override
     public int getCode() {
         return code;
+    }
+
+    /** Keeps the exception hierarchy caught by existing 3.1.0 Kubernetes clients. */
+    @AutoService(KubernetesApiFailure.Factory.class)
+    public static final class Factory implements KubernetesApiFailure.Factory {
+        @Override
+        public RuntimeException create(int code, String message, Throwable cause) {
+            return new KubernetesClientException(code, message, cause);
+        }
     }
 }

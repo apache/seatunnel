@@ -50,8 +50,8 @@ Application Mode 在提交机上读取部署文件（`-a`，包含 `application.
 | `kubernetes.active-deadline-seconds` | long | no | - | 整个 application 的绝对超时秒数，从 Job 创建算起，包含 Master 启动。无人值守的批作业建议设置；不设置时 Job 会一直处于 Active，直到作业结束或被取消。 |
 | `kubernetes.checkpoint-pvc` | string | no | - | 已有 PVC，挂载到 Master 的 `kubernetes.checkpoint-directory`。 |
 | `kubernetes.checkpoint-directory` | string | no | `/opt/seatunnel/checkpoints` | checkpoint PVC 在 Master 上的绝对挂载路径。 |
-| `kubernetes.master.hazelcast-config` | string | no | - | Master 的 Hazelcast 成员配置：`<seatunnel-home>/config` 下的文件名，或 `.yaml`/`.yml`/`.xml` 绝对路径；不设置时使用内置配置。 |
-| `kubernetes.worker.hazelcast-config` | string | no | - | Worker 容器的 Hazelcast 成员配置，写法与 Master 选项一致。 |
+| `kubernetes.master.member-config` | string | no | - | Master 集群后端的配置文件。可填 `<seatunnel-home>/config` 下的文件名或绝对路径。Hazelcast 支持 YAML 和 XML。留空时使用内置配置。兼容 3.1.0 配置项 `kubernetes.master.hazelcast-config`。 |
+| `kubernetes.worker.member-config` | string | no | - | Worker 集群后端的配置文件，路径写法与 Master 相同。兼容 3.1.0 配置项 `kubernetes.worker.hazelcast-config`。 |
 | `kubernetes.master.jvm-options-file` | string | no | `jvm_master_options` | Master 的 JVM 参数文件：`<seatunnel-home>/config` 下的文件名或绝对路径，通过 Java `@argfile` 语法生效；设为 `disabled` 表示 Master 不传参数文件。 |
 | `kubernetes.worker.jvm-options-file` | string | no | `jvm_worker_options` | Worker 的 JVM 参数文件，取值形式与 Master 相同。 |
 | `kubernetes.jvm-options-file` | string | no | `jvm_options` | 公共 JVM 参数文件，先于角色文件应用于 Master 和 Worker；设为 `disabled` 表示不传公共参数文件。 |
@@ -382,7 +382,7 @@ application 一起删除；其他选项需要按名字引用它时必须设置 `
 :::
 
 运行时文件路径由各选项选择：`kubernetes.seatunnel-config-file`（引擎配置）、
-`kubernetes.master.hazelcast-config` / `kubernetes.worker.hazelcast-config`、
+`kubernetes.master.member-config` / `kubernetes.worker.member-config`、
 `kubernetes.jvm-options-file` 及角色文件、`kubernetes.log4j-config-file`、
 `kubernetes.job-config-file`。
 

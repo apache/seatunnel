@@ -15,13 +15,21 @@
  * limitations under the License.
  */
 
+import java.io.InputStream;
 import java.net.JarURLConnection;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.jar.JarEntry;
+import java.util.jar.JarFile;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /** Checks the provider and SDK classpath exposed by an extracted Zeta distribution. */
 public final class ZetaDistributionProbe {
@@ -40,7 +48,10 @@ public final class ZetaDistributionProbe {
                 lib,
                 "org.apache.seatunnel.engine.server.HazelcastMemberProvider",
                 "hazelcast-server");
-        check(lib, "org.apache.seatunnel.engine.server.rest.service.LogService", "hazelcast-server");
+        check(
+                lib,
+                "org.apache.seatunnel.engine.server.rest.service.LogService",
+                "hazelcast-server");
         check(
                 lib,
                 "org.apache.seatunnel.engine.cluster.hazelcast.HazelcastClusterBackend",
@@ -68,47 +79,125 @@ public final class ZetaDistributionProbe {
 
     private static void checkEngineClasspath(Path home) throws Exception {
         Path starter = home.resolve("starter/seatunnel-starter.jar");
-        java.util.List<URL> urls = new java.util.ArrayList<>();
+        List<URL> urls = new ArrayList<>();
         urls.add(starter.toUri().toURL());
         for (Path directory : List.of(home.resolve("lib"), home.resolve("starter/logging"))) {
-            try (java.nio.file.DirectoryStream<Path> jars = java.nio.file.Files.newDirectoryStream(directory, "*.jar")) {
-                for (Path jar : jars) {
-                    if (!jar.getFileName().toString().contains("hazelcast")) {
-                        urls.add(jar.toUri().toURL());
-                    }
+            for (Path jar : jars(directory)) {
+                if (!adapter(jar)) {
+                    urls.add(jar.toUri().toURL());
                 }
             }
         }
-        try (URLClassLoader core = new URLClassLoader(urls.toArray(new URL[0]), ClassLoader.getPlatformClassLoader());
-                java.util.jar.JarFile jar = new java.util.jar.JarFile(starter.toFile())) {
+        try (URLClassLoader core =
+                new URLClassLoader(
+                        urls.toArray(new URL[0]), ClassLoader.getPlatformClassLoader())) {
             if (core.getResource("com/hazelcast/core/HazelcastInstance.class") != null
                     || core.getResource("hazelcast-client.yaml") != null) {
                 throw new AssertionError("Hazelcast was bundled in the core distribution");
             }
-            int linked = 0;
-            for (java.util.jar.JarEntry entry : Collections.list(jar.entries())) {
-                String name = entry.getName();
-                if (name.endsWith(".class") && (name.startsWith("org/apache/seatunnel/engine/") ||
-                        name.startsWith("org/apache/seatunnel/core/starter/seatunnel/"))) {
-                    try (java.io.InputStream input = jar.getInputStream(entry)) {
-                        String bytecode = new String(input.readAllBytes(), java.nio.charset.StandardCharsets.ISO_8859_1);
-                        if (bytecode.contains("com/hazelcast/")) {
-                            throw new AssertionError("Hazelcast bytecode reference in " + name);
-                        }
-                        Class<?> type = Class.forName(name.substring(0, name.length() - 6).replace('/', '.'), false, core);
-                        type.getDeclaredConstructors();
-                        type.getDeclaredMethods();
-                        type.getDeclaredFields();
-                        linked++;
-                    } catch (LinkageError failure) {
-                        throw new AssertionError("Cannot link " + name + " without Hazelcast", failure);
-                    }
-                }
-            }
+            int linked =
+                    link(
+                            starter,
+                            core,
+                            "org/apache/seatunnel/engine/",
+                            "org/apache/seatunnel/core/starter/seatunnel/");
             Class.forName("org.apache.seatunnel.engine.server.WorkerTaskExecutor", false, core);
             Class.forName("org.apache.seatunnel.engine.server.JobDispatcher", false, core);
-            System.out.println("Linked " + linked + " engine and launcher classes without Hazelcast");
+            System.out.println(
+                    "Linked " + linked + " engine and launcher classes without Hazelcast");
+            checkKubernetes(home.resolve("resource-managers/kubernetes"), core);
         }
+    }
+
+    private static void checkKubernetes(Path directory, ClassLoader core) throws Exception {
+        List<URL> platform = new ArrayList<>();
+        List<URL> compatibility = new ArrayList<>();
+        List<Path> nativeJars = new ArrayList<>();
+        for (Path jar : jars(directory)) {
+            URL url = jar.toUri().toURL();
+            compatibility.add(url);
+            if (!adapter(jar)) {
+                platform.add(url);
+                nativeJars.add(jar);
+            }
+        }
+        String base = "org.apache.seatunnel.resource.kubernetes.";
+        try (URLClassLoader nativeLoader = new URLClassLoader(platform.toArray(new URL[0]), core);
+                URLClassLoader released =
+                        new URLClassLoader(
+                                compatibility.toArray(new URL[0]),
+                                ZetaDistributionProbe.class.getClassLoader())) {
+            int linked = 0;
+            for (Path jar : nativeJars) {
+                linked += link(jar, nativeLoader, "org/apache/seatunnel/resource/kubernetes/");
+            }
+            Class.forName(base + "KubernetesApplicationPlatformFactory", true, nativeLoader);
+            requireErrorType(nativeLoader, base + "exception.KubernetesRequestException");
+            requireErrorType(released, base + "exception.KubernetesClientException");
+            Class.forName(base + "KubernetesApplicationClusterDescriptorFactory", true, released)
+                    .getDeclaredConstructor()
+                    .newInstance();
+            System.out.println(
+                    "Linked " + linked + " Kubernetes application classes without Hazelcast");
+        }
+    }
+
+    private static void requireErrorType(ClassLoader loader, String expected) throws Exception {
+        String type =
+                "org.apache.seatunnel.resource.kubernetes.exception.KubernetesRequestException";
+        Throwable cause = new IllegalStateException();
+        Object error =
+                Class.forName(type, true, loader)
+                        .getMethod("create", int.class, String.class, Throwable.class)
+                        .invoke(null, 403, "forbidden", cause);
+        if (!error.getClass().getName().equals(expected)
+                || ((Throwable) error).getCause() != cause
+                || !Integer.valueOf(403)
+                        .equals(error.getClass().getMethod("getCode").invoke(error))) {
+            throw new AssertionError("Unexpected Kubernetes API failure: " + error);
+        }
+    }
+
+    private static List<Path> jars(Path directory) throws Exception {
+        try (Stream<Path> paths = Files.list(directory)) {
+            return paths.filter(p -> p.getFileName().toString().endsWith(".jar"))
+                    .collect(Collectors.toList());
+        }
+    }
+
+    private static boolean adapter(Path jar) {
+        return jar.getFileName().toString().contains("hazelcast");
+    }
+
+    private static int link(Path artifact, ClassLoader loader, String... packages)
+            throws Exception {
+        int linked = 0;
+        try (JarFile jar = new JarFile(artifact.toFile())) {
+            for (JarEntry entry : Collections.list(jar.entries())) {
+                String name = entry.getName();
+                if (!name.endsWith(".class") || Stream.of(packages).noneMatch(name::startsWith)) {
+                    continue;
+                }
+                try (InputStream input = jar.getInputStream(entry)) {
+                    if (new String(input.readAllBytes(), StandardCharsets.ISO_8859_1)
+                            .contains("com/hazelcast/")) {
+                        throw new AssertionError("Hazelcast bytecode reference in " + name);
+                    }
+                    Class<?> type =
+                            Class.forName(
+                                    name.substring(0, name.length() - 6).replace('/', '.'),
+                                    false,
+                                    loader);
+                    type.getDeclaredConstructors();
+                    type.getDeclaredMethods();
+                    type.getDeclaredFields();
+                    linked++;
+                } catch (LinkageError failure) {
+                    throw new AssertionError("Cannot link " + name + " without Hazelcast", failure);
+                }
+            }
+        }
+        return linked;
     }
 
     private static Path check(Path lib, String type, String artifact) throws Exception {

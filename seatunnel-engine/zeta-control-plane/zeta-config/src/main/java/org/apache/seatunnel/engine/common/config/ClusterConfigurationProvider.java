@@ -30,6 +30,9 @@ public interface ClusterConfigurationProvider extends BackendOptions {
         EngineConfig engine = EngineYaml.read(yaml);
         return () -> engine;
     }
+    /** Validates an optional member configuration file before the application is submitted. */
+    default void validateApplicationMemberFile(String option, String path) {}
+
     /** JVM options needed by a member launched in a separate application container. */
     default List<String> applicationJvmOptions(String memberFile) {
         return memberFile == null

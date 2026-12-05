@@ -36,7 +36,7 @@ import org.apache.seatunnel.resource.kubernetes.cli.SeatunnelKubernetesApplicati
 import org.apache.seatunnel.resource.kubernetes.client.KubernetesApplicationClient;
 import org.apache.seatunnel.resource.kubernetes.config.KubernetesApplicationConfig;
 import org.apache.seatunnel.resource.kubernetes.config.KubernetesOptions;
-import org.apache.seatunnel.resource.kubernetes.exception.KubernetesClientException;
+import org.apache.seatunnel.resource.kubernetes.exception.KubernetesRequestException;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.KubernetesClient;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.KubernetesClientFactory;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.KubernetesResourceIdentity;
@@ -264,7 +264,7 @@ class KubernetesApplicationTest {
     void continuesWhenUserManagedConfigMapsCannotBeRead() throws Exception {
         KubernetesClient api = mock(KubernetesClient.class);
         when(api.getConfigMap("platform-runtime"))
-                .thenThrow(new KubernetesClientException(403, "forbidden"));
+                .thenThrow(new KubernetesRequestException(403, "forbidden"));
         when(api.createJob(any())).thenReturn(job());
         Map<String, String> options = options();
         options.put("kubernetes.configmap.shared.ref", "platform-runtime");
@@ -283,14 +283,14 @@ class KubernetesApplicationTest {
     void failsBeforeCreatingResourcesWhenReferencedConfigMapIsMissing() throws Exception {
         KubernetesClient api = mock(KubernetesClient.class);
         when(api.getConfigMap("platform-runtime"))
-                .thenThrow(new KubernetesClientException(404, "not found"));
+                .thenThrow(new KubernetesRequestException(404, "not found"));
         Map<String, String> options = options();
         options.put("kubernetes.configmap.shared.ref", "platform-runtime");
         options.put(
                 "kubernetes.configmap.shared.mount.seatunnel.yaml",
                 "/opt/seatunnel/config/shared.yaml");
         assertThrows(
-                KubernetesClientException.class,
+                KubernetesRequestException.class,
                 () ->
                         new KubernetesApplicationClusterDescriptor(api, options)
                                 .deployApplication(specification()));
@@ -323,11 +323,11 @@ class KubernetesApplicationTest {
     void failsBeforeCreatingResourcesWhenReferencedSecretIsMissing() throws Exception {
         KubernetesClient api = mock(KubernetesClient.class);
         when(api.getSecret("platform-secrets"))
-                .thenThrow(new KubernetesClientException(404, "not found"));
+                .thenThrow(new KubernetesRequestException(404, "not found"));
         Map<String, String> options = options();
         options.put(KubernetesOptions.SECRET_REF.key(), "platform-secrets");
         assertThrows(
-                KubernetesClientException.class,
+                KubernetesRequestException.class,
                 () ->
                         new KubernetesApplicationClusterDescriptor(api, options)
                                 .deployApplication(specification()));
@@ -338,11 +338,11 @@ class KubernetesApplicationTest {
     void failsBeforeCreatingResourcesWhenEnvFromSecretIsMissing() throws Exception {
         KubernetesClient api = mock(KubernetesClient.class);
         when(api.getSecret("platform-secrets"))
-                .thenThrow(new KubernetesClientException(404, "not found"));
+                .thenThrow(new KubernetesRequestException(404, "not found"));
         Map<String, String> options = options();
         options.put("kubernetes.env-from.secret", "platform-secrets");
         assertThrows(
-                KubernetesClientException.class,
+                KubernetesRequestException.class,
                 () ->
                         new KubernetesApplicationClusterDescriptor(api, options)
                                 .deployApplication(specification()));
@@ -373,7 +373,7 @@ class KubernetesApplicationTest {
         KubernetesClient api = mock(KubernetesClient.class);
         // The application-owned Secret does not exist before this submission creates it.
         when(api.getSecret("application-secrets"))
-                .thenThrow(new KubernetesClientException(404, "not found"));
+                .thenThrow(new KubernetesRequestException(404, "not found"));
         when(api.createJob(any())).thenReturn(job());
         Map<String, String> options = options();
         options.put(KubernetesOptions.SECRET_NAME.key(), "application-secrets");
@@ -409,7 +409,7 @@ class KubernetesApplicationTest {
         KubernetesClient api = mock(KubernetesClient.class);
         // The application-owned ConfigMap does not exist before this submission creates it.
         when(api.getConfigMap("application-config"))
-                .thenThrow(new KubernetesClientException(404, "not found"));
+                .thenThrow(new KubernetesRequestException(404, "not found"));
         when(api.createJob(any())).thenReturn(job());
         Map<String, String> options = options();
         options.put("kubernetes.configmap.generated.name", "application-config");
@@ -455,7 +455,7 @@ class KubernetesApplicationTest {
     void continuesWhenReferencedSecretsCannotBeRead() throws Exception {
         KubernetesClient api = mock(KubernetesClient.class);
         when(api.getSecret("platform-secrets"))
-                .thenThrow(new KubernetesClientException(403, "forbidden"));
+                .thenThrow(new KubernetesRequestException(403, "forbidden"));
         when(api.createJob(any())).thenReturn(job());
         Map<String, String> options = options();
         options.put(KubernetesOptions.SECRET_REF.key(), "platform-secrets");
@@ -514,11 +514,11 @@ class KubernetesApplicationTest {
     void compensatesCreatedResourcesWhenAccompanyingResourcesFail() throws Exception {
         KubernetesClient api = mock(KubernetesClient.class);
         when(api.createJob(any())).thenReturn(job());
-        doThrow(new KubernetesClientException(403, "denied"))
+        doThrow(new KubernetesRequestException(403, "denied"))
                 .when(api)
                 .createAccompanyingResources(any(), any());
         assertThrows(
-                KubernetesClientException.class,
+                KubernetesRequestException.class,
                 () ->
                         new KubernetesApplicationClusterDescriptor(api, options())
                                 .deployApplication(specification()));
@@ -529,9 +529,9 @@ class KubernetesApplicationTest {
     void compensatesAmbiguousJobCreationRequests() throws Exception {
         KubernetesClient api = mock(KubernetesClient.class);
         when(api.createJob(any()))
-                .thenThrow(new KubernetesClientException(0, "connection interrupted"));
+                .thenThrow(new KubernetesRequestException(0, "connection interrupted"));
         assertThrows(
-                KubernetesClientException.class,
+                KubernetesRequestException.class,
                 () ->
                         new KubernetesApplicationClusterDescriptor(api, options())
                                 .deployApplication(specification()));
@@ -543,11 +543,11 @@ class KubernetesApplicationTest {
     void compensatesAmbiguousAccompanyingResourceRequests() throws Exception {
         KubernetesClient api = mock(KubernetesClient.class);
         when(api.createJob(any())).thenReturn(job());
-        doThrow(new KubernetesClientException(0, "connection interrupted"))
+        doThrow(new KubernetesRequestException(0, "connection interrupted"))
                 .when(api)
                 .createAccompanyingResources(any(), any());
         assertThrows(
-                KubernetesClientException.class,
+                KubernetesRequestException.class,
                 () ->
                         new KubernetesApplicationClusterDescriptor(api, options())
                                 .deployApplication(specification()));
@@ -557,9 +557,9 @@ class KubernetesApplicationTest {
     @Test
     void doesNotCompensateResourcesThisSubmissionDidNotCreate() throws Exception {
         KubernetesClient api = mock(KubernetesClient.class);
-        when(api.createJob(any())).thenThrow(new KubernetesClientException(409, "already exists"));
+        when(api.createJob(any())).thenThrow(new KubernetesRequestException(409, "already exists"));
         assertThrows(
-                KubernetesClientException.class,
+                KubernetesRequestException.class,
                 () ->
                         new KubernetesApplicationClusterDescriptor(api, options())
                                 .deployApplication(specification()));
@@ -591,7 +591,7 @@ class KubernetesApplicationTest {
                                                         .reason("BackoffLimitExceeded"))));
         assertEquals(ApplicationStatus.FAILED, client.getStatus());
         assertEquals("BackoffLimitExceeded", api.getJob("app").getFailureReason());
-        when(api.getJob("app")).thenThrow(new KubernetesClientException(404, "gone"));
+        when(api.getJob("app")).thenThrow(new KubernetesRequestException(404, "gone"));
         assertEquals(ApplicationStatus.UNKNOWN, client.getStatus());
         client.cancel();
         assertEquals(ApplicationStatus.CANCELED, client.getStatus());
@@ -615,7 +615,7 @@ class KubernetesApplicationTest {
             assertThrows(IllegalStateException.class, () -> descriptor.retrieve("finished"));
             descriptor.cancelApplication("finished");
             verify(api).deleteApplication("finished");
-            when(api.getJob("finished")).thenThrow(new KubernetesClientException(404, "gone"));
+            when(api.getJob("finished")).thenThrow(new KubernetesRequestException(404, "gone"));
             assertEquals(ApplicationStatus.UNKNOWN, descriptor.getApplicationStatus("finished"));
             assertTrue(nativeClients.constructed().isEmpty());
             verify(api, never()).listPods(anyString());

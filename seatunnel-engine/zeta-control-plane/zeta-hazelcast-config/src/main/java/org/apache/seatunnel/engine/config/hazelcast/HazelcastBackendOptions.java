@@ -73,6 +73,15 @@ public final class HazelcastBackendOptions implements ClusterConfigurationProvid
     }
 
     @Override
+    public void validateApplicationMemberFile(String option, String path) {
+        String name = path.toLowerCase(Locale.ROOT);
+        if (!name.endsWith(".yaml") && !name.endsWith(".yml") && !name.endsWith(".xml")) {
+            throw new IllegalArgumentException(
+                    option + " must reference a .yaml, .yml or .xml file");
+        }
+    }
+
+    @Override
     public List<String> applicationJvmOptions(String memberFile) {
         String logger = "-Dhazelcast.logging.type=log4j2";
         return memberFile == null

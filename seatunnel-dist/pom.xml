@@ -37,8 +37,15 @@
     <dependencies>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
+            <artifactId>seatunnel-resource-manager-kubernetes-runtime</artifactId>
+            <version>${project.version}</version>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.seatunnel</groupId>
             <artifactId>seatunnel-resource-manager-kubernetes</artifactId>
             <version>${project.version}</version>
+            <classifier>hazelcast</classifier>
             <scope>provided</scope>
         </dependency>
         <!-- Zeta provider libraries shared by the release and CI distributions. -->

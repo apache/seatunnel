@@ -27,7 +27,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceID;
 import org.apache.seatunnel.resource.kubernetes.cli.SeatunnelKubernetesApplicationCli;
 import org.apache.seatunnel.resource.kubernetes.config.KubernetesApplicationConfig;
 import org.apache.seatunnel.resource.kubernetes.config.KubernetesOptions;
-import org.apache.seatunnel.resource.kubernetes.exception.KubernetesClientException;
+import org.apache.seatunnel.resource.kubernetes.exception.KubernetesRequestException;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.KubernetesClient;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.KubernetesConstants;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.PodWatchCallback;
@@ -232,7 +232,7 @@ class KubernetesResourceManagerDriverTest {
                 mainThreadExecutor,
                 ioExecutor,
                 () -> "10.0.0.1:5801");
-        doThrow(new KubernetesClientException(0, "connection interrupted"))
+        doThrow(new KubernetesRequestException(0, "connection interrupted"))
                 .when(api)
                 .createPod(any());
         assertThrows(
@@ -241,10 +241,10 @@ class KubernetesResourceManagerDriverTest {
         assertThrows(
                 Exception.class,
                 () -> driver.requestWorker(specification().getWorkerSpecification()).get());
-        doThrow(new KubernetesClientException(500, "deletion failed"))
+        doThrow(new KubernetesRequestException(500, "deletion failed"))
                 .when(api)
                 .deleteWorkers("app");
-        assertThrows(KubernetesClientException.class, driver::close);
+        assertThrows(KubernetesRequestException.class, driver::close);
         verify(api).deleteWorkers("app");
         verify(api).close();
     }
@@ -278,7 +278,7 @@ class KubernetesResourceManagerDriverTest {
         KubernetesClient api = mock(KubernetesClient.class);
         ResourceEventHandler<KubernetesWorkerNode> events = mock(ResourceEventHandler.class);
         when(api.getJob("app")).thenReturn(job());
-        KubernetesClientException failure = new KubernetesClientException(500, "watch failed");
+        KubernetesRequestException failure = new KubernetesRequestException(500, "watch failed");
         AtomicReference<PodWatchCallback> watchCallback = new AtomicReference<>();
         when(api.watchPods(anyString(), any()))
                 .thenAnswer(

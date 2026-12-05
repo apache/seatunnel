@@ -34,7 +34,8 @@ import org.apache.seatunnel.resource.kubernetes.config.KubernetesConfigMapEntry;
 import org.apache.seatunnel.resource.kubernetes.config.KubernetesEnvFromReference;
 import org.apache.seatunnel.resource.kubernetes.config.KubernetesEnvironmentVariable;
 import org.apache.seatunnel.resource.kubernetes.config.KubernetesOptions;
-import org.apache.seatunnel.resource.kubernetes.exception.KubernetesClientException;
+import org.apache.seatunnel.resource.kubernetes.exception.KubernetesApiFailure;
+import org.apache.seatunnel.resource.kubernetes.exception.KubernetesRequestException;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.KubernetesClient;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.KubernetesConstants;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.KubernetesResourceIdentity;
@@ -315,8 +316,8 @@ final class KubernetesApplicationClusterDescriptor implements ApplicationPlatfor
     private KubernetesConfigMap getReadableConfigMap(String name, String option) throws Exception {
         try {
             return api.getConfigMap(name);
-        } catch (KubernetesClientException failure) {
-            if (failure.getCode() == 403) {
+        } catch (RuntimeException failure) {
+            if (KubernetesApiFailure.codeOf(failure) == 403) {
                 log.warn(
                         "No permission to verify {} ConfigMap {}; continuing without validation",
                         option,
@@ -342,8 +343,8 @@ final class KubernetesApplicationClusterDescriptor implements ApplicationPlatfor
     private KubernetesSecret getReadableSecret(String name, String option) throws Exception {
         try {
             return api.getSecret(name);
-        } catch (KubernetesClientException failure) {
-            if (failure.getCode() == 403) {
+        } catch (RuntimeException failure) {
+            if (KubernetesApiFailure.codeOf(failure) == 403) {
                 log.warn(
                         "No permission to verify {} Secret {}; continuing without validation",
                         option,
@@ -370,24 +371,20 @@ final class KubernetesApplicationClusterDescriptor implements ApplicationPlatfor
 
     /** @return whether a failed request may still have been applied by the API server */
     private static boolean ambiguousOutcome(Exception failure) {
-        if (!(failure instanceof KubernetesClientException)) {
-            return false;
-        }
-        int code = ((KubernetesClientException) failure).getCode();
+        int code = KubernetesApiFailure.codeOf(failure);
         return code == 0 || code >= 500;
     }
 
     private static Exception describe(String id, Exception failure) {
-        if (!(failure instanceof KubernetesClientException)) {
+        int code = KubernetesApiFailure.codeOf(failure);
+        if (code < 0) {
             return failure;
         }
-        KubernetesClientException clientFailure = (KubernetesClientException) failure;
-        return new KubernetesClientException(
-                clientFailure.getCode(),
+        return KubernetesRequestException.create(
+                code,
                 String.format(
-                        "Kubernetes application deployment failed for %s (HTTP %d)",
-                        id, clientFailure.getCode()),
-                clientFailure);
+                        "Kubernetes application deployment failed for %s (HTTP %d)", id, code),
+                failure);
     }
 
     private String awaitMaster(String id, long timeoutMillis) throws Exception {

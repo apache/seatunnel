@@ -21,6 +21,7 @@ import org.apache.seatunnel.api.configuration.Option;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.configuration.util.OptionUtil;
 import org.apache.seatunnel.engine.common.config.ApplicationConfiguration;
+import org.apache.seatunnel.engine.common.config.EngineYaml;
 import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.KubernetesConstants;
 
@@ -87,7 +88,8 @@ public final class KubernetesApplicationConfig {
     private static final String ENV_NAME_PATTERN = "[A-Za-z_][A-Za-z0-9_]*";
 
     /** Accepted suffixes of the runtime files the engine and Log4j2 read. */
-    private static final List<String> HAZELCAST_SUFFIXES = Arrays.asList(".yaml", ".yml", ".xml");
+    private static final List<String> MEMBER_CONFIG_SUFFIXES =
+            Arrays.asList(".yaml", ".yml", ".xml");
 
     private static final List<String> ENGINE_SUFFIXES = Arrays.asList(".yaml", ".yml");
 
@@ -103,8 +105,8 @@ public final class KubernetesApplicationConfig {
     private final String seatunnelHome;
     private final String checkpointDirectory;
     private final String secretDirectory;
-    private final String masterHazelcastConfig;
-    private final String workerHazelcastConfig;
+    private final String masterMemberConfig;
+    private final String workerMemberConfig;
     private final String masterJvmOptions;
     private final String workerJvmOptions;
     private final String jvmOptions;
@@ -129,6 +131,18 @@ public final class KubernetesApplicationConfig {
     private final List<KubernetesToleration> masterTolerations;
     private final List<KubernetesToleration> workerTolerations;
 
+    /** Returns the master member configuration path for callers compiled against 3.1.0. */
+    @Deprecated
+    public String getMasterHazelcastConfig() {
+        return masterMemberConfig;
+    }
+
+    /** Returns the worker member configuration path for callers compiled against 3.1.0. */
+    @Deprecated
+    public String getWorkerHazelcastConfig() {
+        return workerMemberConfig;
+    }
+
     private KubernetesApplicationConfig(
             ApplicationSpecification specification, ReadonlyConfig options) {
         this.specification = specification;
@@ -141,12 +155,10 @@ public final class KubernetesApplicationConfig {
         this.seatunnelHome = absolutePath(options, KubernetesOptions.SEATUNNEL_HOME);
         this.checkpointDirectory = absolutePath(options, KubernetesOptions.CHECKPOINT_DIRECTORY);
         this.secretDirectory = absolutePath(options, KubernetesOptions.SECRET_DIRECTORY);
-        this.masterHazelcastConfig =
-                hazelcastConfigPath(
-                        options, KubernetesOptions.MASTER_HAZELCAST_CONFIG, seatunnelHome);
-        this.workerHazelcastConfig =
-                hazelcastConfigPath(
-                        options, KubernetesOptions.WORKER_HAZELCAST_CONFIG, seatunnelHome);
+        this.masterMemberConfig =
+                memberConfigPath(options, KubernetesOptions.MASTER_MEMBER_CONFIG, seatunnelHome);
+        this.workerMemberConfig =
+                memberConfigPath(options, KubernetesOptions.WORKER_MEMBER_CONFIG, seatunnelHome);
         this.masterJvmOptions =
                 jvmOptionsFile(options, KubernetesOptions.MASTER_JVM_OPTIONS, seatunnelHome);
         this.workerJvmOptions =
@@ -337,13 +349,14 @@ public final class KubernetesApplicationConfig {
             properties.remove(ApplicationConfiguration.JOB_CONFIG_KEY);
             properties.setProperty(KubernetesOptions.JOB_CONFIG_FILE.key(), jobConfigFile);
         }
-        if (masterHazelcastConfig != null) {
+        // A 3.1.0 application master reads these persisted option names.
+        if (masterMemberConfig != null) {
             properties.setProperty(
-                    KubernetesOptions.MASTER_HAZELCAST_CONFIG.key(), masterHazelcastConfig);
+                    KubernetesOptions.MASTER_HAZELCAST_CONFIG.key(), masterMemberConfig);
         }
-        if (workerHazelcastConfig != null) {
+        if (workerMemberConfig != null) {
             properties.setProperty(
-                    KubernetesOptions.WORKER_HAZELCAST_CONFIG.key(), workerHazelcastConfig);
+                    KubernetesOptions.WORKER_HAZELCAST_CONFIG.key(), workerMemberConfig);
         }
         properties.setProperty(
                 KubernetesOptions.JVM_OPTIONS.key(),
@@ -802,14 +815,14 @@ public final class KubernetesApplicationConfig {
     }
 
     /**
-     * Resolves one Hazelcast member configuration file.
+     * Resolves one cluster member configuration file.
      *
      * @param options resolved deployment settings
      * @param option role-specific option
      * @param seatunnelHome distribution home used for relative file names
      * @return absolute container path, or {@code null} to keep the built-in configuration
      */
-    private static String hazelcastConfigPath(
+    private static String memberConfigPath(
             ReadonlyConfig options, Option<String> option, String seatunnelHome) {
         String value = optionalNonBlank(options, option);
         if (value == null) {
@@ -829,11 +842,7 @@ public final class KubernetesApplicationConfig {
             }
             path = configDirectory(seatunnelHome) + value;
         }
-        String lowerCase = path.toLowerCase(Locale.ROOT);
-        if (!hasSuffix(lowerCase, HAZELCAST_SUFFIXES)) {
-            throw new IllegalArgumentException(
-                    option.key() + " must reference a .yaml, .yml or .xml file");
-        }
+        EngineYaml.clusterProvider().validateApplicationMemberFile(option.key(), path);
         return path;
     }
 

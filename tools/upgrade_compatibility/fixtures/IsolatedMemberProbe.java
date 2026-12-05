@@ -25,12 +25,21 @@ import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDeploym
 
 /** A short-lived test provider that records the configuration delivered by the release launcher. */
 public final class IsolatedMemberProbe implements MemberProvider, ClusterConfigurationProvider {
-    public String identifier() { return "upgrade-probe"; }
-    public boolean supports(Role role) { return true; }
-    public RunningSeaTunnelServer start(MemberConfiguration configuration, String name, ResourceManagerDeployment deployment) {
+    public String identifier() {
+        return "upgrade-probe";
+    }
+
+    public boolean supports(Role role) {
+        return true;
+    }
+
+    public RunningSeaTunnelServer start(
+            MemberConfiguration configuration, String name, ResourceManagerDeployment deployment) {
         EngineConfig engine = configuration.getEngineConfig();
-        if (getClass().getClassLoader().getResource("com/hazelcast/core/HazelcastInstance.class") != null
-                || engine.getClusterRole() != EngineConfig.ClusterRole.WORKER || engine.getBackupCount() != 3
+        if (getClass().getClassLoader().getResource("com/hazelcast/core/HazelcastInstance.class")
+                        != null
+                || engine.getClusterRole() != EngineConfig.ClusterRole.WORKER
+                || engine.getBackupCount() != 3
                 || !identifier().equals(engine.getClusterBackend())) {
             throw new AssertionError("Unexpected backend, worker role, YAML settings or classpath");
         }
