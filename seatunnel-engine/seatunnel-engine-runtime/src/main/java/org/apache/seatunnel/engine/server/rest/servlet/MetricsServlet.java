@@ -17,7 +17,7 @@
 
 package org.apache.seatunnel.engine.server.rest.servlet;
 
-import org.apache.seatunnel.engine.server.rest.RestConstant;
+import org.apache.seatunnel.engine.server.rest.RestApiConstants;
 
 import io.prometheus.client.Collector.MetricFamilySamples;
 import io.prometheus.client.exporter.common.TextFormat;
@@ -44,9 +44,9 @@ public class MetricsServlet extends BaseServlet {
             throws ServletException, IOException {
         String servletPath = req.getServletPath();
         String contentType;
-        if (servletPath.endsWith(RestConstant.REST_URL_METRICS)) {
+        if (servletPath.endsWith(RestApiConstants.REST_URL_METRICS)) {
             contentType = TextFormat.CONTENT_TYPE_004;
-        } else if (servletPath.endsWith(RestConstant.REST_URL_OPEN_METRICS)) {
+        } else if (servletPath.endsWith(RestApiConstants.REST_URL_OPEN_METRICS)) {
             contentType = TextFormat.CONTENT_TYPE_OPENMETRICS_100;
         } else {
             // should not happen, because the servlet is only registered for /metrics and

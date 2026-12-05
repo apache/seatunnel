@@ -395,13 +395,13 @@ public class JobEventLocalFileHandler implements EventHandler {
             try {
                 reportFromRingbuffer(true);
             } catch (EventBufferUnavailableException e) {
-                // Hazelcast shutting down — drain from local buffer instead
+                // The cluster event stream is closing. Drain buffered events locally.
             } catch (IOException e) {
                 log.error("Failed to flush events on close", e);
             }
         } else {
             // Scheduler did not stop within the timeout.  Interrupt it so any blocking
-            // Hazelcast call (readManyAsync / CompletableFuture.join) is unblocked.
+            // pending event read is unblocked.
             scheduledExecutorService.shutdownNow();
             boolean finallyTerminated = false;
             try {
@@ -451,12 +451,12 @@ public class JobEventLocalFileHandler implements EventHandler {
             try {
                 reportFromRingbuffer(true);
             } catch (EventBufferUnavailableException e) {
-                // Hazelcast shutting down — drain from local buffer instead
+                // The cluster event stream is closing. Drain buffered events locally.
             } catch (IOException e) {
                 log.error("Failed to flush events on close", e);
             }
         }
-        // During Hazelcast/JVM shutdown the calling thread may have its interrupt
+        // During member shutdown the calling thread may have its interrupt
         // flag set (e.g. from an interrupted awaitTermination() above, or from the
         // engine shutdown machinery).  NIO writes check the interrupt flag and throw
         // ClosedByInterruptException, which also permanently closes the underlying

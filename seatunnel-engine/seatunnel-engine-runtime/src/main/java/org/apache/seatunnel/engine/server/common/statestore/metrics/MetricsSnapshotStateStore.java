@@ -17,7 +17,6 @@
 
 package org.apache.seatunnel.engine.server.common.statestore.metrics;
 
-import org.apache.seatunnel.engine.server.common.statestore.StateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
@@ -34,11 +33,7 @@ import java.util.Map;
  *
  * <p>In the current SeaTunnel metrics reporting flow, each task sends its latest {@link
  * SeaTunnelMetricsContext} to the coordinator, and the coordinator replaces the snapshot by task
- * key. The Hazelcast implementation uses {@code compute()} internally to safely update the outer
- * partition map, while the RocksDB implementation uses task location directly as the key, so
- * task-level overwrite preserves the same storage meaning. Even when a backend uses internal
- * partition buckets, the exposed {@link StateStore} contract remains task-based, so {@link #size()}
- * must report the number of task snapshots rather than backend-specific buckets.
+ * key. Each backend owns partitioning and atomic updates for concurrent worker reports.
  */
 public interface MetricsSnapshotStateStore
         extends TaskMetricsStore<TaskLocation, SeaTunnelMetricsContext> {

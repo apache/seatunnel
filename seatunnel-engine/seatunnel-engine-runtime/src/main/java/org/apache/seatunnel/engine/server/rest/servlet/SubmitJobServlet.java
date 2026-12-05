@@ -26,7 +26,7 @@ import javax.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.util.Map;
 
-import static org.apache.seatunnel.engine.server.rest.RestConstant.CONFIG_FORMAT;
+import static org.apache.seatunnel.engine.server.rest.RestApiConstants.CONFIG_FORMAT;
 
 public class SubmitJobServlet extends BaseServlet {
     private final JobInfoService jobInfoService;

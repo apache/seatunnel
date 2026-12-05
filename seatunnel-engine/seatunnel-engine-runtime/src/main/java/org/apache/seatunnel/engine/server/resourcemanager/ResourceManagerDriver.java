@@ -62,11 +62,11 @@ public interface ResourceManagerDriver<WorkerType extends ResourceIDRetrievable>
      * Requests and launches one worker with the supplied resource requirements.
      *
      * <p>Successful completion means the external process was launched, not that it registered with
-     * Hazelcast or SeaTunnel's slot scheduler. The runtime checks registration separately. Complete
-     * exceptionally on allocation or launch failure and publish a worker-terminated event for later
-     * unexpected worker death. Cancellation means the allocation is no longer required; pending
-     * requests and any resources allocated concurrently with cancellation must be reclaimed no
-     * later than close.
+     * the membership service or slot scheduler. The runtime checks registration separately.
+     * Complete exceptionally on allocation or launch failure and publish a worker-terminated event
+     * for later unexpected worker death. Cancellation means the allocation is no longer required;
+     * pending requests and any resources allocated concurrently with cancellation must be reclaimed
+     * no later than close.
      *
      * @param specification immutable memory, CPU, and slot requirements for this worker
      * @return a non-null future containing the launched worker's platform identity

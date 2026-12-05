@@ -48,7 +48,7 @@ import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
 import org.apache.seatunnel.engine.server.dag.JobGraphs;
 import org.apache.seatunnel.engine.server.diagnostic.JobRuntimeDiagnostics;
 import org.apache.seatunnel.engine.server.master.JobHistory;
-import org.apache.seatunnel.engine.server.rest.RestConstant;
+import org.apache.seatunnel.engine.server.rest.RestApiConstants;
 import org.apache.seatunnel.engine.server.rest.RestJobSubmission;
 
 import lombok.extern.slf4j.Slf4j;
@@ -94,18 +94,18 @@ import static org.apache.seatunnel.api.common.metrics.MetricNames.SOURCE_RECEIVE
 import static org.apache.seatunnel.api.common.metrics.MetricNames.SOURCE_RECEIVED_BYTES_PER_SECONDS;
 import static org.apache.seatunnel.api.common.metrics.MetricNames.SOURCE_RECEIVED_COUNT;
 import static org.apache.seatunnel.api.common.metrics.MetricNames.SOURCE_RECEIVED_QPS;
-import static org.apache.seatunnel.engine.server.rest.RestConstant.TABLE_SINK_COMMITTED_BYTES;
-import static org.apache.seatunnel.engine.server.rest.RestConstant.TABLE_SINK_COMMITTED_BYTES_PER_SECONDS;
-import static org.apache.seatunnel.engine.server.rest.RestConstant.TABLE_SINK_COMMITTED_COUNT;
-import static org.apache.seatunnel.engine.server.rest.RestConstant.TABLE_SINK_COMMITTED_QPS;
-import static org.apache.seatunnel.engine.server.rest.RestConstant.TABLE_SINK_WRITE_BYTES;
-import static org.apache.seatunnel.engine.server.rest.RestConstant.TABLE_SINK_WRITE_BYTES_PER_SECONDS;
-import static org.apache.seatunnel.engine.server.rest.RestConstant.TABLE_SINK_WRITE_COUNT;
-import static org.apache.seatunnel.engine.server.rest.RestConstant.TABLE_SINK_WRITE_QPS;
-import static org.apache.seatunnel.engine.server.rest.RestConstant.TABLE_SOURCE_RECEIVED_BYTES;
-import static org.apache.seatunnel.engine.server.rest.RestConstant.TABLE_SOURCE_RECEIVED_BYTES_PER_SECONDS;
-import static org.apache.seatunnel.engine.server.rest.RestConstant.TABLE_SOURCE_RECEIVED_COUNT;
-import static org.apache.seatunnel.engine.server.rest.RestConstant.TABLE_SOURCE_RECEIVED_QPS;
+import static org.apache.seatunnel.engine.server.rest.RestApiConstants.TABLE_SINK_COMMITTED_BYTES;
+import static org.apache.seatunnel.engine.server.rest.RestApiConstants.TABLE_SINK_COMMITTED_BYTES_PER_SECONDS;
+import static org.apache.seatunnel.engine.server.rest.RestApiConstants.TABLE_SINK_COMMITTED_COUNT;
+import static org.apache.seatunnel.engine.server.rest.RestApiConstants.TABLE_SINK_COMMITTED_QPS;
+import static org.apache.seatunnel.engine.server.rest.RestApiConstants.TABLE_SINK_WRITE_BYTES;
+import static org.apache.seatunnel.engine.server.rest.RestApiConstants.TABLE_SINK_WRITE_BYTES_PER_SECONDS;
+import static org.apache.seatunnel.engine.server.rest.RestApiConstants.TABLE_SINK_WRITE_COUNT;
+import static org.apache.seatunnel.engine.server.rest.RestApiConstants.TABLE_SINK_WRITE_QPS;
+import static org.apache.seatunnel.engine.server.rest.RestApiConstants.TABLE_SOURCE_RECEIVED_BYTES;
+import static org.apache.seatunnel.engine.server.rest.RestApiConstants.TABLE_SOURCE_RECEIVED_BYTES_PER_SECONDS;
+import static org.apache.seatunnel.engine.server.rest.RestApiConstants.TABLE_SOURCE_RECEIVED_COUNT;
+import static org.apache.seatunnel.engine.server.rest.RestApiConstants.TABLE_SOURCE_RECEIVED_QPS;
 
 @Slf4j
 public abstract class BaseService {
@@ -290,8 +290,7 @@ public abstract class BaseService {
     /**
      * Returns the engine state stores of this node.
      *
-     * <p>REST services read jobs, metrics and timestamps through these stores instead of resolving
-     * Hazelcast maps by name themselves.
+     * <p>REST services use these stores for job, metric and timestamp queries.
      *
      * @return state stores of the local node
      */
@@ -374,44 +373,44 @@ public abstract class BaseService {
         }
         maybeCleanupRunningJobDagCacheOnAccess(nowMs);
 
-        jobInfoJson.put(RestConstant.JOB_ID, String.valueOf(jobId));
-        jobInfoJson.put(RestConstant.JOB_NAME, logicalDag.getJobConfig().getName());
-        jobInfoJson.put(RestConstant.JOB_STATUS, jobStatus.toString());
-        // The former Hazelcast helper rendered every environment value as its string form, so the
-        // shape of this payload is unchanged.
+        jobInfoJson.put(RestApiConstants.JOB_ID, String.valueOf(jobId));
+        jobInfoJson.put(RestApiConstants.JOB_NAME, logicalDag.getJobConfig().getName());
+        jobInfoJson.put(RestApiConstants.JOB_STATUS, jobStatus.toString());
+        // The released REST response represents each environment value as a string.
         ObjectNode envOptionsJsonObject = JsonUtils.createObjectNode();
         logicalDag
                 .getJobConfig()
                 .getEnvOptions()
                 .forEach((key, value) -> envOptionsJsonObject.put(key, String.valueOf(value)));
-        jobInfoJson.set(RestConstant.ENV_OPTIONS, envOptionsJsonObject);
+        jobInfoJson.set(RestApiConstants.ENV_OPTIONS, envOptionsJsonObject);
         jobInfoJson.put(
-                RestConstant.CREATE_TIME,
+                RestApiConstants.CREATE_TIME,
                 DateTimeUtils.toString(
                         jobImmutableInformation.getCreateTime(),
                         DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS));
-        jobInfoJson.put(RestConstant.START_TIME, getJobStartTime(jobId));
-        jobInfoJson.set(RestConstant.JOB_DAG, jobDagJson);
+        jobInfoJson.put(RestApiConstants.START_TIME, getJobStartTime(jobId));
+        jobInfoJson.set(RestApiConstants.JOB_DAG, jobDagJson);
         ArrayNode pluginJars =
                 jobImmutableInformation.getPluginJarsUrls().stream()
                         .map(
                                 url -> {
                                     ObjectNode jarUrl = JsonUtils.createObjectNode();
-                                    jarUrl.put(RestConstant.JAR_PATH, url.toString());
+                                    jarUrl.put(RestApiConstants.JAR_PATH, url.toString());
                                     return jarUrl;
                                 })
                         .collect(JsonUtils::createArrayNode, ArrayNode::add, ArrayNode::addAll);
-        jobInfoJson.set(RestConstant.PLUGIN_JARS_URLS, pluginJars);
+        jobInfoJson.set(RestApiConstants.PLUGIN_JARS_URLS, pluginJars);
         jobInfoJson.put(
-                RestConstant.IS_START_WITH_SAVE_POINT,
+                RestApiConstants.IS_START_WITH_SAVE_POINT,
                 jobImmutableInformation.isStartWithSavePoint());
         jobInfoJson.set(
-                RestConstant.METRICS, metricsToJsonObject(getJobMetrics(jobMetrics, jobDAGInfo)));
+                RestApiConstants.METRICS,
+                metricsToJsonObject(getJobMetrics(jobMetrics, jobDAGInfo)));
 
         if (withDiagnostics) {
             ObjectNode diagnostics = getJobDiagnostics(jobId, seaTunnelServer);
             if (diagnostics != null) {
-                jobInfoJson.set(RestConstant.DIAGNOSTICS, diagnostics);
+                jobInfoJson.set(RestApiConstants.DIAGNOSTICS, diagnostics);
             }
         }
 
@@ -478,34 +477,35 @@ public abstract class BaseService {
     protected ObjectNode getJobInfoJson(
             JobHistory.JobState jobState, String jobMetrics, JobDAGInfo jobDAGInfo) {
         ObjectNode result = JsonUtils.createObjectNode();
-        result.put(RestConstant.JOB_ID, String.valueOf(jobState.getJobId()));
-        result.put(RestConstant.JOB_NAME, jobState.getJobName());
-        result.put(RestConstant.JOB_STATUS, jobState.getJobStatus().toString());
-        result.put(RestConstant.ERROR_MSG, jobState.getErrorMessage());
+        result.put(RestApiConstants.JOB_ID, String.valueOf(jobState.getJobId()));
+        result.put(RestApiConstants.JOB_NAME, jobState.getJobName());
+        result.put(RestApiConstants.JOB_STATUS, jobState.getJobStatus().toString());
+        result.put(RestApiConstants.ERROR_MSG, jobState.getErrorMessage());
         result.put(
-                RestConstant.CREATE_TIME,
+                RestApiConstants.CREATE_TIME,
                 DateTimeUtils.toString(
                         jobState.getSubmitTime(), DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS));
         result.put(
-                RestConstant.START_TIME,
+                RestApiConstants.START_TIME,
                 jobState.getStartTime() == null
                         ? ""
                         : DateTimeUtils.toString(
                                 jobState.getStartTime(),
                                 DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS));
         result.put(
-                RestConstant.FINISH_TIME,
+                RestApiConstants.FINISH_TIME,
                 jobState.getFinishTime() == null
                         ? ""
                         : DateTimeUtils.toString(
                                 jobState.getFinishTime(),
                                 DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS));
         result.set(
-                RestConstant.JOB_DAG,
+                RestApiConstants.JOB_DAG,
                 jobDAGInfo != null ? jobDAGInfo.toJsonObject() : JsonUtils.createObjectNode());
-        result.set(RestConstant.PLUGIN_JARS_URLS, JsonUtils.createArrayNode());
+        result.set(RestApiConstants.PLUGIN_JARS_URLS, JsonUtils.createArrayNode());
         result.set(
-                RestConstant.METRICS, metricsToJsonObject(getJobMetrics(jobMetrics, jobDAGInfo)));
+                RestApiConstants.METRICS,
+                metricsToJsonObject(getJobMetrics(jobMetrics, jobDAGInfo)));
         return result;
     }
 
@@ -1172,17 +1172,18 @@ public abstract class BaseService {
 
     protected void handleStopJob(Map<String, Object> map, EngineMember seaTunnelServer) {
         boolean isStopWithSavePoint = false;
-        if (map.get(RestConstant.JOB_ID) == null) {
+        if (map.get(RestApiConstants.JOB_ID) == null) {
             throw new IllegalArgumentException("jobId cannot be empty.");
         }
-        long jobId = Long.parseLong(map.get(RestConstant.JOB_ID).toString());
-        if (map.get(RestConstant.IS_STOP_WITH_SAVE_POINT) != null) {
+        long jobId = Long.parseLong(map.get(RestApiConstants.JOB_ID).toString());
+        if (map.get(RestApiConstants.IS_STOP_WITH_SAVE_POINT) != null) {
             isStopWithSavePoint =
-                    Boolean.parseBoolean(map.get(RestConstant.IS_STOP_WITH_SAVE_POINT).toString());
+                    Boolean.parseBoolean(
+                            map.get(RestApiConstants.IS_STOP_WITH_SAVE_POINT).toString());
         }
         boolean forceStop = false;
-        if (map.get(RestConstant.FORCE) != null) {
-            forceStop = Boolean.parseBoolean(map.get(RestConstant.FORCE).toString());
+        if (map.get(RestApiConstants.FORCE) != null) {
+            forceStop = Boolean.parseBoolean(map.get(RestApiConstants.FORCE).toString());
         }
 
         if (!seaTunnelServer.isMasterNode()) {
@@ -1223,16 +1224,16 @@ public abstract class BaseService {
 
         JobSettings jobConfig = new JobSettings();
         jobConfig.setName(
-                StringUtils.isEmpty(requestParams.get(RestConstant.JOB_NAME))
+                StringUtils.isEmpty(requestParams.get(RestApiConstants.JOB_NAME))
                         ? jobName
-                        : requestParams.get(RestConstant.JOB_NAME));
+                        : requestParams.get(RestApiConstants.JOB_NAME));
 
         RestoreMode restoreMode = resolveRestoreMode(requestParams);
-        String jobIdStr = requestParams.get(RestConstant.JOB_ID);
+        String jobIdStr = requestParams.get(RestApiConstants.JOB_ID);
         Long finalJobId = StringUtils.isNotBlank(jobIdStr) ? Long.parseLong(jobIdStr) : null;
         Long restoreSourceJobId =
-                StringUtils.isNotBlank(requestParams.get(RestConstant.RESTORE_SOURCE_JOB_ID))
-                        ? Long.parseLong(requestParams.get(RestConstant.RESTORE_SOURCE_JOB_ID))
+                StringUtils.isNotBlank(requestParams.get(RestApiConstants.RESTORE_SOURCE_JOB_ID))
+                        ? Long.parseLong(requestParams.get(RestApiConstants.RESTORE_SOURCE_JOB_ID))
                         : null;
         // Keep the legacy savepoint REST contract where jobId also identifies the restore source.
         if (restoreMode == RestoreMode.SAVEPOINT && restoreSourceJobId == null) {
@@ -1256,17 +1257,17 @@ public abstract class BaseService {
         jobs.submit(deployment, seaTunnelServer);
 
         ObjectNode result = JsonUtils.createObjectNode();
-        result.put(RestConstant.JOB_ID, String.valueOf(jobId));
-        result.put(RestConstant.JOB_NAME, jobConfig.getName());
+        result.put(RestApiConstants.JOB_ID, String.valueOf(jobId));
+        result.put(RestApiConstants.JOB_NAME, jobConfig.getName());
         return result;
     }
 
     private RestoreMode resolveRestoreMode(Map<String, String> requestParams) {
-        String restoreModeValue = requestParams.get(RestConstant.RESTORE_MODE);
+        String restoreModeValue = requestParams.get(RestApiConstants.RESTORE_MODE);
         if (StringUtils.isNotBlank(restoreModeValue)) {
             return RestoreMode.valueOf(restoreModeValue.toUpperCase());
         }
-        if (Boolean.parseBoolean(requestParams.get(RestConstant.IS_START_WITH_SAVE_POINT))) {
+        if (Boolean.parseBoolean(requestParams.get(RestApiConstants.IS_START_WITH_SAVE_POINT))) {
             return RestoreMode.SAVEPOINT;
         }
         return RestoreMode.NONE;

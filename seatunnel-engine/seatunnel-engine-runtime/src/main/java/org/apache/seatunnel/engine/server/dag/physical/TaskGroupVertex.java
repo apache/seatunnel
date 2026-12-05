@@ -501,7 +501,7 @@ public class TaskGroupVertex {
                 // WorkerTaskExecutor
                 log.warn(
                         String.format(
-                                "Set %s state %s to Imap failed, skip.",
+                                "Failed to store the state of %s as %s.",
                                 getTaskFullName(), ExecutionState.CREATED));
             }
             this.currExecutionState = ExecutionState.CREATED;

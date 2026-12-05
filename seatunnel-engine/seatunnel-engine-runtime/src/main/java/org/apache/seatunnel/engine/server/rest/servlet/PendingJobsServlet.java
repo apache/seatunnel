@@ -18,7 +18,7 @@
 package org.apache.seatunnel.engine.server.rest.servlet;
 
 import org.apache.seatunnel.engine.server.diagnostic.PendingJobsResponse;
-import org.apache.seatunnel.engine.server.rest.RestConstant;
+import org.apache.seatunnel.engine.server.rest.RestApiConstants;
 import org.apache.seatunnel.engine.server.rest.service.PendingJobsService;
 
 import com.google.gson.Gson;
@@ -70,26 +70,26 @@ public class PendingJobsServlet extends BaseServlet {
         Long jobId = null;
         int limit = 0;
         boolean pretty = false;
-        if (params.containsKey(RestConstant.JOB_ID)) {
+        if (params.containsKey(RestApiConstants.JOB_ID)) {
             try {
-                jobId = Long.parseLong(params.remove(RestConstant.JOB_ID));
+                jobId = Long.parseLong(params.remove(RestApiConstants.JOB_ID));
             } catch (NumberFormatException e) {
                 resp.sendError(HttpServletResponse.SC_BAD_REQUEST, "Invalid jobId");
                 return;
             }
         }
 
-        if (params.containsKey(RestConstant.LIMIT)) {
+        if (params.containsKey(RestApiConstants.LIMIT)) {
             try {
-                limit = Integer.parseInt(params.remove(RestConstant.LIMIT));
+                limit = Integer.parseInt(params.remove(RestApiConstants.LIMIT));
             } catch (NumberFormatException e) {
                 resp.sendError(HttpServletResponse.SC_BAD_REQUEST, "Invalid limit");
                 return;
             }
         }
 
-        if (params.containsKey(RestConstant.PRETTY)) {
-            pretty = Boolean.parseBoolean(params.remove(RestConstant.PRETTY));
+        if (params.containsKey(RestApiConstants.PRETTY)) {
+            pretty = Boolean.parseBoolean(params.remove(RestApiConstants.PRETTY));
         }
 
         PendingJobsResponse response = pendingJobsService.getPendingJobs(params, jobId, limit);

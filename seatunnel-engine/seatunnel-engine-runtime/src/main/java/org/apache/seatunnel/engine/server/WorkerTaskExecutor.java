@@ -1589,7 +1589,7 @@ public class WorkerTaskExecutor {
                 try {
                     updateMetricsContextInImap();
                 } catch (Throwable t) {
-                    logger.error("update metrics context in imap failed", t);
+                    logger.error("Failed to update stored task metrics", t);
                 }
                 if (ex == null) {
                     logger.info(

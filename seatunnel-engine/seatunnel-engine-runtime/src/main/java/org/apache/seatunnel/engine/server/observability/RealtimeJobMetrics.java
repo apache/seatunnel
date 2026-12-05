@@ -25,7 +25,7 @@ import org.apache.seatunnel.engine.core.job.JobRegistration;
 import org.apache.seatunnel.engine.protocol.MetricSample;
 import org.apache.seatunnel.engine.server.JobDispatcher;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
-import org.apache.seatunnel.engine.server.rest.RestConstant;
+import org.apache.seatunnel.engine.server.rest.RestApiConstants;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -281,11 +281,11 @@ public class RealtimeJobMetrics {
                             JobStore store = jobStores.get(jobId);
 
                             Map<String, Object> m = new HashMap<>();
-                            m.put(RestConstant.JOB_ID, String.valueOf(jobId));
-                            m.put(RestConstant.JOB_NAME, meta.jobName);
-                            m.put(RestConstant.JOB_STATUS, JobStatus.RUNNING.toString());
+                            m.put(RestApiConstants.JOB_ID, String.valueOf(jobId));
+                            m.put(RestApiConstants.JOB_NAME, meta.jobName);
+                            m.put(RestApiConstants.JOB_STATUS, JobStatus.RUNNING.toString());
                             m.put(
-                                    RestConstant.CREATE_TIME,
+                                    RestApiConstants.CREATE_TIME,
                                     DateTimeUtils.toString(
                                             meta.createTime,
                                             DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS));

@@ -34,8 +34,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
 
-import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_GET_ALL_LOG_NAME;
-import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_LOGS;
+import static org.apache.seatunnel.engine.server.rest.RestApiConstants.REST_URL_GET_ALL_LOG_NAME;
+import static org.apache.seatunnel.engine.server.rest.RestApiConstants.REST_URL_LOGS;
 
 /** Lists and serves logs through the member directory supplied by the cluster backend. */
 @Slf4j(topic = "org.apache.seatunnel.engine.server.rest.service.LogService")

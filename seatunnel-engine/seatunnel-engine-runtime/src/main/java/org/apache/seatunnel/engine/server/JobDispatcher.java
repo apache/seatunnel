@@ -1524,7 +1524,7 @@ public class JobDispatcher {
         restoreAllJobFromMasterNodeSwitchFuture.join();
         JobController runningJobMaster = getJobMaster(jobId);
         if (runningJobMaster == null) {
-            // Because operations on Imap cannot be performed within Operation.
+            // Run the store lookup off the member RPC thread.
             CompletableFuture<JobHistory.JobState> jobStateFuture =
                     CompletableFuture.supplyAsync(
                             () -> jobHistoryService.getJobDetailState(jobId), executorService);

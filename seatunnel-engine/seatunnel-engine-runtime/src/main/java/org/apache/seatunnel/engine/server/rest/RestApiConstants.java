@@ -18,7 +18,9 @@
 package org.apache.seatunnel.engine.server.rest;
 
 /** Shared query keys, metric names, and endpoint paths used by SeaTunnel Engine REST handlers. */
-public class RestConstant {
+public class RestApiConstants {
+    protected RestApiConstants() {}
+
     public static final String REST_SUBMIT_JOBS_PARAMS = "params";
 
     public static final String JOB_ID = "jobId";
@@ -79,8 +81,6 @@ public class RestConstant {
     public static final String TABLE_SINK_COMMITTED_BYTES = "TableSinkCommittedBytes";
     public static final String TABLE_SINK_COMMITTED_BYTES_PER_SECONDS =
             "TableSinkCommittedBytesPerSeconds";
-    public static final String CONTEXT_PATH = "/hazelcast/rest/maps";
-    public static final String INSTANCE_CONTEXT_PATH = "/hazelcast/rest/instance";
 
     public static final String PRETTY = "pretty";
 

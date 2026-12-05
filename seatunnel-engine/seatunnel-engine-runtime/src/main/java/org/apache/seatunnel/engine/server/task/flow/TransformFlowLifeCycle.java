@@ -112,7 +112,8 @@ public class TransformFlowLifeCycle<T> extends ActionFlowLifeCycle
     public void open() throws Exception {
         super.open();
         // Use the task's metrics context so metrics can be reported by WorkerTaskExecutor.
-        // (TaskExecutionContext#getOrCreateMetricsContext reads from the master IMAP and may return
+        // (TaskExecutionContext#getOrCreateMetricsContext reads from the coordinator store and may
+        // return
         // a fresh context which is not tracked/reported on the worker.)
         final MetricsContext metricsContext = runningTask.getMetricsContext();
         Map<String, Object> jobEnvOptions = runningTask.getJobEnvOptions();

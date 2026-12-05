@@ -32,7 +32,6 @@ import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocatio
 import org.apache.seatunnel.engine.store.CheckpointControlStore;
 import org.apache.seatunnel.engine.store.CleanupStateStore;
 import org.apache.seatunnel.engine.store.ConnectorJarRefCountStore;
-import org.apache.seatunnel.engine.store.EngineStateStores;
 import org.apache.seatunnel.engine.store.FinishedJobStateStore;
 import org.apache.seatunnel.engine.store.FinishedJobStore;
 import org.apache.seatunnel.engine.store.SlotProfileStateStore;
@@ -41,7 +40,7 @@ import org.apache.seatunnel.engine.store.SlotProfileStateStore;
  * Member specialization of the storage API. These types preserve the descriptors and task snapshot
  * accessors used by 3.1.0 callers.
  */
-public interface EngineStateStores extends EngineStateStores {
+public interface EngineStateStores extends org.apache.seatunnel.engine.store.EngineStateStores {
     @Override
     AuthoritativeStateStores<PendingJobCleanup, PendingPipelineCleanup> authoritative();
 

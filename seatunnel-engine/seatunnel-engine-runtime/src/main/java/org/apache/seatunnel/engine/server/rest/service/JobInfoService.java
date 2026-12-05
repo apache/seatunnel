@@ -34,7 +34,7 @@ import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.server.master.JobHistory.JobState;
 import org.apache.seatunnel.engine.server.rest.ConfigFormat;
-import org.apache.seatunnel.engine.server.rest.RestConstant;
+import org.apache.seatunnel.engine.server.rest.RestApiConstants;
 import org.apache.seatunnel.engine.server.utils.RestUtil;
 import org.apache.seatunnel.engine.store.FinishedJobStateStore;
 import org.apache.seatunnel.engine.store.FinishedJobStore;
@@ -56,7 +56,7 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
-import static org.apache.seatunnel.engine.server.rest.RestConstant.CONFIG_FORMAT;
+import static org.apache.seatunnel.engine.server.rest.RestApiConstants.CONFIG_FORMAT;
 
 @Slf4j
 public class JobInfoService extends BaseService {
@@ -91,8 +91,8 @@ public class JobInfoService extends BaseService {
                     finishedJobState, finishedJobMetrics.toJsonString(), finishedJobDAGInfo);
         } else {
             ObjectNode notFound = JsonUtils.createObjectNode();
-            notFound.put(RestConstant.JOB_ID, jobId.toString());
-            notFound.put(RestConstant.FOUND, false);
+            notFound.put(RestApiConstants.JOB_ID, jobId.toString());
+            notFound.put(RestApiConstants.FOUND, false);
             return notFound;
         }
     }
@@ -275,10 +275,10 @@ public class JobInfoService extends BaseService {
             }
 
             ObjectNode summary = JsonUtils.createObjectNode();
-            summary.put(RestConstant.JOB_ID, String.valueOf(jobId));
-            summary.put(RestConstant.JOB_NAME, jobName);
-            summary.put(RestConstant.JOB_STATUS, jobStatus);
-            summary.put(RestConstant.CREATE_TIME, createTime);
+            summary.put(RestApiConstants.JOB_ID, String.valueOf(jobId));
+            summary.put(RestApiConstants.JOB_NAME, jobName);
+            summary.put(RestApiConstants.JOB_STATUS, jobStatus);
+            summary.put(RestApiConstants.CREATE_TIME, createTime);
             out.add(summary);
         }
 
@@ -354,8 +354,8 @@ public class JobInfoService extends BaseService {
     /** Shares the existing REST cancellation path with clients using the Zeta protocol. */
     public void cancelJob(long jobId, boolean force) {
         Map<String, Object> options = new HashMap<>();
-        options.put(RestConstant.JOB_ID, Long.toString(jobId));
-        options.put(RestConstant.FORCE, force);
+        options.put(RestApiConstants.JOB_ID, Long.toString(jobId));
+        options.put(RestApiConstants.FORCE, force);
         handleStopJob(options, getSeaTunnelServer(false));
     }
 
@@ -364,7 +364,7 @@ public class JobInfoService extends BaseService {
         EngineMember seaTunnelServer = getSeaTunnelServer(false);
         handleStopJob(map, seaTunnelServer);
         ObjectNode result = JsonUtils.createObjectNode();
-        result.put(RestConstant.JOB_ID, map.get(RestConstant.JOB_ID).toString());
+        result.put(RestApiConstants.JOB_ID, map.get(RestApiConstants.JOB_ID).toString());
         return result;
     }
 
@@ -377,7 +377,7 @@ public class JobInfoService extends BaseService {
                 job -> {
                     handleStopJob(job, getSeaTunnelServer(false));
                     ObjectNode stopped = JsonUtils.createObjectNode();
-                    stopped.put(RestConstant.JOB_ID, (Long) job.get(RestConstant.JOB_ID));
+                    stopped.put(RestApiConstants.JOB_ID, (Long) job.get(RestApiConstants.JOB_ID));
                     jsonResponse.add(stopped);
                 });
 
@@ -386,12 +386,12 @@ public class JobInfoService extends BaseService {
 
     public ObjectNode submitJob(Map<String, String> requestParams, byte[] requestBody) {
 
-        if (requestParams.containsKey(RestConstant.DRY_RUN)
-                && requestParams.get(RestConstant.DRY_RUN) != null) {
+        if (requestParams.containsKey(RestApiConstants.DRY_RUN)
+                && requestParams.get(RestApiConstants.DRY_RUN) != null) {
             throw new IllegalArgumentException("Dry-run is only supported via CLI");
         }
-        if (Boolean.parseBoolean(requestParams.get(RestConstant.IS_START_WITH_SAVE_POINT))
-                && requestParams.get(RestConstant.JOB_ID) == null) {
+        if (Boolean.parseBoolean(requestParams.get(RestApiConstants.IS_START_WITH_SAVE_POINT))
+                && requestParams.get(RestApiConstants.JOB_ID) == null) {
             throw new IllegalArgumentException("Please provide jobId when start with save point.");
         }
         validateCheckpointRestoreRequest(requestParams);
@@ -419,12 +419,12 @@ public class JobInfoService extends BaseService {
     }
 
     public ObjectNode submitJob(Map<String, String> requestParams, Config config) {
-        if (requestParams.containsKey(RestConstant.DRY_RUN)
-                && requestParams.get(RestConstant.DRY_RUN) != null) {
+        if (requestParams.containsKey(RestApiConstants.DRY_RUN)
+                && requestParams.get(RestApiConstants.DRY_RUN) != null) {
             throw new IllegalArgumentException("Dry-run is only supported via CLI");
         }
-        if (Boolean.parseBoolean(requestParams.get(RestConstant.IS_START_WITH_SAVE_POINT))
-                && requestParams.get(RestConstant.JOB_ID) == null) {
+        if (Boolean.parseBoolean(requestParams.get(RestApiConstants.IS_START_WITH_SAVE_POINT))
+                && requestParams.get(RestApiConstants.JOB_ID) == null) {
             throw new IllegalArgumentException("Please provide jobId when start with save point.");
         }
         validateCheckpointRestoreRequest(requestParams);
@@ -442,8 +442,8 @@ public class JobInfoService extends BaseService {
                             String urlParams = mapToUrlParams(tuple._1);
                             Map<String, String> requestParams = new HashMap<>();
                             RestUtil.buildRequestParams(requestParams, urlParams);
-                            if (requestParams.containsKey(RestConstant.DRY_RUN)
-                                    && requestParams.get(RestConstant.DRY_RUN) != null) {
+                            if (requestParams.containsKey(RestApiConstants.DRY_RUN)
+                                    && requestParams.get(RestApiConstants.DRY_RUN) != null) {
                                 throw new IllegalArgumentException(
                                         "Dry-run is only supported via CLI");
                             }
@@ -456,11 +456,11 @@ public class JobInfoService extends BaseService {
     }
 
     private void validateCheckpointRestoreRequest(Map<String, String> requestParams) {
-        String restoreModeValue = requestParams.get(RestConstant.RESTORE_MODE);
+        String restoreModeValue = requestParams.get(RestApiConstants.RESTORE_MODE);
         RestoreMode restoreMode =
                 restoreModeValue == null ? RestoreMode.NONE : RestoreMode.valueOf(restoreModeValue);
         if (restoreMode.isRestore()
-                && requestParams.get(RestConstant.RESTORE_SOURCE_JOB_ID) == null) {
+                && requestParams.get(RestApiConstants.RESTORE_SOURCE_JOB_ID) == null) {
             throw new IllegalArgumentException(
                     "restoreSourceJobId is required when restoreMode=" + restoreMode);
         }

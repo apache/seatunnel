@@ -62,7 +62,7 @@ public class JobDAGInfo implements Serializable {
         ObjectNode jsonObject = JsonUtils.createObjectNode();
         jsonObject.put("jobId", jobId.toString());
         jsonObject.set("pipelineEdges", pipelineEdgesJsonObject);
-        // The former Hazelcast JsonUtil rendered every environment value as its string form, so the
+        // The released DAG response represents each environment value as a string, so the
         // shape of this payload is unchanged.
         ObjectNode envOptionsJsonObject = JsonUtils.createObjectNode();
         envOptions.forEach((key, value) -> envOptionsJsonObject.put(key, value.toString()));

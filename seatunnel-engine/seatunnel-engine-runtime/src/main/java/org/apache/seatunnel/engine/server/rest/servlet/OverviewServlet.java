@@ -60,7 +60,7 @@ public class OverviewServlet extends BaseServlet {
         long startNs = System.nanoTime();
         Map<String, String> tags = getParameterMap(req);
 
-        // Every overview value was rendered as its string form by the former Hazelcast helper, so
+        // The released overview API represents these values as strings, so
         // the response shape stays unchanged.
         ObjectNode body = JsonUtils.createObjectNode();
         JsonUtils.toMap(JsonUtils.toJsonString(overviewService.getOverviewInfo(tags)))

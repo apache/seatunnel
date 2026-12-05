@@ -24,7 +24,7 @@ import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
 import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.core.starter.utils.ConfigBuilder;
-import org.apache.seatunnel.engine.server.rest.RestConstant;
+import org.apache.seatunnel.engine.server.rest.RestApiConstants;
 
 import scala.Tuple2;
 
@@ -36,7 +36,7 @@ import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
 
-import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_SUBMIT_JOBS_PARAMS;
+import static org.apache.seatunnel.engine.server.rest.RestApiConstants.REST_SUBMIT_JOBS_PARAMS;
 
 public class RestUtil {
     private RestUtil() {}
@@ -48,8 +48,8 @@ public class RestUtil {
     }
 
     public static void buildRequestParams(Map<String, String> requestParams, String uri) {
-        requestParams.put(RestConstant.JOB_ID, null);
-        requestParams.put(RestConstant.IS_START_WITH_SAVE_POINT, String.valueOf(false));
+        requestParams.put(RestApiConstants.JOB_ID, null);
+        requestParams.put(RestApiConstants.IS_START_WITH_SAVE_POINT, String.valueOf(false));
         uri = StringUtils.removeEnd(uri, "/");
         if (!uri.contains("?")) {
             return;
@@ -65,8 +65,8 @@ public class RestUtil {
         } catch (UnsupportedEncodingException e) {
             throw new IllegalArgumentException("Unsupported encoding exists in the parameter.");
         }
-        if (Boolean.parseBoolean(requestParams.get(RestConstant.IS_START_WITH_SAVE_POINT))
-                && requestParams.get(RestConstant.JOB_ID) == null) {
+        if (Boolean.parseBoolean(requestParams.get(RestApiConstants.IS_START_WITH_SAVE_POINT))
+                && requestParams.get(RestApiConstants.JOB_ID) == null) {
             throw new IllegalArgumentException("Please provide jobId when start with save point.");
         }
     }

@@ -183,7 +183,7 @@ public interface WorkerResourceManager {
      * Counts registered worker profiles whose attributes satisfy every supplied tag.
      *
      * @param tags required worker attributes; null or empty matches every registered worker
-     * @return the observed matching worker count, not a count of Hazelcast members or free slots
+     * @return the observed matching worker count, as reported by the resource manager
      */
     int workerCount(Map<String, String> tags);
 

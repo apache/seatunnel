@@ -115,7 +115,7 @@ public class SeaTunnelSplitEnumeratorContext<SplitT extends SourceSplit>
                     event);
             return;
         }
-        // Fire-and-forget: this can be invoked on a Hazelcast operation thread while dispatching a
+        // Fire-and-forget: this can be invoked on a member RPC thread while dispatching a
         // reader event (e.g. a split report), so blocking on the send future may deadlock the
         // operation system. A lost event is safe to drop: sources that rely on acknowledgements
         // re-send their reports.

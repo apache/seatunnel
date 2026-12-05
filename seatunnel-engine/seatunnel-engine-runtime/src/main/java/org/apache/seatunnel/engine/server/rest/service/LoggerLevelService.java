@@ -24,7 +24,7 @@ import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
 import org.apache.seatunnel.engine.core.job.ExecutionAddress;
 import org.apache.seatunnel.engine.server.log.LogLevels;
-import org.apache.seatunnel.engine.server.rest.RestConstant;
+import org.apache.seatunnel.engine.server.rest.RestApiConstants;
 
 import org.apache.logging.log4j.Level;
 
@@ -180,7 +180,7 @@ public class LoggerLevelService {
                                 + ":"
                                 + httpPort
                                 + httpConfig.getContextPath()
-                                + RestConstant.REST_URL_LOGGERS
+                                + RestApiConstants.REST_URL_LOGGERS
                                 + (name == null ? "" : "/" + encode(name))
                                 + (level == null ? "" : "?" + LEVEL + "=" + encode(level.name()));
                 nodes.add(request(url, method, httpConfig));

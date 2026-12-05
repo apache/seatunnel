@@ -19,7 +19,7 @@ package org.apache.seatunnel.engine.server.rest.servlet;
 
 import org.apache.seatunnel.engine.protocol.ZetaJobProtocol;
 import org.apache.seatunnel.engine.rpc.ZetaRpcClient;
-import org.apache.seatunnel.engine.server.rest.RestConstant;
+import org.apache.seatunnel.engine.server.rest.RestApiConstants;
 import org.apache.seatunnel.engine.server.rest.service.JobInfoService;
 
 import javax.servlet.http.HttpServlet;
@@ -75,7 +75,7 @@ public class ZetaRpcServlet extends HttpServlet {
                 return;
             case SUBMIT_JOB:
                 jobs.submitJob(
-                        Collections.singletonMap(RestConstant.JOB_ID, Long.toString(id)),
+                        Collections.singletonMap(RestApiConstants.JOB_ID, Long.toString(id)),
                         message.getConfig());
                 break;
             case CANCEL_JOB:
