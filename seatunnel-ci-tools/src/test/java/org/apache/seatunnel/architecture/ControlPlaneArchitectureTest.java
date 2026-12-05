@@ -63,11 +63,13 @@ class ControlPlaneArchitectureTest {
         List<Path> implementations =
                 backendModules(control.resolve("seatunnel-engine-cluster-backends"));
         implementations.addAll(backendModules(stores));
-        implementations.addAll(backendModules(rpc));
-        implementations.removeAll(independentModules);
-        implementations.remove(gateways);
+        implementations.remove(storeApi);
         implementations.add(engine.resolve("seatunnel-engine-hazelcast-compat"));
-        Set<String> backendTypes = declaredTypes(implementations);
+        Set<String> clusterAndStoreTypes = declaredTypes(implementations);
+        List<Path> transports = backendModules(rpc);
+        transports.removeAll(independentModules);
+        transports.remove(gateways);
+        Set<String> transportTypes = declaredTypes(transports);
         List<Path> hazelcastModules =
                 implementations.stream()
                         .filter(module -> module.getFileName().toString().contains("hazelcast"))
@@ -92,13 +94,11 @@ class ControlPlaneArchitectureTest {
                                 runtime,
                                 gateways,
                                 root.resolve("seatunnel-core/seatunnel-starter")));
+        DescribedPredicate<JavaClass> clusterOrStore =
+                hazelcast.or(
+                        providedBy("a concrete cluster or store backend", clusterAndStoreTypes));
         DescribedPredicate<JavaClass> backend =
-                DescribedPredicate.describe(
-                        "are provided by Hazelcast or a concrete backend",
-                        target ->
-                                hazelcast.test(target)
-                                        || backendTypes.contains(
-                                                target.getBaseComponentType().getName()));
+                clusterOrStore.or(providedBy("a concrete RPC transport", transportTypes));
         DescribedPredicate<JavaClass> consumer =
                 DescribedPredicate.describe(
                         "are provided by the planner, RPC implementation, runtime or assembly modules",
@@ -124,7 +124,7 @@ class ControlPlaneArchitectureTest {
                                                                         ? backend.or(consumer)
                                                                         : backend)));
         Stream<DynamicTest> backendRules =
-                implementations.stream()
+                Stream.concat(implementations.stream(), transports.stream())
                         .filter(module -> !hazelcastModules.contains(module))
                         .map(
                                 module ->
@@ -133,7 +133,11 @@ class ControlPlaneArchitectureTest {
                                                 () -> {
                                                     if (hasProductionSources(module)
                                                             || hasGeneratedClasses(module)) {
-                                                        checkProductionClasses(module, hazelcast);
+                                                        checkProductionClasses(
+                                                                module,
+                                                                transports.contains(module)
+                                                                        ? clusterOrStore
+                                                                        : hazelcast);
                                                     }
                                                 }));
         return Stream.concat(coreRules, backendRules);
@@ -161,6 +165,12 @@ class ControlPlaneArchitectureTest {
                     .resideInAPackage("com.hazelcast.internal.metrics..")
                     .check(adapters);
         }
+    }
+
+    private static DescribedPredicate<JavaClass> providedBy(String description, Set<String> types) {
+        return DescribedPredicate.describe(
+                "are provided by " + description,
+                target -> types.contains(target.getBaseComponentType().getName()));
     }
 
     private static void checkProductionClasses(
