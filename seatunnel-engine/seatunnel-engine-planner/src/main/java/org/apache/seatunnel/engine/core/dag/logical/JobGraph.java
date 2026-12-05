@@ -57,8 +57,14 @@ public class JobGraph<V extends JobGraphVertex, E extends JobGraphEdge<V>> imple
 
     /** Captures only topology. Each action is decoded separately with its own plugin loader. */
     public JobGraph<JobGraphVertex, JobGraphEdge<JobGraphVertex>> descriptor() {
-        JobGraph<JobGraphVertex, JobGraphEdge<JobGraphVertex>> result =
-                new JobGraph<>(jobConfig, idGenerator);
+        return descriptor(jobConfig);
+    }
+
+    /** Copies the topology with the persisted settings representation selected by the caller. */
+    public JobGraph<JobGraphVertex, JobGraphEdge<JobGraphVertex>> descriptor(JobSettings settings) {
+        JobGraph<JobGraphVertex, JobGraphEdge<JobGraphVertex>> result = new JobGraph<>();
+        result.jobConfig = settings;
+        result.idGenerator = idGenerator;
         result.setStartWithSavePoint(isStartWithSavePoint);
         for (JobGraphEdge<?> edge : edges) {
             result.addEdge(new JobGraphEdge<>(edge.getInputVertexId(), edge.getTargetVertexId()));

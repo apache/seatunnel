@@ -39,6 +39,11 @@ public final class HazelcastBackendOptions implements ClusterConfigurationProvid
     }
 
     @Override
+    public boolean usesNativeMemberServices() {
+        return true;
+    }
+
+    @Override
     public boolean supports(Role role) {
         return role == Role.CLUSTER || role == Role.STORE;
     }

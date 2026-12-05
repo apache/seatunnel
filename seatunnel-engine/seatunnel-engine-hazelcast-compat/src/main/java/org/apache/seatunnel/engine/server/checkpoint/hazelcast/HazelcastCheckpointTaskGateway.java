@@ -63,6 +63,11 @@ public final class HazelcastCheckpointTaskGateway implements CheckpointTaskGatew
         this.releasedSender = releasedSender;
     }
 
+    /** Pins legacy calls to the owner whose protocol support was checked before dispatch. */
+    public CheckpointTaskGateway forOwner(MemberEndpoint owner) {
+        return new HazelcastCheckpointTaskGateway(node, ignored -> owner, releasedSender);
+    }
+
     /** Uses original invocation futures for callers linked to the 3.1 Java return descriptors. */
     public CheckpointTaskGateway legacyProtocol() {
         return releasedSender == null ? legacyProtocol(this::invokeOperation) : this;

@@ -22,6 +22,7 @@ import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.compat.hazelcast.HazelcastDeploymentPayloadCodec;
+import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.server.EngineMember;
@@ -56,6 +57,11 @@ import java.util.concurrent.ExecutorService;
 
 /** Job controller exposed to JVM callers compiled against the 3.1 engine server. */
 public class JobMaster extends JobController {
+    @Override
+    public JobDAGInfo getJobDAGInfo() {
+        return JobDAGInfo.from(super.getJobDAGInfo());
+    }
+
     @Override
     public SlotProfile getOwnedSlotProfiles(TaskGroupLocation task) {
         return SlotProfile.forWire(super.getOwnedSlotProfiles(task));

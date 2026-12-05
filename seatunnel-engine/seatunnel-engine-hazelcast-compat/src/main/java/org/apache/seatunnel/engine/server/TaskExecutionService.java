@@ -19,9 +19,11 @@ package org.apache.seatunnel.engine.server;
 
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.compat.hazelcast.HazelcastDeploymentPayloadCodec;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.execution.TaskDeployState;
+import org.apache.seatunnel.engine.server.rpc.MemberRpcGateways;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 
 import com.hazelcast.internal.serialization.Data;
@@ -52,19 +54,24 @@ public class TaskExecutionService extends WorkerTaskExecutor {
             SeaTunnelEngineContext engine,
             EventService events,
             SeaTunnelConfig config,
-            MemberBindings bindings) {
+            MemberRpcGateways bindings) {
         super(loaders, engine, events, config, bindings);
         this.nodeEngine = nodeEngine;
         this.config = config;
     }
 
-    private static MemberBindings bindings(
+    private static MemberRpcGateways bindings(
             NodeEngineImpl nodeEngine, SeaTunnelEngineContext engine) {
-        if (engine.getMemberBindings() != null) {
-            return engine.getMemberBindings();
-        }
         SeaTunnelServer member = nodeEngine.getService(EngineMember.SERVICE_NAME);
-        return member.getMemberBindings();
+        if (member != null) {
+            if (member.getMemberGateways() != null) {
+                return member.getMemberGateways();
+            }
+            if (!member.getSeaTunnelConfig().getEngineConfig().usesNativeMemberServices()) {
+                throw new IllegalStateException("Independent member RPC services are unavailable");
+            }
+        }
+        return engine.getMemberBindings();
     }
 
     public NodeEngineImpl getNodeEngine() {
@@ -76,10 +83,14 @@ public class TaskExecutionService extends WorkerTaskExecutor {
     }
 
     public TaskDeployState deployTask(Data payload) {
-        return deployTask(payload.toByteArray());
+        return deployTask(payload.toByteArray(), legacyDeploymentCodec());
     }
 
     public TaskDeployState deployTask(TaskGroupImmutableInformation descriptor) {
-        return deployTask(descriptor.deployment());
+        return deployTask(descriptor.deployment(), legacyDeploymentCodec());
+    }
+
+    private HazelcastDeploymentPayloadCodec legacyDeploymentCodec() {
+        return new HazelcastDeploymentPayloadCodec(nodeEngine.getSerializationService());
     }
 }

@@ -52,7 +52,9 @@ public class DeployTaskOperation extends TracingOperation implements IdentifiedD
                 server.getSlotService()
                         .getSlotContext(slotProfile)
                         .getTaskExecutionService()
-                        .deployTask(taskImmutableInformation.toByteArray());
+                        .deployTask(
+                                taskImmutableInformation.toByteArray(),
+                                server.getMemberBindings().payloadCodec());
     }
 
     @Override

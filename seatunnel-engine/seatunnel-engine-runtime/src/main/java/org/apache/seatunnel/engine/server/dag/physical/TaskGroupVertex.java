@@ -88,6 +88,36 @@ public class TaskGroupVertex {
                 StateTimestampStateStore runningJobStateTimestampsStore);
     }
 
+    /** Binds new vertices to the placement service selected for this coordinator. */
+    public static Factory factory(TaskGroupPlacement placement) {
+        return (index,
+                parallelism,
+                group,
+                ids,
+                pipeline,
+                pipelineCount,
+                jars,
+                identifiers,
+                deployment,
+                timestamp,
+                states,
+                timestamps) ->
+                new TaskGroupVertex(
+                        index,
+                        parallelism,
+                        group,
+                        ids,
+                        pipeline,
+                        pipelineCount,
+                        jars,
+                        identifiers,
+                        deployment,
+                        timestamp,
+                        placement,
+                        states,
+                        timestamps);
+    }
+
     private final TaskGroupLocation taskGroupLocation;
 
     private final String taskFullName;
@@ -254,20 +284,21 @@ public class TaskGroupVertex {
     // This method must not throw an exception
     public TaskDeployState deploy(@NonNull SlotAllocation slotProfile) {
         try {
-            TaskGroupDeployment deployment = getTaskGroupDeployment();
-            if (placement.isLocal(slotProfile)) {
-                return finishDeployment(placement.deployLocal(slotProfile, deployment));
+            TaskGroupPlacement route = placement.forDeployment(slotProfile.workerEndpoint());
+            TaskGroupDeployment deployment = getTaskGroupDeployment(route.payloadCodec());
+            if (route.isLocal(slotProfile)) {
+                return finishDeployment(route.deployLocal(slotProfile, deployment));
             }
-            return finishDeployment(submitToRemoteSlot(slotProfile, deployment));
+            return finishDeployment(submitToRemoteSlot(route, slotProfile, deployment));
         } catch (Throwable th) {
             return TaskDeployState.failed(th);
         }
     }
 
     private TaskDeployState submitToRemoteSlot(
-            SlotAllocation slot, TaskGroupDeployment deployment) {
+            TaskGroupPlacement route, SlotAllocation slot, TaskGroupDeployment deployment) {
         try {
-            return placement.deployRemote(slot, deployment);
+            return route.deployRemote(slot, deployment);
         } catch (Exception failure) {
             if (getExecutionState().isEndState()) {
                 log.warn(

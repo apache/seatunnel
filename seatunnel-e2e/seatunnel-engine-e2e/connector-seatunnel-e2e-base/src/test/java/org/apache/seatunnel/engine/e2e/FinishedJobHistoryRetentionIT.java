@@ -235,9 +235,9 @@ public class FinishedJobHistoryRetentionIT {
             Assertions.assertNotNull(
                     finishedJobMetricsImap.get(batchJobId),
                     "a terminal job must keep its metrics in the finished-job metrics map");
-            Assertions.assertNotNull(
-                    finishedJobDagInfoImap.get(batchJobId),
-                    "a terminal job must keep its DAG in the finished-job DAG map");
+            JobDAGInfo retained = finishedJobDagInfoImap.get(batchJobId);
+            Assertions.assertNotNull(retained, "a terminal job must retain its 3.1 DAG record");
+            Assertions.assertEquals(batchJobId, retained.getJobId());
 
             long stateTtl = finishedJobStateImap.getEntryView(batchJobId).getTtl();
             long metricsTtl = finishedJobMetricsImap.getEntryView(batchJobId).getTtl();

@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server.resourcemanager;
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastClusterMembership;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ReleaseSlotOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.RequestSlotOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ResetResourceOperation;
@@ -80,6 +81,15 @@ public final class HazelcastResourceManagerGateway extends HazelcastClusterMembe
     }
 
     static ResourceManagerGateway forNode(NodeEngine node) {
+        EngineMember member = node.getService(EngineMember.SERVICE_NAME);
+        if (member != null) {
+            if (member.getMemberGateways() != null) {
+                return member.getMemberGateways().resourceManagerGateway();
+            }
+            if (!member.getSeaTunnelConfig().getEngineConfig().usesNativeMemberServices()) {
+                throw new IllegalStateException("Independent member RPC services are unavailable");
+            }
+        }
         return new HazelcastResourceManagerGateway(node);
     }
 

@@ -43,6 +43,14 @@ public interface TaskGroupPlacement {
     boolean isExecuting(MemberEndpoint endpoint, TaskGroupLocation location)
             throws InterruptedException, ExecutionException;
 
+    /**
+     * Selects the deployment route before serializing any task for the worker. The returned route
+     * owns both the nested task format and the call that submits this deployment attempt.
+     */
+    default TaskGroupPlacement forDeployment(MemberEndpoint worker) {
+        return this;
+    }
+
     /** Returns the member codec used for both the nested tasks and the remote envelope. */
     DeploymentPayloadCodec payloadCodec();
 

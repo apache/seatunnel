@@ -54,8 +54,8 @@ import org.apache.seatunnel.engine.core.dag.logical.JobGraph;
 import org.apache.seatunnel.engine.core.dag.logical.JobGraphVertex;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.core.job.ExecutionAddress;
-import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobDeployment;
+import org.apache.seatunnel.engine.core.job.JobGraphInfo;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.server.JobDispatcher;
@@ -138,7 +138,7 @@ public class JobController {
 
     private JobGraph<?, ?> logicalDag;
 
-    private volatile JobDAGInfo jobDAGInfo;
+    private volatile JobGraphInfo jobDAGInfo;
 
     private EngineMember seaTunnelServer;
 
@@ -273,7 +273,7 @@ public class JobController {
             final PhysicalPlanBuilder.Result plan =
                     PhysicalPlanBuilder.fromLogicalDAG(
                             logicalDag,
-                            seaTunnelServer.getMemberBindings().planVertices(),
+                            seaTunnelServer.getMemberGateways().planVertices(),
                             jobImmutableInformation,
                             initializationTimestamp,
                             executorService,
@@ -327,7 +327,7 @@ public class JobController {
                                 restart,
                                 () ->
                                         seaTunnelServer
-                                                .getMemberBindings()
+                                                .getMemberGateways()
                                                 .checkpointTasks(this::queryTaskGroupEndpoint),
                                 this,
                                 checkpointPlanMap,
@@ -891,7 +891,7 @@ public class JobController {
     }
 
     /**
-     * Lazily build and cache {@link JobDAGInfo} for REST/UI callers.
+     * Lazily build and cache {@link JobGraphInfo} for REST/UI callers.
      *
      * <p>This uses the classic double-check locking pattern with a {@code volatile} field to avoid
      * repeated expensive DAG reconstruction while keeping the hot path lock-free after
@@ -906,8 +906,8 @@ public class JobController {
      *       build happens.
      * </ul>
      */
-    public JobDAGInfo getJobDAGInfo() {
-        JobDAGInfo local = jobDAGInfo;
+    public JobGraphInfo getJobDAGInfo() {
+        JobGraphInfo local = jobDAGInfo;
         if (local == null) {
             synchronized (this) {
                 local = jobDAGInfo;
@@ -1152,7 +1152,7 @@ public class JobController {
                     try {
                         RawJobMetrics raw =
                                 seaTunnelServer
-                                        .getMemberBindings()
+                                        .getMemberGateways()
                                         .workerMetrics()
                                         .taskGroups(address, taskGroupLocations)
                                         .get();
@@ -1178,7 +1178,7 @@ public class JobController {
                 this.getCurrJobMetrics(Collections.singletonList(pipelineLocation));
         JobMetrics jobMetrics =
                 JobMetricAggregates.toJobMetrics(
-                        currJobMetrics, seaTunnelServer.getMemberBindings().workerMetrics());
+                        currJobMetrics, seaTunnelServer.getMemberGateways().workerMetrics());
         long jobId = this.getJobImmutableInformation().getJobId();
         synchronized (metricsLock) {
             jobHistoryService.storeFinishedPipelineMetrics(jobId, jobMetrics);
@@ -1316,7 +1316,7 @@ public class JobController {
                                 .getClusterBackend()
                                 .containsMember(worker.getHost(), worker.getPort())) {
                             seaTunnelServer
-                                    .getMemberBindings()
+                                    .getMemberGateways()
                                     .clearTaskGroup(worker, taskGroupLocation)
                                     .get();
                         }

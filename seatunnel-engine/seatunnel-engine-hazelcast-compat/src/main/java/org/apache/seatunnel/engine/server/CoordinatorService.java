@@ -62,35 +62,26 @@ public class CoordinatorService extends JobDispatcher {
 
     public PassiveCompletableFuture<Void> submitJob(
             long jobId, Data deployment, boolean fromSavepoint) {
-        return submitDeployment(
-                jobId, HazelcastDeploymentPayloadCodec.bytes(deployment), fromSavepoint);
-    }
-
-    @Override
-    public PassiveCompletableFuture<Void> submitDeployment(
-            long jobId, byte[] deployment, boolean fromSavepoint) {
         return ReleasedOperationFailures.toWire(
-                super.submitDeployment(jobId, deployment, fromSavepoint));
+                submitDeployment(
+                        jobId, HazelcastDeploymentPayloadCodec.bytes(deployment), fromSavepoint));
     }
 
-    @Override
     public PassiveCompletableFuture<Void> savePoint(long jobId) {
-        return ReleasedOperationFailures.toWire(super.savePoint(jobId));
+        return ReleasedOperationFailures.toWire(triggerSavepoint(jobId));
     }
 
-    @Override
     public JobDAGInfo getJobInfo(long jobId) {
         try {
-            return super.getJobInfo(jobId);
+            return JobDAGInfo.from(getJobDagInfo(jobId));
         } catch (MissingJobException missing) {
             throw new JobNotFoundException(missing.getMessage(), missing.getCause());
         }
     }
 
-    @Override
     public void updateTaskExecutionState(TaskExecutionState state) {
         try {
-            super.updateTaskExecutionState(state);
+            reportTaskExecutionState(state);
         } catch (MissingJobException missing) {
             throw new JobNotFoundException(missing.getMessage(), missing.getCause());
         } catch (RestoringJobException restoring) {

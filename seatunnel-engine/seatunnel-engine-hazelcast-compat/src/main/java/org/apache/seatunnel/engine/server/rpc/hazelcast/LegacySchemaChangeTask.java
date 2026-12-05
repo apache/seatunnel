@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.rpc.hazelcast;
 
 import org.apache.seatunnel.engine.rpc.SchemaChangeGateway;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.rpc.WorkerTaskGateway;
 
 import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 
@@ -64,6 +65,13 @@ public interface LegacySchemaChangeTask {
      *     futures
      */
     static Transport legacyTransport(SchemaChangeGateway<TaskLocation> gateway) {
+        if (gateway instanceof WorkerTaskGateway) {
+            Transport released =
+                    NegotiatedWorkerGateways.releasedSchemaApi((WorkerTaskGateway) gateway);
+            if (released != null) {
+                return released;
+            }
+        }
         if (!(gateway instanceof Transport)) {
             throw new UnsupportedOperationException(
                     "The legacy schema API requires Hazelcast invocation futures");

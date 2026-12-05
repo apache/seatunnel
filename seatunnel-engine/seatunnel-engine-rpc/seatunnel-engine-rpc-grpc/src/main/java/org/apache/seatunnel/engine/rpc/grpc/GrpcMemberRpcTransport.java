@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.rpc.grpc;
 
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.rpc.MemberRpcTransport;
 
 import io.grpc.CallOptions;
@@ -40,7 +41,6 @@ import java.io.UncheckedIOException;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 /** Sends the engine's binary frames as unary gRPC messages over authenticated HTTP/2 channels. */

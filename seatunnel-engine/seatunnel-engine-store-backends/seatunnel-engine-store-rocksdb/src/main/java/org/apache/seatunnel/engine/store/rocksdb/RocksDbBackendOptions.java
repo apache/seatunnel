@@ -17,10 +17,11 @@
 
 package org.apache.seatunnel.engine.store.rocksdb;
 
+import org.apache.seatunnel.api.annotation.Experimental;
 import org.apache.seatunnel.engine.common.config.BackendOptions;
-import org.apache.seatunnel.engine.common.config.EngineConfig;
 
 /** Configuration for the member-local checkpoint monitoring store. */
+@Experimental
 public final class RocksDbBackendOptions implements BackendOptions {
     static final String IDENTIFIER = "rocksdb";
 
@@ -32,14 +33,5 @@ public final class RocksDbBackendOptions implements BackendOptions {
     @Override
     public boolean supports(Role role) {
         return role == Role.STORE;
-    }
-
-    @Override
-    public void validate(EngineConfig configuration, Role role) {
-        String directory = configuration.getRocksdbDir();
-        if (directory == null || directory.trim().isEmpty()) {
-            throw new IllegalArgumentException(
-                    "seatunnel.engine.store.rocksdb-dir is required for the rocksdb backend");
-        }
     }
 }

@@ -23,6 +23,7 @@ import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.JobSettings;
 import org.apache.seatunnel.engine.common.utils.IdGenerator;
 import org.apache.seatunnel.engine.compat.hazelcast.HazelcastDeploymentPayloadCodec;
+import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
 import org.apache.seatunnel.engine.core.dag.actions.AbstractAction;
 import org.apache.seatunnel.engine.core.dag.actions.Action;
 import org.apache.seatunnel.engine.core.dag.logical.JobGraph;
@@ -33,10 +34,13 @@ import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDagGenerator;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalVertex;
 import org.apache.seatunnel.engine.core.job.ConnectorJar;
+import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.core.job.ConnectorJarType;
+import org.apache.seatunnel.engine.core.job.ForwardedJobDeployment;
 import org.apache.seatunnel.engine.core.job.JobDeployment;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
+import org.apache.seatunnel.engine.serializer.java.JavaDeploymentPayloadCodec;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.task.TaskGroupDeployment;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
@@ -51,6 +55,7 @@ import javax.tools.ToolProvider;
 
 import java.io.InputStream;
 import java.io.Serializable;
+import java.io.UncheckedIOException;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
@@ -66,6 +71,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class DeploymentPayloadCompatibilityTest {
     @Test
@@ -94,6 +103,7 @@ class DeploymentPayloadCompatibilityTest {
                             .getVertexId()
                             .longValue());
             assertArrayEquals(jobBytes, codec.encode(job));
+            assertReleasedSubmissionCanBeForwarded(jobBytes, job, codec);
 
             for (ConnectorJarType type : ConnectorJarType.values()) {
                 byte[] archiveBytes = bytes(originals, type.name());
@@ -108,6 +118,11 @@ class DeploymentPayloadCompatibilityTest {
             }
 
             byte[] taskBytes = bytes(originals, "tasks");
+            assertThrows(
+                    UncheckedIOException.class,
+                    () ->
+                            JavaDeploymentPayloadCodec.INSTANCE.decode(
+                                    taskBytes, TaskGroupDeployment.class, null));
             TaskGroupImmutableInformation group =
                     codec.decode(taskBytes, TaskGroupImmutableInformation.class, null);
             assertEquals(997L, group.getExecutionId());
@@ -137,6 +152,35 @@ class DeploymentPayloadCompatibilityTest {
         } finally {
             service.dispose();
         }
+    }
+
+    private void assertReleasedSubmissionCanBeForwarded(
+            byte[] original, JobDeployment job, HazelcastDeploymentPayloadCodec legacy) {
+        ClassLoaderService loaders = mock(ClassLoaderService.class);
+        Set<URL> jars = job.getLogicalVertexJarsList().get(0);
+        when(loaders.getClassLoader(job.getJobId(), jars)).thenReturn(getClass().getClassLoader());
+        JavaDeploymentPayloadCodec engine = JavaDeploymentPayloadCodec.INSTANCE;
+        byte[] frame = ForwardedJobDeployment.transcode(original, legacy, engine, loaders);
+        JobDeployment forwarded = engine.decode(frame, JobDeployment.class, null);
+        assertEquals(JobDeployment.class, forwarded.getClass());
+        assertEquals(job.getJobConfig(), forwarded.getJobConfig());
+        assertEquals(job.getCreateTime(), forwarded.getCreateTime());
+        JobGraph<?, ?> graph =
+                engine.decode(forwarded.getLogicalDagPayload(), JobGraph.class, null);
+        assertEquals(JobGraph.class, graph.getClass());
+        assertEquals(
+                legacy.decode(job.getLogicalDagPayload(), LogicalDag.class, null).getJobConfig(),
+                graph.getJobConfig());
+        assertEquals(
+                JobGraphVertex.class,
+                engine.decode(
+                                forwarded.getLogicalVertexPayloads().get(0),
+                                JobGraphVertex.class,
+                                getClass().getClassLoader())
+                        .getClass());
+        assertArrayEquals(
+                original, ForwardedJobDeployment.transcode(frame, engine, legacy, loaders));
+        verify(loaders, times(2)).releaseClassLoader(job.getJobId(), jars);
     }
 
     @Test
@@ -224,8 +268,15 @@ class DeploymentPayloadCompatibilityTest {
     private static final class TestAction extends AbstractAction {
         private static final long serialVersionUID = 1L;
 
+        private final Serializable connector;
+
         private TestAction(long id, String name, URL jar) {
+            this(id, name, jar, null);
+        }
+
+        private TestAction(long id, String name, URL jar, Serializable connector) {
             super(id, name, Set.of(jar), Set.of());
+            this.connector = connector;
         }
     }
 
@@ -249,7 +300,7 @@ class DeploymentPayloadCompatibilityTest {
                                 plugin.toString(),
                                 source.toString()));
         URL[] urls = {plugin.toUri().toURL()};
-        ClassLoader parent = ClassLoader.getPlatformClassLoader();
+        ClassLoader parent = getClass().getClassLoader();
         InternalSerializationService service =
                 (InternalSerializationService) new DefaultSerializationServiceBuilder().build();
         try (URLClassLoader submitter = new URLClassLoader(urls, parent);
@@ -260,6 +311,60 @@ class DeploymentPayloadCompatibilityTest {
             ClassLoader caller = Thread.currentThread().getContextClassLoader();
             Object restored = codec.decode(codec.encode(original), Serializable.class, worker);
             assertSame(worker, restored.getClass().getClassLoader());
+
+            JobSettings settings = new JobSettings();
+            settings.setEnvOptions(Collections.singletonMap("parallelism", 2));
+            JobGraph<JobGraphVertex, JobGraphEdge<JobGraphVertex>> graph =
+                    new JobGraph<>(settings, new IdGenerator());
+            graph.addLogicalVertex(
+                    new JobGraphVertex(
+                            7L,
+                            new TestAction(7L, "external", urls[0], (Serializable) original),
+                            2));
+            ConnectorJarIdentifier archive =
+                    ConnectorJarIdentifier.of(
+                            ConnectorJarType.CONNECTOR_PLUGIN_JAR,
+                            "external.jar",
+                            urls[0].toString());
+            JobDeployment job =
+                    new JobDeployment(
+                            92L,
+                            "external",
+                            RestoreMode.CHECKPOINT,
+                            91L,
+                            graph,
+                            List.of(urls[0]),
+                            List.of(archive),
+                            codec);
+            ClassLoaderService loaders = mock(ClassLoaderService.class);
+            when(loaders.getClassLoader(92L, Set.of(urls[0]))).thenReturn(submitter, worker);
+            JavaDeploymentPayloadCodec engine = JavaDeploymentPayloadCodec.INSTANCE;
+            byte[] frame =
+                    ForwardedJobDeployment.transcode(codec.encode(job), codec, engine, loaders);
+            JobDeployment forwarded = engine.decode(frame, JobDeployment.class, null);
+            assertEquals(JobSettings.class, forwarded.getJobConfig().getClass());
+            assertEquals(
+                    JobSettings.class,
+                    engine.decode(forwarded.getLogicalDagPayload(), JobGraph.class, null)
+                            .getJobConfig()
+                            .getClass());
+            byte[] persisted = ForwardedJobDeployment.transcode(frame, engine, codec, loaders);
+            JobImmutableInformation local =
+                    codec.decode(persisted, JobImmutableInformation.class, null);
+            assertEquals(91L, local.getRestoreSourceJobId());
+            assertEquals(RestoreMode.CHECKPOINT, local.getRestoreMode());
+            assertEquals(job.getCreateTime(), local.getCreateTime());
+            assertEquals(settings.getEnvOptions(), local.getJobConfig().getEnvOptions());
+            assertEquals(List.of(urls[0]), local.getPluginJarsUrls());
+            assertEquals(List.of(archive), local.getPluginJarIdentifiers());
+            LogicalVertex vertex =
+                    codec.decode(
+                            local.getLogicalVertexPayloads().get(0), LogicalVertex.class, worker);
+            assertEquals(2, vertex.getParallelism());
+            assertSame(
+                    worker,
+                    ((TestAction) vertex.getAction()).connector.getClass().getClassLoader());
+            verify(loaders, times(2)).releaseClassLoader(92L, Set.of(urls[0]));
             assertSame(caller, Thread.currentThread().getContextClassLoader());
         } finally {
             service.dispose();

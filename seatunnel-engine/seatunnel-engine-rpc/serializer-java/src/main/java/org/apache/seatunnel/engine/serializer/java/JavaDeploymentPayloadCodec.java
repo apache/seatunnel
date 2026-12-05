@@ -38,6 +38,15 @@ public final class JavaDeploymentPayloadCodec implements DeploymentPayloadCodec 
 
     private JavaDeploymentPayloadCodec() {}
 
+    /**
+     * Returns whether the bytes carry the engine deployment magic, including unsupported versions.
+     */
+    public static boolean recognizes(byte[] payload) {
+        return payload != null
+                && payload.length >= Integer.BYTES
+                && java.nio.ByteBuffer.wrap(payload).getInt() == MAGIC;
+    }
+
     @Override
     public byte[] encode(Object value) {
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();

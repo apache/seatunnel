@@ -40,7 +40,7 @@ public class JobConnectorPackages implements AutoCloseable {
                         .getEngineConfig()
                         .getConnectorJarStorageConfig();
         this.members = seaTunnelServer.getClusterBackend();
-        this.artifacts = seaTunnelServer.getMemberBindings().connectorArtifacts();
+        this.artifacts = seaTunnelServer.getMemberGateways().connectorArtifacts();
         this.referenceCounts =
                 seaTunnelServer.getEngineContext().getStateStores().connectorJarRefCountStore();
         this.connectorJarStorageStrategy =

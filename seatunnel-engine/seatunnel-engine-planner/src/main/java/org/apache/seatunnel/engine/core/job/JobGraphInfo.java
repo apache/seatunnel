@@ -23,32 +23,35 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.common.utils.JsonUtils;
 
-import lombok.AllArgsConstructor;
-import lombok.Data;
-import lombok.NoArgsConstructor;
-
-import java.io.Serializable;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-@AllArgsConstructor
-@NoArgsConstructor
-@Data
-public class JobDAGInfo implements Serializable {
-    private static final long serialVersionUID = 1L;
+/** Read-only execution topology reported for a running or retained job. */
+public interface JobGraphInfo {
+    /** Returns the job identifier assigned by the submitting client or coordinator. */
+    Long getJobId();
 
-    Long jobId;
-    Map<String, Object> envOptions;
-    Map<Integer, List<Edge>> pipelineEdges;
-    Map<Long, VertexInfo> vertexInfoMap;
-    ExecutionAddress master;
-    Set<ExecutionAddress> historyExecutionPlan;
+    /** Returns the submitted job's environment options, including their original value types. */
+    Map<String, Object> getEnvOptions();
 
-    public ObjectNode toJsonObject() {
+    /** Returns the directed edges grouped by pipeline ID. */
+    Map<Integer, List<Edge>> getPipelineEdges();
+
+    /** Returns vertex metadata indexed by vertex ID. */
+    Map<Long, VertexInfo> getVertexInfoMap();
+
+    /** Returns the coordinator recorded for this execution. */
+    ExecutionAddress getMaster();
+
+    /** Returns workers retained for historical execution and log lookup. */
+    Set<ExecutionAddress> getHistoryExecutionPlan();
+
+    /** Returns the topology in the JSON shape used by the job detail endpoints. */
+    default ObjectNode toJsonNode() {
         ObjectNode pipelineEdgesJsonObject = JsonUtils.createObjectNode();
 
-        for (Map.Entry<Integer, List<Edge>> entry : pipelineEdges.entrySet()) {
+        for (Map.Entry<Integer, List<Edge>> entry : getPipelineEdges().entrySet()) {
             ArrayNode jsonArray = JsonUtils.createArrayNode();
             for (Edge edge : entry.getValue()) {
                 ObjectNode edgeJsonObject = JsonUtils.createObjectNode();
@@ -60,16 +63,16 @@ public class JobDAGInfo implements Serializable {
         }
 
         ObjectNode jsonObject = JsonUtils.createObjectNode();
-        jsonObject.put("jobId", jobId.toString());
+        jsonObject.put("jobId", getJobId().toString());
         jsonObject.set("pipelineEdges", pipelineEdgesJsonObject);
         // The released DAG response represents each environment value as a string, so the
         // shape of this payload is unchanged.
         ObjectNode envOptionsJsonObject = JsonUtils.createObjectNode();
-        envOptions.forEach((key, value) -> envOptionsJsonObject.put(key, value.toString()));
+        getEnvOptions().forEach((key, value) -> envOptionsJsonObject.put(key, value.toString()));
         jsonObject.set("envOptions", envOptionsJsonObject);
 
         ArrayNode vertexInfoMapString = JsonUtils.createArrayNode();
-        for (Map.Entry<Long, VertexInfo> entry : vertexInfoMap.entrySet()) {
+        for (Map.Entry<Long, VertexInfo> entry : getVertexInfoMap().entrySet()) {
             ObjectNode vertexInfoJsonObj = JsonUtils.createObjectNode();
             VertexInfo vertexInfo = entry.getValue();
             vertexInfoJsonObj.put("vertexId", vertexInfo.getVertexId());

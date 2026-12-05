@@ -17,17 +17,14 @@
 
 package org.apache.seatunnel.engine.client;
 
-import org.apache.seatunnel.engine.cluster.hazelcast.MemberRpcCapabilities;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
-import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelGetCoordinatorMemberCodec;
 
 import com.hazelcast.client.HazelcastClient;
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.client.impl.clientside.HazelcastClientInstanceImpl;
 import com.hazelcast.client.impl.clientside.HazelcastClientProxy;
-import com.hazelcast.client.impl.spi.impl.ClientInvocation;
 import com.hazelcast.cluster.Address;
 import com.hazelcast.cluster.Member;
 import lombok.extern.slf4j.Slf4j;
@@ -80,7 +77,7 @@ public abstract class ClusterMembersCommandSupport {
             }
 
             Member masterMember = client.getClientClusterService().getMasterMember();
-            Address coordinator = findCoordinator(client, masterMember, members);
+            Address coordinator = masterMember.getAddress();
             System.out.printf(
                     "%-36s %-20s %-20s %-10s\n", "Member ID", "Address", "Role", "Version");
 
@@ -104,31 +101,6 @@ public abstract class ClusterMembersCommandSupport {
                 }
             }
         }
-    }
-
-    /**
-     * Resolves the owner through the member protocol without requiring clients to access
-     * Kubernetes.
-     */
-    static Address findCoordinator(
-            HazelcastClientInstanceImpl client, Member transportMaster, Set<Member> members)
-            throws Exception {
-        if (!MemberRpcCapabilities.usesExternalElection(transportMaster)) {
-            return transportMaster.getAddress();
-        }
-        ClientInvocation invocation =
-                new ClientInvocation(
-                        client,
-                        SeaTunnelGetCoordinatorMemberCodec.encodeRequest(),
-                        null,
-                        transportMaster.getUuid());
-        String coordinatorId =
-                SeaTunnelGetCoordinatorMemberCodec.decodeResponse(invocation.invoke().get());
-        return members.stream()
-                .filter(member -> member.getUuid().toString().equals(coordinatorId))
-                .map(Member::getAddress)
-                .findFirst()
-                .orElse(null);
     }
 
     private static String getRole(Address masterAddress, Member member) {

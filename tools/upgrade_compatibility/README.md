@@ -30,7 +30,9 @@ A Java client compiled against 3.1.0 runs with the current distribution's JARs
 to check binary linkage of the published SDK. The storage check loads the 3.1.0
 plugin classes against the current SPI. Each version then reads IMap file records
 and checkpoints written by the other. It exercises both the `localfile` and `hdfs`
-checkpoint providers on the local filesystem.
+checkpoint providers on the local filesystem. The worker metrics check reads a
+3.1.0 counter and meter, exchanges them through the current member protocol, and
+checks their persisted counts, units and rate in a separate 3.1.0 JVM.
 
 ## Current Scenarios
 
@@ -42,8 +44,7 @@ with the `Assert` sink. For 3.1.0 it also stops a running release member, starts
 the upgraded member against its file MapStore, and checks that the recovered
 job advances its checkpoint sequence, remains visible to the release client and commits all 100 output rows across the restart.
 The runner submits a batch job over REST, submits and cancels a streaming job using the packaged CLI over `/zeta/rpc`, and exercises submission, status and
-cancellation from a Java application compiled against 3.1.0. A mixed cluster
-runs a batch job with each version serving as master. For connectors installed
+cancellation from a Java application compiled against 3.1.0. On the default Hazelcast backend, a batch job runs with each version serving as master, then with an upgraded master and worker communicating over the engine member protocol. The released SDK also addresses an upgraded worker directly. The coordinator must receive engine frames for submission, completion, status and DAG lookup. This covers upgrades within one election backend. Changing election backends requires a separate deployment. For connectors installed
 separately from the binary, the runner carries the release JAR forward if the
 upgraded distribution does not already include that connector. A separate JVM
 plans the output assertion job with the installed connectors and their Hadoop

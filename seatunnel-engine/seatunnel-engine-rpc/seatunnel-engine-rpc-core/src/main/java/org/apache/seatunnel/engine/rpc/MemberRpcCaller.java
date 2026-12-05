@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.rpc;
 
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
+import org.apache.seatunnel.engine.cluster.ZetaClusterBackend;
 
 import java.util.Objects;
 import java.util.concurrent.CompletionStage;
@@ -83,6 +84,48 @@ public final class MemberRpcCaller {
                 CURRENT.set(previous);
             }
         }
+    }
+
+    /**
+     * Requires the authenticated peer to belong to the current cluster before accepting a request
+     * on behalf of an external client. A TLS issuer can also issue certificates to other services,
+     * so authorization checks the leaf identity published by a member.
+     *
+     * @param cluster current membership and its published transport identities
+     * @throws SecurityException if the caller cannot be identified as one active member
+     */
+    public static void requireMember(ZetaClusterBackend cluster) {
+        MemberRpcCaller caller = CURRENT.get();
+        if (caller != null) {
+            if (caller.source != null) {
+                if (cluster.containsMember(caller.source.getHost(), caller.source.getPort())) {
+                    return;
+                }
+            } else if (caller.hasRegisteredCertificate(cluster)) {
+                return;
+            }
+        }
+        throw new SecurityException("Member RPC caller is not a current cluster member");
+    }
+
+    private boolean hasRegisteredCertificate(ZetaClusterBackend cluster) {
+        boolean matched = false;
+        for (MemberEndpoint member : cluster.memberEndpoints()) {
+            String registered;
+            try {
+                registered = cluster.rpcCertificateFingerprint(member);
+            } catch (IllegalStateException unavailable) {
+                // The member may have left or its identity may be ambiguous in the current view.
+                continue;
+            }
+            if (fingerprint.equals(registered)) {
+                if (matched) {
+                    return false;
+                }
+                matched = true;
+            }
+        }
+        return matched;
     }
 
     /**

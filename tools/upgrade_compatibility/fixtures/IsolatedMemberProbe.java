@@ -15,13 +15,19 @@
  * limitations under the License.
  */
 
+import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.common.config.ClusterConfigurationProvider;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.MemberConfiguration;
+import org.apache.seatunnel.engine.rpc.MemberRpcTransport;
 import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.server.MemberProvider;
 import org.apache.seatunnel.engine.server.RunningSeaTunnelServer;
+import org.apache.seatunnel.engine.store.EngineStateStores;
+import org.apache.seatunnel.engine.store.MemberStateStoreProvider;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDeployment;
+
+import java.time.Duration;
 
 /** A short-lived test provider that records the configuration delivered by the release launcher. */
 public final class IsolatedMemberProbe implements MemberProvider, ClusterConfigurationProvider {
@@ -30,7 +36,7 @@ public final class IsolatedMemberProbe implements MemberProvider, ClusterConfigu
     }
 
     public boolean supports(Role role) {
-        return true;
+        return role == Role.CLUSTER;
     }
 
     public RunningSeaTunnelServer start(
@@ -40,10 +46,49 @@ public final class IsolatedMemberProbe implements MemberProvider, ClusterConfigu
                         != null
                 || engine.getClusterRole() != EngineConfig.ClusterRole.WORKER
                 || engine.getBackupCount() != 3
+                || engine.usesNativeMemberServices()
                 || !identifier().equals(engine.getClusterBackend())) {
             throw new AssertionError("Unexpected backend, worker role, YAML settings or classpath");
         }
-        System.out.println("Started isolated worker");
+        String rpc = engine.getRpcTransport();
+        String store = engine.getStoreBackend();
+        MemberRpcTransport.Provider transport = MemberRpcTransport.load(rpc);
+        if ("probe-rpc".equals(rpc)
+                && (!(transport instanceof ProbeTransport)
+                        || !(MemberStateStoreProvider.load(store) instanceof ProbeStore))) {
+            throw new AssertionError("Launcher did not select the installed probe providers");
+        }
+        System.out.println("Started isolated worker using " + rpc + " and " + store);
         return new RunningSeaTunnelServer(new EngineMember(configuration, deployment), () -> {});
+    }
+
+    /** An installed transport used to check selection before a listener opens. */
+    public static final class ProbeTransport implements MemberRpcTransport.Provider {
+        @Override
+        public String identifier() {
+            return "probe-rpc";
+        }
+
+        @Override
+        public MemberRpcTransport bind(
+                MemberEndpoint bindAddress,
+                Duration timeout,
+                MemberRpcTransport.Credentials credentials,
+                MemberRpcTransport.Handler handler) {
+            throw new UnsupportedOperationException("The launcher probe does not bind a listener");
+        }
+    }
+
+    /** A storage provider recognized in distributions without the default member implementation. */
+    public static final class ProbeStore implements MemberStateStoreProvider {
+        @Override
+        public String identifier() {
+            return "probe-store";
+        }
+
+        @Override
+        public <J, P, S, D> EngineStateStores<J, P, S, D> open(Context<J, P, S, D> context) {
+            throw new UnsupportedOperationException("The launcher probe does not open a database");
+        }
     }
 }

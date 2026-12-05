@@ -18,12 +18,14 @@
 package org.apache.seatunnel.engine.server.dag.physical;
 
 import org.apache.seatunnel.engine.cluster.ClusterIdGenerator;
+import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.core.job.JobDeployment;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.server.execution.TaskDeployState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupDefaultImpl;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
@@ -41,11 +43,49 @@ import lombok.NonNull;
 import java.net.URL;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.function.Predicate;
 
 /** Compatibility constructor for task scheduling integrations compiled against 3.1.0. */
 public class PhysicalVertex extends TaskGroupVertex {
     /** Keeps the 3.1.0 vertex class visible to integrations traversing a live physical plan. */
     public static TaskGroupVertex.Factory factory(NodeEngine nodeEngine) {
+        return factoryWithPlacement(new HazelcastTaskGroupPlacement(nodeEngine));
+    }
+
+    /**
+     * Selects task payload encoding and deployment together using the worker's advertised protocol.
+     */
+    public static TaskGroupVertex.Factory negotiatedFactory(
+            NodeEngine node, TaskGroupPlacement framed, Predicate<MemberEndpoint> supportsFrames) {
+        return factoryWithPlacement(
+                new HazelcastTaskGroupPlacement(node) {
+                    @Override
+                    public TaskGroupPlacement forDeployment(MemberEndpoint worker) {
+                        return supportsFrames.test(worker) ? framed : this;
+                    }
+
+                    @Override
+                    public boolean isExecuting(MemberEndpoint worker, TaskGroupLocation group)
+                            throws InterruptedException, ExecutionException {
+                        return supportsFrames.test(worker)
+                                ? framed.isExecuting(worker, group)
+                                : super.isExecuting(worker, group);
+                    }
+
+                    @Override
+                    public void cancel(MemberEndpoint worker, TaskGroupLocation group)
+                            throws InterruptedException, ExecutionException {
+                        if (supportsFrames.test(worker)) {
+                            framed.cancel(worker, group);
+                        } else {
+                            super.cancel(worker, group);
+                        }
+                    }
+                });
+    }
+
+    private static TaskGroupVertex.Factory factoryWithPlacement(TaskGroupPlacement placement) {
         return (subTaskGroupIndex,
                 parallelism,
                 taskGroup,
@@ -69,7 +109,7 @@ public class PhysicalVertex extends TaskGroupVertex {
                         connectorJarIdentifiers,
                         jobImmutableInformation,
                         initializationTimestamp,
-                        nodeEngine,
+                        placement,
                         runningJobStateStore,
                         runningJobStateTimestampsStore);
     }
@@ -85,7 +125,7 @@ public class PhysicalVertex extends TaskGroupVertex {
             List<Set<ConnectorJarIdentifier>> connectorJarIdentifiers,
             @NonNull JobDeployment jobImmutableInformation,
             long initializationTimestamp,
-            @NonNull NodeEngine nodeEngine,
+            @NonNull TaskGroupPlacement placement,
             @NonNull JobStateStore runningJobStateStore,
             @NonNull StateTimestampStateStore runningJobStateTimestampsStore) {
         super(
@@ -99,7 +139,7 @@ public class PhysicalVertex extends TaskGroupVertex {
                 connectorJarIdentifiers,
                 jobImmutableInformation,
                 initializationTimestamp,
-                new HazelcastTaskGroupPlacement(nodeEngine),
+                placement,
                 runningJobStateStore,
                 runningJobStateTimestampsStore);
     }

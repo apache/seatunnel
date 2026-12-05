@@ -16,9 +16,14 @@
 
 package org.apache.seatunnel.engine.server.protocol.task;
 
+import org.apache.seatunnel.engine.cluster.MemberEndpoint;
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints;
 import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.hazelcast.compat.LegacyClientRequests;
 import org.apache.seatunnel.engine.hazelcast.compat.LegacyJobOperations;
-import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
+import org.apache.seatunnel.engine.server.ReleasedOperationFailures;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
 
 import com.hazelcast.client.impl.protocol.ClientMessage;
 import com.hazelcast.client.impl.protocol.task.AbstractInvocationMessageTask;
@@ -26,7 +31,6 @@ import com.hazelcast.cluster.Address;
 import com.hazelcast.instance.impl.Node;
 import com.hazelcast.internal.nio.Connection;
 import com.hazelcast.internal.serialization.Data;
-import com.hazelcast.spi.exception.RetryableHazelcastException;
 import com.hazelcast.spi.impl.operationservice.InvocationBuilder;
 import com.hazelcast.spi.impl.operationservice.Operation;
 
@@ -84,16 +88,51 @@ abstract class AbstractSeaTunnelMessageTask<P, R> extends AbstractInvocationMess
         return null;
     }
 
+    private MemberEndpoint releasedTarget;
+
+    protected abstract <T> T request(LegacyClientRequests<T> requests);
+
+    @Override
+    protected final Operation prepareOperation() {
+        return request(operations());
+    }
+
+    @Override
+    protected final CompletableFuture<Object> processInternal() {
+        SeaTunnelServer server = getService(Constant.SEATUNNEL_SERVICE_NAME);
+        MemberEndpoint target = server.getClusterBackend().coordinatorEndpoint();
+        if (target == null || server.getRpcServices() == null) {
+            throw server.getClusterBackend()
+                    .coordinatorUnavailable("No coordinator available for SDK request");
+        }
+        // Local 3.1 callers retain the exact released operation and reply object. A remote legacy
+        // destination is possible only on a native Hazelcast member carrier.
+        if (target.equals(server.getClusterBackend().localEndpoint())
+                || !server.getMemberBindings().supportsMemberFrames(target)) {
+            return invokeReleased(target);
+        }
+        return ReleasedOperationFailures.toWire(
+                request(
+                        new ForwardedClientRequests(
+                                server,
+                                target,
+                                nodeEngine.getSerializationService(),
+                                connection::isAlive,
+                                this::invokeReleased)));
+    }
+
+    private CompletableFuture<Object> invokeReleased(MemberEndpoint target) {
+        releasedTarget = target;
+        return new CompletableFuture<>(super.processInternal());
+    }
+
     protected <V> Data toData(V v) {
         return nodeEngine.getSerializationService().toData(v);
     }
 
     @Override
     protected InvocationBuilder getInvocationBuilder(Operation operation) {
-        Address masterAddress = NodeEngineUtil.coordinatorAddress(nodeEngine);
-        if (masterAddress == null) {
-            throw new RetryableHazelcastException("master not yet known");
-        }
+        Address masterAddress = HazelcastMemberEndpoints.toAddress(releasedTarget);
         return nodeEngine
                 .getOperationService()
                 .createInvocationBuilder(Constant.SEATUNNEL_SERVICE_NAME, operation, masterAddress);

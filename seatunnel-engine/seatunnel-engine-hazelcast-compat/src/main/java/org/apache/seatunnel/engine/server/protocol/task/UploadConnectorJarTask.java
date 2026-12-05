@@ -18,12 +18,12 @@
 package org.apache.seatunnel.engine.server.protocol.task;
 
 import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelUploadConnectorJarCodec;
+import org.apache.seatunnel.engine.hazelcast.compat.LegacyClientRequests;
 
 import com.hazelcast.client.impl.protocol.ClientMessage;
 import com.hazelcast.instance.impl.Node;
 import com.hazelcast.internal.nio.Connection;
 import com.hazelcast.internal.serialization.Data;
-import com.hazelcast.spi.impl.operationservice.Operation;
 
 public class UploadConnectorJarTask
         extends AbstractSeaTunnelMessageTask<
@@ -40,8 +40,8 @@ public class UploadConnectorJarTask
     }
 
     @Override
-    protected Operation prepareOperation() {
-        return operations().uploadConnectorJar(parameters.jobId, parameters.connectorJar);
+    protected <T> T request(LegacyClientRequests<T> requests) {
+        return requests.uploadConnectorJar(parameters.jobId, parameters.connectorJar);
     }
 
     @Override

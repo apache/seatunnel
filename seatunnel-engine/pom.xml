@@ -97,6 +97,8 @@
                                             <exclude>org.apache.seatunnel:seatunnel-engine-*hazelcast*</exclude>
                                             <exclude>org.apache.seatunnel:zeta-*hazelcast*</exclude>
                                             <exclude>org.rocksdb:*</exclude>
+                                            <exclude>io.grpc:*</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-engine-rpc-grpc</exclude>
                                             <exclude>org.apache.seatunnel:zeta-store-rocksdb</exclude>
                                             <exclude>org.apache.seatunnel:imap-storage-file</exclude>
                                             <exclude>org.apache.seatunnel:checkpoint-storage-local-file</exclude>
@@ -109,7 +111,7 @@
                                             <include>org.apache.seatunnel:seatunnel-engine-store-api</include>
                                             <include>*:*:*:*:test</include>
                                         </includes>
-                                        <message>Bind concrete cluster and storage providers at engine startup.</message>
+                                        <message>Bind concrete cluster, storage and RPC providers at engine startup.</message>
                                     </bannedDependencies>
                                 </rules>
                             </configuration>

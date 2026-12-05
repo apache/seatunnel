@@ -55,7 +55,7 @@ public abstract class AbstractConnectorJarStorageStrategy implements ConnectorJa
     public AbstractConnectorJarStorageStrategy(
             ConnectorJarStorageConfig connectorJarStorageConfig, EngineMember seaTunnelServer) {
         this.members = seaTunnelServer.getClusterBackend();
-        this.artifacts = seaTunnelServer.getMemberBindings().connectorArtifacts();
+        this.artifacts = seaTunnelServer.getMemberGateways().connectorArtifacts();
         checkNotNull(connectorJarStorageConfig);
         this.connectorJarStorageConfig = connectorJarStorageConfig;
         this.storageDir = getConnectorJarStorageDir();

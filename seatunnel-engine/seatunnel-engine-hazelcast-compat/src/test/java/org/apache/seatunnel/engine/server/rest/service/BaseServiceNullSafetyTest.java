@@ -77,7 +77,7 @@ public class BaseServiceNullSafetyTest {
         JobDAGInfo dagInfo = mock(JobDAGInfo.class);
         ObjectNode dagJson = JsonUtils.createObjectNode();
         dagJson.put("key", "value");
-        org.mockito.Mockito.when(dagInfo.toJsonObject()).thenReturn(dagJson);
+        org.mockito.Mockito.when(dagInfo.toJsonNode()).thenReturn(dagJson);
 
         ObjectNode result = jobInfoService.getJobInfoJson(jobState, "{}", dagInfo);
 

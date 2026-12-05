@@ -28,6 +28,7 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 
 /**
  * {@link FinishedJobStore} backed by a Hazelcast {@link IMap}.
@@ -40,9 +41,20 @@ import java.util.function.Function;
 public class HazelcastFinishedJobStore<V> implements FinishedJobStore<V> {
 
     private final IMap<Long, V> map;
+    private final UnaryOperator<V> storedValue;
 
     public HazelcastFinishedJobStore(IMap<Long, V> map) {
+        this(map, null);
+    }
+
+    /** Applies the released storage representation before a value crosses the map boundary. */
+    public HazelcastFinishedJobStore(IMap<Long, V> map, UnaryOperator<V> storedValue) {
+        this.storedValue = storedValue;
         this.map = Objects.requireNonNull(map, "map");
+    }
+
+    private V valueForWrite(V value) {
+        return storedValue == null ? value : storedValue.apply(value);
     }
 
     @Override
@@ -52,12 +64,12 @@ public class HazelcastFinishedJobStore<V> implements FinishedJobStore<V> {
 
     @Override
     public void put(Long key, V value) {
-        map.put(key, value);
+        map.put(key, valueForWrite(value));
     }
 
     @Override
     public V putIfAbsent(Long key, V value) {
-        return map.putIfAbsent(key, value);
+        return map.putIfAbsent(key, valueForWrite(value));
     }
 
     @Override
@@ -82,12 +94,13 @@ public class HazelcastFinishedJobStore<V> implements FinishedJobStore<V> {
 
     @Override
     public void putWithExpiry(Long key, V value, int expireMinutes) {
-        map.put(key, value, expireMinutes, TimeUnit.MINUTES);
+        map.put(key, valueForWrite(value), expireMinutes, TimeUnit.MINUTES);
     }
 
     @Override
     public V computeIfAbsent(Long key, Function<Long, V> mappingFunction) {
-        return map.computeIfAbsent(key, mappingFunction);
+        return map.computeIfAbsent(
+                key, storedValue == null ? mappingFunction : mappingFunction.andThen(storedValue));
     }
 
     @Override

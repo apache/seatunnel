@@ -18,11 +18,11 @@
 package org.apache.seatunnel.engine.server.protocol.task;
 
 import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelSubmitJobCodec;
+import org.apache.seatunnel.engine.hazelcast.compat.LegacyClientRequests;
 
 import com.hazelcast.client.impl.protocol.ClientMessage;
 import com.hazelcast.instance.impl.Node;
 import com.hazelcast.internal.nio.Connection;
-import com.hazelcast.spi.impl.operationservice.Operation;
 
 public class SubmitJobTask
         extends AbstractSeaTunnelMessageTask<SeaTunnelSubmitJobCodec.RequestParameters, Void> {
@@ -37,12 +37,11 @@ public class SubmitJobTask
     }
 
     @Override
-    protected Operation prepareOperation() {
-        return operations()
-                .submitJob(
-                        parameters.jobId,
-                        parameters.jobImmutableInformation,
-                        parameters.isStartWithSavePoint);
+    protected <T> T request(LegacyClientRequests<T> requests) {
+        return requests.submitJob(
+                parameters.jobId,
+                parameters.jobImmutableInformation,
+                parameters.isStartWithSavePoint);
     }
 
     @Override

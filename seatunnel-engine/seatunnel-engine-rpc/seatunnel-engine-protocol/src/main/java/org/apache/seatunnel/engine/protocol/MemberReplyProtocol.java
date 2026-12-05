@@ -18,8 +18,10 @@
 package org.apache.seatunnel.engine.protocol;
 
 import org.apache.seatunnel.engine.common.exception.EngineOperationException;
+import org.apache.seatunnel.engine.common.exception.JobExecutionException;
 import org.apache.seatunnel.engine.common.exception.MissingJobException;
 import org.apache.seatunnel.engine.common.exception.RestoringJobException;
+import org.apache.seatunnel.engine.common.exception.SavepointException;
 
 import java.io.IOException;
 import java.net.ProtocolException;
@@ -52,7 +54,9 @@ public final class MemberReplyProtocol {
         RESTORING_JOB(4),
         CANCELLED(5),
         UNAUTHORIZED(6),
-        INVALID_ARGUMENT(7);
+        INVALID_ARGUMENT(7),
+        JOB_EXECUTION(8),
+        SAVEPOINT(9);
 
         private final short id;
 
@@ -102,6 +106,10 @@ public final class MemberReplyProtocol {
             outcome = Outcome.MISSING_JOB;
         } else if (failure instanceof RestoringJobException) {
             outcome = Outcome.RESTORING_JOB;
+        } else if (failure instanceof JobExecutionException) {
+            outcome = Outcome.JOB_EXECUTION;
+        } else if (failure instanceof SavepointException) {
+            outcome = Outcome.SAVEPOINT;
         } else if (failure instanceof ProtocolException) {
             outcome = Outcome.INVALID_REQUEST;
         } else if (failure instanceof IllegalArgumentException) {
@@ -165,6 +173,10 @@ public final class MemberReplyProtocol {
                 throw new MissingJobException(message);
             case RESTORING_JOB:
                 throw new RestoringJobException(message);
+            case JOB_EXECUTION:
+                throw new JobExecutionException(message);
+            case SAVEPOINT:
+                throw new SavepointException(message);
             case UNAUTHORIZED:
                 throw new SecurityException(message);
             case CANCELLED:

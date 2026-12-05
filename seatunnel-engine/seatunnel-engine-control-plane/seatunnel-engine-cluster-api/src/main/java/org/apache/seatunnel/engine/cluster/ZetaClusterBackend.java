@@ -39,6 +39,40 @@ public interface ZetaClusterBackend extends ClusterMembership, CoordinatorElecti
     default void close() {}
 
     /**
+     * Publishes the bound RPC port as part of this member incarnation's join metadata, before other
+     * members can send it engine commands. Called once during startup for a separate carrier.
+     *
+     * @param port the port on the advertised member host where the RPC listener is already bound
+     * @param certificateFingerprint SHA-256 fingerprint of this member's TLS leaf certificate, or
+     *     null when the transport authenticates cluster member addresses directly
+     */
+    default void advertiseRpcListener(int port, String certificateFingerprint) {
+        throw new UnsupportedOperationException(
+                "This cluster backend cannot advertise RPC endpoints");
+    }
+
+    /**
+     * Looks up the current incarnation's advertised RPC listener for a cluster endpoint.
+     *
+     * @param member destination in the cluster membership view
+     * @return the advertised RPC endpoint
+     * @throws IllegalStateException when the member has left or has no compatible RPC listener
+     */
+    default MemberEndpoint rpcEndpoint(MemberEndpoint member) {
+        throw new IllegalStateException("No RPC endpoint registered for " + member);
+    }
+
+    /**
+     * Looks up the TLS identity of the current member at the given cluster endpoint. An in-band
+     * carrier authenticates the calling member directly and returns null.
+     *
+     * @throws IllegalStateException if a separate listener has no unique identity in this view
+     */
+    default String rpcCertificateFingerprint(MemberEndpoint member) {
+        return null;
+    }
+
+    /**
      * Creates the failure sent to workers while the elected coordinator is still starting. Its
      * transport may retry the invocation according to the backend's normal retry budget.
      *

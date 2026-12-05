@@ -187,18 +187,57 @@ final class EngineConfigReader {
         }
     }
 
-    private static void parseStoreBackend(Setting section, EngineConfig engineConfig) {
-        for (Setting field : section.children()) {
-            String name = field.key();
-            if (ServerConfigOptions.STORE_BACKEND.key().equals(name)) {
-                engineConfig.setStoreBackend(field.text().trim());
-            } else if (ServerConfigOptions.TASK_METRICS_BACKEND.key().equals(name)) {
-                engineConfig.setTaskMetricsBackend(field.text().trim());
-            } else if (ServerConfigOptions.ROCKSDB_DIR.key().equals(name)) {
-                engineConfig.setRocksdbDir(field.text().trim());
-            } else {
+    private static Map<String, String> providerOptions(Setting field) {
+        if (!field.value.isObject()) {
+            throw new IllegalArgumentException("Expected a mapping for provider options");
+        }
+        Map<String, String> options = new LinkedHashMap<>();
+        for (Setting option : field.children()) {
+            if (!option.value.isValueNode() || option.value.isNull()) {
                 throw new IllegalArgumentException(
-                        "Unknown seatunnel.engine.store option: " + name);
+                        "Expected a scalar provider option: " + option.name);
+            }
+            options.put(option.name, option.text());
+        }
+        return Map.copyOf(options);
+    }
+
+    private static void parseRpc(Setting section, EngineConfig config) {
+        if (!section.value.isObject()) {
+            throw new IllegalArgumentException("Expected a mapping for seatunnel.engine.rpc");
+        }
+        for (Setting field : section.children()) {
+            if ("options".equals(field.key())) {
+                config.setRpcOptions(providerOptions(field));
+                continue;
+            }
+            if (!field.value.isValueNode() || field.value.isNull() || field.text().isBlank()) {
+                throw new IllegalArgumentException(
+                        "Expected a non-empty scalar for seatunnel.engine.rpc." + field.key());
+            }
+            String value = field.text();
+            switch (field.key()) {
+                case "transport":
+                    config.setRpcTransport(value);
+                    break;
+                case "port":
+                    config.setRpcPort(getIntegerValue(field.key(), value));
+                    break;
+                case "request-timeout-millis":
+                    config.setRpcRequestTimeoutMillis(getIntegerValue(field.key(), value));
+                    break;
+                case "certificate-chain":
+                    config.setRpcCertificateChain(value);
+                    break;
+                case "private-key":
+                    config.setRpcPrivateKey(value);
+                    break;
+                case "trust-bundle":
+                    config.setRpcTrustBundle(value);
+                    break;
+                default:
+                    throw new IllegalArgumentException(
+                            "Unknown seatunnel.engine.rpc option: " + field.key());
             }
         }
     }
@@ -211,8 +250,26 @@ final class EngineConfigReader {
             String name = node.key();
             if ("cluster".equals(name)) {
                 parseClusterBackend(node, engineConfig);
+            } else if ("rpc".equals(name)) {
+                parseRpc(node, engineConfig);
             } else if ("store".equals(name)) {
-                parseStoreBackend(node, engineConfig);
+                if (!node.value.isObject()) {
+                    throw new IllegalArgumentException(
+                            "Expected a mapping for seatunnel.engine.store");
+                }
+                for (Setting field : node.children()) {
+                    if ("options".equals(field.key())) {
+                        engineConfig.setStoreOptions(providerOptions(field));
+                        continue;
+                    }
+                    if (!"backend".equals(field.key())
+                            || !field.value.isTextual()
+                            || field.text().isBlank()) {
+                        throw new IllegalArgumentException(
+                                "Unsupported seatunnel.engine.store option: " + field.key());
+                    }
+                    engineConfig.setStoreBackend(field.text());
+                }
             } else if (ServerConfigOptions.MasterServerConfigOptions.BACKUP_COUNT
                     .key()
                     .equals(name)) {

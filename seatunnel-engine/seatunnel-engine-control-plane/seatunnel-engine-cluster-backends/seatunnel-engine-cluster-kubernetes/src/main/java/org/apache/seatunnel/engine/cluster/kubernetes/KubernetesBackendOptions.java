@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.cluster.kubernetes;
 
+import org.apache.seatunnel.api.annotation.Experimental;
 import org.apache.seatunnel.api.configuration.Option;
 import org.apache.seatunnel.api.configuration.Options;
 import org.apache.seatunnel.engine.common.config.BackendOptions;
@@ -26,6 +27,7 @@ import java.util.Map;
 import java.util.Set;
 
 /** Configuration discovery is side-effect free, including on installations outside Kubernetes. */
+@Experimental
 public final class KubernetesBackendOptions implements BackendOptions {
     static final String IDENTIFIER = "kubernetes";
     static final Option<String> NAMESPACE =
@@ -50,11 +52,6 @@ public final class KubernetesBackendOptions implements BackendOptions {
     @Override
     public String identifier() {
         return IDENTIFIER;
-    }
-
-    @Override
-    public String memberTransport() {
-        return "hazelcast";
     }
 
     @Override

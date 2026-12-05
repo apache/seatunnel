@@ -18,11 +18,11 @@
 package org.apache.seatunnel.engine.server.protocol.task;
 
 import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelSavePointJobCodec;
+import org.apache.seatunnel.engine.hazelcast.compat.LegacyClientRequests;
 
 import com.hazelcast.client.impl.protocol.ClientMessage;
 import com.hazelcast.instance.impl.Node;
 import com.hazelcast.internal.nio.Connection;
-import com.hazelcast.spi.impl.operationservice.Operation;
 
 public class SavePointJobTask extends AbstractSeaTunnelMessageTask<Long, Void> {
     protected SavePointJobTask(ClientMessage clientMessage, Node node, Connection connection) {
@@ -35,8 +35,8 @@ public class SavePointJobTask extends AbstractSeaTunnelMessageTask<Long, Void> {
     }
 
     @Override
-    protected Operation prepareOperation() {
-        return operations().savePointJob(parameters);
+    protected <T> T request(LegacyClientRequests<T> requests) {
+        return requests.savePointJob(parameters);
     }
 
     @Override

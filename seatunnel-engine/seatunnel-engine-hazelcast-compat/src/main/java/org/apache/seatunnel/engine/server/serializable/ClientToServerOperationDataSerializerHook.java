@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.serializable;
 
+import org.apache.seatunnel.engine.hazelcast.compat.HazelcastMemberRpcOperation;
 import org.apache.seatunnel.engine.server.operation.CancelJobOperation;
 import org.apache.seatunnel.engine.server.operation.GetCheckpointHistoryOperation;
 import org.apache.seatunnel.engine.server.operation.GetCheckpointOverviewOperation;
@@ -115,6 +116,8 @@ public final class ClientToServerOperationDataSerializerHook implements DataSeri
         @Override
         public IdentifiedDataSerializable create(int typeId) {
             switch (typeId) {
+                case HazelcastMemberRpcOperation.TYPE:
+                    return new HazelcastMemberRpcOperation();
                 case PRINT_MESSAGE_OPERATOR:
                     return new PrintMessageOperation();
                 case SUBMIT_OPERATOR:

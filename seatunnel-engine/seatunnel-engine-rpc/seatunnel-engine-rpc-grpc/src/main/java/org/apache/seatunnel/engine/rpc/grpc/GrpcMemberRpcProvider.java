@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.rpc.grpc;
 
+import org.apache.seatunnel.api.annotation.Experimental;
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.rpc.MemberRpcCaller;
 import org.apache.seatunnel.engine.rpc.MemberRpcTransport;
@@ -42,6 +43,7 @@ import java.time.Duration;
 import java.util.Objects;
 
 /** Creates a mutually authenticated HTTP/2 listener for SeaTunnel member protocol frames. */
+@Experimental
 public final class GrpcMemberRpcProvider implements MemberRpcTransport.Provider {
     @Override
     public String identifier() {

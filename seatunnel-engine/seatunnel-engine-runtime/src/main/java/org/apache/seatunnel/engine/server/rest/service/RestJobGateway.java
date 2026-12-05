@@ -19,8 +19,8 @@ package org.apache.seatunnel.engine.server.rest.service;
 
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.ExecutionAddress;
-import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobDeployment;
+import org.apache.seatunnel.engine.core.job.JobGraphInfo;
 import org.apache.seatunnel.engine.core.job.JobPipelineCheckpointData;
 import org.apache.seatunnel.engine.core.job.JobRegistration;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
@@ -66,7 +66,7 @@ public interface RestJobGateway {
     String diagnostics(long jobId);
 
     /** Returns the job's graph information, or null when the coordinator has none. */
-    JobDAGInfo dag(long jobId);
+    JobGraphInfo dag(long jobId);
 
     /** Lists per-pipeline state available to the requested restore mode. */
     List<JobPipelineCheckpointData> checkpoints(long jobId, RestoreMode mode);

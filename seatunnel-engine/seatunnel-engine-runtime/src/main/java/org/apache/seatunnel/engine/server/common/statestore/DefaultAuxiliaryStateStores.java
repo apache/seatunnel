@@ -19,7 +19,7 @@ package org.apache.seatunnel.engine.server.common.statestore;
 
 import org.apache.seatunnel.api.common.metrics.JobMetrics;
 import org.apache.seatunnel.engine.common.job.JobStatus;
-import org.apache.seatunnel.engine.core.job.JobDAGInfo;
+import org.apache.seatunnel.engine.core.job.JobGraphInfo;
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
 import org.apache.seatunnel.engine.server.master.JobHistory.JobState;
@@ -37,7 +37,7 @@ public class DefaultAuxiliaryStateStores implements AuxiliaryStateStores {
 
     private final FinishedJobStateStore<JobState, JobStatus> finishedJobStateStore;
     private final FinishedJobStore<JobMetrics> finishedJobMetricsStore;
-    private final FinishedJobStore<JobDAGInfo> finishedJobDAGInfoStore;
+    private final FinishedJobStore<JobGraphInfo> finishedJobDAGInfoStore;
 
     /** Retains the original 3.1.0 composition of the two auxiliary stores. */
     public DefaultAuxiliaryStateStores(
@@ -57,7 +57,7 @@ public class DefaultAuxiliaryStateStores implements AuxiliaryStateStores {
             CheckpointOverviewStateStore ownedOverview,
             FinishedJobStateStore<JobState, JobStatus> finishedJobStateStore,
             FinishedJobStore<JobMetrics> finishedJobMetricsStore,
-            FinishedJobStore<JobDAGInfo> finishedJobDAGInfoStore) {
+            FinishedJobStore<JobGraphInfo> finishedJobDAGInfoStore) {
         this.metricsSnapshotStore =
                 Objects.requireNonNull(metricsSnapshotStore, "metricsSnapshotStore");
         this.checkpointOverviewStateStore =
@@ -88,7 +88,7 @@ public class DefaultAuxiliaryStateStores implements AuxiliaryStateStores {
     }
 
     @Override
-    public FinishedJobStore<JobDAGInfo> finishedJobDAGInfoStore() {
+    public FinishedJobStore<JobGraphInfo> finishedJobDAGInfoStore() {
         if (finishedJobDAGInfoStore == null) {
             throw new UnsupportedOperationException(
                     "finishedJobDAGInfoStore is unavailable in this auxiliary store");

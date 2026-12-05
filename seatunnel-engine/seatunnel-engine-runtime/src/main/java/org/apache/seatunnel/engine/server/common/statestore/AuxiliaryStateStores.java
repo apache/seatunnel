@@ -19,7 +19,7 @@ package org.apache.seatunnel.engine.server.common.statestore;
 
 import org.apache.seatunnel.api.common.metrics.JobMetrics;
 import org.apache.seatunnel.engine.common.job.JobStatus;
-import org.apache.seatunnel.engine.core.job.JobDAGInfo;
+import org.apache.seatunnel.engine.core.job.JobGraphInfo;
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
 import org.apache.seatunnel.engine.server.master.JobHistory.JobState;
@@ -34,7 +34,9 @@ import org.apache.seatunnel.engine.store.FinishedJobStore;
  * is less likely to break system correctness immediately.
  */
 public interface AuxiliaryStateStores
-        extends org.apache.seatunnel.engine.store.EngineStateStores.Auxiliary, AutoCloseable {
+        extends org.apache.seatunnel.engine.store.EngineStateStores.Auxiliary<
+                        JobState, JobGraphInfo>,
+                AutoCloseable {
     /**
      * Returns the store for runtime task metrics snapshots.
      *
@@ -62,7 +64,7 @@ public interface AuxiliaryStateStores
     }
 
     /** Returns the store for the execution graphs shown in finished-job history. */
-    default FinishedJobStore<JobDAGInfo> finishedJobDAGInfoStore() {
+    default FinishedJobStore<JobGraphInfo> finishedJobDAGInfoStore() {
         throw new UnsupportedOperationException(
                 "This backend does not provide finishedJobDAGInfoStore");
     }

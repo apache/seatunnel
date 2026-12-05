@@ -32,8 +32,9 @@ import org.apache.seatunnel.engine.core.dag.logical.JobGraphEdge;
 import org.apache.seatunnel.engine.core.dag.logical.JobGraphVertex;
 import org.apache.seatunnel.engine.core.job.Edge;
 import org.apache.seatunnel.engine.core.job.ExecutionAddress;
-import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobDeployment;
+import org.apache.seatunnel.engine.core.job.JobGraphInfo;
+import org.apache.seatunnel.engine.core.job.JobGraphSnapshot;
 import org.apache.seatunnel.engine.core.job.VertexInfo;
 import org.apache.seatunnel.engine.serializer.api.DeploymentPayloadCodec;
 import org.apache.seatunnel.engine.server.dag.execution.ExecutionPlanGenerator;
@@ -97,7 +98,7 @@ public final class JobGraphs {
         }
     }
 
-    public static JobDAGInfo getJobDAGInfo(
+    public static JobGraphInfo getJobDAGInfo(
             JobGraph<?, ?> logicalDag,
             JobDeployment jobImmutableInformation,
             EngineConfig engineConfig,
@@ -136,7 +137,7 @@ public final class JobGraphs {
                                                             getTablePaths(vertex.getAction())));
                                         });
                     });
-            return new JobDAGInfo(
+            return new JobGraphSnapshot(
                     jobImmutableInformation.getJobId(),
                     logicalDag.getJobConfig().getEnvOptions(),
                     pipelineWithEdges,
@@ -185,7 +186,7 @@ public final class JobGraphs {
                                                         .getId();
                                             },
                                             Collectors.toList()));
-            return new JobDAGInfo(
+            return new JobGraphSnapshot(
                     jobImmutableInformation.getJobId(),
                     logicalDag.getJobConfig().getEnvOptions(),
                     pipelineWithEdges,

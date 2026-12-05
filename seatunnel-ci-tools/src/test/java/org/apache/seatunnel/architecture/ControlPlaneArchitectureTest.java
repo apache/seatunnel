@@ -65,6 +65,23 @@ class ControlPlaneArchitectureTest {
         implementations.remove(storeApi);
         implementations.add(engine.resolve("seatunnel-engine-hazelcast-compat"));
         Set<String> backendTypes = declaredTypes(implementations);
+        List<Path> hazelcastModules =
+                implementations.stream()
+                        .filter(module -> module.getFileName().toString().contains("hazelcast"))
+                        .collect(Collectors.toList());
+        Set<String> hazelcastTypes = declaredTypes(hazelcastModules);
+        DescribedPredicate<JavaClass> hazelcast =
+                DescribedPredicate.describe(
+                        "are provided by Hazelcast or its SeaTunnel adapters",
+                        target -> {
+                            String name = target.getBaseComponentType().getName();
+                            return name.startsWith("com.hazelcast.")
+                                    || (name.startsWith("org.apache.seatunnel.")
+                                            && name.contains(".hazelcast."))
+                                    || hazelcastTypes.contains(name);
+                        });
+        Path grpc = rpc.resolve("seatunnel-engine-rpc-grpc");
+        Set<String> grpcTypes = declaredTypes(Arrays.asList(grpc));
         Path planner = engine.resolve("seatunnel-engine-planner");
         Path runtime = engine.resolve("seatunnel-engine-runtime");
         Path gateways = rpc.resolve("seatunnel-engine-rpc-core");
@@ -75,40 +92,67 @@ class ControlPlaneArchitectureTest {
                                 runtime,
                                 gateways,
                                 root.resolve("seatunnel-core/seatunnel-starter")));
-        DescribedPredicate<JavaClass> backend =
+        DescribedPredicate<JavaClass> clusterOrStore =
                 DescribedPredicate.describe(
-                        "are provided by a concrete backend, Hazelcast SDK or RocksDB JNI",
+                        "are provided by a cluster or storage backend, Hazelcast SDK or RocksDB JNI",
                         target -> {
                             String name = target.getBaseComponentType().getName();
-                            return name.startsWith("com.hazelcast.")
+                            return hazelcast.test(target)
                                     || name.startsWith("org.rocksdb.")
-                                    || (name.startsWith("org.apache.seatunnel.")
-                                            && name.contains(".hazelcast."))
                                     || backendTypes.contains(name);
                         });
+        DescribedPredicate<JavaClass> grpcImplementation =
+                DescribedPredicate.describe(
+                        "are provided by the gRPC member transport or its SDK",
+                        target -> {
+                            String name = target.getBaseComponentType().getName();
+                            return name.startsWith("io.grpc.")
+                                    || name.startsWith("org.apache.seatunnel.shade.engine.grpc.")
+                                    || grpcTypes.contains(name);
+                        });
+        DescribedPredicate<JavaClass> backend = clusterOrStore.or(grpcImplementation);
         DescribedPredicate<JavaClass> consumer =
                 DescribedPredicate.describe(
                         "are provided by the planner, RPC implementation, runtime or assembly modules",
                         target -> upperTypes.contains(target.getBaseComponentType().getName()));
 
-        return Stream.concat(
-                        independentModules.stream(),
-                        Stream.of(
-                                engine.resolve("seatunnel-engine-base"),
-                                planner,
-                                runtime,
-                                engine.resolve("seatunnel-engine-config"),
-                                gateways))
-                .map(
-                        module ->
-                                DynamicTest.dynamicTest(
-                                        module.getFileName().toString(),
-                                        () ->
-                                                checkProductionClasses(
-                                                        module,
-                                                        independentModules.contains(module)
-                                                                ? backend.or(consumer)
-                                                                : backend)));
+        Stream<DynamicTest> coreRules =
+                Stream.concat(
+                                independentModules.stream(),
+                                Stream.of(
+                                        engine.resolve("seatunnel-engine-base"),
+                                        planner,
+                                        runtime,
+                                        engine.resolve("seatunnel-engine-config"),
+                                        gateways))
+                        .map(
+                                module ->
+                                        DynamicTest.dynamicTest(
+                                                module.getFileName().toString(),
+                                                () ->
+                                                        checkProductionClasses(
+                                                                module,
+                                                                independentModules.contains(module)
+                                                                        ? backend.or(consumer)
+                                                                        : backend)));
+        Stream<DynamicTest> backendRules =
+                implementations.stream()
+                        .filter(module -> !hazelcastModules.contains(module))
+                        .map(
+                                module ->
+                                        DynamicTest.dynamicTest(
+                                                module.getFileName().toString(),
+                                                () -> {
+                                                    if (hasProductionSources(module)
+                                                            || hasGeneratedClasses(module)) {
+                                                        checkProductionClasses(module, hazelcast);
+                                                    }
+                                                }));
+        DynamicTest grpcRule =
+                DynamicTest.dynamicTest(
+                        grpc.getFileName().toString(),
+                        () -> checkProductionClasses(grpc, clusterOrStore));
+        return Stream.concat(coreRules, Stream.concat(Stream.of(grpcRule), backendRules));
     }
 
     @Test
@@ -157,6 +201,30 @@ class ControlPlaneArchitectureTest {
         }
     }
 
+    /** A dependency-only backend is still checked if a generator emits production bytecode. */
+    private static boolean hasGeneratedClasses(Path module) throws IOException {
+        Path classes = module.resolve("target/classes");
+        if (!Files.isDirectory(classes)) {
+            return false;
+        }
+        try (Stream<Path> files = Files.walk(classes)) {
+            return files.anyMatch(path -> path.toString().endsWith(".class"));
+        }
+    }
+
+    private static boolean hasProductionSources(Path module) throws IOException {
+        Path sources = module.resolve("src/main/java");
+        if (!Files.isDirectory(sources)) {
+            return false;
+        }
+        try (Stream<Path> files = Files.walk(sources)) {
+            return files.anyMatch(
+                    path ->
+                            path.toString().endsWith(".java")
+                                    && !path.endsWith("package-info.java"));
+        }
+    }
+
     /**
      * Legacy adapters share Java packages with core types. Index ownership by the producing module.
      */
@@ -166,17 +234,8 @@ class ControlPlaneArchitectureTest {
             assertTrue(
                     Files.isRegularFile(module.resolve("pom.xml")),
                     () -> "Missing Maven module: " + module);
-            Path sources = module.resolve("src/main/java");
-            if (!Files.isDirectory(sources)) {
+            if (!hasProductionSources(module)) {
                 continue;
-            }
-            try (Stream<Path> files = Files.walk(sources)) {
-                if (files.noneMatch(
-                        path ->
-                                path.toString().endsWith(".java")
-                                        && !path.endsWith("package-info.java"))) {
-                    continue;
-                }
             }
             Path output = module.resolve("target/classes");
             assertTrue(

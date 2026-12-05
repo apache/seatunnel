@@ -17,6 +17,10 @@
 
 package org.apache.seatunnel.engine.server.metrics;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.core.JsonProcessingException;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.SerializationFeature;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.seatunnel.shade.com.google.common.collect.Maps;
 
 import org.apache.seatunnel.api.common.metrics.JobMetrics;
@@ -33,6 +37,19 @@ import static org.apache.seatunnel.api.common.metrics.MetricTags.JOB_ID;
 
 /** Aggregates the encoded samples returned by the selected worker metrics transport. */
 public final class JobMetricAggregates {
+    private static final ObjectMapper JSON =
+            new ObjectMapper().disable(SerializationFeature.FAIL_ON_EMPTY_BEANS);
+
+    /** Renders metrics in the format accepted by the released client and the member protocol. */
+    public static String toJsonString(Object metrics) {
+        try {
+            return JSON.writerWithDefaultPrettyPrinter().writeValueAsString(metrics);
+        } catch (JsonProcessingException e) {
+            ObjectNode error = JSON.createObjectNode();
+            error.put("err", "serialize JobMetrics err");
+            return error.toString();
+        }
+    }
 
     private JobMetricAggregates() {}
 

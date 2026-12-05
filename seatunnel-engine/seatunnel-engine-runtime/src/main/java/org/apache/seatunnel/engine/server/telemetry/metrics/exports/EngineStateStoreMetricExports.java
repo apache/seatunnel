@@ -51,7 +51,7 @@ public class EngineStateStoreMetricExports extends AbstractCollector {
                         "Local heap cost in bytes of an engine state store on this node",
                         localLabelNames);
 
-        EngineStateStores stores = getServer().getEngineContext().getStateStores();
+        EngineStateStores<?, ?, ?, ?> stores = getServer().getEngineContext().getStateStores();
         for (String storeName : stores.localStatisticsNames()) {
             collectStoreMetrics(
                     stores, storeName, localOwnedEntries, localBackupEntries, localHeapCostBytes);
@@ -61,7 +61,7 @@ public class EngineStateStoreMetricExports extends AbstractCollector {
     }
 
     private void collectStoreMetrics(
-            EngineStateStores stores,
+            EngineStateStores<?, ?, ?, ?> stores,
             String storeName,
             GaugeMetricFamily localOwnedEntries,
             GaugeMetricFamily localBackupEntries,

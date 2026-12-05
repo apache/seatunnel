@@ -33,7 +33,7 @@ import org.apache.seatunnel.engine.core.parse.MultipleTableJobConfigParser;
 import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.rest.service.RestJobGateway;
-import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastRestJobGateway;
+import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastRestServices;
 
 import com.hazelcast.instance.impl.Node;
 
@@ -101,7 +101,7 @@ public class RestJobExecutionEnvironment extends AbstractJobEnvironment {
                 seaTunnelServer,
                 jobConfig,
                 seaTunnelJobConfig,
-                new HazelcastRestJobGateway(node.getNodeEngine()),
+                HazelcastRestServices.jobGateway(node.getNodeEngine(), seaTunnelServer),
                 restoreMode,
                 restoreSourceJobId,
                 jobId);

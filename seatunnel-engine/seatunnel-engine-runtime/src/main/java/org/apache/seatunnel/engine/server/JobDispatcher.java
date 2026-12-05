@@ -50,8 +50,8 @@ import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
 import org.apache.seatunnel.engine.core.dag.logical.JobGraph;
 import org.apache.seatunnel.engine.core.job.ExecutionAddress;
-import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobDeployment;
+import org.apache.seatunnel.engine.core.job.JobGraphInfo;
 import org.apache.seatunnel.engine.core.job.JobRegistration;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
@@ -562,7 +562,6 @@ public class JobDispatcher {
 
     private void initCoordinatorService() {
         coordinatorServiceCleared.set(false);
-        seaTunnelServer.acquireCoordinatorStores();
         runningJobInfoStore = engineContext.getStateStores().jobInfoStateStore();
         runningJobStateStore = engineContext.getStateStores().jobStateStore();
         runningJobStateTimestampsStore = engineContext.getStateStores().stateTimestampStateStore();
@@ -707,7 +706,7 @@ public class JobDispatcher {
                     }
                     try {
                         seaTunnelServer
-                                .getMemberBindings()
+                                .getMemberGateways()
                                 .clearTaskGroup(workerAddress, taskGroupLocation)
                                 .get();
                         updated.getCleanedTaskGroups().add(taskGroupLocation);
@@ -1242,7 +1241,6 @@ public class JobDispatcher {
             connectorPackageService.close();
             connectorPackageService = null;
         }
-        seaTunnelServer.releaseCoordinatorStores();
         // Capture the service owned by the coordinator generation being cleared before shutdown
         // waits, so a concurrent re-activation during node shutdown does not make this cleanup
         // close listeners that belong to a later generation.
@@ -1483,7 +1481,7 @@ public class JobDispatcher {
         return state instanceof JobStatus ? (JobStatus) state : null;
     }
 
-    public PassiveCompletableFuture<Void> savePoint(long jobId) {
+    public PassiveCompletableFuture<Void> triggerSavepoint(long jobId) {
         CompletableFuture<Void> voidCompletableFuture = new CompletableFuture<>();
         if (!runningJobMasterMap.containsKey(jobId)) {
             SavepointException exception =
@@ -1630,7 +1628,7 @@ public class JobDispatcher {
         JobMetrics jobMetrics =
                 JobMetricAggregates.toJobMetrics(
                         runningJobMaster.getCurrJobMetrics(),
-                        engineContext.getMemberBindings().workerMetrics());
+                        seaTunnelServer.getMemberGateways().workerMetrics());
         JobMetrics jobMetricsImap = jobHistoryService.getJobMetrics(jobId);
         return jobMetricsImap != JobMetrics.empty() ? jobMetricsImap.merge(jobMetrics) : jobMetrics;
     }
@@ -1646,8 +1644,8 @@ public class JobDispatcher {
                 address -> {
                     try {
                         RawJobMetrics rawJobMetrics =
-                                engineContext
-                                        .getMemberBindings()
+                                seaTunnelServer
+                                        .getMemberGateways()
                                         .workerMetrics()
                                         .jobs(address, runningJobIds, null)
                                         .get();
@@ -1667,7 +1665,7 @@ public class JobDispatcher {
 
         Map<Long, JobMetrics> longJobMetricsMap =
                 JobMetricAggregates.toJobMetricsMap(
-                        metrics, engineContext.getMemberBindings().workerMetrics());
+                        metrics, seaTunnelServer.getMemberGateways().workerMetrics());
 
         longJobMetricsMap.forEach(
                 (jobId, jobMetrics) -> {
@@ -1709,8 +1707,8 @@ public class JobDispatcher {
         for (MemberEndpoint address : addresses) {
             try {
                 RawJobMetrics rawJobMetrics =
-                        engineContext
-                                .getMemberBindings()
+                        seaTunnelServer
+                                .getMemberGateways()
                                 .workerMetrics()
                                 .jobs(address, runningJobIds, metricNamePrefixes)
                                 .get(timeoutMs, TimeUnit.MILLISECONDS);
@@ -1726,7 +1724,7 @@ public class JobDispatcher {
 
         Map<Long, JobMetrics> longJobMetricsMap =
                 JobMetricAggregates.toJobMetricsMap(
-                        metrics, engineContext.getMemberBindings().workerMetrics());
+                        metrics, seaTunnelServer.getMemberGateways().workerMetrics());
 
         longJobMetricsMap.forEach(
                 (jobId, jobMetrics) -> {
@@ -1856,8 +1854,8 @@ public class JobDispatcher {
             if (address == null) {
                 return null;
             }
-            return engineContext
-                    .getMemberBindings()
+            return seaTunnelServer
+                    .getMemberGateways()
                     .workerMetrics()
                     .jobs(address, runningJobIds, metricNamePrefixes)
                     .get(timeoutMs, TimeUnit.MILLISECONDS);
@@ -1886,8 +1884,8 @@ public class JobDispatcher {
         }
     }
 
-    public JobDAGInfo getJobInfo(long jobId) {
-        JobDAGInfo jobInfo = jobHistoryService.getJobDAGInfo(jobId);
+    public JobGraphInfo getJobDagInfo(long jobId) {
+        JobGraphInfo jobInfo = jobHistoryService.getJobDAGInfo(jobId);
         if (jobInfo != null) {
             return jobInfo;
         }
@@ -1910,12 +1908,12 @@ public class JobDispatcher {
         throw new MissingJobException(String.format("Job %s not found", jobId));
     }
 
-    private JobDAGInfo restoreJobDAGInfo(JobRegistration jobInfo) {
+    private JobGraphInfo restoreJobDAGInfo(JobRegistration jobInfo) {
         JobDeployment jobImmutableInformation = restoreJobImmutableInformation(jobInfo);
         return restoreJobDAGInfo(jobImmutableInformation);
     }
 
-    private JobDAGInfo restoreJobDAGInfo(JobDeployment jobImmutableInformation) {
+    private JobGraphInfo restoreJobDAGInfo(JobDeployment jobImmutableInformation) {
         ClassLoaderService classLoaderService = seaTunnelServer.getClassLoaderService();
         JobGraph<?, ?> logicalDag =
                 JobGraphs.restoreLogicalDag(
@@ -2065,7 +2063,7 @@ public class JobDispatcher {
      * When TaskGroup ends, it is called by {@link WorkerTaskExecutor} to notify JobController the
      * TaskGroup's state.
      */
-    public void updateTaskExecutionState(TaskExecutionState taskExecutionState) {
+    public void reportTaskExecutionState(TaskExecutionState taskExecutionState) {
         logger.info(
                 String.format(
                         "Received task end from execution %s, state %s",

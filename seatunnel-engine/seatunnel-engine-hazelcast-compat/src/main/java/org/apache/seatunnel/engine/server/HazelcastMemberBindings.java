@@ -17,7 +17,7 @@
 
 package org.apache.seatunnel.engine.server;
 
-import org.apache.seatunnel.engine.cluster.CoordinatorElection;
+import org.apache.seatunnel.api.common.metrics.MetricTags;
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.cluster.ZetaClusterBackend;
 import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastClusterBackend;
@@ -29,6 +29,7 @@ import org.apache.seatunnel.engine.common.exception.JobDefineCheckException;
 import org.apache.seatunnel.engine.compat.hazelcast.HazelcastDeploymentPayloadCodec;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
 import org.apache.seatunnel.engine.core.classloader.DefaultClassLoaderService;
+import org.apache.seatunnel.engine.core.job.ExecutionAddress;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.core.job.JobRegistration;
 import org.apache.seatunnel.engine.core.parse.InvalidJobDefinitionException;
@@ -36,14 +37,13 @@ import org.apache.seatunnel.engine.serializer.api.DeploymentPayloadCodec;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointTaskGateway;
 import org.apache.seatunnel.engine.server.checkpoint.hazelcast.HazelcastCheckpointTaskGateway;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
-import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.hazelcast.HazelcastEngineStateStores;
-import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
 import org.apache.seatunnel.engine.server.event.HazelcastJobEventReporter;
 import org.apache.seatunnel.engine.server.event.JobEventReporter;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobController;
 import org.apache.seatunnel.engine.server.master.JobHistory;
+import org.apache.seatunnel.engine.server.master.JobHistoryService;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.metrics.HazelcastWorkerMetricQueries;
 import org.apache.seatunnel.engine.server.metrics.WorkerMetricQueries;
@@ -51,11 +51,15 @@ import org.apache.seatunnel.engine.server.observability.RealtimeMetricsService;
 import org.apache.seatunnel.engine.server.resourcemanager.HazelcastResourceManagerGateway;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDeployment;
+import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerGateway;
 import org.apache.seatunnel.engine.server.rest.service.RestServices;
 import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastRestServices;
+import org.apache.seatunnel.engine.server.rpc.MemberRpcGateways;
+import org.apache.seatunnel.engine.server.rpc.MemberRpcServices;
 import org.apache.seatunnel.engine.server.rpc.WorkerExecutionGateway;
 import org.apache.seatunnel.engine.server.rpc.WorkerTaskGateway;
+import org.apache.seatunnel.engine.server.rpc.hazelcast.HazelcastMemberRpcTransport;
 import org.apache.seatunnel.engine.server.rpc.hazelcast.HazelcastWorkerExecutionGateway;
 import org.apache.seatunnel.engine.server.rpc.hazelcast.HazelcastWorkerTaskGateway;
 import org.apache.seatunnel.engine.server.service.jar.ConnectorArtifactGateway;
@@ -70,14 +74,15 @@ import org.apache.seatunnel.engine.store.hazelcast.HazelcastEventBufferFactory;
 
 import com.hazelcast.spi.impl.NodeEngineImpl;
 
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.function.Function;
-import java.util.function.Supplier;
 
 /** Adapters for the local Hazelcast member behind the 3.1.0 deployment contract. */
 public final class HazelcastMemberBindings implements MemberBindings {
     private final NodeEngineImpl nodeEngine;
+    private HazelcastMemberRpcTransport nativeTransport;
     private final WorkerMetricQueries workerMetrics;
     private final ResourceManagerGateway resourceManagerGateway;
     private final DeploymentPayloadCodec payloadCodec;
@@ -90,6 +95,21 @@ public final class HazelcastMemberBindings implements MemberBindings {
         this.resourceManagerGateway = new HazelcastResourceManagerGateway(nodeEngine);
         this.payloadCodec =
                 new HazelcastDeploymentPayloadCodec(nodeEngine.getSerializationService());
+    }
+
+    @Override
+    public HazelcastMemberRpcTransport nativeRpcTransport() {
+        nativeTransport =
+                new HazelcastMemberRpcTransport(
+                        nodeEngine,
+                        server.getSeaTunnelConfig().getEngineConfig().getRpcRequestTimeoutMillis());
+        return nativeTransport;
+    }
+
+    @Override
+    public MemberRpcGateways nativeGateways(MemberRpcServices framed) {
+        return new HazelcastMemberGateways(
+                nodeEngine, this, framed, nativeTransport::supportsMemberFrames);
     }
 
     @Override
@@ -136,9 +156,9 @@ public final class HazelcastMemberBindings implements MemberBindings {
     }
 
     @Override
-    public org.apache.seatunnel.engine.server.master.JobHistory.Factory jobHistoryFactory() {
+    public JobHistory.Factory jobHistoryFactory() {
         return (running, pending, active, states, metrics, plans, retention) ->
-                new org.apache.seatunnel.engine.server.master.JobHistoryService(
+                new JobHistoryService(
                         nodeEngine,
                         running,
                         nodeEngine.getLogger(CoordinatorService.class),
@@ -147,7 +167,8 @@ public final class HazelcastMemberBindings implements MemberBindings {
                         states,
                         metrics,
                         plans,
-                        retention);
+                        retention,
+                        this::removeWorkerLogs);
     }
 
     @Override
@@ -162,31 +183,7 @@ public final class HazelcastMemberBindings implements MemberBindings {
 
     @Override
     public ZetaClusterBackend clusterBackend() {
-        EngineConfig settings = server.getSeaTunnelConfig().getEngineConfig();
-        String backend = settings.getClusterBackend();
-        CoordinatorElection election = null;
-        if (!HazelcastClusterBackend.IDENTIFIER.equals(backend)) {
-            election =
-                    CoordinatorElection.provider(backend)
-                            .start(
-                                    nodeEngine.getConfig().getClusterName(),
-                                    HazelcastMemberEndpoints.toEndpoint(
-                                            nodeEngine.getThisAddress()),
-                                    settings.getClusterRole() != EngineConfig.ClusterRole.WORKER,
-                                    settings.getClusterBackendOptions());
-        }
-        return new HazelcastClusterBackend(
-                nodeEngine, Constant.SEATUNNEL_ID_GENERATOR_NAME, election);
-    }
-
-    @Override
-    public String distributedStoreBackend() {
-        return HazelcastEngineStateStores.IDENTIFIER;
-    }
-
-    @Override
-    public String storageIdentity() {
-        return nodeEngine.getConfig().getClusterName() + "\0" + nodeEngine.getThisAddress();
+        return new HazelcastClusterBackend(nodeEngine, Constant.SEATUNNEL_ID_GENERATOR_NAME);
     }
 
     @Override
@@ -196,7 +193,8 @@ public final class HazelcastMemberBindings implements MemberBindings {
 
     @Override
     public SlotService slotService(WorkerTaskExecutor worker, SlotServiceConfig config) {
-        return new DefaultSlotService(nodeEngine, worker, config, resourceManagerGateway);
+        return new DefaultSlotService(
+                nodeEngine, worker, config, server.getMemberGateways().resourceManagerGateway());
     }
 
     @Override
@@ -212,7 +210,7 @@ public final class HazelcastMemberBindings implements MemberBindings {
                 member.getEngineContext(),
                 member.getEventService(),
                 server.getSeaTunnelConfig(),
-                this);
+                server.getMemberGateways());
     }
 
     @Override
@@ -254,8 +252,43 @@ public final class HazelcastMemberBindings implements MemberBindings {
     }
 
     @Override
+    public String localHealthMetrics() {
+        return server.getSeaTunnelHealthMonitor().getHealthMetrics().render();
+    }
+
+    @Override
     public RestServices restServices() {
-        return HazelcastRestServices.create(nodeEngine, server);
+        MemberRpcServices services = server.getRpcServices();
+        return services == null
+                ? HazelcastRestServices.create(nodeEngine, server)
+                : HazelcastRestServices.create(
+                        nodeEngine, server, services.observability(), this::supportsMemberFrames);
+    }
+
+    @Override
+    public Map<String, String> localMetricTags() {
+        return Map.of(
+                MetricTags.MEMBER, nodeEngine.getLocalMember().getUuid().toString(),
+                MetricTags.ADDRESS, nodeEngine.getThisAddress().toString());
+    }
+
+    @Override
+    public boolean supportsMemberFrames(MemberEndpoint peer) {
+        if (nativeTransport == null) {
+            throw new IllegalStateException("Native member RPC services are unavailable");
+        }
+        return nativeTransport.supportsMemberFrames(peer);
+    }
+
+    private void removeWorkerLogs(long jobId, ExecutionAddress worker) {
+        MemberRpcServices services = server.getRpcServices();
+        if (services != null
+                && supportsMemberFrames(
+                        new MemberEndpoint(worker.getHostname(), worker.getPort()))) {
+            services.observability().removeWorkerLogs(jobId, worker);
+        } else {
+            JobHistoryService.removeWorkerLogs(nodeEngine, jobId, worker);
+        }
     }
 
     @Override
@@ -271,8 +304,7 @@ public final class HazelcastMemberBindings implements MemberBindings {
     @Override
     public ResourceManager createResourceManager(
             EngineConfig config, ResourceManagerDeployment deployment) {
-        return org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory
-                .forDeployment(deployment)
+        return ResourceManagerFactory.forDeployment(deployment)
                 .createResourceManager(nodeEngine, config);
     }
 
@@ -293,11 +325,7 @@ public final class HazelcastMemberBindings implements MemberBindings {
     }
 
     @Override
-    public EngineStateStores stateStores(
-            int metricsPartitionCount,
-            Supplier<CheckpointOverviewStateStore> coordinatorOverview,
-            MetricsSnapshotStateStore coordinatorTaskMetrics) {
-        return new HazelcastEngineStateStores(
-                nodeEngine, metricsPartitionCount, coordinatorOverview, coordinatorTaskMetrics);
+    public EngineStateStores stateStores(int metricsPartitionCount) {
+        return new HazelcastEngineStateStores(nodeEngine, metricsPartitionCount);
     }
 }

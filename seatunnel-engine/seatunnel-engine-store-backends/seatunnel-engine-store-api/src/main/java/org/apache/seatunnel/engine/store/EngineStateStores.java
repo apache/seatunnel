@@ -17,21 +17,33 @@
 
 package org.apache.seatunnel.engine.store;
 
+import org.apache.seatunnel.api.common.metrics.JobMetrics;
+import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.core.job.JobRegistration;
 import org.apache.seatunnel.engine.server.common.statestore.AuthoritativeStateStores;
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
 
 import java.util.List;
 import java.util.Optional;
 
 /**
  * Stores owned by one engine member. The active coordinator and its successor share recovery
- * records. Monitoring stores may have a different provider and lifetime.
+ * records. The backend owns all control-state families. The engine supplies the record types for
+ * job cleanup, pipeline cleanup, finished jobs and retained execution graphs at bootstrap.
+ *
+ * @param <J> deferred job cleanup record
+ * @param <P> deferred pipeline cleanup record
+ * @param <S> retained terminal job state
+ * @param <D> retained execution graph
  */
-public interface EngineStateStores extends AutoCloseable {
+public interface EngineStateStores<J, P, S, D> extends AutoCloseable {
     /** Name of the backend providing distributed runtime state, used as the metric label. */
     default String backendIdentifier() {
         return "unknown";
@@ -53,37 +65,38 @@ public interface EngineStateStores extends AutoCloseable {
     }
 
     /** Returns state that a successor coordinator needs to continue processing and recovery. */
-    AuthoritativeStateStores<?, ?> authoritative();
+    AuthoritativeStateStores<J, P> authoritative();
 
     /** Returns job history and monitoring views provided by this backend. */
-    Auxiliary auxiliary();
+    Auxiliary<S, D> auxiliary();
 
     /** Opens the shared checkpoint recovery state for this pipeline. */
-    CheckpointControlStore<?, TaskGroupLocation> checkpointControlStore(long jobId, int pipelineId);
+    CheckpointControlStore<TaskLocation, TaskGroupLocation> checkpointControlStore(
+            long jobId, int pipelineId);
 
     /**
      * Monitoring and history stores accessed independently of the state used to recover active
      * jobs.
      */
-    interface Auxiliary {
+    interface Auxiliary<S, D> {
         /** Returns the latest task metrics received from workers. */
-        TaskMetricsStore<?, ?> metricsSnapshotStore();
+        MetricsSnapshotStateStore metricsSnapshotStore();
 
         /** Returns recorded checkpoint counts, history and in-progress observations. */
         CheckpointOverviewStateStore checkpointOverviewStateStore();
 
         /** Returns the store for terminal job status and execution details. */
-        FinishedJobStateStore<?, ?> finishedJobStateStore();
+        FinishedJobStateStore<S, JobStatus> finishedJobStateStore();
 
         /** Returns metric snapshots retained after a job finishes. */
-        FinishedJobStore<?> finishedJobMetricsStore();
+        FinishedJobStore<JobMetrics> finishedJobMetricsStore();
 
         /** Returns graph descriptions retained for finished jobs. */
-        FinishedJobStore<?> finishedJobDAGInfoStore();
+        FinishedJobStore<D> finishedJobDAGInfoStore();
     }
 
     /** Returns the auxiliary store of the latest reported metrics per task. */
-    default TaskMetricsStore<?, ?> metricsSnapshotStore() {
+    default MetricsSnapshotStateStore metricsSnapshotStore() {
         return auxiliary().metricsSnapshotStore();
     }
 
@@ -103,29 +116,29 @@ public interface EngineStateStores extends AutoCloseable {
     }
 
     /** Terminal job states that remain available until the configured history retention expires. */
-    default FinishedJobStateStore<?, ?> finishedJobStateStore() {
+    default FinishedJobStateStore<S, JobStatus> finishedJobStateStore() {
         return auxiliary().finishedJobStateStore();
     }
 
     /** Final metrics retained for querying jobs after their coordinators have stopped. */
-    default FinishedJobStore<?> finishedJobMetricsStore() {
+    default FinishedJobStore<JobMetrics> finishedJobMetricsStore() {
         return auxiliary().finishedJobMetricsStore();
     }
 
     /** Finished execution graphs whose expiration initiates worker-side cleanup. */
-    default FinishedJobStore<?> finishedJobDAGInfoStore() {
+    default FinishedJobStore<D> finishedJobDAGInfoStore() {
         return auxiliary().finishedJobDAGInfoStore();
     }
 
     /**
      * Job cleanup records carried across coordinator failover until their state has been removed.
      */
-    default CleanupStateStore<Long, ?> jobCleanupStateStore() {
+    default CleanupStateStore<Long, J> jobCleanupStateStore() {
         return authoritative().jobCleanupStateStore();
     }
 
     /** Pipeline cleanup records that serialize delayed cleanup against a new pipeline execution. */
-    default CleanupStateStore<PipelineLocation, ?> pipelineCleanupStateStore() {
+    default CleanupStateStore<PipelineLocation, P> pipelineCleanupStateStore() {
         return authoritative().pipelineCleanupStateStore();
     }
 
@@ -149,13 +162,14 @@ public interface EngineStateStores extends AutoCloseable {
      * Slot assignments persisted per pipeline so a subsequent coordinator can release or reuse
      * them.
      */
-    default SlotProfileStateStore<PipelineLocation, TaskGroupLocation, ?> slotProfileStateStore() {
+    default SlotProfileStateStore<PipelineLocation, TaskGroupLocation, SlotAllocation>
+            slotProfileStateStore() {
         throw new UnsupportedOperationException(
                 "This backend does not provide slotProfileStateStore");
     }
 
     /** Cluster-wide reference counts that protect connector artifacts while jobs still use them. */
-    default ConnectorJarRefCountStore<?> connectorJarRefCountStore() {
+    default ConnectorJarRefCountStore<ConnectorJarIdentifier> connectorJarRefCountStore() {
         throw new UnsupportedOperationException(
                 "This backend does not provide connectorJarRefCountStore");
     }

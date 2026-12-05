@@ -28,7 +28,7 @@ import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.config.sql.SqlConfigBuilder;
 import org.apache.seatunnel.core.starter.utils.ConfigShadeUtils;
 import org.apache.seatunnel.engine.common.job.JobStatus;
-import org.apache.seatunnel.engine.core.job.JobDAGInfo;
+import org.apache.seatunnel.engine.core.job.JobGraphInfo;
 import org.apache.seatunnel.engine.core.job.JobRegistration;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.server.EngineMember;
@@ -85,7 +85,7 @@ public class JobInfoService extends BaseService {
                 finishedJobMetrics = JobMetrics.empty();
             }
 
-            JobDAGInfo finishedJobDAGInfo = stateStores().finishedJobDAGInfoStore().get(jobId);
+            JobGraphInfo finishedJobDAGInfo = stateStores().finishedJobDAGInfoStore().get(jobId);
 
             return getJobInfoJson(
                     finishedJobState, finishedJobMetrics.toJsonString(), finishedJobDAGInfo);
@@ -98,7 +98,7 @@ public class JobInfoService extends BaseService {
     }
 
     public ArrayNode getJobsByStateJson(String state) {
-        FinishedJobStore<JobDAGInfo> finishedJobDAGInfo = stateStores().finishedJobDAGInfoStore();
+        FinishedJobStore<JobGraphInfo> finishedJobDAGInfo = stateStores().finishedJobDAGInfoStore();
 
         return matchingJobStates(state).stream()
                 .map(jobState -> toJobInfoJson(jobState, finishedJobDAGInfo))
@@ -126,7 +126,7 @@ public class JobInfoService extends BaseService {
             throw new IllegalArgumentException("rows must be greater than 0, but was: " + rows);
         }
 
-        FinishedJobStore<JobDAGInfo> finishedJobDAGInfo = stateStores().finishedJobDAGInfoStore();
+        FinishedJobStore<JobGraphInfo> finishedJobDAGInfo = stateStores().finishedJobDAGInfoStore();
 
         List<JobState> matches = matchingJobStates(state);
 
@@ -162,7 +162,7 @@ public class JobInfoService extends BaseService {
     }
 
     private ObjectNode toJobInfoJson(
-            JobState jobState, FinishedJobStore<JobDAGInfo> finishedJobDAGInfo) {
+            JobState jobState, FinishedJobStore<JobGraphInfo> finishedJobDAGInfo) {
         Long jobId = jobState.getJobId();
         return getJobInfoJson(
                 jobState,
@@ -200,8 +200,8 @@ public class JobInfoService extends BaseService {
         }
     }
 
-    private JobDAGInfo getFinishedJobDAGInfo(
-            FinishedJobStore<JobDAGInfo> finishedJobDAGInfo, Long jobId) {
+    private JobGraphInfo getFinishedJobDAGInfo(
+            FinishedJobStore<JobGraphInfo> finishedJobDAGInfo, Long jobId) {
         try {
             return finishedJobDAGInfo.get(jobId);
         } catch (Throwable t) {

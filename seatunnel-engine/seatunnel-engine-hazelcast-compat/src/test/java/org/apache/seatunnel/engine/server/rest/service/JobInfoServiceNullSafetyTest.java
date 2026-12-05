@@ -24,6 +24,7 @@ import org.apache.seatunnel.api.common.metrics.JobMetrics;
 import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
+import org.apache.seatunnel.engine.core.job.JobGraphInfo;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.core.job.JobRegistration;
 import org.apache.seatunnel.engine.core.serializable.JobDataSerializerHook;
@@ -75,7 +76,7 @@ class JobInfoServiceNullSafetyTest {
     private IMap<Long, JobRegistration> runningJobInfoMap;
     private IMap<Long, JobState> finishedJobStateMap;
     private IMap<Long, JobMetrics> finishedJobMetricsMap;
-    private IMap<Long, JobDAGInfo> finishedJobVertexInfoMap;
+    private IMap<Long, JobGraphInfo> finishedJobVertexInfoMap;
 
     @BeforeEach
     @SuppressWarnings("unchecked")
@@ -209,7 +210,7 @@ class JobInfoServiceNullSafetyTest {
         JobDAGInfo dagInfo = mock(JobDAGInfo.class);
         ObjectNode dagJson = JsonUtils.createObjectNode();
         dagJson.put("key", "value");
-        when(dagInfo.toJsonObject()).thenReturn(dagJson);
+        when(dagInfo.toJsonNode()).thenReturn(dagJson);
 
         when(runningJobInfoMap.get(jobId)).thenReturn(null);
         when(finishedJobStateMap.get(jobId)).thenReturn(jobState);

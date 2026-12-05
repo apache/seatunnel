@@ -40,6 +40,6 @@ public class JettyService extends JettyHttpServer {
 
     public void createJettyServer() {
         SeaTunnelServer localServer = HazelcastRestServices.findServer(nodeEngine, false);
-        createJettyServer(HazelcastRestServices.create(nodeEngine, localServer));
+        createJettyServer(localServer.getMemberBindings().restServices());
     }
 }

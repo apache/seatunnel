@@ -18,10 +18,7 @@
 package org.apache.seatunnel.engine.server.rest;
 
 import org.apache.seatunnel.engine.server.log.Log4j2HttpPostCommandProcessor;
-import org.apache.seatunnel.engine.server.rest.service.EncryptConfigService;
-import org.apache.seatunnel.engine.server.rest.service.JobInfoService;
-import org.apache.seatunnel.engine.server.rest.service.UpdateTagsService;
-import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastRestJobGateway;
+import org.apache.seatunnel.engine.server.rest.service.RestServices;
 import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastRestServices;
 import org.apache.seatunnel.engine.server.utils.RestUtil;
 
@@ -32,6 +29,7 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.Supplier;
 
 import static com.hazelcast.internal.ascii.rest.HttpStatusCode.SC_400;
 import static com.hazelcast.internal.ascii.rest.HttpStatusCode.SC_500;
@@ -47,9 +45,7 @@ import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_UPDA
 public class RestHttpPostCommandProcessor extends HttpCommandProcessor<HttpPostCommand> {
 
     private final Log4j2HttpPostCommandProcessor original;
-    private final JobInfoService jobInfoService;
-    private final EncryptConfigService encryptConfigService;
-    private final UpdateTagsService updateTagsService;
+    private final Supplier<RestServices> services;
 
     public RestHttpPostCommandProcessor(TextCommandService textCommandService) {
         this(textCommandService, new Log4j2HttpPostCommandProcessor(textCommandService));
@@ -62,19 +58,8 @@ public class RestHttpPostCommandProcessor extends HttpCommandProcessor<HttpPostC
                 textCommandService,
                 textCommandService.getNode().getLogger(Log4j2HttpPostCommandProcessor.class));
         this.original = log4j2HttpPostCommandProcessor;
-        this.jobInfoService =
-                new JobInfoService(
-                        new HazelcastRestJobGateway(
-                                this.textCommandService.getNode().getNodeEngine()));
-        this.encryptConfigService = new EncryptConfigService();
-        this.updateTagsService =
-                new UpdateTagsService(
-                        tags ->
-                                HazelcastRestServices.findServer(
-                                                this.textCommandService.getNode().getNodeEngine(),
-                                                false)
-                                        .getClusterBackend()
-                                        .updateLocalTags(tags));
+        this.services =
+                HazelcastRestServices.memberServices(textCommandService.getNode().getNodeEngine());
     }
 
     @Override
@@ -107,7 +92,8 @@ public class RestHttpPostCommandProcessor extends HttpCommandProcessor<HttpPostC
 
     private void handleSubmitJobs(HttpPostCommand httpPostCommand) throws IllegalArgumentException {
 
-        prepareResponse(httpPostCommand, jobInfoService.submitJobs(httpPostCommand.getData()));
+        prepareResponse(
+                httpPostCommand, services.get().getJobInfo().submitJobs(httpPostCommand.getData()));
     }
 
     private void handleSubmitJob(HttpPostCommand httpPostCommand, String uri)
@@ -116,26 +102,29 @@ public class RestHttpPostCommandProcessor extends HttpCommandProcessor<HttpPostC
         RestUtil.buildRequestParams(requestParams, uri);
         this.prepareResponse(
                 httpPostCommand,
-                jobInfoService.submitJob(requestParams, httpPostCommand.getData()));
+                services.get().getJobInfo().submitJob(requestParams, httpPostCommand.getData()));
     }
 
     private void handleStopJobs(HttpPostCommand command) {
 
-        this.prepareResponse(command, jobInfoService.stopJobs(command.getData()));
+        this.prepareResponse(command, services.get().getJobInfo().stopJobs(command.getData()));
     }
 
     private void handleStopJob(HttpPostCommand httpPostCommand) {
-        this.prepareResponse(httpPostCommand, jobInfoService.stopJob(httpPostCommand.getData()));
+        this.prepareResponse(
+                httpPostCommand, services.get().getJobInfo().stopJob(httpPostCommand.getData()));
     }
 
     private void handleEncrypt(HttpPostCommand httpPostCommand) {
         this.prepareResponse(
-                httpPostCommand, encryptConfigService.encryptConfig(httpPostCommand.getData()));
+                httpPostCommand,
+                services.get().getEncryptConfig().encryptConfig(httpPostCommand.getData()));
     }
 
     private void handleUpdateTags(HttpPostCommand httpPostCommand) {
         this.prepareResponse(
-                httpPostCommand, updateTagsService.updateTags(httpPostCommand.getData()));
+                httpPostCommand,
+                services.get().getUpdateTags().updateTags(httpPostCommand.getData()));
     }
 
     @Override

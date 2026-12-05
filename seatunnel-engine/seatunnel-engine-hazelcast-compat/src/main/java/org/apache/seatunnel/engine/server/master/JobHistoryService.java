@@ -22,6 +22,7 @@ import org.apache.seatunnel.engine.cluster.ClusterFailures;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.ExecutionAddress;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
+import org.apache.seatunnel.engine.core.job.JobGraphInfo;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
@@ -52,6 +53,23 @@ import java.util.Map;
 /** 3.1.0 history API and serialized records retained by existing members and persisted maps. */
 public class JobHistoryService extends JobHistory {
 
+    @Override
+    public JobDAGInfo getJobDAGInfo(Long jobId) {
+        return JobDAGInfo.from(super.getJobDAGInfo(jobId));
+    }
+
+    /** Retains the 3.1 method descriptor used by embedded history services. */
+    public void storeJobInfo(long jobId, JobDAGInfo job) {
+        super.storeJobInfo(jobId, job);
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static FinishedJobStore<JobGraphInfo> legacyPlanStore(IMap<Long, JobDAGInfo> plans) {
+        // All writes through this view are converted into the declared 3.1 map value type.
+        IMap<Long, JobGraphInfo> records = (IMap) plans;
+        return new HazelcastFinishedJobStore<>(records, JobDAGInfo::from);
+    }
+
     private java.util.function.Supplier<IMap<Long, JobState>> legacyStates;
 
     /** Adapts the history maps supplied by 3.1.0 callers to the store contract. */
@@ -73,7 +91,7 @@ public class JobHistoryService extends JobHistory {
                 runningJobs,
                 legacyStore(states),
                 new HazelcastFinishedJobStore<>(metrics),
-                new HazelcastFinishedJobStore<>(plans),
+                legacyPlanStore(plans),
                 expireMinutes);
         this.legacyStates = () -> states;
     }
@@ -86,10 +104,34 @@ public class JobHistoryService extends JobHistory {
             Map<Long, ? extends JobController> runningJobs,
             FinishedJobStateStore<JobHistory.JobState, JobStatus> states,
             FinishedJobStore<JobMetrics> metrics,
-            FinishedJobStore<JobDAGInfo> plans,
+            FinishedJobStore<JobGraphInfo> plans,
             int expireMinutes) {
+        this(
+                nodeEngine,
+                runningJobStateStore,
+                logger,
+                pendingJobs,
+                runningJobs,
+                states,
+                metrics,
+                plans,
+                expireMinutes,
+                (jobId, worker) -> removeWorkerLogs(nodeEngine, jobId, worker));
+    }
+
+    public JobHistoryService(
+            NodeEngine nodeEngine,
+            JobStateStore runningJobStateStore,
+            ILogger logger,
+            Map<Long, PendingJobInfo> pendingJobs,
+            Map<Long, ? extends JobController> runningJobs,
+            FinishedJobStateStore<JobHistory.JobState, JobStatus> states,
+            FinishedJobStore<JobMetrics> metrics,
+            FinishedJobStore<JobGraphInfo> plans,
+            int expireMinutes,
+            java.util.function.BiConsumer<Long, ExecutionAddress> logCleanup) {
         super(
-                (jobId, worker) -> removeWorkerLogs(nodeEngine, jobId, worker),
+                logCleanup,
                 (message, failure) -> {
                     if (ClusterFailures.isMemberInactive(failure)) {
                         logger.fine(message, failure);
@@ -111,7 +153,8 @@ public class JobHistoryService extends JobHistory {
                                 .getMap(EngineStateStoreNames.FINISHED_JOB_STATE);
     }
 
-    private static void removeWorkerLogs(NodeEngine node, long jobId, ExecutionAddress worker) {
+    /** Removes the job logs on a worker that speaks the released 3.1 member protocol. */
+    public static void removeWorkerLogs(NodeEngine node, long jobId, ExecutionAddress worker) {
         try {
             NodeEngineUtil.sendOperationToMemberNode(
                             node,

@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.cluster;
 
+import org.apache.seatunnel.api.annotation.Experimental;
+
 import java.util.Map;
 import java.util.ServiceLoader;
 
@@ -32,7 +34,11 @@ public interface CoordinatorElection extends AutoCloseable {
     @Override
     void close();
 
-    /** Opens the selected election for a single member incarnation. */
+    /**
+     * Creates an election for one member incarnation. The launcher binds membership, state stores
+     * and transport separately.
+     */
+    @Experimental
     interface Provider {
         /** Returns the stable cluster backend name accepted by the engine configuration. */
         String identifier();

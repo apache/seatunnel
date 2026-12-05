@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.cluster.kubernetes;
 
+import org.apache.seatunnel.api.annotation.Experimental;
 import org.apache.seatunnel.engine.cluster.CoordinatorElection;
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 
@@ -54,6 +55,7 @@ import java.util.function.LongSupplier;
  * timestamps are compared for change only. Updates use the resourceVersion returned by GET so that
  * a delayed writer cannot replace a newer holder's Lease.
  */
+@Experimental
 public final class KubernetesCoordinatorElection implements CoordinatorElection {
     private static final Logger LOG = LoggerFactory.getLogger(KubernetesCoordinatorElection.class);
     static final String HOST = "seatunnel.apache.org/coordinator-host";
@@ -100,6 +102,7 @@ public final class KubernetesCoordinatorElection implements CoordinatorElection 
     }
 
     /** Active and standby masters contend for the same Lease, while workers only read it. */
+    @Experimental
     public static final class Provider implements CoordinatorElection.Provider {
         @Override
         public String identifier() {

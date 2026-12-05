@@ -41,29 +41,38 @@ public class YamlSeaTunnelConfigParserTest {
         EngineConfig defaults = parseBackends("    cluster: {}\n");
         Assertions.assertEquals("hazelcast", defaults.getClusterBackend());
         Assertions.assertEquals("hazelcast", defaults.getStoreBackend());
-        Assertions.assertEquals("hazelcast", defaults.getTaskMetricsBackend());
-        EngineConfig selected =
-                parseBackends(
-                        "    store:\n      rocksdb-dir: /tmp/zeta-overviews\n      backend: rocksdb\n");
-        Assertions.assertEquals("rocksdb", selected.getStoreBackend());
-        Assertions.assertEquals("hazelcast", selected.getTaskMetricsBackend());
-        EngineConfig metricsOnly =
-                parseBackends(
-                        "    store:\n      rocksdb-dir: /tmp/zeta-metrics\n      task-metrics-backend: rocksdb\n");
-        Assertions.assertEquals("hazelcast", metricsOnly.getStoreBackend());
-        Assertions.assertEquals("rocksdb", metricsOnly.getTaskMetricsBackend());
-        Assertions.assertThrows(
-                IllegalArgumentException.class,
-                () -> parseBackends("    store:\n      task-metrics-backend: rocksdb\n"));
-        Assertions.assertEquals("/tmp/zeta-overviews", selected.getRocksdbDir());
         Assertions.assertThrows(
                 IllegalArgumentException.class,
                 () -> parseBackends("    store:\n      backend: rocksdb\n"));
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () -> parseBackends("    store:\n      task-metrics-backend: rocksdb\n"));
         for (String backend : new String[] {"raft", "zookeeper", "kubernetes"}) {
             Assertions.assertThrows(
                     IllegalArgumentException.class,
                     () -> parseBackends("    cluster:\n      backend: " + backend + "\n"));
         }
+    }
+
+    @Test
+    void derivesRpcTransportFromTheCoordinationBackend() {
+        EngineConfig defaults = parseBackends("    cluster:\n      backend: hazelcast\n");
+        Assertions.assertEquals("hazelcast", defaults.getRpcTransport());
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () -> parseBackends("    rpc:\n      transport: grpc\n"));
+        EngineConfig selected =
+                parseBackends(
+                        "    rpc:\n      port: 6101\n      request-timeout-millis: 1200\n"
+                                + "      certificate-chain: chain.pem\n      private-key: key.pem\n      trust-bundle: ca.pem\n");
+        Assertions.assertEquals("hazelcast", selected.getRpcTransport());
+        Assertions.assertEquals("hazelcast", selected.getStoreBackend());
+        Assertions.assertEquals(6101, selected.getRpcPort());
+        Assertions.assertEquals(1200, selected.getRpcRequestTimeoutMillis());
+        Assertions.assertEquals("ca.pem", selected.getRpcTrustBundle());
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () -> parseBackends("    rpc:\n      port: 65536\n"));
     }
 
     private EngineConfig parseBackends(String sections) {

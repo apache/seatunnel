@@ -28,8 +28,8 @@ import org.apache.seatunnel.engine.common.exception.EngineOperationException;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.job.JobStatusData;
 import org.apache.seatunnel.engine.core.job.ExecutionAddress;
-import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobDeployment;
+import org.apache.seatunnel.engine.core.job.JobGraphInfo;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
@@ -115,7 +115,7 @@ public abstract class JobHistory implements AutoCloseable {
                 Map<Long, ? extends JobController> runningJobs,
                 FinishedJobStateStore<JobState, JobStatus> states,
                 FinishedJobStore<JobMetrics> metrics,
-                FinishedJobStore<JobDAGInfo> plans,
+                FinishedJobStore<JobGraphInfo> plans,
                 int expireMinutes);
     }
 
@@ -163,7 +163,7 @@ public abstract class JobHistory implements AutoCloseable {
     private final Map<Long, PendingJobInfo> pendingJobInfoMap;
 
     /** key: job id; value: the DAG information of the finished job. */
-    private final FinishedJobStore<JobDAGInfo> finishedJobDAGInfoStore;
+    private final FinishedJobStore<JobGraphInfo> finishedJobDAGInfoStore;
 
     /**
      * key: job id; value: the finished job state, including the status of the job, pipelines and
@@ -206,7 +206,7 @@ public abstract class JobHistory implements AutoCloseable {
             Map<Long, ? extends JobController> runningJobMasterMap,
             FinishedJobStateStore<JobState, JobStatus> finishedJobStateStore,
             FinishedJobStore<JobMetrics> finishedJobMetricsStore,
-            FinishedJobStore<JobDAGInfo> finishedJobDAGInfoStore,
+            FinishedJobStore<JobGraphInfo> finishedJobDAGInfoStore,
             int finishedJobExpireTime) {
         this.removeJobLogs = removeJobLogs;
         this.reportListenerFailure = reportListenerFailure;
@@ -407,7 +407,7 @@ public abstract class JobHistory implements AutoCloseable {
         return finishedJobMetricsStore.getOrDefault(jobId, JobMetrics.empty());
     }
 
-    public JobDAGInfo getJobDAGInfo(Long jobId) {
+    public JobGraphInfo getJobDAGInfo(Long jobId) {
         return finishedJobDAGInfoStore.getOrDefault(jobId, null);
     }
 
@@ -517,7 +517,7 @@ public abstract class JobHistory implements AutoCloseable {
                 null);
     }
 
-    public void storeJobInfo(long jobId, JobDAGInfo jobInfo) {
+    public void storeJobInfo(long jobId, JobGraphInfo jobInfo) {
         finishedJobDAGInfoStore.putWithExpiry(jobId, jobInfo, finishedJobExpireTime);
     }
 
@@ -585,7 +585,7 @@ public abstract class JobHistory implements AutoCloseable {
      * @param jobId finished job id
      * @param jobDagInfo expired DAG information
      */
-    private void onDagInfoExpired(Long jobId, JobDAGInfo jobDagInfo) {
+    private void onDagInfoExpired(Long jobId, JobGraphInfo jobDagInfo) {
         incrementFinishedJobCleanupTotal(JobHistoryStoreNames.FINISHED_JOB_VERTEX_INFO);
         if (jobDagInfo == null) {
             return;

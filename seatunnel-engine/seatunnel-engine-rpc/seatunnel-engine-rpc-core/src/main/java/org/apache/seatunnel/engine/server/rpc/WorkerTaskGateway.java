@@ -51,6 +51,9 @@ public interface WorkerTaskGateway extends SchemaChangeGateway<TaskLocation> {
     CompletionStage<Object> acknowledgeCheckpoint(
             TaskLocation task, CheckpointBarrier barrier, List<ActionSubtaskState> states);
 
+    /** Reports a failed asynchronous checkpoint or task callback to the current coordinator. */
+    CompletionStage<Object> reportCheckpointError(TaskLocation task, Throwable failure);
+
     /** Tells the coordinator that an unbounded source reader became idle. */
     CompletionStage<Object> closeIdleReader(long jobId, TaskLocation task);
 

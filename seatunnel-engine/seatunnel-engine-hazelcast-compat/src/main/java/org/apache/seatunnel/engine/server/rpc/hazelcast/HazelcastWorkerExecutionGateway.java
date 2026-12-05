@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.rpc.hazelcast;
 
+import org.apache.seatunnel.engine.cluster.MemberEndpoint;
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints;
 import org.apache.seatunnel.engine.common.exception.JobNotFoundException;
 import org.apache.seatunnel.engine.common.exception.JobRestoreInProgressException;
 import org.apache.seatunnel.engine.common.exception.MissingJobException;
@@ -32,6 +34,7 @@ import org.apache.seatunnel.engine.server.task.operation.NotifyTaskStatusOperati
 import org.apache.seatunnel.engine.server.task.operation.ReportMetricsOperation;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
+import com.hazelcast.cluster.Address;
 import com.hazelcast.instance.impl.NodeState;
 import com.hazelcast.spi.impl.InternalCompletableFuture;
 import com.hazelcast.spi.impl.NodeEngineImpl;
@@ -44,6 +47,7 @@ import java.util.concurrent.Future;
 /** Worker reporting on the existing member connection, retaining 3.1 operation IDs and futures. */
 public final class HazelcastWorkerExecutionGateway implements WorkerExecutionGateway {
     private final NodeEngineImpl node;
+    private final Address pinnedCoordinator;
 
     /**
      * Attaches to an existing worker.
@@ -51,7 +55,17 @@ public final class HazelcastWorkerExecutionGateway implements WorkerExecutionGat
      * @param node local worker node whose coordinator is resolved at each publication
      */
     public HazelcastWorkerExecutionGateway(NodeEngineImpl node) {
+        this(node, null);
+    }
+
+    private HazelcastWorkerExecutionGateway(NodeEngineImpl node, Address pinnedCoordinator) {
         this.node = node;
+        this.pinnedCoordinator = pinnedCoordinator;
+    }
+
+    HazelcastWorkerExecutionGateway forCoordinator(MemberEndpoint coordinator) {
+        return new HazelcastWorkerExecutionGateway(
+                node, HazelcastMemberEndpoints.toAddress(coordinator));
     }
 
     @Override
@@ -99,7 +113,9 @@ public final class HazelcastWorkerExecutionGateway implements WorkerExecutionGat
                 .createInvocationBuilder(
                         EngineMember.SERVICE_NAME,
                         operation,
-                        NodeEngineUtil.requireCoordinator(node))
+                        pinnedCoordinator != null
+                                ? pinnedCoordinator
+                                : NodeEngineUtil.requireCoordinator(node))
                 .invoke();
     }
 }

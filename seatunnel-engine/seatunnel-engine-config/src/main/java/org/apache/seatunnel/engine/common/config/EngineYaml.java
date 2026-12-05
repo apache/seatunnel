@@ -68,15 +68,10 @@ public final class EngineYaml {
     }
 
     private static ClusterConfigurationProvider provider(byte[] yaml) throws IOException {
-        BackendOptions selected = selected(yaml);
-        BackendOptions options =
-                selected.memberTransport().equals(selected.identifier())
-                        ? selected
-                        : BackendOptions.resolve(
-                                BackendOptions.Role.CLUSTER, selected.memberTransport());
+        BackendOptions options = selected(yaml);
         if (!(options instanceof ClusterConfigurationProvider)) {
             throw new IllegalArgumentException(
-                    "No member configuration provider installed for " + options.identifier());
+                    "No complete member backend installed for " + options.identifier());
         }
         return (ClusterConfigurationProvider) options;
     }

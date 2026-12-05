@@ -17,11 +17,6 @@
 
 package org.apache.seatunnel.engine.server.metrics;
 
-import org.apache.seatunnel.shade.com.fasterxml.jackson.core.JsonProcessingException;
-import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
-import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.SerializationFeature;
-import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
-
 import org.apache.seatunnel.api.common.metrics.JobMetrics;
 import org.apache.seatunnel.api.common.metrics.RawJobMetrics;
 import org.apache.seatunnel.engine.hazelcast.compat.V31MetricSamples;
@@ -31,23 +26,14 @@ import java.util.Map;
 
 public final class JobMetricsUtil extends V31MetricSamples {
 
-    private static ObjectMapper OBJECTMAPPER = new ObjectMapper();
-
     private JobMetricsUtil() {}
 
     public static JobMetrics toJobMetrics(List<RawJobMetrics> rawJobMetrics) {
         return JobMetricAggregates.toJobMetrics(rawJobMetrics, V31MetricSamples::read);
     }
 
-    public static String toJsonString(Object o) {
-        OBJECTMAPPER.configure(SerializationFeature.FAIL_ON_EMPTY_BEANS, false);
-        try {
-            return OBJECTMAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(o);
-        } catch (JsonProcessingException e) {
-            ObjectNode objectNode = OBJECTMAPPER.createObjectNode();
-            objectNode.put("err", "serialize JobMetrics err");
-            return objectNode.toString();
-        }
+    public static String toJsonString(Object metrics) {
+        return JobMetricAggregates.toJsonString(metrics);
     }
 
     public static Map<Long, JobMetrics> toJobMetricsMap(List<RawJobMetrics> rawJobMetrics) {

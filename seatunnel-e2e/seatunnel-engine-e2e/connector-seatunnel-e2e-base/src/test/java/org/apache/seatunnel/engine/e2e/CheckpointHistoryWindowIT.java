@@ -38,15 +38,12 @@ import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorSe
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
-import org.junit.jupiter.api.io.TempDir;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.api.Test;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import lombok.extern.slf4j.Slf4j;
 
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -157,11 +154,8 @@ public class CheckpointHistoryWindowIT {
 
     private static final long SAMPLE_INTERVAL_MILLIS = 100L;
 
-    @TempDir Path storeDirectory;
-
-    @ParameterizedTest
-    @ValueSource(strings = {"hazelcast", "rocksdb"})
-    public void testHistoryWindowIsBoundedPerPipeline(String backend) throws Exception {
+    @Test
+    public void testHistoryWindowIsBoundedPerPipeline() throws Exception {
         String clusterName = "CheckpointHistoryWindowIT_" + System.currentTimeMillis();
         HazelcastInstanceImpl node = null;
         SeaTunnelClient engineClient = null;
@@ -173,8 +167,6 @@ public class CheckpointHistoryWindowIT {
                     .setClusterName(TestUtils.getClusterName(clusterName));
             // The REST endpoint is irrelevant for this contract and would only contend for the
             // fixed port with other test classes.
-            seaTunnelConfig.getEngineConfig().setStoreBackend(backend);
-            seaTunnelConfig.getEngineConfig().setRocksdbDir(storeDirectory.toString());
             seaTunnelConfig.getEngineConfig().getHttpConfig().setEnabled(false);
             seaTunnelConfig.getEngineConfig().getSlotServiceConfig().setDynamicSlot(false);
             seaTunnelConfig.getEngineConfig().getSlotServiceConfig().setSlotNum(SLOT_NUM);

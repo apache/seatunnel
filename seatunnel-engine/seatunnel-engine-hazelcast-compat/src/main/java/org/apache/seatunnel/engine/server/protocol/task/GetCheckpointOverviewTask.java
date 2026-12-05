@@ -18,12 +18,12 @@
 package org.apache.seatunnel.engine.server.protocol.task;
 
 import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelGetCheckpointOverviewCodec;
+import org.apache.seatunnel.engine.hazelcast.compat.LegacyClientRequests;
 
 import com.hazelcast.client.impl.protocol.ClientMessage;
 import com.hazelcast.instance.impl.Node;
 import com.hazelcast.internal.nio.Connection;
 import com.hazelcast.internal.serialization.Data;
-import com.hazelcast.spi.impl.operationservice.Operation;
 
 public class GetCheckpointOverviewTask extends AbstractSeaTunnelMessageTask<Long, Data> {
 
@@ -38,8 +38,8 @@ public class GetCheckpointOverviewTask extends AbstractSeaTunnelMessageTask<Long
     }
 
     @Override
-    protected Operation prepareOperation() {
-        return operations().getCheckpointOverview(parameters);
+    protected <T> T request(LegacyClientRequests<T> requests) {
+        return requests.getCheckpointOverview(parameters);
     }
 
     @Override

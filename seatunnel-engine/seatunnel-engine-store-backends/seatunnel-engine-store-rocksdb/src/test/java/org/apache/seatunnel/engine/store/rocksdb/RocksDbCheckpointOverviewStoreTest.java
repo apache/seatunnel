@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.store.rocksdb;
 
+import org.apache.seatunnel.engine.core.checkpoint.CheckpointHistoryEntry;
+import org.apache.seatunnel.engine.core.checkpoint.CheckpointInfo;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
 import org.apache.seatunnel.engine.core.checkpoint.InProgressCheckpoint;
@@ -44,6 +46,56 @@ class RocksDbCheckpointOverviewStoreTest {
                 ServiceLoader.load(CheckpointOverviewStoreProvider.class).stream()
                         .map(ServiceLoader.Provider::get)
                         .anyMatch(provider -> "rocksdb".equals(provider.identifier())));
+    }
+
+    @Test
+    void persistsTheBoundedHistoryOfEachPipeline() {
+        long jobId = 7L;
+        UUID term = UUID.randomUUID();
+        try (RocksDbCheckpointOverviewStore store =
+                RocksDbCheckpointOverviewStore.openForCoordinatorTerm(directory, term)) {
+            for (int pipelineId : new int[] {1, 2}) {
+                for (long id = 1; id <= 4; id++) {
+                    CheckpointHistoryEntry entry =
+                            CheckpointHistoryEntry.builder()
+                                    .jobId(jobId)
+                                    .pipelineId(pipelineId)
+                                    .checkpointInfo(
+                                            CheckpointInfo.builder().checkpointId(id).build())
+                                    .build();
+                    store.updateOverview(
+                            jobId, pipelineId, pipeline -> pipeline.addHistory(entry, 2));
+                }
+            }
+        }
+        try (RocksDbCheckpointOverviewStore reopened =
+                RocksDbCheckpointOverviewStore.openForCoordinatorTerm(directory, term)) {
+            CheckpointOverview overview = reopened.get(jobId);
+            assertEquals(2, overview.getPipelines().size());
+            overview.getPipelines()
+                    .forEach(
+                            (id, pipeline) -> {
+                                assertEquals(2, pipeline.getHistory().size());
+                                assertEquals(
+                                        4L,
+                                        pipeline.getHistory()
+                                                .getFirst()
+                                                .getCheckpointInfo()
+                                                .getCheckpointId());
+                                assertEquals(
+                                        3L,
+                                        pipeline.getHistory()
+                                                .getLast()
+                                                .getCheckpointInfo()
+                                                .getCheckpointId());
+                                pipeline.getHistory()
+                                        .forEach(
+                                                entry ->
+                                                        assertEquals(
+                                                                id.intValue(),
+                                                                entry.getPipelineId()));
+                            });
+        }
     }
 
     @Test

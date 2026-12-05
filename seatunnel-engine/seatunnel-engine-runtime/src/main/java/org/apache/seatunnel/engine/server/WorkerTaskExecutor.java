@@ -26,6 +26,7 @@ import org.apache.seatunnel.api.tracing.MDCScheduledExecutorService;
 import org.apache.seatunnel.api.tracing.MDCTracer;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.StringFormatUtils;
+import org.apache.seatunnel.engine.cluster.ClusterFailures;
 import org.apache.seatunnel.engine.cluster.metrics.ClusterMetricCollector;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.MemberConfiguration;
@@ -257,7 +258,7 @@ public class WorkerTaskExecutor {
             SeaTunnelEngineContext engineContext,
             EventService eventService,
             MemberConfiguration configuration,
-            MemberBindings bindings) {
+            org.apache.seatunnel.engine.server.rpc.MemberRpcGateways bindings) {
         this.taskGateway = bindings.workerTaskGateway();
         this.engineConfig = configuration.getEngineConfig();
         this.worker = bindings.workerExecutionGateway();
@@ -268,7 +269,7 @@ public class WorkerTaskExecutor {
 
         scheduledExecutorService = Executors.newSingleThreadScheduledExecutor();
         scheduledExecutorService.scheduleAtFixedRate(
-                this::updateMetricsContextInImap,
+                this::reportTaskMetrics,
                 0,
                 engineConfig.getJobMetricsBackupInterval(),
                 TimeUnit.SECONDS);
@@ -445,11 +446,30 @@ public class WorkerTaskExecutor {
 
     /** Deploys the coordinator's serialized task group with this member's configured codec. */
     public TaskDeployState deployTask(byte[] payload) {
-        return deployTask(deploymentCodec.decode(payload, TaskGroupDeployment.class, null));
+        return deployTask(payload, deploymentCodec);
     }
 
-    /** Deploys task payloads using the acquired connector loader associated with each task. */
-    TaskDeployState deployTask(
+    /**
+     * Deploys a serialized task group with the codec selected by the receiving protocol. A released
+     * operation supplies its own reader for both the descriptor and the individual tasks inside it.
+     *
+     * @param payload complete task group descriptor
+     * @param codec reader for the wire format accepted by the entry point
+     * @return the outcome of installing the task group
+     */
+    public TaskDeployState deployTask(byte[] payload, DeploymentPayloadCodec codec) {
+        return deployTask(codec.decode(payload, TaskGroupDeployment.class, null), codec);
+    }
+
+    /**
+     * Deploys an already decoded descriptor. Each task is read with its acquired connector class
+     * loader and the same codec that produced the task group.
+     *
+     * @param taskImmutableInfo descriptor for this deployment attempt
+     * @param codec reader for its individual task payloads
+     * @return the outcome of installing the task group
+     */
+    public TaskDeployState deployTask(
             @NonNull TaskGroupDeployment taskImmutableInfo, DeploymentPayloadCodec codec) {
         logger.info(
                 String.format(
@@ -732,9 +752,8 @@ public class WorkerTaskExecutor {
         long sleepTime = 1000;
         boolean notifyStateSuccess = false;
         while (isRunning && !notifyStateSuccess) {
-            Future<?> invoke = worker.reportState(taskGroupLocation, taskExecutionState);
             try {
-                invoke.get();
+                worker.reportState(taskGroupLocation, taskExecutionState).get();
                 notifyStateSuccess = true;
             } catch (InterruptedException e) {
                 logger.error("send notify task status failed", e);
@@ -753,7 +772,10 @@ public class WorkerTaskExecutor {
                     Thread.currentThread().interrupt();
                     logger.error("Interrupted while reporting task state", e);
                 }
-            } catch (ExecutionException e) {
+            } catch (ExecutionException | RuntimeException e) {
+                if (e instanceof RuntimeException && !ClusterFailures.isOperationRetryable(e)) {
+                    throw (RuntimeException) e;
+                }
                 if (e.getCause() instanceof MissingJobException) {
                     logger.warn("send notify task status failed because can't find job", e);
                     notifyStateSuccess = true;
@@ -900,7 +922,7 @@ public class WorkerTaskExecutor {
         }
     }
 
-    private void updateMetricsContextInImap() {
+    private void reportTaskMetrics() {
         if (!worker.isActive()) {
             logger.warn(
                     "Worker is inactive, deferring the metrics report until the next collection");
@@ -910,10 +932,13 @@ public class WorkerTaskExecutor {
         long invocationStartNanos = System.nanoTime();
         HashMap<TaskLocation, SeaTunnelMetricsContext> localMetricsMap = collectLocalMetricsMap();
         int payloadTaskCount = localMetricsMap.size();
-        Future<?> invoke = worker.reportMetrics(localMetricsMap);
+        if (payloadTaskCount == 0) {
+            this.printTaskExecutionRuntimeInfo();
+            return;
+        }
 
         try {
-            invoke.get();
+            worker.reportMetrics(localMetricsMap).get();
             recordReportMetricsOperationSuccess(
                     payloadTaskCount, elapsedMillisSince(invocationStartNanos));
         } catch (InterruptedException e) {
@@ -929,12 +954,16 @@ public class WorkerTaskExecutor {
         } catch (Exception e) {
             long elapsedMillis = elapsedMillisSince(invocationStartNanos);
             recordReportMetricsOperationFailure(payloadTaskCount, elapsedMillis);
-            logger.error(
-                    String.format(
-                            "failed to update metrics, payloadTaskCount=%d, "
-                                    + "invocationLatencyMs=%d.",
-                            payloadTaskCount, elapsedMillis),
-                    e);
+            if (ClusterFailures.isOperationRetryable(e)) {
+                logger.debug("Deferring task metrics until the next collection", e);
+            } else {
+                logger.error(
+                        String.format(
+                                "failed to update metrics, payloadTaskCount=%d, "
+                                        + "invocationLatencyMs=%d.",
+                                payloadTaskCount, elapsedMillis),
+                        e);
+            }
         }
         this.printTaskExecutionRuntimeInfo();
     }
@@ -1587,7 +1616,7 @@ public class WorkerTaskExecutor {
             if (completionLatch.decrementAndGet() == 0) {
                 finishExecution(taskGroupLocation);
                 try {
-                    updateMetricsContextInImap();
+                    reportTaskMetrics();
                 } catch (Throwable t) {
                     logger.error("Failed to update stored task metrics", t);
                 }

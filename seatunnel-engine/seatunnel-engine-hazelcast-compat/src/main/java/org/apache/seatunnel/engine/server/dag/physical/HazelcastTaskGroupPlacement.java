@@ -40,7 +40,7 @@ import java.util.Map;
 import java.util.concurrent.ExecutionException;
 
 /** Uses the original slot mapping and operations when scheduling on a Hazelcast member. */
-final class HazelcastTaskGroupPlacement implements TaskGroupPlacement {
+class HazelcastTaskGroupPlacement implements TaskGroupPlacement {
     private final NodeEngine member;
 
     HazelcastTaskGroupPlacement(NodeEngine member) {
@@ -90,7 +90,7 @@ final class HazelcastTaskGroupPlacement implements TaskGroupPlacement {
         return server().getSlotService()
                 .getSlotContext(SlotProfile.forWire(slot))
                 .getTaskExecutionService()
-                .deployTask(deployment);
+                .deployTask(deployment, payloadCodec());
     }
 
     @Override

@@ -17,6 +17,9 @@
 
 package org.apache.seatunnel.engine.protocol;
 
+import org.apache.seatunnel.engine.common.exception.JobExecutionException;
+import org.apache.seatunnel.engine.common.exception.SavepointException;
+
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -41,6 +44,11 @@ class MemberReplyProtocolTest {
         byte[] response =
                 MemberReplyProtocol.failure(new IllegalArgumentException("missing restore point"));
         assertThrows(IllegalArgumentException.class, () -> MemberReplyProtocol.decode(response));
+        byte[] failedJob =
+                MemberReplyProtocol.failure(new JobExecutionException("duplicate job id"));
+        assertThrows(JobExecutionException.class, () -> MemberReplyProtocol.decode(failedJob));
+        byte[] failedSavepoint = MemberReplyProtocol.failure(new SavepointException("job stopped"));
+        assertThrows(SavepointException.class, () -> MemberReplyProtocol.decode(failedSavepoint));
         byte[] malformed = MemberReplyProtocol.failure(new ProtocolException("trailing data"));
         assertThrows(ProtocolException.class, () -> MemberReplyProtocol.decode(malformed));
     }

@@ -19,8 +19,6 @@ package org.apache.seatunnel.engine.cluster.hazelcast;
 
 import org.apache.seatunnel.engine.cluster.ClusterIdGenerator;
 import org.apache.seatunnel.engine.cluster.ClusterRegistration;
-import org.apache.seatunnel.engine.cluster.CoordinatorElection;
-import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.cluster.ZetaClusterBackend;
 import org.apache.seatunnel.engine.cluster.metrics.ClusterMetricCollector;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineRetryableException;
@@ -46,7 +44,6 @@ public final class HazelcastClusterBackend extends HazelcastClusterMembership
     public static final String IDENTIFIER = "hazelcast";
 
     private final NodeEngineImpl nodeEngine;
-    private final CoordinatorElection election;
     private final ClusterIdGenerator idGenerator;
 
     /**
@@ -56,14 +53,7 @@ public final class HazelcastClusterBackend extends HazelcastClusterMembership
      * @param generatorName cluster-wide generator name used by existing SeaTunnel clients
      */
     public HazelcastClusterBackend(NodeEngineImpl nodeEngine, String generatorName) {
-        this(nodeEngine, generatorName, null);
-    }
-
-    /** Uses the supplied election for engine leadership while keeping Hazelcast member services. */
-    public HazelcastClusterBackend(
-            NodeEngineImpl nodeEngine, String generatorName, CoordinatorElection election) {
         super(nodeEngine);
-        this.election = election;
         this.nodeEngine = Objects.requireNonNull(nodeEngine, "nodeEngine");
         this.idGenerator = idGenerator(nodeEngine.getHazelcastInstance(), generatorName);
     }
@@ -96,21 +86,7 @@ public final class HazelcastClusterBackend extends HazelcastClusterMembership
 
     @Override
     public boolean isLocalCoordinator() {
-        return election == null
-                ? nodeEngine.getThisAddress().equals(nodeEngine.getMasterAddress())
-                : election.isLocalCoordinator();
-    }
-
-    @Override
-    public MemberEndpoint coordinatorEndpoint() {
-        return election == null ? super.coordinatorEndpoint() : election.coordinatorEndpoint();
-    }
-
-    @Override
-    public void close() {
-        if (election != null) {
-            election.close();
-        }
+        return nodeEngine.getThisAddress().equals(nodeEngine.getMasterAddress());
     }
 
     @Override

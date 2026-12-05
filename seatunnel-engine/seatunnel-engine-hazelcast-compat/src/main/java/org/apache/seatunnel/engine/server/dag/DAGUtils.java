@@ -55,7 +55,8 @@ public class DAGUtils {
             boolean physical,
             ExecutionAddress master,
             Set<ExecutionAddress> history) {
-        return JobGraphs.getJobDAGInfo(dag, job, config, physical, master, history);
+        return JobDAGInfo.from(
+                JobGraphs.getJobDAGInfo(dag, job, config, physical, master, history));
     }
 
     private static LogicalDag asLegacyGraph(JobGraph<?, ?> graph) {

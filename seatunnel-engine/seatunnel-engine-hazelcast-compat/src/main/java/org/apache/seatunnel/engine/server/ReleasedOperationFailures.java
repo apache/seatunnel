@@ -20,6 +20,10 @@ package org.apache.seatunnel.engine.server;
 import org.apache.seatunnel.engine.common.exception.EngineOperationException;
 import org.apache.seatunnel.engine.common.exception.JobException;
 import org.apache.seatunnel.engine.common.exception.JobExecutionException;
+import org.apache.seatunnel.engine.common.exception.JobNotFoundException;
+import org.apache.seatunnel.engine.common.exception.JobRestoreInProgressException;
+import org.apache.seatunnel.engine.common.exception.MissingJobException;
+import org.apache.seatunnel.engine.common.exception.RestoringJobException;
 import org.apache.seatunnel.engine.common.exception.SavePointFailedException;
 import org.apache.seatunnel.engine.common.exception.SavepointException;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
@@ -30,10 +34,11 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 
 /** Preserves the exceptions encoded by the released client protocol. */
-final class ReleasedOperationFailures {
+public final class ReleasedOperationFailures {
     private ReleasedOperationFailures() {}
 
-    static <T> PassiveCompletableFuture<T> toWire(CompletionStage<T> source) {
+    /** Returns a future with the exception classes understood by code compiled against 3.1. */
+    public static <T> PassiveCompletableFuture<T> toWire(CompletionStage<T> source) {
         CompletableFuture<T> result = new CompletableFuture<>();
         source.whenComplete(
                 (value, failure) -> {
@@ -59,7 +64,11 @@ final class ReleasedOperationFailures {
         String message = failure.getMessage();
         Throwable cause = failure.getCause() == null ? null : toWire(failure.getCause());
         RuntimeException released;
-        if (failure instanceof JobExecutionException) {
+        if (failure instanceof MissingJobException) {
+            released = new JobNotFoundException(message, cause);
+        } else if (failure instanceof RestoringJobException) {
+            released = new JobRestoreInProgressException(message, cause);
+        } else if (failure instanceof JobExecutionException) {
             released = new JobException(message, cause);
         } else if (failure instanceof SavepointException) {
             released = new SavePointFailedException(message, cause);

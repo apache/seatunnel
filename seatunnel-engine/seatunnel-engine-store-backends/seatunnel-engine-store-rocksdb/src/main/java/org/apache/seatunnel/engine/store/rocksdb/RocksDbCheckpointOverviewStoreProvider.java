@@ -17,13 +17,18 @@
 
 package org.apache.seatunnel.engine.store.rocksdb;
 
+import org.apache.seatunnel.api.annotation.Experimental;
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
 import org.apache.seatunnel.engine.store.CheckpointOverviewStoreProvider;
 
 import java.nio.file.Path;
 import java.util.UUID;
 
-/** Opens the RocksDB checkpoint-monitoring backend selected by the engine. */
+/**
+ * Opens a local RocksDB store for checkpoint monitoring summaries in one coordinator term.
+ * Successive coordinators build their own monitoring views from new reports.
+ */
+@Experimental
 public final class RocksDbCheckpointOverviewStoreProvider
         implements CheckpointOverviewStoreProvider {
     @Override

@@ -26,26 +26,21 @@ import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 
 import com.hazelcast.config.NetworkConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 
-import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class TaskMetricsStorageTest {
-    @TempDir Path data;
-
     @Test
-    void workerRecoversItsReportFromTheCoordinatorWithoutCreatingTheDistributedMetricsMap()
-            throws Exception {
+    void workerRecoversItsReportFromTheDistributedMetricsMap() throws Exception {
         int port = TestUtils.getAvailablePort(2);
         String cluster = "task-metrics-" + UUID.randomUUID();
         HazelcastInstanceImpl master =
@@ -62,7 +57,7 @@ class TaskMetricsStorageTest {
                 TaskLocation task = new TaskLocation(group, 0, 0);
                 SeaTunnelMetricsContext report = new SeaTunnelMetricsContext();
                 report.counter("written").inc(7);
-                member.getMemberBindings()
+                member.getMemberGateways()
                         .workerExecutionGateway()
                         .reportMetrics(Map.of(task, report))
                         .get(30, TimeUnit.SECONDS);
@@ -71,31 +66,17 @@ class TaskMetricsStorageTest {
                                 null,
                                 member.getEngineContext(),
                                 member.getTaskExecutionService(),
-                                member.getMemberBindings().workerTaskGateway());
+                                member.getMemberGateways().workerTaskGateway());
                 assertEquals(
                         7L, context.getOrCreateMetricsContext(task).counter("written").getCount());
-                assertEquals("rocksdb", owner.taskMetricsBackendIdentifier());
-                assertEquals("hazelcast", owner.checkpointOverviewBackendIdentifier());
                 assertEquals(
                         "hazelcast", owner.getEngineContext().getStateStores().backendIdentifier());
                 assertEquals(
-                        1L,
-                        owner.getEngineContext()
-                                .getStateStores()
-                                .metricsSnapshotStore()
-                                .localStatistics()
-                                .orElseThrow()
-                                .getOwnedEntries());
-                assertFalse(
-                        member.getEngineContext()
-                                .getStateStores()
-                                .metricsSnapshotStore()
-                                .localStatistics()
-                                .isPresent());
+                        1, owner.getEngineContext().getStateStores().metricsSnapshotStore().size());
                 owner.removeMetrics(group.getPipelineLocation());
                 assertEquals(
                         0L, context.getOrCreateMetricsContext(task).counter("written").getCount());
-                assertFalse(
+                assertTrue(
                         master.getDistributedObjects().stream()
                                 .anyMatch(
                                         object ->
@@ -112,8 +93,6 @@ class TaskMetricsStorageTest {
     private SeaTunnelConfig config(String cluster, int port, int masterPort) {
         SeaTunnelConfig config = ConfigProvider.locateAndGetSeaTunnelConfig();
         config.getEngineConfig().getHttpConfig().setEnabled(false);
-        config.getEngineConfig().setTaskMetricsBackend("rocksdb");
-        config.getEngineConfig().setRocksdbDir(data.toString());
         config.getHazelcastConfig().setClusterName(cluster);
         NetworkConfig network = config.getHazelcastConfig().getNetworkConfig();
         network.setPort(port).setPortAutoIncrement(false);

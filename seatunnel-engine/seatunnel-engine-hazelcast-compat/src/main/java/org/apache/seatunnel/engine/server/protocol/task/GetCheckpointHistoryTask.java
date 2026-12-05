@@ -19,12 +19,12 @@ package org.apache.seatunnel.engine.server.protocol.task;
 
 import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelGetCheckpointHistoryCodec;
 import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelGetCheckpointHistoryCodec.RequestParameters;
+import org.apache.seatunnel.engine.hazelcast.compat.LegacyClientRequests;
 
 import com.hazelcast.client.impl.protocol.ClientMessage;
 import com.hazelcast.instance.impl.Node;
 import com.hazelcast.internal.nio.Connection;
 import com.hazelcast.internal.serialization.Data;
-import com.hazelcast.spi.impl.operationservice.Operation;
 
 public class GetCheckpointHistoryTask
         extends AbstractSeaTunnelMessageTask<RequestParameters, Data> {
@@ -40,12 +40,11 @@ public class GetCheckpointHistoryTask
     }
 
     @Override
-    protected Operation prepareOperation() {
+    protected <T> T request(LegacyClientRequests<T> requests) {
         Integer pipelineId =
                 parameters.hasPipelineId ? Integer.valueOf(parameters.pipelineId) : null;
-        return operations()
-                .getCheckpointHistory(
-                        parameters.jobId, pipelineId, parameters.limit, parameters.statusOrdinal);
+        return requests.getCheckpointHistory(
+                parameters.jobId, pipelineId, parameters.limit, parameters.statusOrdinal);
     }
 
     @Override

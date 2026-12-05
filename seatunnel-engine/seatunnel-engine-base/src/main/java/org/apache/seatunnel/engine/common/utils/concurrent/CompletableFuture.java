@@ -85,6 +85,13 @@ public class CompletableFuture<T> extends java.util.concurrent.CompletableFuture
                 java.util.concurrent.CompletableFuture.completedFuture(value));
     }
 
+    /** Returns an engine future already completed with the supplied failure. */
+    public static <U> CompletableFuture<U> failedFuture(Throwable failure) {
+        CompletableFuture<U> result = new CompletableFuture<>();
+        result.completeExceptionally(failure);
+        return result;
+    }
+
     public static CompletableFuture<Void> runAsync(Runnable runnable) {
         return new CompletableFuture<>(
                 java.util.concurrent.CompletableFuture.runAsync(runnable, EXECUTOR));

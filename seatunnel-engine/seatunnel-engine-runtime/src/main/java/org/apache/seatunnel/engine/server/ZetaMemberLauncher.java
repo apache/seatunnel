@@ -42,7 +42,7 @@ public final class ZetaMemberLauncher {
             ResourceManagerDeployment resourceManagerFactory) {
         EngineConfig engine = configuration.getEngineConfig();
         engine.validateBackends();
-        String selected = engine.memberTransport();
+        String selected = engine.getClusterBackend();
         MemberProvider provider = null;
         for (MemberProvider candidate :
                 ServiceLoader.load(MemberProvider.class, MemberProvider.class.getClassLoader())) {
@@ -55,7 +55,8 @@ public final class ZetaMemberLauncher {
             }
         }
         if (provider == null) {
-            throw new IllegalArgumentException("No member provider installed for " + selected);
+            throw new IllegalArgumentException(
+                    "No complete member backend installed for " + selected);
         }
         return provider.start(configuration, instanceName, resourceManagerFactory);
     }

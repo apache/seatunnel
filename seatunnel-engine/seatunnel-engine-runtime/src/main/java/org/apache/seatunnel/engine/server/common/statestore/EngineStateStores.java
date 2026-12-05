@@ -20,7 +20,7 @@ package org.apache.seatunnel.engine.server.common.statestore;
 import org.apache.seatunnel.api.common.metrics.JobMetrics;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
-import org.apache.seatunnel.engine.core.job.JobDAGInfo;
+import org.apache.seatunnel.engine.core.job.JobGraphInfo;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
@@ -40,7 +40,9 @@ import org.apache.seatunnel.engine.store.SlotProfileStateStore;
  * Member specialization of the storage API. These types preserve the descriptors and task snapshot
  * accessors used by 3.1.0 callers.
  */
-public interface EngineStateStores extends org.apache.seatunnel.engine.store.EngineStateStores {
+public interface EngineStateStores
+        extends org.apache.seatunnel.engine.store.EngineStateStores<
+                PendingJobCleanup, PendingPipelineCleanup, JobState, JobGraphInfo> {
     /**
      * Returns the cluster state needed to schedule jobs and resume interrupted coordinator work.
      */
@@ -79,7 +81,7 @@ public interface EngineStateStores extends org.apache.seatunnel.engine.store.Eng
 
     /** Finished execution graphs whose expiration initiates worker-side cleanup. */
     @Override
-    default FinishedJobStore<JobDAGInfo> finishedJobDAGInfoStore() {
+    default FinishedJobStore<JobGraphInfo> finishedJobDAGInfoStore() {
         return auxiliary().finishedJobDAGInfoStore();
     }
 

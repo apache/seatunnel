@@ -398,6 +398,15 @@ assert_output_with_retry() {
     done
 }
 
+run_isolated_launcher() {
+    local dist="$1" rpc="$2" store="$3"
+    local log_file="${dist}/${rpc}-launcher.log"
+    SEATUNNEL_HOME="${dist}" SEATUNNEL_CONFIG="${dist}/config/seatunnel.yaml" \
+        run_with_timeout "${JOB_TIMEOUT_SECONDS}" bash "${dist}/bin/seatunnel-cluster.sh" --role worker \
+        > "${log_file}" 2>&1
+    grep -Fq "Started isolated worker using ${rpc} and ${store}" "${log_file}" || fail "Isolated member startup failed; see ${log_file}"
+}
+
 verify_isolated_launcher() {
     local dist="${RUN_DIR}/isolated-member" java_bin="${JAVA_HOME:+${JAVA_HOME}/bin/}"
     local classes="${dist}/provider" jar
@@ -415,19 +424,22 @@ seatunnel:
     backup-count: 3
     cluster:
       backend: upgrade-probe
-    store:
-      backend: upgrade-probe
-      task-metrics-backend: upgrade-probe
 YAML
     "${java_bin}javac" --release 11 -cp "${dist}/starter/seatunnel-starter.jar" -d "${classes}" \
         "${ROOT_DIR}/tools/upgrade_compatibility/fixtures/IsolatedMemberProbe.java"
     printf '%s\n' IsolatedMemberProbe > "${classes}/META-INF/services/org.apache.seatunnel.engine.server.MemberProvider"
     printf '%s\n' IsolatedMemberProbe > "${classes}/META-INF/services/org.apache.seatunnel.engine.common.config.BackendOptions"
+    printf '%s\n' 'IsolatedMemberProbe$ProbeTransport' > "${classes}/META-INF/services/org.apache.seatunnel.engine.rpc.MemberRpcTransport\$Provider"
+    printf '%s\n' 'IsolatedMemberProbe$ProbeStore' > "${classes}/META-INF/services/org.apache.seatunnel.engine.store.MemberStateStoreProvider"
     "${java_bin}jar" cf "${dist}/lib/probe.jar" -C "${classes}" .
-    SEATUNNEL_HOME="${dist}" SEATUNNEL_CONFIG="${dist}/config/seatunnel.yaml" \
-        run_with_timeout "${JOB_TIMEOUT_SECONDS}" bash "${dist}/bin/seatunnel-cluster.sh" --role worker \
-        > "${dist}/launcher.log" 2>&1
-    grep -Fq "Started isolated worker" "${dist}/launcher.log" || fail "Isolated member startup failed; see ${dist}/launcher.log"
+    run_isolated_launcher "${dist}" grpc rocksdb
+    cat >> "${dist}/config/seatunnel.yaml" <<'YAML'
+    rpc:
+      transport: probe-rpc
+    store:
+      backend: probe-store
+YAML
+    run_isolated_launcher "${dist}" probe-rpc probe-store
 }
 
 verify_storage_plugins() {
@@ -464,6 +476,12 @@ verify_release_sdk() {
     local streaming_job="${ROOT_DIR}/seatunnel-e2e/seatunnel-engine-e2e/connector-seatunnel-e2e-base/src/test/resources/stream_fake_to_console_savepoint_cluster_restart.conf"
     local java_bin="${JAVA_HOME:+${JAVA_HOME}/bin/}"
     mkdir -p "${classes}"
+    "${java_bin}javac" --release 11 -cp "${old_classpath}" -d "${classes}" \
+        "${ROOT_DIR}/tools/upgrade_compatibility/fixtures/LegacyJobGraphProbe.java"
+    "${java_bin}java" -cp "${classes}:${old_classpath}" LegacyJobGraphProbe write "${classes}/released-dag.bin"
+    "${java_bin}java" -cp "${classes}:${current_classpath}" LegacyJobGraphProbe read "${classes}/released-dag.bin"
+    "${java_bin}java" -cp "${classes}:${current_classpath}" LegacyJobGraphProbe write "${classes}/current-dag.bin"
+    "${java_bin}java" -cp "${classes}:${old_classpath}" LegacyJobGraphProbe read "${classes}/current-dag.bin"
     verify_isolated_launcher
     run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${java_bin}java" -cp "${current_classpath}" \
         "${ROOT_DIR}/tools/upgrade_compatibility/fixtures/ZetaDistributionProbe.java" "${CURRENT_DIST_DIR}"
@@ -473,7 +491,15 @@ verify_release_sdk() {
     "${java_bin}javac" --release 11 -cp "${old_classpath}" -d "${classes}" \
         "${ROOT_DIR}/tools/upgrade_compatibility/fixtures/LegacySdkProbe.java" \
         "${ROOT_DIR}/tools/upgrade_compatibility/fixtures/LegacySlotProfileProbe.java" \
-        "${ROOT_DIR}/tools/upgrade_compatibility/fixtures/LegacyStorageSpiProbe.java"
+        "${ROOT_DIR}/tools/upgrade_compatibility/fixtures/LegacyStorageSpiProbe.java" \
+        "${ROOT_DIR}/tools/upgrade_compatibility/fixtures/LegacyTaskMetricsProbe.java"
+    local release_metrics="${classes}/release-metrics.bin" restored_metrics="${classes}/restored-metrics.bin"
+    run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${java_bin}java" -cp "${classes}:${old_classpath}" \
+        LegacyTaskMetricsProbe write "${release_metrics}"
+    run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${java_bin}java" -cp "${classes}:${current_classpath}" \
+        "${ROOT_DIR}/tools/upgrade_compatibility/fixtures/TaskMetricsFrameProbe.java" "${release_metrics}" "${restored_metrics}"
+    run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${java_bin}java" -cp "${classes}:${old_classpath}" \
+        LegacyTaskMetricsProbe read "${restored_metrics}"
     verify_storage_plugins "${classes}" "${old_classpath}" "${current_classpath}"
     local slot_fixture="${classes}/release-slot-allocation.bin"
     "${java_bin}java" -cp "${classes}:${old_classpath}" LegacySlotProfileProbe write "${slot_fixture}"
@@ -624,7 +650,7 @@ stage_mixed_member() {
             ln -s "${distribution}/${dir}" "${member_dir}/${dir}"
         fi
     done
-    # Each member advertises its regular role-specific port. The two test
+    # Each member advertises its regular role-specific port. The test
     # clusters run sequentially, and their distinct names isolate registration.
     sed -i "s/cluster-name: seatunnel/cluster-name: ${cluster_name}/" "${member_dir}"/config/hazelcast*.yaml
     sed -i 's/enable-http: true/enable-http: false/' "${member_dir}/config/seatunnel.yaml"
@@ -748,6 +774,14 @@ logger.memberQuery.level=DEBUG
 EOF
     fi
 
+    if [ "${master_dist}" = "${CURRENT_DIST_DIR}" ] && [ "${worker_dist}" = "${CURRENT_DIST_DIR}" ]; then
+        cat >> "${master}/config/log4j2.properties" <<'EOF'
+
+logger.forwardedClient.name=org.apache.seatunnel.engine.server.rpc.MemberClientGateway
+logger.forwardedClient.level=DEBUG
+EOF
+    fi
+
     "${master}/bin/seatunnel-cluster.sh" -r master > "${master}/logs/launch.log" 2>&1 &
     OLD_SERVER_PID=$!
     wait_for_log "${master}/logs/seatunnel-engine-master.log" "is STARTED" "${STARTUP_TIMEOUT_SECONDS}"
@@ -764,6 +798,19 @@ EOF
     if [ "${master_dist}" = "${OLD_DIST_DIR}" ] && [ "${worker_dist}" = "${CURRENT_DIST_DIR}" ]; then
         grep -q 'Sending GET_ADDRESS .*using the 3.1.0 member operation' "${worker}/logs/seatunnel-engine-worker.log" \
             || fail "Current worker did not resolve its enumerator through the release coordinator"
+    fi
+    if [ "${master_dist}" = "${CURRENT_DIST_DIR}" ] && [ "${worker_dist}" = "${CURRENT_DIST_DIR}" ]; then
+        local java_bin="${JAVA_HOME:+${JAVA_HOME}/bin/}"
+        local released_cp="${OLD_DIST_DIR}/starter/seatunnel-starter.jar:${OLD_DIST_DIR}/lib/*:${OLD_DIST_DIR}/starter/logging/*"
+        run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${java_bin}java" "-DSEATUNNEL_HOME=${OLD_DIST_DIR}" -cp "${released_cp}" \
+            "${ROOT_DIR}/tools/upgrade_compatibility/fixtures/LegacyWorkerClientProbe.java" \
+            "${worker}/config/hazelcast-client.yaml" 5802 "${master}/config/v2.batch.config.template" 873103 \
+            > "${dir}/released-worker-sdk.log" 2>&1
+        local command
+        for command in SUBMIT WAIT JOB_STATUS JOB_INFO LIST_STATUS; do
+            grep -Fq "Handling forwarded SDK command ${command}" "${master}/logs/seatunnel-engine-master.log" \
+                || fail "The upgraded coordinator did not receive the ${command} engine frame from the worker"
+        done
     fi
     stop_process "${CURRENT_SERVER_PID}"
     CURRENT_SERVER_PID=""
@@ -788,6 +835,7 @@ main() {
         verify_persisted_job_recovery
         verify_mixed_members release-master-current-worker "${OLD_DIST_DIR}" "${CURRENT_DIST_DIR}"
         verify_mixed_members current-master-release-worker "${CURRENT_DIST_DIR}" "${OLD_DIST_DIR}"
+        verify_mixed_members current-master-current-worker "${CURRENT_DIST_DIR}" "${CURRENT_DIST_DIR}"
     fi
 
     echo "Upgrade compatibility scenario passed: ${OLD_SEATUNNEL_VERSION} -> current dev (${SCENARIO})"

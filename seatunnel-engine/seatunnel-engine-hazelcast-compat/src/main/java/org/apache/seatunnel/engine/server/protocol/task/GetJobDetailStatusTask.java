@@ -18,11 +18,11 @@
 package org.apache.seatunnel.engine.server.protocol.task;
 
 import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelGetJobDetailStatusCodec;
+import org.apache.seatunnel.engine.hazelcast.compat.LegacyClientRequests;
 
 import com.hazelcast.client.impl.protocol.ClientMessage;
 import com.hazelcast.instance.impl.Node;
 import com.hazelcast.internal.nio.Connection;
-import com.hazelcast.spi.impl.operationservice.Operation;
 
 public class GetJobDetailStatusTask extends AbstractSeaTunnelMessageTask<Long, String> {
 
@@ -37,8 +37,8 @@ public class GetJobDetailStatusTask extends AbstractSeaTunnelMessageTask<Long, S
     }
 
     @Override
-    protected Operation prepareOperation() {
-        return operations().getJobDetailStatus(parameters);
+    protected <T> T request(LegacyClientRequests<T> requests) {
+        return requests.getJobDetailStatus(parameters);
     }
 
     @Override

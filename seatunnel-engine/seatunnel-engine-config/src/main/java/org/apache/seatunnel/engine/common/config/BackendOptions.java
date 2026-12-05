@@ -45,9 +45,37 @@ public interface BackendOptions {
      */
     boolean supports(Role role);
 
-    /** Identifies the member and RPC transport used by this cluster backend. */
-    default String memberTransport() {
-        return identifier();
+    /**
+     * Whether this cluster uses its own in-band RPC and state store. Those services are reserved
+     * for members of this backend. Other clusters resolve each service independently.
+     */
+    default boolean usesNativeMemberServices() {
+        return false;
+    }
+
+    /** The RPC service used when no separate transport is selected. */
+    default String defaultRpcTransport() {
+        return usesNativeMemberServices() ? identifier() : "grpc";
+    }
+
+    /** The control-state provider used when the deployment omits its selection. */
+    default String defaultStoreBackend() {
+        return usesNativeMemberServices() ? identifier() : "rocksdb";
+    }
+
+    /**
+     * Returns whether the service identifier belongs exclusively to an installed member platform.
+     */
+    static boolean isNativeService(String identifier) {
+        for (BackendOptions provider :
+                ServiceLoader.load(BackendOptions.class, BackendOptions.class.getClassLoader())) {
+            if (provider.supports(Role.CLUSTER)
+                    && provider.usesNativeMemberServices()
+                    && provider.identifier().equals(identifier)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

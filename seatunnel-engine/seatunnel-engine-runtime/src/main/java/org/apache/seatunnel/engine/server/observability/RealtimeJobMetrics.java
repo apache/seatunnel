@@ -20,7 +20,7 @@ package org.apache.seatunnel.engine.server.observability;
 import org.apache.seatunnel.api.common.metrics.RawJobMetrics;
 import org.apache.seatunnel.common.utils.DateTimeUtils;
 import org.apache.seatunnel.engine.common.job.JobStatus;
-import org.apache.seatunnel.engine.core.job.JobDAGInfo;
+import org.apache.seatunnel.engine.core.job.JobGraphInfo;
 import org.apache.seatunnel.engine.core.job.JobRegistration;
 import org.apache.seatunnel.engine.protocol.MetricSample;
 import org.apache.seatunnel.engine.server.JobDispatcher;
@@ -309,7 +309,7 @@ public class RealtimeJobMetrics {
             // ignore
         }
         try {
-            JobDAGInfo jobInfo = coordinatorService.getJobInfo(jobId);
+            JobGraphInfo jobInfo = coordinatorService.getJobDagInfo(jobId);
             if (jobInfo != null) {
                 Map<String, Object> envOptions = jobInfo.getEnvOptions();
                 ObservabilityConfig cfg =
@@ -318,7 +318,7 @@ public class RealtimeJobMetrics {
             }
         } catch (Exception e) {
             log.debug(
-                    "Resolve observability config from JobDAGInfo failed for job {}: {}",
+                    "Resolve observability config from JobGraphInfo failed for job {}: {}",
                     jobId,
                     e.getMessage());
         }

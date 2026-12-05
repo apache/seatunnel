@@ -78,9 +78,14 @@ public final class HazelcastTaskGroupQueries {
      */
     public static Address address(NodeEngine engine, TaskLocation task)
             throws ExecutionException, InterruptedException {
+        return address(engine, NodeEngineUtil.requireCoordinator(engine), task);
+    }
+
+    static Address address(NodeEngine engine, Address coordinator, TaskLocation task)
+            throws ExecutionException, InterruptedException {
         return invoke(
                 engine,
-                NodeEngineUtil.requireCoordinator(engine),
+                coordinator,
                 task.getTaskGroupLocation(),
                 TaskGroupProtocol.Query.GET_ADDRESS,
                 () -> new GetTaskGroupAddressOperation(task),

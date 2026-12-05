@@ -30,7 +30,11 @@ import org.apache.seatunnel.engine.common.config.server.TelemetryConfig;
 import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 
+import lombok.AccessLevel;
 import lombok.Data;
+import lombok.Getter;
+import lombok.Setter;
+import lombok.ToString;
 
 import java.util.Collections;
 import java.util.Map;
@@ -92,31 +96,91 @@ public class EngineConfig {
             ServerConfigOptions.MasterServerConfigOptions.STATE_CLEANUP_DELAY_MILLIS.defaultValue();
 
     private String clusterBackend = ServerConfigOptions.CLUSTER_BACKEND.defaultValue();
+
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    @ToString.Exclude
+    private transient volatile BackendOptions selectedCluster;
+
     private Map<String, String> clusterBackendOptions = Collections.emptyMap();
 
-    /** The configured coordination backend can reuse an existing member transport. */
-    public String memberTransport() {
-        return BackendOptions.resolve(BackendOptions.Role.CLUSTER, clusterBackend)
-                .memberTransport();
+    private int rpcPort;
+    private int rpcRequestTimeoutMillis = 60_000;
+    private String rpcCertificateChain;
+    private String rpcPrivateKey;
+    private String rpcTrustBundle;
+
+    private String rpcTransport;
+    @ToString.Exclude private Map<String, String> rpcOptions = Collections.emptyMap();
+    private String storeBackend;
+    @ToString.Exclude private Map<String, String> storeOptions = Collections.emptyMap();
+
+    /** Returns the selected transport, including its cluster-supplied default. */
+    public String getRpcTransport() {
+        return rpcTransport == null ? clusterOptions().defaultRpcTransport() : rpcTransport;
     }
 
-    private String storeBackend = ServerConfigOptions.STORE_BACKEND.defaultValue();
-    private String taskMetricsBackend = ServerConfigOptions.TASK_METRICS_BACKEND.defaultValue();
-    private String rocksdbDir;
+    /** Returns the one provider responsible for recovery metadata, history and monitoring. */
+    public String getStoreBackend() {
+        return storeBackend == null ? clusterOptions().defaultStoreBackend() : storeBackend;
+    }
 
-    /** Resolves both providers and validates their options before starting any member services. */
+    /** True when the cluster's native implementation owns both member RPC and control state. */
+    public boolean usesNativeMemberServices() {
+        return clusterOptions().usesNativeMemberServices();
+    }
+
+    private BackendOptions clusterOptions() {
+        BackendOptions selected = selectedCluster;
+        if (selected == null) {
+            synchronized (this) {
+                selected = selectedCluster;
+                if (selected == null) {
+                    selected = BackendOptions.resolve(BackendOptions.Role.CLUSTER, clusterBackend);
+                    selectedCluster = selected;
+                }
+            }
+        }
+        return selected;
+    }
+
+    /** Replacing the selected cluster invalidates the provider resolved for the previous value. */
+    public synchronized void setClusterBackend(String identifier) {
+        clusterBackend = identifier;
+        selectedCluster = null;
+    }
+
+    private static void validateService(
+            String service, String selected, String expected, BackendOptions cluster) {
+        if ((cluster.usesNativeMemberServices() && !expected.equals(selected))
+                || (!cluster.usesNativeMemberServices()
+                        && BackendOptions.isNativeService(selected))) {
+            throw new IllegalArgumentException(
+                    "Cluster backend "
+                            + cluster.identifier()
+                            + " cannot use "
+                            + service
+                            + " provider "
+                            + selected);
+        }
+    }
+
+    /** Resolves cluster configuration before the launcher selects its member provider. */
     public void validateBackends() {
-        BackendOptions cluster =
-                BackendOptions.resolve(BackendOptions.Role.CLUSTER, clusterBackend);
-        BackendOptions store = BackendOptions.resolve(BackendOptions.Role.STORE, storeBackend);
+        BackendOptions cluster = clusterOptions();
+        if (rpcPort < 0 || rpcPort > 65535 || rpcRequestTimeoutMillis <= 0) {
+            throw new IllegalArgumentException(
+                    "RPC port must be in [0, 65535] and request-timeout-millis must be positive");
+        }
+        validateService("RPC", getRpcTransport(), cluster.defaultRpcTransport(), cluster);
+        validateService("state store", getStoreBackend(), cluster.defaultStoreBackend(), cluster);
+        if (cluster.usesNativeMemberServices()
+                && (!storeOptions.isEmpty() || !rpcOptions.isEmpty())) {
+            throw new IllegalArgumentException(
+                    "Native member services are configured by the cluster backend");
+        }
         cluster.validate(this, BackendOptions.Role.CLUSTER);
-        store.validate(this, BackendOptions.Role.STORE);
-        BackendOptions metrics =
-                BackendOptions.resolve(BackendOptions.Role.STORE, taskMetricsBackend);
-        metrics.validate(this, BackendOptions.Role.STORE);
-        taskMetricsBackend = metrics.identifier();
         clusterBackend = cluster.identifier();
-        storeBackend = store.identifier();
     }
 
     private ClusterRole clusterRole = ClusterRole.MASTER_AND_WORKER;

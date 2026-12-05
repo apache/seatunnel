@@ -23,19 +23,10 @@ import com.hazelcast.config.Config;
 import java.util.HashMap;
 import java.util.Map;
 
-/** Publishes the member's task-group wire capability separately from user-defined slot tags. */
+/** Publishes the member's wire capabilities and keeps them separate from user-defined slot tags. */
 public final class MemberRpcCapabilities {
-    private static final String EXTERNAL_ELECTION =
-            "org.apache.seatunnel.internal.external-election";
-
-    /** Old clients can keep using the transport coordinator to enter the cluster. */
-    public static void advertiseExternalElection(Config config) {
-        config.getMemberAttributeConfig().setAttribute(EXTERNAL_ELECTION, "1");
-    }
-
-    public static boolean usesExternalElection(Member member) {
-        return member != null && "1".equals(member.getAttribute(EXTERNAL_ELECTION));
-    }
+    private static final String MEMBER_FRAMES_V1 =
+            "org.apache.seatunnel.internal.rpc.member-frames.v1";
 
     private static final String TASK_GROUP_V1 = "org.apache.seatunnel.internal.rpc.task-group.v1";
 
@@ -50,8 +41,23 @@ public final class MemberRpcCapabilities {
      * @param config configuration of a member which implements the version-one receiver
      */
     public static void advertise(Config config) {
+        config.getMemberAttributeConfig().setAttribute(MEMBER_FRAMES_V1, "1");
         config.getMemberAttributeConfig().setAttribute(TASK_GROUP_V1, "1");
         config.getMemberAttributeConfig().setAttribute(TASK_COMMAND_V1, "1");
+    }
+
+    /**
+     * Determines whether to send an engine frame to this live Hazelcast member. Released 3.1.0
+     * members do not advertise the receiver and require their original operation format.
+     *
+     * @param member current target incarnation in the Hazelcast membership
+     * @return whether this member accepts version-one engine frames
+     */
+    public static boolean supportsMemberFrames(Member member) {
+        if (member == null) {
+            throw new IllegalStateException("RPC target left the membership");
+        }
+        return "1".equals(member.getAttribute(MEMBER_FRAMES_V1));
     }
 
     /**
@@ -77,7 +83,7 @@ public final class MemberRpcCapabilities {
      */
     public static Map<String, String> slotTags(Map<String, String> attributes) {
         Map<String, String> tags = new HashMap<>(attributes);
-        tags.remove(EXTERNAL_ELECTION);
+        tags.remove(MEMBER_FRAMES_V1);
         tags.remove(TASK_GROUP_V1);
         tags.remove(TASK_COMMAND_V1);
         return tags;
@@ -85,8 +91,8 @@ public final class MemberRpcCapabilities {
 
     static Map<String, String> replaceTags(Member member, Map<String, String> tags) {
         Map<String, String> replacement = slotTags(tags);
-        if (usesExternalElection(member)) {
-            replacement.put(EXTERNAL_ELECTION, "1");
+        if (supportsMemberFrames(member)) {
+            replacement.put(MEMBER_FRAMES_V1, "1");
         }
         if (supportsTaskGroupV1(member)) {
             replacement.put(TASK_GROUP_V1, "1");

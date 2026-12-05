@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.store.rocksdb;
 
+import org.apache.seatunnel.api.annotation.Experimental;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
 import org.apache.seatunnel.engine.core.checkpoint.PipelineCheckpointOverview;
 import org.apache.seatunnel.engine.serializer.protobuf.ProtoStuffSerializer;
@@ -46,6 +47,7 @@ import java.util.function.Consumer;
  * directory. A stale handle rejects reads and writes after close. Native I/O errors surface as
  * {@link IllegalStateException} with the affected job id or database path.
  */
+@Experimental
 public final class RocksDbCheckpointOverviewStore
         implements CheckpointOverviewStateStore, AutoCloseable {
     private static final byte OVERVIEW = CoordinatorTermDatabase.ROW;

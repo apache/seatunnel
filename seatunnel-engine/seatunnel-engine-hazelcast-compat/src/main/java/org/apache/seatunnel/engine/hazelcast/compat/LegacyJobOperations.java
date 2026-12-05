@@ -24,7 +24,7 @@ import com.hazelcast.spi.impl.operationservice.Operation;
  * Binds the stable 3.1.0 client frames to member-side operations. The engine installs this binding
  * on its Hazelcast node extension, keeping message decoding independent of engine-server.
  */
-public interface LegacyJobOperations {
+public interface LegacyJobOperations extends LegacyClientRequests<Operation> {
 
     /** Implemented by each SeaTunnel Hazelcast member that accepts legacy client traffic. */
     interface Provider {
@@ -32,136 +32,67 @@ public interface LegacyJobOperations {
         LegacyJobOperations legacyJobOperations();
     }
 
-    /**
-     * Creates the member operation for the legacy {@code cancelJob} request.
-     *
-     * @param jobId legacy job identifier
-     * @param force whether to force-stop the job
-     * @return engine operation for the member protocol
-     */
+    /** {@inheritDoc} */
+    @Override
     Operation cancelJob(long jobId, boolean force);
 
-    /**
-     * Creates the member operation for the legacy {@code getCheckpointHistory} request.
-     *
-     * @param jobId legacy job identifier
-     * @param pipelineId optional pipeline filter
-     * @param limit maximum number of entries requested
-     * @param statusOrdinal legacy checkpoint status filter
-     * @return engine operation for the member protocol
-     */
+    /** {@inheritDoc} */
+    @Override
     Operation getCheckpointHistory(long jobId, Integer pipelineId, int limit, int statusOrdinal);
 
-    /**
-     * Creates the member operation for the legacy {@code getCheckpointOverview} request.
-     *
-     * @param jobId legacy job identifier
-     * @return engine operation for the member protocol
-     */
+    /** {@inheritDoc} */
+    @Override
     Operation getCheckpointOverview(long jobId);
 
-    /**
-     * Creates the member operation for the legacy {@code getClusterHealthMetrics} request.
-     *
-     * @return engine operation for the member protocol
-     */
+    /** {@inheritDoc} */
+    @Override
     Operation getClusterHealthMetrics();
 
-    /**
-     * Creates the member operation for the legacy {@code getJobCheckpoint} request.
-     *
-     * @param jobId legacy job identifier
-     * @param restoreModeCode wire restore mode code
-     * @return engine operation for the member protocol
-     */
+    /** {@inheritDoc} */
+    @Override
     Operation getJobCheckpoint(long jobId, int restoreModeCode);
 
-    /**
-     * Creates the member operation for the legacy {@code getJobDetailStatus} request.
-     *
-     * @param jobId legacy job identifier
-     * @return engine operation for the member protocol
-     */
+    /** {@inheritDoc} */
+    @Override
     Operation getJobDetailStatus(long jobId);
 
-    /**
-     * Creates the member operation for the legacy {@code getJobInfo} request.
-     *
-     * @param jobId legacy job identifier
-     * @return engine operation for the member protocol
-     */
+    /** {@inheritDoc} */
+    @Override
     Operation getJobInfo(long jobId);
 
-    /**
-     * Creates the member operation for the legacy {@code getJobMetrics} request.
-     *
-     * @param jobId legacy job identifier
-     * @return engine operation for the member protocol
-     */
+    /** {@inheritDoc} */
+    @Override
     Operation getJobMetrics(long jobId);
 
-    /**
-     * Creates the member operation for the legacy {@code getJobStatus} request.
-     *
-     * @param jobId legacy job identifier
-     * @return engine operation for the member protocol
-     */
+    /** {@inheritDoc} */
+    @Override
     Operation getJobStatus(long jobId);
 
-    /**
-     * Creates the member operation for the legacy {@code getRunningJobMetrics} request.
-     *
-     * @return engine operation for the member protocol
-     */
+    /** {@inheritDoc} */
+    @Override
     Operation getRunningJobMetrics();
 
-    /**
-     * Creates the member operation for the legacy {@code listJobStatus} request.
-     *
-     * @return engine operation for the member protocol
-     */
+    /** {@inheritDoc} */
+    @Override
     Operation listJobStatus();
 
-    /**
-     * Creates the member operation for the legacy {@code printMessage} request.
-     *
-     * @param message message payload
-     * @return engine operation for the member protocol
-     */
+    /** {@inheritDoc} */
+    @Override
     Operation printMessage(String message);
 
-    /**
-     * Creates the member operation for the legacy {@code savePointJob} request.
-     *
-     * @param jobId legacy job identifier
-     * @return engine operation for the member protocol
-     */
+    /** {@inheritDoc} */
+    @Override
     Operation savePointJob(long jobId);
 
-    /**
-     * Creates the member operation for the legacy {@code submitJob} request.
-     *
-     * @param jobId legacy job identifier
-     * @param job serialized 3.1 job descriptor
-     * @param startWithSavepoint whether to restore the job from its savepoint
-     * @return engine operation for the member protocol
-     */
+    /** {@inheritDoc} */
+    @Override
     Operation submitJob(long jobId, Data job, boolean startWithSavepoint);
 
-    /**
-     * Creates the member operation for the legacy {@code uploadConnectorJar} request.
-     *
-     * @param jobId legacy job identifier
-     * @param connectorJar legacy serialized connector JAR
-     * @return engine operation for the member protocol
-     */
+    /** {@inheritDoc} */
+    @Override
     Operation uploadConnectorJar(long jobId, Data connectorJar);
 
-    /**
-     * Creates the member operation for the legacy {@code waitForJobComplete} request.
-     *
-     * @param jobId legacy job identifier
-     * @return engine operation for the member protocol
-     */
+    /** {@inheritDoc} */
+    @Override
     Operation waitForJobComplete(long jobId);
 }

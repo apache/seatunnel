@@ -21,7 +21,6 @@ import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelCancelJobCodec;
 import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelGetCheckpointHistoryCodec;
 import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelGetCheckpointOverviewCodec;
 import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelGetClusterHealthMetricsCodec;
-import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelGetCoordinatorMemberCodec;
 import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelGetJobCheckpointCodec;
 import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelGetJobDetailStatusCodec;
 import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelGetJobInfoCodec;
@@ -94,10 +93,6 @@ public class SeaTunnelMessageTaskFactoryProvider implements MessageTaskFactoryPr
                 SeaTunnelSavePointJobCodec.REQUEST_MESSAGE_TYPE,
                 (clientMessage, connection) ->
                         new SavePointJobTask(clientMessage, node, connection));
-        factories.put(
-                SeaTunnelGetCoordinatorMemberCodec.REQUEST_MESSAGE_TYPE,
-                (clientMessage, connection) ->
-                        new GetCoordinatorMemberTask(clientMessage, node, connection));
         factories.put(
                 SeaTunnelGetClusterHealthMetricsCodec.REQUEST_MESSAGE_TYPE,
                 (clientMessage, connection) ->

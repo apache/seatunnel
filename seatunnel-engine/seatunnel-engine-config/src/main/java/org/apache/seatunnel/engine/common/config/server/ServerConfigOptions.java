@@ -35,25 +35,6 @@ public class ServerConfigOptions {
                     .noDefaultValue()
                     .withDescription("Cluster coordination backend.");
 
-    /** Options under seatunnel.engine.store. */
-    public static final Option<String> STORE_BACKEND =
-            Options.key("backend")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Store for checkpoint monitoring overviews.");
-
-    public static final Option<String> TASK_METRICS_BACKEND =
-            Options.key("task-metrics-backend")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Store for the latest per-task metrics reports.");
-
-    public static final Option<String> ROCKSDB_DIR =
-            Options.key("rocksdb-dir")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Node-local directory for RocksDB monitoring data.");
-
     public static final Option<Boolean> CLASSLOADER_CACHE_MODE =
             Options.key("classloader-cache-mode")
                     .booleanType()

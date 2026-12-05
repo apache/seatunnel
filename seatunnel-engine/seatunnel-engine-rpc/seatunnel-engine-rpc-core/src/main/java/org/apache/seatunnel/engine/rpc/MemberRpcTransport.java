@@ -17,14 +17,16 @@
 
 package org.apache.seatunnel.engine.rpc;
 
+import org.apache.seatunnel.api.annotation.Experimental;
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.protocol.MemberRpcFrame;
 
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Map;
 import java.util.ServiceLoader;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
 /**
@@ -101,7 +103,11 @@ public interface MemberRpcTransport extends AutoCloseable {
         CompletionStage<byte[]> handle(byte[] frame) throws Exception;
     }
 
-    /** Creates a transport instance scoped to the lifetime of one engine member. */
+    /**
+     * Creates a listening transport for one member. It carries engine protocol frames between
+     * authenticated peers and releases its listener and connections when the member shuts down.
+     */
+    @Experimental
     interface Provider {
         /** @return stable transport name used by member startup */
         String identifier();
@@ -124,6 +130,32 @@ public interface MemberRpcTransport extends AutoCloseable {
                 Credentials credentials,
                 Handler handler)
                 throws IOException;
+
+        /**
+         * Starts this transport with its provider-specific settings. A provider that supports
+         * settings overrides this method and validates them before binding.
+         *
+         * @param bindAddress local interface and port
+         * @param requestTimeout deadline for outbound calls
+         * @param credentials optional PEM configuration
+         * @param options settings under the selected RPC provider's configuration
+         * @param handler local engine dispatcher
+         * @return running transport owned by the caller
+         * @throws IOException if this member cannot start the listener
+         */
+        default MemberRpcTransport bind(
+                MemberEndpoint bindAddress,
+                Duration requestTimeout,
+                Credentials credentials,
+                Map<String, String> options,
+                Handler handler)
+                throws IOException {
+            if (!options.isEmpty()) {
+                throw new IllegalArgumentException(
+                        "Unsupported RPC options for " + identifier() + ": " + options.keySet());
+            }
+            return bind(bindAddress, requestTimeout, credentials, handler);
+        }
     }
 
     /**

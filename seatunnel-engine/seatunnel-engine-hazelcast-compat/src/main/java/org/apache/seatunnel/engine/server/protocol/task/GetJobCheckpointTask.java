@@ -18,12 +18,12 @@
 package org.apache.seatunnel.engine.server.protocol.task;
 
 import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelGetJobCheckpointCodec;
+import org.apache.seatunnel.engine.hazelcast.compat.LegacyClientRequests;
 
 import com.hazelcast.client.impl.protocol.ClientMessage;
 import com.hazelcast.instance.impl.Node;
 import com.hazelcast.internal.nio.Connection;
 import com.hazelcast.internal.serialization.Data;
-import com.hazelcast.spi.impl.operationservice.Operation;
 
 public class GetJobCheckpointTask
         extends AbstractSeaTunnelMessageTask<
@@ -39,8 +39,8 @@ public class GetJobCheckpointTask
     }
 
     @Override
-    protected Operation prepareOperation() {
-        return operations().getJobCheckpoint(parameters.jobId, parameters.restoreModeCode);
+    protected <T> T request(LegacyClientRequests<T> requests) {
+        return requests.getJobCheckpoint(parameters.jobId, parameters.restoreModeCode);
     }
 
     @Override

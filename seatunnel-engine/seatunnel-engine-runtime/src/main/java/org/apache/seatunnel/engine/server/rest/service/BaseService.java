@@ -37,8 +37,8 @@ import org.apache.seatunnel.engine.common.config.JobSettings;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
 import org.apache.seatunnel.engine.core.dag.logical.JobGraph;
-import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobDeployment;
+import org.apache.seatunnel.engine.core.job.JobGraphInfo;
 import org.apache.seatunnel.engine.core.job.JobRegistration;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.core.job.VertexInfo;
@@ -135,11 +135,11 @@ public abstract class BaseService {
 
     static final class RunningJobDagJsonCacheEntry {
         private final ObjectNode dagJson;
-        private final JobDAGInfo dagInfo;
+        private final JobGraphInfo dagInfo;
         private final long createMs;
         private volatile long lastAccessMs;
 
-        private RunningJobDagJsonCacheEntry(ObjectNode dagJson, JobDAGInfo dagInfo, long nowMs) {
+        private RunningJobDagJsonCacheEntry(ObjectNode dagJson, JobGraphInfo dagInfo, long nowMs) {
             this.dagJson = dagJson;
             this.dagInfo = dagInfo;
             this.createMs = nowMs;
@@ -341,7 +341,7 @@ public abstract class BaseService {
         long nowMs = System.currentTimeMillis();
         RunningJobDagJsonCacheEntry cached = RUNNING_JOB_DAG_JSON_CACHE.get(jobId);
         ObjectNode jobDagJson = cached == null ? null : cached.dagJson;
-        JobDAGInfo jobDAGInfo = cached == null ? null : cached.dagInfo;
+        JobGraphInfo jobDAGInfo = cached == null ? null : cached.dagInfo;
         if (cached != null) {
             cached.lastAccessMs = nowMs;
         }
@@ -358,7 +358,7 @@ public abstract class BaseService {
                                 jobs.coordinatorAddress(),
                                 new HashSet<>());
             }
-            jobDagJson = jobDAGInfo.toJsonObject();
+            jobDagJson = jobDAGInfo.toJsonNode();
             RunningJobDagJsonCacheEntry entry =
                     new RunningJobDagJsonCacheEntry(jobDagJson, jobDAGInfo, nowMs);
             RunningJobDagJsonCacheEntry existing =
@@ -441,10 +441,11 @@ public abstract class BaseService {
         }
     }
 
-    private JobDAGInfo getRunningJobDAGInfo(long jobId, EngineMember masterSeaTunnelServer) {
+    private JobGraphInfo getRunningJobDAGInfo(long jobId, EngineMember masterSeaTunnelServer) {
         try {
             if (masterSeaTunnelServer != null && masterSeaTunnelServer.isMasterNode()) {
-                JobDAGInfo info = masterSeaTunnelServer.getCoordinatorService().getJobInfo(jobId);
+                JobGraphInfo info =
+                        masterSeaTunnelServer.getCoordinatorService().getJobDagInfo(jobId);
                 if (info == null) {
                     return null;
                 }
@@ -475,7 +476,7 @@ public abstract class BaseService {
     }
 
     protected ObjectNode getJobInfoJson(
-            JobHistory.JobState jobState, String jobMetrics, JobDAGInfo jobDAGInfo) {
+            JobHistory.JobState jobState, String jobMetrics, JobGraphInfo jobDAGInfo) {
         ObjectNode result = JsonUtils.createObjectNode();
         result.put(RestApiConstants.JOB_ID, String.valueOf(jobState.getJobId()));
         result.put(RestApiConstants.JOB_NAME, jobState.getJobName());
@@ -501,7 +502,7 @@ public abstract class BaseService {
                                 DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS));
         result.set(
                 RestApiConstants.JOB_DAG,
-                jobDAGInfo != null ? jobDAGInfo.toJsonObject() : JsonUtils.createObjectNode());
+                jobDAGInfo != null ? jobDAGInfo.toJsonNode() : JsonUtils.createObjectNode());
         result.set(RestApiConstants.PLUGIN_JARS_URLS, JsonUtils.createArrayNode());
         result.set(
                 RestApiConstants.METRICS,
@@ -509,7 +510,7 @@ public abstract class BaseService {
         return result;
     }
 
-    private Map<String, Object> getJobMetrics(String jobMetrics, JobDAGInfo jobDAGInfo) {
+    private Map<String, Object> getJobMetrics(String jobMetrics, JobGraphInfo jobDAGInfo) {
         Map<String, Object> metricsMap = new HashMap<>();
 
         Map<String, List<String>> tableToSourceIdentifiersMap = new HashMap<>();
@@ -1204,7 +1205,7 @@ public abstract class BaseService {
                 return;
             }
             if (isStopWithSavePoint) {
-                coordinatorService.savePoint(jobId);
+                coordinatorService.triggerSavepoint(jobId);
             } else {
                 coordinatorService.cancelJob(jobId);
             }

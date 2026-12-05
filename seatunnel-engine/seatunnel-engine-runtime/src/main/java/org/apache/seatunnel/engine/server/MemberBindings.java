@@ -25,42 +25,69 @@ import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
 import org.apache.seatunnel.engine.core.classloader.JobClassLoaderService;
 import org.apache.seatunnel.engine.core.job.JobRegistration;
 import org.apache.seatunnel.engine.core.parse.InvalidJobDefinitionException;
+import org.apache.seatunnel.engine.rpc.MemberRpcTransport;
 import org.apache.seatunnel.engine.serializer.api.DeploymentPayloadCodec;
 import org.apache.seatunnel.engine.serializer.java.JavaDeploymentPayloadCodec;
-import org.apache.seatunnel.engine.server.checkpoint.CheckpointTaskGateway;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
-import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
-import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
-import org.apache.seatunnel.engine.server.dag.physical.TaskGroupVertex;
-import org.apache.seatunnel.engine.server.event.JobEventReporter;
-import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobController;
 import org.apache.seatunnel.engine.server.master.JobHistory;
-import org.apache.seatunnel.engine.server.metrics.WorkerMetricQueries;
 import org.apache.seatunnel.engine.server.observability.RealtimeJobMetrics;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDeployment;
-import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerGateway;
 import org.apache.seatunnel.engine.server.resourcemanager.WorkerResourceManager;
 import org.apache.seatunnel.engine.server.rest.service.RestServices;
-import org.apache.seatunnel.engine.server.rpc.WorkerExecutionGateway;
-import org.apache.seatunnel.engine.server.rpc.WorkerTaskGateway;
-import org.apache.seatunnel.engine.server.service.jar.ConnectorArtifactGateway;
+import org.apache.seatunnel.engine.server.rpc.MemberRpcGateways;
+import org.apache.seatunnel.engine.server.rpc.MemberRpcServices;
 import org.apache.seatunnel.engine.server.service.jar.JobConnectorPackages;
 import org.apache.seatunnel.engine.server.service.slot.WorkerSlots;
 import org.apache.seatunnel.engine.store.event.EventBufferFactory;
 
+import java.util.Collections;
+import java.util.Map;
 import java.util.ServiceLoader;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Future;
-import java.util.function.Function;
-import java.util.function.Supplier;
 
 /**
  * Runtime services attached to a single running engine member. The server resolves its configured
  * provider during member initialization and keeps the binding for this incarnation. Task creation
  * and message delivery reuse the binding.
  */
-public interface MemberBindings {
+public interface MemberBindings extends MemberRpcGateways {
+    /**
+     * Binds the platform's in-band carrier. The runtime calls this only for a cluster whose
+     * coordination backend requires the native member channel.
+     *
+     * @throws UnsupportedOperationException if this platform has no in-band carrier
+     */
+    default MemberRpcTransport nativeRpcTransport() {
+        throw new UnsupportedOperationException("Member platform has no native RPC carrier");
+    }
+
+    /**
+     * Returns whether an operation targeting the current peer should use the engine's frame
+     * protocol. Compatibility platforms resolve the current member incarnation before dispatch.
+     */
+    default boolean supportsMemberFrames(MemberEndpoint peer) {
+        return true;
+    }
+
+    /** Returns backend-supplied identity tags used in this member's worker metric snapshots. */
+    default Map<String, String> localMetricTags() {
+        return Collections.emptyMap();
+    }
+
+    /**
+     * Selects the outgoing native gateways once the frame receiver is installed. A compatibility
+     * adapter may choose a legacy operation for a peer that has not advertised frame support.
+     */
+    default MemberRpcGateways nativeGateways(MemberRpcServices framed) {
+        return framed;
+    }
+
+    /** Collects this member's local health report for an authenticated diagnostic request. */
+    default String localHealthMetrics() {
+        throw new UnsupportedOperationException("Local member health reporting is unavailable");
+    }
+
     /** Creates the per-member service used to resolve connector packages for submitted jobs. */
     default JobConnectorPackages connectorPackages(EngineMember member) {
         return new JobConnectorPackages(member);
@@ -87,30 +114,11 @@ public interface MemberBindings {
             EngineConfig config,
             EngineMember member);
 
-    /** Factory for scheduled task groups of this coordinator. */
-    TaskGroupVertex.Factory planVertices();
-
     /** Returns the event buffers bound to this member's cluster. */
     EventBufferFactory eventBuffers();
 
-    /**
-     * Releases a terminal task group's execution context on its assigned worker.
-     *
-     * @param worker endpoint captured in the pipeline cleanup record
-     * @param taskGroup task group whose context can be discarded
-     * @return completion of the worker's cleanup request; a failed request leaves the task group
-     *     pending for the next cleanup pass
-     */
-    Future<Void> clearTaskGroup(MemberEndpoint worker, TaskGroupLocation taskGroup);
-
     /** Returns the cluster services bound to this member. */
     ZetaClusterBackend clusterBackend();
-
-    /** Returns a stable per-cluster, per-member namespace for local monitoring storage. */
-    String storageIdentity();
-
-    /** Identifies the distributed state store bound to this member. */
-    String distributedStoreBackend();
 
     /** Creates the class-loader service for deployed tasks. */
     default ClassLoaderService classLoaderService(boolean cacheMode) {
@@ -133,20 +141,8 @@ public interface MemberBindings {
     /** Creates history records with the wire layout selected for this member. */
     JobHistory.Factory jobHistoryFactory();
 
-    /** Binds collection of and decoding of this cluster's worker metrics. */
-    WorkerMetricQueries workerMetrics();
-
     /** Attaches the HTTP endpoints to the services and member transport selected at startup. */
     RestServices restServices();
-
-    /** Returns the transport for reporting job events from this member. */
-    JobEventReporter eventReporter();
-
-    /** Returns the transport for distributing and cleaning up connector artifacts. */
-    ConnectorArtifactGateway connectorArtifacts();
-
-    /** Returns the cluster transport for the elected coordinator's slot allocator. */
-    ResourceManagerGateway resourceManagerGateway();
 
     /**
      * Creates an uninitialized scheduler for this member and deployment. The coordinator owns its
@@ -155,23 +151,10 @@ public interface MemberBindings {
     WorkerResourceManager createResourceManager(
             EngineConfig config, ResourceManagerDeployment deployment);
 
-    /** Returns the transport for one worker task, owned by its execution context. */
-    WorkerTaskGateway workerTaskGateway();
-
-    /** Returns the worker's task execution reporting transport. */
-    WorkerExecutionGateway workerExecutionGateway();
-
-    /** Returns a checkpoint transport that resolves each task's current owner before dispatch. */
-    CheckpointTaskGateway checkpointTasks(Function<TaskGroupLocation, MemberEndpoint> taskOwners);
-
-    /**
-     * Creates the authoritative stores for this member. The optional overview supplier follows the
-     * current coordinator term and may return null between terms.
-     */
-    EngineStateStores stateStores(
-            int metricsPartitionCount,
-            Supplier<CheckpointOverviewStateStore> coordinatorOverview,
-            MetricsSnapshotStateStore coordinatorTaskMetrics);
+    /** Opens the full control state store for the configured cluster backend. */
+    default EngineStateStores stateStores(int metricsPartitionCount) {
+        throw new UnsupportedOperationException("This cluster has no native state store");
+    }
 
     /** Maps a planner validation failure to the exception contract exposed by this member. */
     default RuntimeException jobDefinitionFailure(InvalidJobDefinitionException failure) {

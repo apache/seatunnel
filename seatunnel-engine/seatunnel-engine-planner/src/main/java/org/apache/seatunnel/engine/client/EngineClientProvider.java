@@ -54,20 +54,18 @@ public interface EngineClientProvider {
     }
 
     /**
-     * Resolves a provider by backend identifier, falling back to its configured member transport.
+     * Resolves the client installed for the configured cluster backend.
      *
      * @throws IllegalArgumentException if no unique provider can be selected
      */
     static EngineClientProvider select(String backend) {
-        EngineClientProvider direct = find(backend);
-        if (direct != null) {
-            return direct;
-        }
-        String transport =
-                BackendOptions.resolve(BackendOptions.Role.CLUSTER, backend).memberTransport();
-        EngineClientProvider selected = find(transport);
+        String selectedName =
+                backend == null
+                        ? BackendOptions.resolve(BackendOptions.Role.CLUSTER, null).identifier()
+                        : backend;
+        EngineClientProvider selected = find(selectedName);
         if (selected == null) {
-            throw new IllegalArgumentException("No client provider installed for " + backend);
+            throw new IllegalArgumentException("No client provider installed for " + selectedName);
         }
         return selected;
     }

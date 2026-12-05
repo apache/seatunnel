@@ -108,18 +108,18 @@ public class EngineStateStoreLogicalMetricExports extends AbstractCollector {
                     addMetric(
                             runningJobMetricsTaskContexts,
                             getCoordinatorService().getRunningJobMetricsTaskContextCount(),
-                            labelValues(getServer().taskMetricsBackendIdentifier()));
+                            labelValues(getServer().stateStoreBackendIdentifier()));
                     addMetric(
                             runningJobMetricsActivePartitionKeys,
                             getCoordinatorService().getRunningJobMetricsPartitionKeyCount(),
-                            labelValues(getServer().taskMetricsBackendIdentifier()));
+                            labelValues(getServer().stateStoreBackendIdentifier()));
                 });
 
         EngineMember server = getServer();
         runSafely(
                 "engine_state_store_checkpoint_monitor",
                 () -> {
-                    String backend = server.checkpointOverviewBackendIdentifier();
+                    String backend = server.stateStoreBackendIdentifier();
                     addMetric(
                             checkpointMonitorJobs,
                             server.getCheckpointMonitorService().getOverviewJobCount(),

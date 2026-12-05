@@ -20,11 +20,13 @@ package org.apache.seatunnel.engine.server.rpc.hazelcast;
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints;
 import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.compat.hazelcast.WireTaskProgress;
 import org.apache.seatunnel.engine.rpc.SchemaChangeGateway;
 import org.apache.seatunnel.engine.server.execution.ProgressState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.rpc.MemberCommandGateway;
 import org.apache.seatunnel.engine.server.rpc.WorkerTaskGateway;
 import org.apache.seatunnel.engine.server.task.Progress;
 import org.apache.seatunnel.engine.server.task.operation.source.AssignSplitOperation;
@@ -41,6 +43,7 @@ import com.hazelcast.spi.impl.operationservice.OperationService;
 
 import java.io.ObjectStreamClass;
 import java.util.Collections;
+import java.util.concurrent.CompletionException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -55,6 +58,29 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 class HazelcastWorkerTaskGatewayTest {
+    @Test
+    void choosesOneWirePerRecipientEvenIfTheReplyIsLost() {
+        MemberCommandGateway current = mock(MemberCommandGateway.class);
+        WorkerTaskGateway legacy = mock(WorkerTaskGateway.class);
+        MemberEndpoint upgraded = new MemberEndpoint("worker-a", 5801);
+        MemberEndpoint old = new MemberEndpoint("worker-b", 5801);
+        TaskLocation task = mock(TaskLocation.class);
+        when(current.assignSplits(task, Collections.emptyList(), upgraded))
+                .thenReturn(
+                        CompletableFuture.failedFuture(new IllegalStateException("lost reply")));
+        WorkerTaskGateway selected =
+                NegotiatedWorkerGateways.workerTasks(current, legacy, () -> old, upgraded::equals);
+        assertThrows(
+                CompletionException.class,
+                () ->
+                        selected.assignSplits(task, Collections.emptyList(), upgraded)
+                                .toCompletableFuture()
+                                .join());
+        verifyNoInteractions(legacy);
+        selected.assignSplits(task, Collections.emptyList(), old);
+        verify(legacy).assignSplits(task, Collections.emptyList(), old);
+    }
+
     @Test
     void legacySchemaCallRejectsAnIncompatibleFutureBeforeSending() {
         WorkerTaskGateway gateway = mock(WorkerTaskGateway.class);

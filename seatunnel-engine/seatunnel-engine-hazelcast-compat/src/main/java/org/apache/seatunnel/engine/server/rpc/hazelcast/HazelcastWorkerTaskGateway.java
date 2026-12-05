@@ -22,6 +22,7 @@ import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.protocol.TaskCommandProtocol.Command;
 import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
+import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskReportStatusOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TriggerSchemaChangeAfterCheckpointOperation;
@@ -48,6 +49,7 @@ import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.spi.impl.NodeEngine;
+import com.hazelcast.spi.impl.operationservice.Operation;
 import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 
 import java.util.List;
@@ -61,55 +63,76 @@ import static org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpo
 public final class HazelcastWorkerTaskGateway
         implements WorkerTaskGateway, LegacySchemaChangeTask.Transport {
     private final NodeEngine nodeEngine;
+    private final Address pinnedCoordinator;
 
     public HazelcastWorkerTaskGateway(NodeEngine nodeEngine) {
+        this(nodeEngine, null);
+    }
+
+    private HazelcastWorkerTaskGateway(NodeEngine nodeEngine, Address pinnedCoordinator) {
         this.nodeEngine = nodeEngine;
+        this.pinnedCoordinator = pinnedCoordinator;
+    }
+
+    HazelcastWorkerTaskGateway forCoordinator(MemberEndpoint coordinator) {
+        return new HazelcastWorkerTaskGateway(nodeEngine, toAddress(coordinator));
+    }
+
+    private Address coordinator() {
+        return pinnedCoordinator != null
+                ? pinnedCoordinator
+                : NodeEngineUtil.requireCoordinator(nodeEngine);
+    }
+
+    private <T> InvocationFuture<T> sendToCoordinator(Operation operation) {
+        return NodeEngineUtil.sendOperationToMemberNode(nodeEngine, operation, coordinator());
     }
 
     @Override
     public SeaTunnelMetricsContext readCoordinatorTaskMetrics(TaskLocation task) {
-        return NodeEngineUtil.<SeaTunnelMetricsContext>sendOperationToMasterNode(
-                        nodeEngine, new ReadCoordinatorTaskMetricsOperation(task))
+        return this.<SeaTunnelMetricsContext>sendToCoordinator(
+                        new ReadCoordinatorTaskMetricsOperation(task))
                 .join();
     }
 
     @Override
     public MemberEndpoint assignedWorker(TaskLocation task)
             throws InterruptedException, ExecutionException {
-        Address address = HazelcastTaskGroupQueries.address(nodeEngine, task);
+        Address address = HazelcastTaskGroupQueries.address(nodeEngine, coordinator(), task);
         return address == null ? null : toEndpoint(address);
     }
 
     @Override
     public CompletionStage<Object> reportStatus(TaskLocation task, SeaTunnelTaskState status) {
-        return NodeEngineUtil.sendOperationToMasterNode(
-                nodeEngine, new TaskReportStatusOperation(task, status));
+        return sendToCoordinator(new TaskReportStatusOperation(task, status));
     }
 
     @Override
     public CompletionStage<Object> acknowledgeCheckpoint(
             TaskLocation task, CheckpointBarrier barrier, List<ActionSubtaskState> states) {
-        return NodeEngineUtil.sendOperationToMasterNode(
-                nodeEngine, new TaskAcknowledgeOperation(task, barrier, states));
+        return sendToCoordinator(new TaskAcknowledgeOperation(task, barrier, states));
+    }
+
+    @Override
+    public CompletionStage<Object> reportCheckpointError(TaskLocation task, Throwable failure) {
+        return sendToCoordinator(new CheckpointErrorReportOperation(task, failure));
     }
 
     @Override
     public InvocationFuture<Object> schemaChangeBeforeCheckpoint(TaskLocation task) {
-        return NodeEngineUtil.sendOperationToMasterNode(
-                nodeEngine, new TriggerSchemaChangeBeforeCheckpointOperation(task));
+        return sendToCoordinator(new TriggerSchemaChangeBeforeCheckpointOperation(task));
     }
 
     @Override
     public InvocationFuture<Object> schemaChangeAfterCheckpoint(TaskLocation task) {
-        return NodeEngineUtil.sendOperationToMasterNode(
-                nodeEngine, new TriggerSchemaChangeAfterCheckpointOperation(task));
+        return sendToCoordinator(new TriggerSchemaChangeAfterCheckpointOperation(task));
     }
 
     @Override
     public CompletionStage<Object> closeIdleReader(long jobId, TaskLocation task) {
         return HazelcastTaskCommands.send(
                 nodeEngine,
-                NodeEngineUtil.requireCoordinator(nodeEngine),
+                coordinator(),
                 false,
                 Command.CLOSE_IDLE_READER,
                 task,
@@ -121,7 +144,7 @@ public final class HazelcastWorkerTaskGateway
     public CompletionStage<Object> notifyLastCheckpoint(long jobId, TaskLocation task) {
         return HazelcastTaskCommands.send(
                 nodeEngine,
-                NodeEngineUtil.requireCoordinator(nodeEngine),
+                coordinator(),
                 false,
                 Command.READY_TO_CLOSE,
                 task,

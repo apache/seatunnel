@@ -33,6 +33,6 @@ public class RealtimeMetricsService extends RealtimeJobMetrics {
         super(
                 server.getEngineContext().getStateStores(),
                 coordinator,
-                server.getMemberBindings().workerMetrics());
+                server.getMemberGateways().workerMetrics());
     }
 }
