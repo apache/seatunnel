@@ -19,8 +19,6 @@ package org.apache.seatunnel.engine.server.rpc;
 
 import org.apache.seatunnel.api.annotation.Experimental;
 
-import java.util.concurrent.CompletableFuture;
-
 /**
  * Carries coordinator-directed operations of the data plane.
  *
@@ -41,5 +39,5 @@ public interface TaskRpcTransport {
      * @param operation operation to send
      * @return future of the decoded response
      */
-    CompletableFuture<Object> callCoordinator(RpcOperation operation);
+    java.util.concurrent.CompletableFuture<Object> callCoordinator(RpcOperation operation);
 }

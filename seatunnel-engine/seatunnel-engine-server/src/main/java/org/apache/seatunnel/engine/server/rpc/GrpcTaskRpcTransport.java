@@ -22,7 +22,6 @@ import org.apache.seatunnel.engine.cluster.exception.ClusterUnavailableException
 import org.apache.seatunnel.engine.rpc.GrpcRpcClient;
 
 import java.util.Objects;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -76,9 +75,10 @@ public final class GrpcTaskRpcTransport implements TaskRpcTransport, AutoCloseab
     }
 
     @Override
-    public CompletableFuture<Object> callCoordinator(RpcOperation operation) {
+    public java.util.concurrent.CompletableFuture<Object> callCoordinator(RpcOperation operation) {
         Objects.requireNonNull(operation, "operation");
-        return CompletableFuture.supplyAsync(() -> invoke(operation), executor);
+        return java.util.concurrent.CompletableFuture.supplyAsync(
+                () -> invoke(operation), executor);
     }
 
     private Object invoke(RpcOperation operation) {

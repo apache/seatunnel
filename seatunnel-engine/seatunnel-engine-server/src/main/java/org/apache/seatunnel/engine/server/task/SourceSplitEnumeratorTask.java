@@ -56,7 +56,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.ExecutionException;
@@ -379,7 +378,7 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
     }
 
     private void sendToActiveReader(Barrier barrier) {
-        List<CompletableFuture<?>> futures = new ArrayList<>();
+        List<java.util.concurrent.CompletableFuture<?>> futures = new ArrayList<>();
         taskMemberMapping.forEach(
                 (location, address) -> {
                     if (barrier.closedTasks().contains(location)) {
@@ -395,7 +394,7 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
                                     .sendToMember(
                                             new BarrierFlowOperation(barrier, location), address));
                 });
-        futures.forEach(CompletableFuture::join);
+        futures.forEach(java.util.concurrent.CompletableFuture::join);
     }
 
     @Override

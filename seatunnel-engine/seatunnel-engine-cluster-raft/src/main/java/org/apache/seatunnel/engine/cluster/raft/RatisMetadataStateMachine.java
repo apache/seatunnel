@@ -46,7 +46,6 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.util.List;
 import java.util.Objects;
-import java.util.concurrent.CompletableFuture;
 
 /**
  * Ratis state machine that owns the authoritative metadata on every controller.
@@ -89,7 +88,8 @@ public class RatisMetadataStateMachine extends BaseStateMachine {
     }
 
     @Override
-    public CompletableFuture<Message> applyTransaction(TransactionContext trx) {
+    public java.util.concurrent.CompletableFuture<Message> applyTransaction(
+            TransactionContext trx) {
         try {
             LogEntryProto entry = Objects.requireNonNull(trx.getLogEntry(), "log entry");
             byte[] payload = entry.getStateMachineLogEntry().getLogData().toByteArray();
@@ -97,7 +97,7 @@ public class RatisMetadataStateMachine extends BaseStateMachine {
                     MetadataCodec.decodeBatch(payload);
             metadata.applyBatch(records);
             updateLastAppliedTermIndex(entry.getTerm(), entry.getIndex());
-            return CompletableFuture.completedFuture(
+            return java.util.concurrent.CompletableFuture.completedFuture(
                     Message.valueOf(ByteString.copyFromUtf8(Long.toString(entry.getIndex()))));
         } catch (RuntimeException e) {
             return JavaUtils.completeExceptionally(e);
@@ -143,14 +143,15 @@ public class RatisMetadataStateMachine extends BaseStateMachine {
      * decision instead of this method.
      */
     @Override
-    public CompletableFuture<Message> query(Message request) {
+    public java.util.concurrent.CompletableFuture<Message> query(Message request) {
         return JavaUtils.completeExceptionally(
                 new UnsupportedOperationException(
                         "Metadata queries are served from the coordinator's local mirror"));
     }
 
     @Override
-    public CompletableFuture<Message> queryStale(Message request, long minIndex) {
+    public java.util.concurrent.CompletableFuture<Message> queryStale(
+            Message request, long minIndex) {
         return query(request);
     }
 

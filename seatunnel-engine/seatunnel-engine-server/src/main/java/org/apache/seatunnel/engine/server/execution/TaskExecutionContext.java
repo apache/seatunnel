@@ -35,8 +35,6 @@ import com.hazelcast.core.HazelcastInstance;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import com.hazelcast.spi.impl.operationservice.Operation;
 
-import java.util.concurrent.CompletableFuture;
-
 public class TaskExecutionContext {
 
     private final Task task;
@@ -90,10 +88,11 @@ public class TaskExecutionContext {
      * @return future of the response
      */
     @SuppressWarnings("unchecked")
-    public <E> CompletableFuture<E> sendToMaster(Operation operation) {
+    public <E> java.util.concurrent.CompletableFuture<E> sendToMaster(Operation operation) {
         TaskRpcTransport transport = this.rpcTransport;
         if (transport != null && operation instanceof RpcOperation) {
-            return (CompletableFuture<E>) transport.callCoordinator((RpcOperation) operation);
+            return (java.util.concurrent.CompletableFuture<E>)
+                    transport.callCoordinator((RpcOperation) operation);
         }
         if (nodeEngine == null) {
             throw new ClusterUnavailableException(
@@ -118,7 +117,8 @@ public class TaskExecutionContext {
      * @param <E> response type
      * @return future of the response
      */
-    public <E> CompletableFuture<E> sendToMember(Operation operation, Address memberID) {
+    public <E> java.util.concurrent.CompletableFuture<E> sendToMember(
+            Operation operation, Address memberID) {
         if (nodeEngine == null) {
             throw new ClusterUnavailableException(
                     "Task "

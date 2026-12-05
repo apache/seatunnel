@@ -35,7 +35,6 @@ import org.mockito.Mockito;
 import com.hazelcast.cluster.Address;
 import com.hazelcast.spi.impl.operationservice.Operation;
 
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -49,14 +48,14 @@ class TaskRpcTransportTest {
         TaskRpcTransport transport =
                 operation -> {
                     sent.set(operation);
-                    return CompletableFuture.completedFuture("accepted");
+                    return java.util.concurrent.CompletableFuture.completedFuture("accepted");
                 };
         TaskExecutionContext context = context(transport);
         TaskLocation location = new TaskLocation(new TaskGroupLocation(1L, 2, 3L), 4L, 0);
         TaskReportStatusOperation operation =
                 new TaskReportStatusOperation(location, SeaTunnelTaskState.RUNNING);
 
-        CompletableFuture<Object> future = context.sendToMaster(operation);
+        java.util.concurrent.CompletableFuture<Object> future = context.sendToMaster(operation);
 
         Assertions.assertEquals("accepted", future.join());
         Assertions.assertSame(operation, sent.get());
@@ -70,7 +69,7 @@ class TaskRpcTransportTest {
     @Test
     void aPlainOperationWithoutAHazelcastNodeFailsWithAControlPlaneError() {
         TaskExecutionContext context =
-                context(operation -> CompletableFuture.completedFuture(null));
+                context(operation -> java.util.concurrent.CompletableFuture.completedFuture(null));
 
         ClusterUnavailableException failure =
                 Assertions.assertThrows(
@@ -83,7 +82,7 @@ class TaskRpcTransportTest {
     @Test
     void aMemberSendWithoutAHazelcastNodeFailsWithAControlPlaneError() {
         TaskExecutionContext context =
-                context(operation -> CompletableFuture.completedFuture(null));
+                context(operation -> java.util.concurrent.CompletableFuture.completedFuture(null));
 
         ClusterUnavailableException failure =
                 Assertions.assertThrows(
@@ -136,7 +135,7 @@ class TaskRpcTransportTest {
                         },
                         executor,
                         true)) {
-            CompletableFuture<Object> future =
+            java.util.concurrent.CompletableFuture<Object> future =
                     transport.callCoordinator(
                             new TaskReportStatusOperation(
                                     new TaskLocation(new TaskGroupLocation(1L, 1, 1L), 1L, 0),
