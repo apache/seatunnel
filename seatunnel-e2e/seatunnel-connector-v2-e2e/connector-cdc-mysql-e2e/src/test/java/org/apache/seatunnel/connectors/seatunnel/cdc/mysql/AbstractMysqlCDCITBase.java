@@ -1082,28 +1082,30 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
 
     /**
      * Verifies that a restore with a table added after the savepoint keeps every change of the
-     * existing tables exactly once, and that the restored split walks through the
-     * snapshot-to-incremental transition of the added table.
+     * existing tables exactly once, and that the restored split delivers every change of the added
+     * table around its snapshot-to-incremental transition.
      *
-     * <p>The rows of this case span that transition deterministically:
+     * <p>The rows of this case are appended in four steps:
      *
      * <ul>
      *   <li>rows 1-99 are the snapshot of the two tables the job starts with;
      *   <li>rows 100-109 are committed after that snapshot and before the savepoint;
      *   <li>rows 200-209 are committed while the job is stopped, so they are after the offset
-     *       stored in the savepoint and before the snapshot high watermark of the table added after
-     *       the restore: the restored split replays them before it reaches the watermark, i.e.
-     *       while the emitter still resolves the position for the phase check;
-     *   <li>rows 300-309 are committed right after the restore, on either side of the watermark of
-     *       the added table;
+     *       stored in the savepoint and before the snapshot of the table added after the restore;
+     *   <li>rows 300-309 are committed right after the restore;
      *   <li>rows 400-409 are committed only after the snapshot rows of the added table already
-     *       reached the sink, so they are strictly after its high watermark and the split enters
-     *       the pure increment phase on the first of them.
+     *       reached the sink, so they are delivered after that snapshot.
      * </ul>
      *
      * <p>The append-only sink copy of each table exposes the multiplicity of every row: a record
      * emitted twice shows up as a duplicate id and a lost record as a missing id. The assertions
      * below pin the exact identities and multiplicities before the recovery point and after it.
+     *
+     * <p>What this native case does not observe is the individual event on which the emitter
+     * changes its phase, or which side of the added table's high watermark each concurrent append
+     * falls on: it observes the delivery of the appended rows around that transition. The precise
+     * transition evidence is the emitter unit cases in {@code IncrementalSourceRecordEmitterTest},
+     * which drive explicit offsets through the phase check.
      *
      * @param container engine test container used to run, savepoint and restore the job
      * @throws Exception when savepoint or restore fails
