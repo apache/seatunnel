@@ -66,16 +66,16 @@ public final class ClusterConfigurationValidator {
                             + capabilities.name()
                             + " control plane provides only shared workers. "
                             + "Set seatunnel.engine.worker-mode to shared, or select the Raft "
-                            + "control plane once it is available.");
+                            + "control plane.");
         }
     }
 
     /**
-     * Rejects a backend this build cannot start yet.
+     * Rejects starting a Hazelcast member when the quorum control plane is selected.
      *
-     * <p>The quorum control plane is implemented in its own modules and its configuration is
-     * validated here, but the engine still boots the Hazelcast control plane. Refusing {@code raft}
-     * at startup keeps an operator from believing metadata is replicated when it is not.
+     * <p>The quorum control plane runs in controller and worker processes assembled by the starter,
+     * not in a Hazelcast member. A Hazelcast member started with {@code cluster.backend=raft} would
+     * silently serve a second, unreplicated control plane, so it is refused.
      *
      * @param engineConfig parsed engine configuration
      * @throws IllegalStateException when the quorum control plane is selected
@@ -86,9 +86,11 @@ public final class ClusterConfigurationValidator {
         }
         if (engineConfig.getClusterConfig().getBackend() == ClusterBackend.RAFT) {
             throw new IllegalStateException(
-                    "cluster.backend=raft passes configuration validation, but this build still "
-                            + "starts the Hazelcast control plane. Set cluster.backend=hazelcast "
-                            + "until the quorum control plane is enabled in the engine.");
+                    "cluster.backend=raft does not start a Hazelcast member. Start controller and "
+                            + "worker processes with seatunnel-cluster.sh (its role flags select the "
+                            + "quorum component), seatunnel-quorum-controller.sh or "
+                            + "seatunnel-quorum-worker.sh; set cluster.backend=hazelcast only to "
+                            + "keep the Hazelcast control plane.");
         }
     }
 
