@@ -48,52 +48,52 @@
             <classifier>hazelcast</classifier>
             <scope>provided</scope>
         </dependency>
+        <dependency>
+            <groupId>org.apache.seatunnel</groupId>
+            <artifactId>seatunnel-engine-hazelcast-compat</artifactId>
+            <version>${project.version}</version>
+            <scope>provided</scope>
+        </dependency>
         <!-- Zeta provider libraries shared by the release and CI distributions. -->
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>zeta-cluster-hazelcast</artifactId>
+            <artifactId>seatunnel-engine-cluster-hazelcast</artifactId>
             <version>${project.version}</version>
             <scope>provided</scope>
         </dependency>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>zeta-store-hazelcast</artifactId>
+            <artifactId>seatunnel-engine-store-hazelcast</artifactId>
             <version>${project.version}</version>
             <scope>provided</scope>
         </dependency>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>zeta-store-rocksdb</artifactId>
+            <artifactId>seatunnel-engine-store-rocksdb</artifactId>
             <version>${project.version}</version>
             <scope>provided</scope>
         </dependency>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>zeta-hazelcast-config</artifactId>
+            <artifactId>seatunnel-engine-store-hazelcast-imap-file</artifactId>
             <version>${project.version}</version>
             <scope>provided</scope>
         </dependency>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>zeta-hazelcast-compat</artifactId>
+            <artifactId>seatunnel-engine-store-checkpoint-local-file</artifactId>
             <version>${project.version}</version>
             <scope>provided</scope>
         </dependency>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>zeta-hazelcast-client</artifactId>
+            <artifactId>seatunnel-engine-store-checkpoint-hdfs</artifactId>
             <version>${project.version}</version>
             <scope>provided</scope>
         </dependency>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>zeta-hazelcast-server</artifactId>
-            <version>${project.version}</version>
-            <scope>provided</scope>
-        </dependency>
-        <dependency>
-            <groupId>org.apache.seatunnel</groupId>
-            <artifactId>zeta-cluster-hazelcast</artifactId>
+            <artifactId>seatunnel-engine-cluster-hazelcast</artifactId>
             <version>${project.version}</version>
             <classifier>vendor</classifier>
             <scope>provided</scope>

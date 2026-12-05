@@ -82,7 +82,7 @@
         </dependency>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>checkpoint-storage-hdfs</artifactId>
+            <artifactId>seatunnel-engine-store-checkpoint-hdfs</artifactId>
             <version>${project.version}</version>
         </dependency>
         <dependency>

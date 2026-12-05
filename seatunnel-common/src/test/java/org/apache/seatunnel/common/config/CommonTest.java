@@ -54,8 +54,8 @@ public class CommonTest {
         Path lib = Files.createDirectory(home.resolve("lib"));
         Path driver = Files.createFile(lib.resolve("jdbc.jar"));
         Path custom = Files.createDirectory(lib.resolve("custom"));
-        Path extension = Files.createFile(custom.resolve("seatunnel-zeta-extension.jar"));
-        Files.createFile(lib.resolve("seatunnel-zeta-rocksdbjni-9.10.0.jar"));
+        Path extension = Files.createFile(custom.resolve("seatunnel-engine-extension.jar"));
+        Files.createFile(lib.resolve("seatunnel-engine-rocksdbjni-9.10.0.jar"));
         String original = Common.getSeaTunnelHome();
         try {
             Common.setSeaTunnelHome(home.toString());

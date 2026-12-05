@@ -2043,7 +2043,7 @@ Checkpoint 信息字段：
 
 ## Zeta 作业控制 RPC
 
-`org.apache.seatunnel:zeta-rpc` Java 客户端使用 REST API 已有的 Jetty 监听器、认证过滤器和 TLS 配置。URI 包含配置的上下文路径及 `/zeta/rpc` 后缀。客户端可单独传入 `java.net.Authenticator` 提供 HTTP 认证信息。
+`org.apache.seatunnel:seatunnel-engine-rpc` Java 客户端使用 REST API 已有的 Jetty 监听器、认证过滤器和 TLS 配置。URI 包含配置的上下文路径及 `/zeta/rpc` 后缀。客户端可单独传入 `java.net.Authenticator` 提供 HTTP 认证信息。
 
 ```java
 ZetaRpcClient rpc = new ZetaRpcClient(

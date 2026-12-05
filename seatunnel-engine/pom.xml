@@ -24,27 +24,31 @@
     <artifactId>seatunnel-engine</artifactId>
     <packaging>pom</packaging>
     <name>SeaTunnel : Engine :</name>
-
     <modules>
-        <module>zeta-control-plane</module>
-        <module>seatunnel-engine-client</module>
+        <module>seatunnel-engine-control-plane</module>
         <module>seatunnel-engine-base</module>
-        <module>seatunnel-engine-common</module>
-        <module>seatunnel-engine-runtime</module>
-        <module>seatunnel-engine-server</module>
         <module>seatunnel-engine-planner</module>
+        <module>seatunnel-engine-runtime</module>
+        <module>seatunnel-engine-common</module>
         <module>seatunnel-engine-core</module>
-        <module>seatunnel-engine-storage</module>
-        <module>seatunnel-engine-serializer</module>
+        <module>seatunnel-engine-client</module>
+        <module>seatunnel-engine-server</module>
         <module>seatunnel-engine-ui</module>
+        <module>maven-relocations/imap-storage-api</module>
+        <module>maven-relocations/checkpoint-storage-api</module>
+        <module>maven-relocations/imap-storage-file</module>
+        <module>maven-relocations/checkpoint-storage-local-file</module>
+        <module>maven-relocations/checkpoint-storage-hdfs</module>
+        <module>maven-relocations/imap-storage-plugins</module>
+        <module>maven-relocations/checkpoint-storage-plugins</module>
+        <module>maven-relocations/seatunnel-engine-storage</module>
+        <module>maven-relocations/seatunnel-engine-serializer</module>
     </modules>
-
     <properties>
         <!--  SeaTunnel Engine use     -->
         <disruptor.version>3.4.4</disruptor.version>
         <oshi.version>6.6.5</oshi.version>
     </properties>
-
     <dependencyManagement>
         <dependencies>
             <!-- SeaTunnel engine use begin -->
@@ -61,7 +65,6 @@
             </dependency>
         </dependencies>
     </dependencyManagement>
-
     <dependencies>
         <dependency>
             <groupId>org.scala-lang</groupId>
@@ -69,4 +72,40 @@
             <scope>provided</scope>
         </dependency>
     </dependencies>
+    <build>
+        <pluginManagement>
+            <plugins>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-enforcer-plugin</artifactId>
+                    <version>3.4.1</version>
+                    <executions>
+                        <execution>
+                            <id>enforce-control-plane-boundaries</id>
+                            <configuration>
+                                <rules>
+                                    <bannedDependencies>
+                                        <searchTransitive>true</searchTransitive>
+                                        <excludes>
+                                            <exclude>com.hazelcast:*</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-shade-hazelcast</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-engine-hazelcast-compat</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-engine-cluster-*</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-engine-store-*</exclude>
+                                        </excludes>
+                                        <includes>
+                                            <include>org.apache.seatunnel:seatunnel-engine-cluster-api</include>
+                                            <include>org.apache.seatunnel:seatunnel-engine-store-api</include>
+                                            <include>*:*:*:*:test</include>
+                                        </includes>
+                                        <message>Bind concrete cluster and storage providers at engine startup.</message>
+                                    </bannedDependencies>
+                                </rules>
+                            </configuration>
+                        </execution>
+                    </executions>
+                </plugin>
+            </plugins>
+        </pluginManagement>
+    </build>
 </project>

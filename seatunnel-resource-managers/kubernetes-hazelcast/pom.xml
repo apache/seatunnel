@@ -34,7 +34,7 @@
         </dependency>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>zeta-hazelcast-client</artifactId>
+            <artifactId>seatunnel-engine-hazelcast-compat</artifactId>
             <version>${project.version}</version>
             <scope>provided</scope>
         </dependency>

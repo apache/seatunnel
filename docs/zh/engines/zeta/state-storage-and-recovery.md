@@ -42,6 +42,16 @@ seatunnel:
 Worker 重启任务时从当前 Coordinator 读取快照。Coordinator 切换后，本地指标从空视图开始，
 各 Worker 下次上报时重新填充。请在所有成员升级后启用此选项。作业恢复信息和 savepoint 沿用原有存储。
 
+发行包在 `lib/` 装配存储实现。使用 Maven 的用户可以沿用 3.1.0 的存储坐标，更新版本后由 relocation POM 解析到对应的引擎制品。
+
+| 制品 | 职责 |
+|---|---|
+| `seatunnel-engine-store-api` | 控制状态访问、`IMapStorageFactory` 和 `CheckpointStorageFactory` 契约 |
+| `seatunnel-engine-store-hazelcast` | 分布式恢复元数据和 Hazelcast `MapStore` 适配 |
+| `seatunnel-engine-store-hazelcast-imap-file` | Hazelcast IMap 的文件持久化和 WAL 重放，保留原 `IMapStorageFactory` 工厂标识 `hdfs` |
+| `seatunnel-engine-store-checkpoint-local-file` 和 `seatunnel-engine-store-checkpoint-hdfs` | 通过 `localfile` 或 `hdfs` 读写 Checkpoint 和 Savepoint |
+| `seatunnel-engine-store-rocksdb` | 可选的本地监控摘要和 Task 指标 |
+
 ## 1. Checkpoint 存储
 
 ### 存储内容

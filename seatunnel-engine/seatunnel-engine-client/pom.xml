@@ -21,14 +21,12 @@
         <artifactId>seatunnel-engine</artifactId>
         <version>${revision}</version>
     </parent>
-
     <artifactId>seatunnel-engine-client</artifactId>
     <name>SeaTunnel : Engine : Client</name>
-
     <dependencies>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>zeta-rpc</artifactId>
+            <artifactId>seatunnel-engine-rpc</artifactId>
             <version>${project.version}</version>
         </dependency>
         <dependency>
@@ -43,8 +41,14 @@
         </dependency>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>zeta-hazelcast-client</artifactId>
+            <artifactId>seatunnel-engine-hazelcast-compat</artifactId>
             <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.seatunnel</groupId>
+            <artifactId>seatunnel-engine-store-checkpoint-local-file</artifactId>
+            <version>${project.version}</version>
+            <scope>runtime</scope>
         </dependency>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>

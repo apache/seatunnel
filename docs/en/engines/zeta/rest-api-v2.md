@@ -2067,7 +2067,7 @@ without a `jobId` in that case fails with `Please provide jobId when start with 
 
 ## Zeta job-control RPC
 
-The `org.apache.seatunnel:zeta-rpc` Java client uses the same Jetty listener, authentication filter and TLS settings as the REST API. The URI includes the configured context path followed by `/zeta/rpc`. An optional per-client `java.net.Authenticator` supplies HTTP credentials.
+The `org.apache.seatunnel:seatunnel-engine-rpc` Java client uses the same Jetty listener, authentication filter and TLS settings as the REST API. The URI includes the configured context path followed by `/zeta/rpc`. An optional per-client `java.net.Authenticator` supplies HTTP credentials.
 
 ```java
 ZetaRpcClient rpc = new ZetaRpcClient(

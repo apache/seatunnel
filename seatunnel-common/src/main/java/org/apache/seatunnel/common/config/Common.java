@@ -144,7 +144,7 @@ public class Common {
 
     /**
      * Lists the job libraries under lib/ and its immediate subdirectories for external runtimes.
-     * The binary distribution reserves the top-level seatunnel-zeta- prefix for engine providers.
+     * The binary distribution reserves the top-level seatunnel-engine- prefix for engine providers.
      *
      * @return JARs which may be added to a job's classpath
      */
@@ -161,7 +161,7 @@ public class Common {
                                     !libRootDir.equals(it.getParent())
                                             || !it.getFileName()
                                                     .toString()
-                                                    .startsWith("seatunnel-zeta-"))
+                                                    .startsWith("seatunnel-engine-"))
                     .collect(Collectors.toList());
         } catch (IOException e) {
             throw new RuntimeException(e);

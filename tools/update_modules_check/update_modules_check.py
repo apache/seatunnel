@@ -105,7 +105,7 @@ def get_cv2_e2e_modules(files):
     get_modules(files, 2, "connector-", "seatunnel-connector-v2-e2e")
 
 
-def get_engine_modules(files):
+def get_engine_modules():
     # We don't run all connector e2e when engine module update
     print(",connector-seatunnel-e2e-base,connector-console-seatunnel-e2e")
 
@@ -337,7 +337,7 @@ def main(argv):
     elif argv[1] == "cv2-e2e":
         get_cv2_e2e_modules(argv[2])
     elif argv[1] == "engine":
-        get_engine_modules(argv[2])
+        get_engine_modules()
     elif argv[1] == "standalone":
         get_standalone_modules(argv[2])
     elif argv[1] == "engine-e2e":

@@ -25,17 +25,17 @@
             <useTransitiveDependencies>true</useTransitiveDependencies>
             <unpack>false</unpack>
             <outputDirectory>/lib</outputDirectory>
-            <outputFileNameMapping>seatunnel-${artifact.file.name}</outputFileNameMapping>
+            <outputFileNameMapping>${artifact.file.name}</outputFileNameMapping>
             <scope>provided</scope>
             <includes>
-                <include>org.apache.seatunnel:zeta-cluster-hazelcast:jar</include>
-                <include>org.apache.seatunnel:zeta-store-hazelcast:jar</include>
-                <include>org.apache.seatunnel:zeta-store-rocksdb:jar</include>
-                <include>org.apache.seatunnel:zeta-hazelcast-config:jar</include>
-                <include>org.apache.seatunnel:zeta-hazelcast-compat:jar</include>
-                <include>org.apache.seatunnel:zeta-hazelcast-client:jar</include>
-                <include>org.apache.seatunnel:zeta-hazelcast-server:jar</include>
-                <include>org.apache.seatunnel:zeta-cluster-hazelcast:jar:vendor</include>
+                <include>org.apache.seatunnel:seatunnel-engine-cluster-hazelcast:jar</include>
+                <include>org.apache.seatunnel:seatunnel-engine-store-hazelcast:jar</include>
+                <include>org.apache.seatunnel:seatunnel-engine-store-rocksdb:jar</include>
+                <include>org.apache.seatunnel:seatunnel-engine-hazelcast-compat:jar</include>
+                <include>org.apache.seatunnel:seatunnel-engine-store-hazelcast-imap-file:jar</include>
+                <include>org.apache.seatunnel:seatunnel-engine-store-checkpoint-local-file:jar</include>
+                <include>org.apache.seatunnel:seatunnel-engine-store-checkpoint-hdfs:jar</include>
+                <include>org.apache.seatunnel:seatunnel-engine-cluster-hazelcast:jar:vendor</include>
             </includes>
         </dependencySet>
         <dependencySet>
@@ -43,7 +43,7 @@
             <useTransitiveDependencies>true</useTransitiveDependencies>
             <unpack>false</unpack>
             <outputDirectory>/lib</outputDirectory>
-            <outputFileNameMapping>seatunnel-zeta-${artifact.file.name}</outputFileNameMapping>
+            <outputFileNameMapping>seatunnel-engine-${artifact.file.name}</outputFileNameMapping>
             <scope>provided</scope>
             <includes>
                 <include>org.rocksdb:rocksdbjni:jar</include>

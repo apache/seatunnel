@@ -48,6 +48,16 @@ Workers read the latest report from the active coordinator on task restart. Afte
 failover the local view starts empty and workers repopulate it with their next reports.
 Enable this option once all members have been upgraded. Job recovery and savepoints use their existing stores.
 
+The distribution installs these providers in `lib/`. Maven users can keep the 3.1.0 storage coordinates when updating the version. Their relocation POMs resolve the corresponding engine artifacts.
+
+| Artifact | Responsibility |
+|---|---|
+| `seatunnel-engine-store-api` | Control state, `IMapStorageFactory` and `CheckpointStorageFactory` contracts |
+| `seatunnel-engine-store-hazelcast` | Distributed recovery metadata and the Hazelcast `MapStore` adapter |
+| `seatunnel-engine-store-hazelcast-imap-file` | File persistence and WAL replay for Hazelcast IMap. The released `IMapStorageFactory` identifier is `hdfs`. |
+| `seatunnel-engine-store-checkpoint-local-file` and `seatunnel-engine-store-checkpoint-hdfs` | Checkpoint and savepoint files selected by `localfile` or `hdfs` |
+| `seatunnel-engine-store-rocksdb` | Optional local monitoring summaries and task metrics |
+
 ## 1. Checkpoint Storage
 
 ### What is stored

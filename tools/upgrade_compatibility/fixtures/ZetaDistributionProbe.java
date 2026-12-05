@@ -25,21 +25,28 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /** Checks the provider and SDK classpath exposed by an extracted Zeta distribution. */
 public final class ZetaDistributionProbe {
 
+    private static final Pattern CLASS_NAME =
+            Pattern.compile("(?:org/apache/seatunnel|com/hazelcast)/[A-Za-z0-9_$/]+");
+
     public static void main(String[] args) throws Exception {
         Path home = Paths.get(args[0]).toRealPath();
         checkEngineClasspath(home);
         Path lib = home.resolve("lib");
-        check(lib, "org.apache.seatunnel.engine.common.config.ConfigProvider", "hazelcast-config");
-        check(lib, "org.apache.seatunnel.engine.client.SeaTunnelClient", "hazelcast-client");
+        check(lib, "org.apache.seatunnel.engine.common.config.ConfigProvider", "hazelcast-compat");
+        check(lib, "org.apache.seatunnel.engine.client.SeaTunnelClient", "hazelcast-compat");
         check(
                 lib,
                 "org.apache.seatunnel.engine.hazelcast.compat.LegacyJobOperations",
@@ -47,11 +54,11 @@ public final class ZetaDistributionProbe {
         check(
                 lib,
                 "org.apache.seatunnel.engine.server.HazelcastMemberProvider",
-                "hazelcast-server");
+                "hazelcast-compat");
         check(
                 lib,
                 "org.apache.seatunnel.engine.server.rest.service.LogService",
-                "hazelcast-server");
+                "hazelcast-compat");
         check(
                 lib,
                 "org.apache.seatunnel.engine.cluster.hazelcast.HazelcastClusterBackend",
@@ -64,6 +71,9 @@ public final class ZetaDistributionProbe {
                 lib,
                 "org.apache.seatunnel.engine.server.common.statestore.checkpoint.hazelcast.HazelcastCheckpointOverviewStateStore",
                 "store-hazelcast");
+        check(lib, "org.apache.seatunnel.engine.imap.storage.file.IMapFileStorageFactory", "store-hazelcast-imap-file");
+        check(lib, "org.apache.seatunnel.engine.checkpoint.storage.localfile.LocalFileStorageFactory", "store-checkpoint-local-file");
+        check(lib, "org.apache.seatunnel.engine.checkpoint.storage.hdfs.HdfsStorageFactory", "store-checkpoint-hdfs");
         check(lib, "org.rocksdb.RocksDB", "rocksdbjni");
         Path vendor = check(lib, "com.hazelcast.cluster.impl.MemberImpl", "cluster-hazelcast");
         if (!vendor.getFileName().toString().endsWith("-vendor.jar")) {
@@ -79,6 +89,20 @@ public final class ZetaDistributionProbe {
 
     private static void checkEngineClasspath(Path home) throws Exception {
         Path starter = home.resolve("starter/seatunnel-starter.jar");
+        Set<String> adapterClasses = new HashSet<>();
+        Path kubernetes = home.resolve("resource-managers/kubernetes");
+        for (Path directory : List.of(home.resolve("lib"), kubernetes)) {
+            for (Path jar : jars(directory)) {
+                if (adapter(jar)) {
+                    try (JarFile artifact = new JarFile(jar.toFile())) {
+                        artifact.stream().map(JarEntry::getName)
+                                .filter(name -> name.startsWith("org/apache/seatunnel/") && name.endsWith(".class"))
+                                .map(name -> name.substring(0, name.length() - ".class".length()))
+                                .forEach(adapterClasses::add);
+                    }
+                }
+            }
+        }
         List<URL> urls = new ArrayList<>();
         urls.add(starter.toUri().toURL());
         for (Path directory : List.of(home.resolve("lib"), home.resolve("starter/logging"))) {
@@ -99,17 +123,18 @@ public final class ZetaDistributionProbe {
                     link(
                             starter,
                             core,
+                            adapterClasses,
                             "org/apache/seatunnel/engine/",
                             "org/apache/seatunnel/core/starter/seatunnel/");
             Class.forName("org.apache.seatunnel.engine.server.WorkerTaskExecutor", false, core);
             Class.forName("org.apache.seatunnel.engine.server.JobDispatcher", false, core);
             System.out.println(
                     "Linked " + linked + " engine and launcher classes without Hazelcast");
-            checkKubernetes(home.resolve("resource-managers/kubernetes"), core);
+            checkKubernetes(kubernetes, core, adapterClasses);
         }
     }
 
-    private static void checkKubernetes(Path directory, ClassLoader core) throws Exception {
+    private static void checkKubernetes(Path directory, ClassLoader core, Set<String> adapterClasses) throws Exception {
         List<URL> platform = new ArrayList<>();
         List<URL> compatibility = new ArrayList<>();
         List<Path> nativeJars = new ArrayList<>();
@@ -129,7 +154,7 @@ public final class ZetaDistributionProbe {
                                 ZetaDistributionProbe.class.getClassLoader())) {
             int linked = 0;
             for (Path jar : nativeJars) {
-                linked += link(jar, nativeLoader, "org/apache/seatunnel/resource/kubernetes/");
+                linked += link(jar, nativeLoader, adapterClasses, "org/apache/seatunnel/resource/kubernetes/");
             }
             Class.forName(base + "KubernetesApplicationPlatformFactory", true, nativeLoader);
             requireErrorType(nativeLoader, base + "exception.KubernetesRequestException");
@@ -169,7 +194,7 @@ public final class ZetaDistributionProbe {
         return jar.getFileName().toString().contains("hazelcast");
     }
 
-    private static int link(Path artifact, ClassLoader loader, String... packages)
+    private static int link(Path artifact, ClassLoader loader, Set<String> adapterClasses, String... packages)
             throws Exception {
         int linked = 0;
         try (JarFile jar = new JarFile(artifact.toFile())) {
@@ -179,9 +204,13 @@ public final class ZetaDistributionProbe {
                     continue;
                 }
                 try (InputStream input = jar.getInputStream(entry)) {
-                    if (new String(input.readAllBytes(), StandardCharsets.ISO_8859_1)
-                            .contains("com/hazelcast/")) {
-                        throw new AssertionError("Hazelcast bytecode reference in " + name);
+                    Matcher names = CLASS_NAME.matcher(
+                            new String(input.readAllBytes(), StandardCharsets.ISO_8859_1));
+                    while (names.find()) {
+                        String reference = names.group();
+                        if (reference.startsWith("com/hazelcast/") || adapterClasses.contains(reference)) {
+                            throw new AssertionError(name + " references backend class " + reference);
+                        }
                     }
                     Class<?> type =
                             Class.forName(
@@ -211,7 +240,7 @@ public final class ZetaDistributionProbe {
         JarURLConnection connection = (JarURLConnection) copies.get(0).openConnection();
         Path jar = Paths.get(connection.getJarFileURL().toURI());
         if (!jar.getParent().toRealPath().equals(lib.toRealPath())
-                || !jar.getFileName().toString().startsWith("seatunnel-zeta-" + artifact + "-")) {
+                || !jar.getFileName().toString().startsWith("seatunnel-engine-" + artifact + "-")) {
             throw new AssertionError("Unexpected provider of " + type + ": " + jar);
         }
         return jar;

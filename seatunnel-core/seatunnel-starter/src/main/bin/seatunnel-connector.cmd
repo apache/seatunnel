@@ -32,7 +32,7 @@ if "%~1" == "" (
 
 set "CLASS_PATH=%APP_DIR%\connectors\*;%APP_JAR%;%APP_DIR%\lib\seatunnel-transforms-v2.jar"
 
-for %%J in ("%APP_DIR%\lib\seatunnel-zeta-*.jar") do if exist "%%~fJ" call :appendEngineJar "%%~fJ"
+for %%J in ("%APP_DIR%\lib\seatunnel-engine-*.jar") do if exist "%%~fJ" call :appendEngineJar "%%~fJ"
 
 java -cp "%CLASS_PATH%" %LOAD_CLASS% %args% | findstr /v /c:"org.apache.seatunnel.plugin.discovery.AbstractPluginDiscovery"
 exit /b %ERRORLEVEL%

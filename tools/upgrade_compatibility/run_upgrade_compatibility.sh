@@ -478,6 +478,36 @@ verify_rest_submission() {
     done
 }
 
+verify_rpc_submission() {
+    local job=873104 endpoint="http://127.0.0.1:8080/zeta/rpc"
+    local cli="${CURRENT_DIST_DIR}/bin/seatunnel.sh" job_config="${RUN_DIR}/rpc-job.json"
+    local status="${RUN_DIR}/logs/rpc-status.log" expected
+    cat > "${job_config}" <<'JSON'
+{
+  "env": {"job.mode":"STREAMING","parallelism":1,"checkpoint.interval":10000},
+  "source": [{"plugin_name":"FakeSource","row.num":100000,"split.num":1,"split.read-interval":1000,
+              "schema":{"fields":{"id":"int"}}}],
+  "sink": [{"plugin_name":"Console"}]
+}
+JSON
+    run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${cli}" rpc "${endpoint}" submit "${job}" "${job_config}" \
+        > "${RUN_DIR}/logs/rpc-submit.log" 2>&1
+    for expected in RUNNING CANCELED; do
+        if [ "${expected}" = CANCELED ]; then
+            run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${cli}" rpc "${endpoint}" cancel "${job}" \
+                > "${RUN_DIR}/logs/rpc-cancel.log" 2>&1
+        fi
+        local deadline=$((SECONDS + JOB_TIMEOUT_SECONDS))
+        until run_with_timeout 35 "${cli}" rpc "${endpoint}" status "${job}" > "${status}" 2>&1 \
+            && grep -Fxq "${expected}" "${status}"; do
+            if grep -Eq '^(FAILED|FINISHED)$' "${status}" || (( SECONDS >= deadline )); then
+                fail "RPC job ${job} did not reach ${expected}; see ${status}"
+            fi
+            sleep 1
+        done
+    done
+}
+
 run_scenario() {
     stage "Prepare scenario ${SCENARIO}"
     require_file "${SCENARIO_DIR}/seatunnel.yaml"
@@ -537,6 +567,7 @@ run_scenario() {
     if [ "${OLD_SEATUNNEL_VERSION}" = "3.1.0" ]; then
         if [ "${SCENARIO}" = "generic-fake-localfile" ]; then
             verify_rest_submission
+            verify_rpc_submission
         fi
         verify_release_sdk > "${RUN_DIR}/logs/release-sdk.log" 2>&1
         run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${verification_client}/bin/seatunnel.sh" --list \

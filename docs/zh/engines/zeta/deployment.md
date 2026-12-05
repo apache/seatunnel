@@ -24,4 +24,4 @@ Local模式：只用于测试，每个任务都会启动一个独立的进程，
 
 ### 引擎运行时依赖
 
-Master、Worker 和客户端都需要部署完整的发行包。Zeta 启动时从 `lib/seatunnel-zeta-*.jar` 加载引擎后端及 RocksDB 原生库。升级安装目录或制作容器镜像时，请使用同一次构建生成的这些 JAR 和 `starter/seatunnel-starter.jar`。自行启动 Java 进程时，Linux 类路径可设置为 `starter/seatunnel-starter.jar:lib/*`，Windows 可设置为 `starter\seatunnel-starter.jar;lib\*`。Spark 和 Flink 分发作业依赖时会跳过发行包中的 Zeta 后端 JAR。
+Master、Worker 和客户端都需要部署完整的发行包。Zeta 启动时从 `lib/seatunnel-engine-*.jar` 加载引擎后端及 RocksDB 原生库。升级安装目录或制作容器镜像时，请使用同一次构建生成的这些 JAR 和 `starter/seatunnel-starter.jar`。自行启动 Java 进程时，Linux 类路径可设置为 `starter/seatunnel-starter.jar:lib/*`，Windows 可设置为 `starter\seatunnel-starter.jar;lib\*`。Spark 和 Flink 分发作业依赖时会跳过发行包中的 Zeta 后端 JAR。
