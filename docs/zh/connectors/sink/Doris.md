@@ -693,7 +693,7 @@ sink {
 
 ### 为什么出现"Label already exists"错误？
 
-Doris 通过 Stream Load label 去重，防止重复提交。连接器会为每个 sub-writer 追加一个基于源表的稳定区分段，非 2PC label 还会包含时间戳和进程内的序号。这样多表作业的各 sub-writer 不会冲突，重启后的 writer 也能中止自己遗留的 pre-committed 事务。Doris 的 label 最长 128 个字符，请尽量保持 `sink.label-prefix` 和库表名简短。如果仍然发生冲突，可以在重启前中止未提交的事务：`CANCEL LOAD WHERE LABEL LIKE 'your-prefix%'`。
+Doris 通过 Stream Load label 去重，防止重复提交。连接器会为每个 sub-writer 追加一个基于源表的稳定区分段，非 2PC label 还会包含时间戳和进程内的序号。这样多表作业的各 sub-writer 不会冲突，重启后的 writer 也能中止自己遗留的 pre-committed 事务。Doris 的默认 label 长度上限为128个字符；连接器按这个默认值约束生成的ASCII标签。连接器保留符合后缀预算的现有ASCII前缀（2PC为107字符，非2PC为92字符）；更长的ASCII前缀保留可读开头，并附加完整writer前缀（包含表和源表标识）的SHA-256摘要，不截断checkpoint或唯一性后缀。非法字符和服务器特有的Unicode标签处理保持不变。恢复时继续使用旧状态中保存的原始前缀清理事务；若它与新的活动前缀不同，还会清理活动前缀，防止升级后的第一个checkpoint完成前反复恢复时遗留预提交事务。对于经过摘要处理的标签，定位导入任务时应使用stream-load日志中的实际生成前缀。如果仍然发生冲突，可以在重启前中止未提交的事务：`CANCEL LOAD WHERE LABEL LIKE 'your-prefix%'`。
 
 ### Doris Sink 是否支持 CDC 的 DELETE 传播？
 
