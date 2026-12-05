@@ -161,7 +161,8 @@ class SeaTunnelQuorumControllerTest {
                     node.getCoordinatorService()::isCoordinatorActive,
                     30_000,
                     "active coordinator on the controller");
-            assertTrue(node.getCheckpointService() == null);
+            assertNotNull(node.getCheckpointService());
+            assertNotNull(node.getCheckpointMonitorService());
         }
     }
 

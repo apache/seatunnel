@@ -81,6 +81,8 @@ public final class QuorumControllerNode implements EngineRpcTarget, CoordinatorH
     private final SeaTunnelEngineContext engineContext;
     private final EventProcessor eventProcessor;
     private final ClassLoaderService classLoaderService;
+    private final CheckpointService checkpointService;
+    private final CheckpointMonitorService checkpointMonitorService;
     private final ScheduledExecutorService monitorService;
     private final BooleanSupplier coordinatorRole;
     private final TaskPayloadSerializer taskPayloadSerializer = new EngineJobPayloadSerializer();
@@ -103,6 +105,11 @@ public final class QuorumControllerNode implements EngineRpcTarget, CoordinatorH
         this.classLoaderService =
                 new DefaultClassLoaderService(
                         seaTunnelConfig.getEngineConfig().isClassloaderCacheMode(), null);
+        this.checkpointService =
+                new CheckpointService(seaTunnelConfig.getEngineConfig().getCheckpointConfig());
+        this.checkpointMonitorService =
+                CheckpointMonitorService.create(
+                        engineContext, seaTunnelConfig.getEngineConfig().getCheckpointConfig());
         this.monitorService =
                 Executors.newSingleThreadScheduledExecutor(
                         runnable -> {
@@ -282,14 +289,12 @@ public final class QuorumControllerNode implements EngineRpcTarget, CoordinatorH
 
     @Override
     public CheckpointService getCheckpointService() {
-        // Checkpoint storage is assembled with the checkpoint service on the controller later; a
-        // job with checkpointing enabled and no restore source falls back to the placeholder.
-        return null;
+        return checkpointService;
     }
 
     @Override
     public CheckpointMonitorService getCheckpointMonitorService() {
-        return null;
+        return checkpointMonitorService;
     }
 
     @Override
