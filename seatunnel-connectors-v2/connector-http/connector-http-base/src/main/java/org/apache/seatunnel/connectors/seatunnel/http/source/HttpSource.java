@@ -43,6 +43,7 @@ import org.apache.seatunnel.connectors.seatunnel.common.source.AbstractSingleSpl
 import org.apache.seatunnel.connectors.seatunnel.common.source.AbstractSingleSplitSource;
 import org.apache.seatunnel.connectors.seatunnel.common.source.SingleSplitReaderContext;
 import org.apache.seatunnel.connectors.seatunnel.http.config.HttpConfig;
+import org.apache.seatunnel.connectors.seatunnel.http.config.HttpPaginationType;
 import org.apache.seatunnel.connectors.seatunnel.http.config.HttpParameter;
 import org.apache.seatunnel.connectors.seatunnel.http.config.HttpSourceOptions;
 import org.apache.seatunnel.connectors.seatunnel.http.config.JsonField;
@@ -105,6 +106,10 @@ public class HttpSource extends AbstractSingleSplitSource<SeaTunnelRow> {
 
             if (pageConfig.hasPath(HttpSourceOptions.PAGE_TYPE.key())) {
                 pageInfo.setPageType(pageConfig.getString(HttpSourceOptions.PAGE_TYPE.key()));
+            }
+            if (pageInfo.getPageField() == null
+                    && !HttpPaginationType.CURSOR.getCode().equals(pageInfo.getPageType())) {
+                pageInfo.setPageField(HttpSourceOptions.PAGE_FIELD.defaultValue());
             }
             if (pageConfig.hasPath(HttpSourceOptions.PAGE_CURSOR_FIELD_NAME.key())) {
                 pageInfo.setPageCursorFieldName(
