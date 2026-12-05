@@ -288,6 +288,7 @@ The text of each license is the standard Apache 2.0 license.
      (Apache-2.0) hadoop-annotations (org.apache.hadoop:hadoop-annotations:3.1.4 - https://hadoop.apache.org)
      (Apache-2.0) hadoop-auth (org.apache.hadoop:hadoop-auth:3.1.4 - https://hadoop.apache.org)
      (Apache-2.0) hadoop-client (org.apache.hadoop:hadoop-client:3.1.4 - https://hadoop.apache.org)
+     (Apache-2.0) SeaTunnel shaded Hadoop client (org.apache.seatunnel:seatunnel-shade-hadoop3-uber:3.1.4-3.0.1 - https://github.com/apache/seatunnel-shade)
      (Apache-2.0) hadoop-common (org.apache.hadoop:hadoop-common:3.1.4 - https://hadoop.apache.org)
      (Apache-2.0) hadoop-hdfs-client (org.apache.hadoop:hadoop-hdfs-client:3.1.4 - https://hadoop.apache.org)
      (Apache-2.0) hadoop-mapreduce-client-common (org.apache.hadoop:hadoop-mapreduce-client-common:3.1.4 - https://hadoop.apache.org)
@@ -517,6 +518,10 @@ Apache-2.0 components use the Apache License text at the beginning of this file.
      (Apache-2.0) org.jetbrains:annotations:13.0 - https://github.com/JetBrains/java-annotations
      (Apache-2.0) org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.9.10 - https://github.com/JetBrains/kotlin
      (Apache-2.0) com.squareup.okhttp3:logging-interceptor:4.12.0 - https://github.com/square/okhttp
+     (Apache-2.0) com.squareup.okhttp3:logging-interceptor:4.11.0 - https://github.com/square/okhttp
+     (Apache-2.0) org.jetbrains.kotlin:kotlin-stdlib:1.8.21 - https://github.com/JetBrains/kotlin
+     (Apache-2.0) org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.8.21 - https://github.com/JetBrains/kotlin
+     (Apache-2.0) org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.21 - https://github.com/JetBrains/kotlin
      (Apache-2.0) io.prometheus:simpleclient:0.16.0 - https://github.com/prometheus/client_java
      (Apache-2.0) io.prometheus:simpleclient_tracer_otel:0.16.0 - https://github.com/prometheus/client_java
      (Apache-2.0) io.prometheus:simpleclient_tracer_common:0.16.0 - https://github.com/prometheus/client_java
