@@ -360,7 +360,8 @@
             <dependency>
                 <groupId>org.apache.seatunnel</groupId>
                 <artifactId>seatunnel-config-shade</artifactId>
-                <version>${project.version}</version>
+                <!-- release:prepare updates revision here for both the tag and the next development version. -->
+                <version>${revision}</version>
             </dependency>
             <dependency>
                 <groupId>commons-codec</groupId>
