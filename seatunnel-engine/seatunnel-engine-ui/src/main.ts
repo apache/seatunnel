@@ -22,10 +22,12 @@ import { createPinia } from 'pinia'
 import App from './App'
 import i18n from '@/locales'
 import router from './router'
+import { loadBranding } from '@/utils/branding'
 
 const app = createApp(App)
 
 app.use(router)
 app.use(createPinia())
 app.use(i18n)
+loadBranding()
 app.mount('#app')

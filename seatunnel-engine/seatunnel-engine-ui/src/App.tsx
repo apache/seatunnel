@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-import { defineComponent, watch } from 'vue'
+import { computed, defineComponent, watch } from 'vue'
 import {
   NConfigProvider,
   NMessageProvider,
@@ -27,6 +27,7 @@ import {
 } from 'naive-ui'
 import { useSettingStore } from '@/store/setting'
 import { useI18n } from 'vue-i18n'
+import { branding } from '@/utils/branding'
 
 const App = defineComponent({
   setup() {
@@ -41,11 +42,18 @@ const App = defineComponent({
       }
     )
 
-    const themeOverrides = {
-      common: {
-        primaryColor: settingStore.primaryColor
+    const themeOverrides = computed(() => {
+      const t = branding.token
+      const common: Record<string, string> = {
+        primaryColor: t.colorPrimary || settingStore.primaryColor
       }
-    }
+      if (t.colorInfo) common.infoColor = t.colorInfo
+      if (t.colorSuccess) common.successColor = t.colorSuccess
+      if (t.colorWarning) common.warningColor = t.colorWarning
+      if (t.colorError) common.errorColor = t.colorError
+      if (t.fontFamily) common.fontFamily = t.fontFamily
+      return { common }
+    })
     return {
       settingStore,
       themeOverrides
