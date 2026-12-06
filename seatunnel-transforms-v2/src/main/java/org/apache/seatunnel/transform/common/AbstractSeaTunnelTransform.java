@@ -32,6 +32,14 @@ import java.util.List;
 @Slf4j
 public abstract class AbstractSeaTunnelTransform<T, R> implements SeaTunnelTransform<T> {
 
+    /**
+     * Identifier this class had while its UID was implicit. Pinned so job plans serialized by older
+     * versions keep deserializing now that the class has an additional method, and so later changes
+     * cannot silently break them. The legacy fixtures under {@code src/test/resources} archive
+     * streams carrying this value.
+     */
+    private static final long serialVersionUID = 8110967804669404390L;
+
     protected final ErrorHandleWay rowErrorHandleWay;
     protected CatalogTable inputCatalogTable;
 
@@ -68,6 +76,25 @@ public abstract class AbstractSeaTunnelTransform<T, R> implements SeaTunnelTrans
     public void setInputCatalogTable(@NonNull CatalogTable inputCatalogTable) {
         this.inputCatalogTable = inputCatalogTable;
         this.outputCatalogTable = null;
+    }
+
+    /**
+     * Hands over the schema of the upstream transform after a schema change. A plain single-table
+     * transform has exactly one input, so the first table becomes its input catalog table.
+     *
+     * <p>The engine calls this plural form on every transform after the first one in the chain
+     * ({@code TransformFlowLifeCycle}). Without this bridge the interface's default no-op runs and
+     * a subclass override of {@link #setInputCatalogTable(CatalogTable)} is never reached.
+     *
+     * @param inputCatalogTables produced tables of the previous transform, never null when called
+     *     by the engine
+     */
+    @Override
+    public void setInputCatalogTables(List<CatalogTable> inputCatalogTables) {
+        if (inputCatalogTables == null || inputCatalogTables.isEmpty()) {
+            return;
+        }
+        setInputCatalogTable(inputCatalogTables.get(0));
     }
 
     @Override
