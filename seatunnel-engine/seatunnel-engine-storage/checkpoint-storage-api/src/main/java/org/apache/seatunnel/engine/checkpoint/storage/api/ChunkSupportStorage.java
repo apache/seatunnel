@@ -37,8 +37,8 @@ import java.util.List;
  * Implementations must keep every method of {@link CheckpointStorage} restricted to v1 files, so
  * existing callers observe no change.
  *
- * <p>Read failures are reported in two kinds, so restore can decide whether an older checkpoint may
- * be used: a {@link CorruptCheckpointException} means the data was read but its content is invalid;
+ * <p>Read failures are reported in two kinds, so restore can tell invalid content from a storage
+ * outage: a {@link CorruptCheckpointException} means the data was read but its content is invalid;
  * any other {@link CheckpointStorageException} means it could not be read at all, and the
  * checkpoint itself may be intact.
  */

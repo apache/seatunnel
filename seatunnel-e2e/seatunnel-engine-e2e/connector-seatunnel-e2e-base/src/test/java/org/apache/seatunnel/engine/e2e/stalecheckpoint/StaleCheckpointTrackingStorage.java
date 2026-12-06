@@ -65,9 +65,10 @@ public class StaleCheckpointTrackingStorage extends LocalFileStorage {
 
     /**
      * The engine selects the recovery point of a chunk-capable storage through this strict read
-     * instead of the getter above: it reads the v1 candidates newest write first and restores the
-     * first valid one. On a master takeover the first read is therefore the selected state, which
-     * is what the probe needs; a candidate that cannot be read is not recorded.
+     * instead of the getter above: it reads only the newest-written v1 candidate and restores it,
+     * or fails the restore if it is corrupt. On a master takeover this read is therefore the
+     * selected state, which is what the probe needs; a candidate that cannot be read is not
+     * recorded.
      */
     @Override
     public PipelineState readV1Checkpoint(V1CheckpointFile file) throws CheckpointStorageException {

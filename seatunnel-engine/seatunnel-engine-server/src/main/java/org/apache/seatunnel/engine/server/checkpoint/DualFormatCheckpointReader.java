@@ -53,13 +53,24 @@ import java.util.List;
  * <ul>
  *   <li>A candidate whose content is invalid ({@link CorruptCheckpointException}: it fails framing
  *       or CRC validation, cannot be deserialized, or does not belong to the job, pipeline and
- *       checkpoint it is stored as) is skipped with a warning and the next older candidate is used.
+ *       checkpoint it is stored as) is never restored.
+ *   <li>Restore never falls back past a corrupt candidate to an older one. v1 keeps the files of
+ *       every run of a job in the same directory, a run restored from an older checkpoint reuses
+ *       the ids of the run it supersedes, and checkpoint ids can skip when a checkpoint aborts, so
+ *       nothing stored proves that an older candidate belongs to the run being recovered. If the
+ *       newest candidate is corrupt, or a typed restore finds a corrupt candidate newer than the
+ *       one it would select, a {@link CheckpointStorageException} is thrown.
  *   <li>A candidate that cannot be read at all (any other {@link CheckpointStorageException}, e.g.
  *       a transient I/O error or missing permissions) fails the restore: the checkpoint itself may
  *       be intact, and restoring an older one would replay data.
  *   <li>If completed checkpoints exist but every one of them is corrupt, a {@link
  *       CheckpointStorageException} is thrown instead of restarting the job from scratch.
+ *   <li>Listing every checkpoint ({@link #getCheckpoints}) skips corrupt candidates with a warning.
  * </ul>
+ *
+ * <p>Only the metadata of a candidate is validated here. The state chunks a v2 checkpoint
+ * references are read and checked on the worker that restores the task; a missing or corrupt chunk
+ * fails that task's restore, and the job fails over instead of selecting another checkpoint.
  */
 @Slf4j
 final class DualFormatCheckpointReader {
@@ -67,15 +78,16 @@ final class DualFormatCheckpointReader {
     private DualFormatCheckpointReader() {}
 
     /**
-     * Returns the newest valid checkpoint across both formats, or {@code null} if the pipeline has
-     * no completed checkpoint at all.
+     * Returns the newest checkpoint across both formats, or {@code null} if the pipeline has no
+     * completed checkpoint at all.
      *
-     * <p>v1 candidates keep their existing order (newest write timestamp first, as {@link
-     * CheckpointStorage#getLatestCheckpointByJobIdAndPipelineId} uses) and v2 candidates are
-     * ordered by checkpoint id; the two lists are merged by checkpoint id, v2 first on a tie.
+     * <p>The newest v1 candidate is the one with the newest write timestamp, as {@link
+     * CheckpointStorage#getLatestCheckpointByJobIdAndPipelineId} selects it; the newest v2
+     * candidate is the one with the highest checkpoint id; between the two, the higher checkpoint
+     * id wins, v2 on a tie.
      *
-     * @throws CheckpointStorageException if a candidate cannot be read, or completed checkpoints
-     *     exist but all of them are corrupt
+     * @throws CheckpointStorageException if the newest candidate cannot be read or is corrupt; an
+     *     older candidate is not restored instead, as it may belong to a superseded run
      */
     static PipelineState getLatestCheckpoint(
             CheckpointStorage storage, String jobId, String pipelineId)
@@ -86,24 +98,29 @@ final class DualFormatCheckpointReader {
         ChunkSupportStorage chunkStorage = (ChunkSupportStorage) storage;
         List<V1CheckpointFile> v1 = chunkStorage.listV1Checkpoints(jobId, pipelineId);
         List<Long> v2 = chunkStorage.listCompletedCheckpointIds(jobId, pipelineId);
-        Candidates candidates = new Candidates();
-        int nextV1 = 0;
-        int nextV2 = v2.size() - 1;
-        while (nextV1 < v1.size() || nextV2 >= 0) {
-            boolean takeV2 =
-                    nextV2 >= 0
-                            && (nextV1 >= v1.size()
-                                    || v2.get(nextV2) >= v1.get(nextV1).getCheckpointId());
-            PipelineState state =
-                    takeV2
-                            ? readV2(chunkStorage, jobId, pipelineId, v2.get(nextV2--), candidates)
-                            : readV1(chunkStorage, v1.get(nextV1++), candidates);
-            if (state != null) {
-                return state;
-            }
+        if (v1.isEmpty() && v2.isEmpty()) {
+            return null;
         }
-        candidates.failIfNothingValid(jobId, pipelineId);
-        return null;
+        boolean takeV2 =
+                !v2.isEmpty()
+                        && (v1.isEmpty() || v2.get(v2.size() - 1) >= v1.get(0).getCheckpointId());
+        Candidates candidates = new Candidates();
+        PipelineState state =
+                takeV2
+                        ? readV2(chunkStorage, jobId, pipelineId, v2.get(v2.size() - 1), candidates)
+                        : readV1(chunkStorage, v1.get(0), candidates);
+        if (state == null) {
+            // An older candidate may have been written by a superseded run of this job (v1 keeps
+            // every attempt in the same directory and reuses its ids), and no stored information
+            // proves which run it belongs to. Restoring it could resume from the wrong execution.
+            throw new CheckpointStorageException(
+                    String.format(
+                            "Job %s, pipeline %s: the newest checkpoint is corrupt, refusing to "
+                                    + "fall back to an older one that may belong to a superseded "
+                                    + "run: %s",
+                            jobId, pipelineId, candidates.failures));
+        }
+        return state;
     }
 
     /**
@@ -129,9 +146,9 @@ final class DualFormatCheckpointReader {
      * none and no candidate was skipped.
      *
      * <p>The type of a corrupt candidate is unknown, so it may have been the requested checkpoint.
-     * Therefore this fails when nothing matches but a candidate was corrupt, and, for {@link
-     * RestoreMode#SAVEPOINT}, also when a corrupt candidate is newer than the matching savepoint:
-     * an explicitly requested savepoint is never silently replaced by an older one.
+     * Therefore this fails when nothing matches but a candidate was corrupt, and also when a
+     * corrupt candidate is newer than the matching checkpoint: the requested checkpoint is never
+     * silently replaced by an older one, which may also belong to a superseded run.
      *
      * @throws CheckpointStorageException in the cases above, or if a candidate cannot be read
      */
@@ -173,16 +190,16 @@ final class DualFormatCheckpointReader {
                             candidates.failures.size(),
                             candidates.failures));
         }
-        if (restoreMode == RestoreMode.SAVEPOINT
-                && candidates.highestCorruptCheckpointId > matched.getCheckpointId()) {
+        if (candidates.highestCorruptCheckpointId > matched.getCheckpointId()) {
             throw new CheckpointStorageException(
                     String.format(
                             "Job %s, pipeline %s: checkpoint %d is corrupt and newer than "
-                                    + "savepoint %d, it may be the requested savepoint, refusing to "
-                                    + "restore an older one: %s",
+                                    + "%s %d, it may be the requested one, refusing to restore an "
+                                    + "older one: %s",
                             jobId,
                             pipelineId,
                             candidates.highestCorruptCheckpointId,
+                            restoreMode == RestoreMode.SAVEPOINT ? "savepoint" : "checkpoint",
                             matched.getCheckpointId(),
                             candidates.failures));
         }
@@ -193,8 +210,9 @@ final class DualFormatCheckpointReader {
      * Returns the highest committed v2 checkpoint id of the pipeline, whether or not that
      * checkpoint is readable, or {@code -1} if there is none or the storage does not implement
      * {@link ChunkSupportStorage}. A v2 checkpoint id is committed once its {@code _metadata}
-     * exists and can never be written again, so new checkpoints must start above it, also after
-     * restoring an older checkpoint past a corrupt one.
+     * exists and can never be written again, so new checkpoints must start above it, also when that
+     * checkpoint is corrupt or the restored checkpoint has a lower id (e.g. a savepoint of another
+     * job).
      *
      * <p>v1 ids are deliberately not counted. A v1 file name carries its write time and a random
      * part, so reusing a v1 checkpoint id never overwrites a file, and the v1 restore contract is
@@ -263,8 +281,7 @@ final class DualFormatCheckpointReader {
         } catch (CorruptCheckpointException e) {
             candidates.corrupt(file.getCheckpointId(), "v1", e);
             log.warn(
-                    "Skip corrupt v1 checkpoint {} of job {}, pipeline {}; "
-                            + "falling back to an older checkpoint",
+                    "Corrupt v1 checkpoint {} of job {}, pipeline {}, it is not restored",
                     file.getLocation(),
                     file.getJobId(),
                     file.getPipelineId(),
@@ -304,8 +321,8 @@ final class DualFormatCheckpointReader {
         } catch (CorruptCheckpointException e) {
             candidates.corrupt(checkpointId, "v2", e);
             log.warn(
-                    "Skip corrupt checkpoint metadata of job {}, pipeline {}, checkpoint {}; "
-                            + "falling back to an older checkpoint",
+                    "Corrupt checkpoint metadata of job {}, pipeline {}, checkpoint {}, it is "
+                            + "not restored",
                     jobId,
                     pipelineId,
                     checkpointId,

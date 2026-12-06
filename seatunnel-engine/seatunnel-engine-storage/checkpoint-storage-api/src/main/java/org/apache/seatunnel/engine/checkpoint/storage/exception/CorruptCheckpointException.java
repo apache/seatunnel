@@ -22,10 +22,9 @@ package org.apache.seatunnel.engine.checkpoint.storage.exception;
  * framing, length or checksum validation, cannot be deserialized, or does not belong to the
  * checkpoint it is stored as.
  *
- * <p>Restore may skip such a checkpoint and use an older one. A plain {@link
+ * <p>Such a checkpoint is never restored, and listings may skip it. A plain {@link
  * CheckpointStorageException} instead means the data could not be read at all (e.g. a transient I/O
- * error, a NameNode failover or missing permissions); restore must fail then, because the
- * checkpoint itself may be intact.
+ * error, a NameNode failover or missing permissions); the checkpoint itself may be intact.
  */
 public class CorruptCheckpointException extends CheckpointStorageException {
 

@@ -184,8 +184,8 @@ public class CheckpointManager {
                                                 // continue after the restored checkpoint, as v1
                                                 // always did; only a committed v2 checkpoint id
                                                 // can never be written again, so also stay above
-                                                // those, even when restore skipped a newer
-                                                // corrupt one
+                                                // those, even corrupt ones, e.g. after restoring
+                                                // a lower id from another job's savepoint
                                                 long highestCommitted =
                                                         DualFormatCheckpointReader
                                                                 .highestCommittedCheckpointId(

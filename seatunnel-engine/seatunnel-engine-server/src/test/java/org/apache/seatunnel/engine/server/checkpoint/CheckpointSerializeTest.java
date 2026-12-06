@@ -23,6 +23,8 @@ import org.apache.seatunnel.connectors.seatunnel.fake.state.FakeSourceState;
 import org.apache.seatunnel.connectors.seatunnel.file.sink.commit.FileAggregatedCommitInfo;
 import org.apache.seatunnel.connectors.seatunnel.file.sink.state.FileSinkState;
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
+import org.apache.seatunnel.engine.checkpoint.storage.exception.CheckpointStorageException;
+import org.apache.seatunnel.engine.checkpoint.storage.exception.CorruptCheckpointException;
 import org.apache.seatunnel.engine.checkpoint.storage.localfile.LocalFileStorage;
 import org.apache.seatunnel.engine.checkpoint.storage.state.ChunkDescriptor;
 import org.apache.seatunnel.engine.checkpoint.storage.state.FileChunkStateHandle;
@@ -243,6 +245,41 @@ public class CheckpointSerializeTest {
                         () -> {
                             throw new AssertionError("inline state must not touch the storage");
                         }));
+    }
+
+    /**
+     * The worker restore boundary: a chunk that changed after its checkpoint was selected fails the
+     * task's restore with a corrupt-content error, and a missing chunk with a read error. Neither
+     * returns state, and no other checkpoint is selected for the task (the reader never falls
+     * back).
+     */
+    @Test
+    public void testToInlineFailsOnCorruptOrMissingChunk(@TempDir Path namespace) throws Exception {
+        Map<String, String> config = new HashMap<>();
+        config.put("namespace", namespace.toString());
+        LocalFileStorage storage = new LocalFileStorage(config);
+        ActionStateKey key = new ActionStateKey("ActionStateKey - source");
+        FileChunkStateHandle handle =
+                storage.writeChunk(
+                        new ChunkDescriptor("100", "1", 9, key.getName(), 0),
+                        Collections.singletonList(bytes("split-0")));
+        ActionSubtaskState external = ActionSubtaskState.ofExternal(key, 0, handle);
+        Path chunk = namespace.resolve(handle.getLocation());
+
+        byte[] data = Files.readAllBytes(chunk);
+        data[data.length - 1] ^= 0x01;
+        Files.write(chunk, data);
+        CorruptCheckpointException corrupt =
+                Assertions.assertThrows(
+                        CorruptCheckpointException.class, () -> external.toInline(() -> storage));
+        Assertions.assertTrue(corrupt.getMessage().contains(handle.getLocation()));
+
+        Files.delete(chunk);
+        CheckpointStorageException missing =
+                Assertions.assertThrows(
+                        CheckpointStorageException.class, () -> external.toInline(() -> storage));
+        Assertions.assertFalse(missing instanceof CorruptCheckpointException);
+        Assertions.assertTrue(missing.getMessage().contains(handle.getLocation()));
     }
 
     /**
