@@ -1321,7 +1321,13 @@ class ClickUpIT extends TestSuiteBase {
                     PEER
                             + "/classes:"
                             + PEER
-                            + "/libs/*:/tmp/seatunnel/lib/*:/tmp/seatunnel/connectors/*",
+                            + "/libs/*:"
+                            + SEATUNNEL_HOME
+                            + "/starter/seatunnel-starter.jar:"
+                            + SEATUNNEL_HOME
+                            + "/lib/*:"
+                            + SEATUNNEL_HOME
+                            + "/connectors/*",
                     ClickUpRecoveryProbe.class.getName(),
                     PEER + "/trusted.pem",
                     mode);
