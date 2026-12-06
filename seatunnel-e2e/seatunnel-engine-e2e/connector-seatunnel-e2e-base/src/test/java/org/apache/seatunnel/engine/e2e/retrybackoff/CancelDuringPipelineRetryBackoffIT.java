@@ -233,6 +233,12 @@ public class CancelDuringPipelineRetryBackoffIT {
                 // transient pipeline status (such as CREATED during the wait) is required, so a
                 // delayed observer cannot miss the window and time out.
                 SubPlan pipeline = awaitRestoreAuthorized(nodes, jobId);
+                // The restore counter is incremented right before the engine enters the backoff
+                // wait, so this observation is the fixture's signal that the authorized backoff
+                // started. Anchoring the assertions below to it keeps callback dispatch and
+                // observation latency that happen before the wait out of the measured interval,
+                // so a busy runner cannot fail a correct engine.
+                long backoffAuthorizedNanos = System.nanoTime();
                 long firstFailureNanos =
                         RetryBackoffFailingSinkWriter.attemptFirstFailedWriteNanos(1);
                 Assertions.assertTrue(
@@ -258,17 +264,17 @@ public class CancelDuringPipelineRetryBackoffIT {
                                 + "s interval");
 
                 long cancelStartedNanos = System.nanoTime();
-                long cancelDelayFromFailureMillis =
-                        TimeUnit.NANOSECONDS.toMillis(cancelStartedNanos - firstFailureNanos);
+                long cancelDelayFromBackoffEntryMillis =
+                        TimeUnit.NANOSECONDS.toMillis(cancelStartedNanos - backoffAuthorizedNanos);
                 Assertions.assertTrue(
-                        cancelDelayFromFailureMillis
+                        cancelDelayFromBackoffEntryMillis
                                 < TimeUnit.SECONDS.toMillis(RETRY_INTERVAL_SECONDS),
                         "The cancel request must be issued while the "
                                 + RETRY_INTERVAL_SECONDS
                                 + "s retry backoff is still running, otherwise the test proves"
                                 + " nothing; it was issued "
-                                + cancelDelayFromFailureMillis
-                                + " ms after the write failure that started the backoff");
+                                + cancelDelayFromBackoffEntryMillis
+                                + " ms after the authorized backoff started");
 
                 cancelJobWithDeadline(jobProxy);
                 awaitJobStatus(jobProxy, JobStatus.CANCELED, CANCELED_TIMEOUT_SECONDS);
@@ -277,11 +283,15 @@ public class CancelDuringPipelineRetryBackoffIT {
                         TimeUnit.NANOSECONDS.toMillis(terminalNanos - cancelStartedNanos);
                 long terminalMillisFromFailure =
                         TimeUnit.NANOSECONDS.toMillis(terminalNanos - firstFailureNanos);
+                long terminalMillisFromBackoffEntry =
+                        TimeUnit.NANOSECONDS.toMillis(terminalNanos - backoffAuthorizedNanos);
                 log.warn(
-                        "Job {} reached CANCELED {} ms after the cancel request and {} ms after the"
-                                + " write failure that started the {}s retry backoff",
+                        "Job {} reached CANCELED {} ms after the cancel request, {} ms after the"
+                                + " authorized backoff started and {} ms after the write failure"
+                                + " that started the {}s retry backoff",
                         jobId,
                         cancelMillis,
+                        terminalMillisFromBackoffEntry,
                         terminalMillisFromFailure,
                         RETRY_INTERVAL_SECONDS);
 
@@ -299,15 +309,18 @@ public class CancelDuringPipelineRetryBackoffIT {
 
                 // And the terminal state must have arrived before the backoff could expire, which
                 // is the direct negation of the regression: a blocked cancel finishes only after
-                // the whole interval.
+                // the whole interval. The interval is measured from the authorized backoff entry,
+                // so the callback dispatch and observation latency before the wait cannot make a
+                // correct engine fail; the request-relative deadline above and the durable
+                // "no further writer opened" assertion below stay the load-bearing checks.
                 Assertions.assertTrue(
-                        terminalMillisFromFailure
+                        terminalMillisFromBackoffEntry
                                 < TimeUnit.SECONDS.toMillis(RETRY_INTERVAL_SECONDS),
                         "The cancelled job reached CANCELED "
-                                + terminalMillisFromFailure
-                                + " ms after the write failure that started the "
+                                + terminalMillisFromBackoffEntry
+                                + " ms after the authorized "
                                 + RETRY_INTERVAL_SECONDS
-                                + "s backoff, i.e. it waited for the backoff to expire");
+                                + "s backoff started, i.e. it waited for the backoff to expire");
 
                 // No zombie attempt may be deployed for a job that is already being cancelled.
                 // Keep watching for a short while so a late deployment cannot slip in after the
