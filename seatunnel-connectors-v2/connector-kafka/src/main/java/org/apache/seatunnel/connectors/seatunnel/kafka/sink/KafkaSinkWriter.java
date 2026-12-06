@@ -322,6 +322,13 @@ public class KafkaSinkWriter implements SinkWriter<SeaTunnelRow, KafkaCommitInfo
      * sequences are contiguous, so probing until the first unused ID also covers transactions
      * opened by a failed attempt after its last completed checkpoint.
      *
+     * <p>Released legacy IDs are numbered by checkpoint ID, not by sequence. The released writer
+     * checkpointed its open transaction with the current checkpoint ID and then opened {@code
+     * <checkpoint>+1}, so legacy cleanup starts there, as the released connector did. A gap in
+     * checkpoint IDs still ends that probe early, which is the released recovery boundary. All
+     * writers restoring the shared legacy namespace probe it independently; a probe by one writer
+     * can only make another continue further, never stop earlier.
+     *
      * <p>A fresh writer has no retained sequence from which cleanup can start. Scanning from one
      * would revisit its complete history whenever an engine recreates stateless writers (notably
      * every Spark micro-batch), and initializing the first unused ID would make that history grow
@@ -338,9 +345,7 @@ public class KafkaSinkWriter implements SinkWriter<SeaTunnelRow, KafkaCommitInfo
         Map<String, Long> nextSequenceByPrefix = new LinkedHashMap<>();
         for (RestoredTransaction transaction : restorePlan.restoredTransactions) {
             nextSequenceByPrefix.merge(
-                    transaction.transactionIdPrefix,
-                    transaction.transactionSequence + 1,
-                    Math::min);
+                    transaction.transactionIdPrefix, transaction.cleanupStartSequence, Math::min);
         }
         nextSequenceByPrefix.merge(
                 restorePlan.writerTransactionPrefix,
@@ -417,13 +422,16 @@ public class KafkaSinkWriter implements SinkWriter<SeaTunnelRow, KafkaCommitInfo
                 }
             }
         }
+        // A released writer saved its open legacy ID with the current checkpoint ID and had then
+        // opened <checkpoint>+1. Writer-scoped IDs use a contiguous sequence instead.
+        long cleanupStartSequence = legacy ? state.getCheckpointId() + 1 : transactionSequence + 1;
         return new RestoredTransaction(
                 restoredTransactionPrefix,
                 restoredPrefix,
                 writerNamespace,
                 baseWriterNamespace,
                 writerNamespaceRevision,
-                transactionSequence,
+                cleanupStartSequence,
                 legacy);
     }
 
@@ -450,10 +458,11 @@ public class KafkaSinkWriter implements SinkWriter<SeaTunnelRow, KafkaCommitInfo
         /** Revision advanced once for every stateful recovery of this namespace lineage. */
         private final long writerNamespaceRevision;
         /**
-         * Contiguous trailing transaction-ID number used to resume and probe the writer namespace;
-         * it is independent of the engine checkpoint ID.
+         * First trailing transaction-ID number that recovery probes in {@link
+         * #transactionIdPrefix}: the restored contiguous sequence plus one for a writer namespace,
+         * or the restored checkpoint ID plus one for the released legacy namespace.
          */
-        private final long transactionSequence;
+        private final long cleanupStartSequence;
 
         private final boolean legacy;
 
@@ -463,14 +472,14 @@ public class KafkaSinkWriter implements SinkWriter<SeaTunnelRow, KafkaCommitInfo
                 String writerNamespace,
                 String baseWriterNamespace,
                 long writerNamespaceRevision,
-                long transactionSequence,
+                long cleanupStartSequence,
                 boolean legacy) {
             this.transactionPrefix = transactionPrefix;
             this.transactionIdPrefix = transactionIdPrefix;
             this.writerNamespace = writerNamespace;
             this.baseWriterNamespace = baseWriterNamespace;
             this.writerNamespaceRevision = writerNamespaceRevision;
-            this.transactionSequence = transactionSequence;
+            this.cleanupStartSequence = cleanupStartSequence;
             this.legacy = legacy;
         }
     }

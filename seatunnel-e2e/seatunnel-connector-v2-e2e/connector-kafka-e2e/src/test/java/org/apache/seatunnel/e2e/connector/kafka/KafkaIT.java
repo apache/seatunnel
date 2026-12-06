@@ -2192,11 +2192,13 @@ public class KafkaIT extends AbstractKafkaIT {
         restoredVariables.add("parallelism=2");
         createKafkaTopic(producerTopic, 3);
         createKafkaTopic(consumerTopic);
-        String sourceData = "Seatunnel Exactly Once Example";
         final String jobId = Long.toUnsignedString(System.nanoTime());
         long sinkStartOffset = endOffsetOnP0(consumerTopic);
+        Set<String> initialValues = new HashSet<>();
         for (int i = 0; i < 12; i++) {
-            sendTextRecordAndWait(producerTopic, i % 3, sourceData);
+            String value = "Seatunnel Exactly Once Example-" + i;
+            initialValues.add(value);
+            sendTextRecordAndWait(producerTopic, i % 3, value);
         }
         // async execute
         CompletableFuture.supplyAsync(
@@ -2218,17 +2220,18 @@ public class KafkaIT extends AbstractKafkaIT {
                 .atMost(5, MINUTES)
                 .untilAsserted(
                         () ->
-                                Assertions.assertTrue(
-                                        checkData(consumerTopic, sinkStartOffset, 12, sourceData)));
+                                assertCommittedValuesExactlyOnce(
+                                        consumerTopic, sinkStartOffset, initialValues));
 
         // Savepoint the running job (so restore should continue from this position).
         container.savepointJob(jobId);
 
-        String sourceDataRestore = "Seatunnel Exactly Once Example Restore";
         long restoreStartOffset = endOffsetOnP0(consumerTopic);
-
+        Set<String> restoredValues = new HashSet<>();
         for (int i = 0; i < 12; i++) {
-            sendTextRecordAndWait(producerTopic, i % 3, sourceDataRestore);
+            String value = "Seatunnel Exactly Once Example Restore-" + i;
+            restoredValues.add(value);
+            sendTextRecordAndWait(producerTopic, i % 3, value);
         }
 
         CompletableFuture.runAsync(
@@ -2248,12 +2251,20 @@ public class KafkaIT extends AbstractKafkaIT {
                 .atMost(10, MINUTES)
                 .untilAsserted(
                         () ->
-                                Assertions.assertTrue(
-                                        checkData(
-                                                consumerTopic,
-                                                restoreStartOffset,
-                                                12,
-                                                sourceDataRestore)));
+                                assertCommittedValuesExactlyOnce(
+                                        consumerTopic, restoreStartOffset, restoredValues));
+    }
+
+    /** Requires each expected value exactly once, and nothing else, after the start offset. */
+    private void assertCommittedValuesExactlyOnce(
+            String topicName, long startOffset, Set<String> expectedValues) {
+        List<String> actual = getKafkaConsumerListData(topicName, startOffset);
+        Assertions.assertEquals(
+                expectedValues,
+                new HashSet<>(actual),
+                "Every source record must be visible to read_committed");
+        Assertions.assertEquals(
+                expectedValues.size(), actual.size(), "No source record may be duplicated");
     }
 
     /**

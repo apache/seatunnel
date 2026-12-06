@@ -40,6 +40,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -50,6 +52,8 @@ class KafkaSinkWriterTest {
 
     private static final String PREFIX = "shared-prefix-7";
     private static final String GENERATION = "gtest";
+    private static final Pattern LEGACY_TRANSACTION_ID =
+            Pattern.compile(Pattern.quote(PREFIX) + "-\\d+");
 
     @Test
     void shouldKeepParallelWritersIsolatedAcrossCheckpoints() {
@@ -86,14 +90,14 @@ class KafkaSinkWriterTest {
                 TestWriter writer = writer(2, legacyState())) {
             String currentId = writer.prepareCommit().get().getTransactionId();
 
-            Assertions.assertTrue(
-                    initializedIds.contains(PREFIX + "-5"),
-                    "Restore must fence transactions from the old ID scheme");
-            Assertions.assertTrue(
-                    initializedIds.contains(PREFIX + "-6"),
-                    "Legacy cleanup must continue until an unused ID");
+            Assertions.assertEquals(
+                    List.of(PREFIX + "-10", PREFIX + "-11"),
+                    legacyIds(initializedIds),
+                    "Legacy cleanup must fence the first ID opened after the restored checkpoint,"
+                            + " continue until an unused ID, and leave the saved P-4 to the"
+                            + " committer");
             Assertions.assertNotEquals(
-                    PREFIX + "-5",
+                    PREFIX + "-10",
                     currentId,
                     "New transactions must leave the legacy shared namespace");
             Assertions.assertFalse(
@@ -116,12 +120,54 @@ class KafkaSinkWriterTest {
     }
 
     @Test
+    void shouldLetEveryRestoringWriterFenceTheSharedLegacyNamespace() {
+        // The released job opened P-10 and P-11 after checkpoint 9; P-4 waits for the committer.
+        Map<String, Integer> initializations = new HashMap<>();
+        initializations.put(PREFIX + "-4", 1);
+        initializations.put(PREFIX + "-10", 1);
+        initializations.put(PREFIX + "-11", 1);
+        List<String> initializedIds = new ArrayList<>();
+        List<List<String>> probesByWriter = new ArrayList<>();
+
+        try (MockedConstruction<KafkaInternalProducer> producers =
+                mockBroker(initializations, initializedIds)) {
+            for (int index = 0; index < 3; index++) {
+                int firstInitialization = initializedIds.size();
+                try (TestWriter writer = writer(index, 3, legacyState())) {
+                    probesByWriter.add(
+                            legacyIds(
+                                    initializedIds.subList(
+                                            firstInitialization, initializedIds.size())));
+                }
+            }
+        }
+
+        Assertions.assertEquals(
+                List.of(
+                        List.of(PREFIX + "-10", PREFIX + "-11", PREFIX + "-12"),
+                        List.of(PREFIX + "-10", PREFIX + "-11", PREFIX + "-12", PREFIX + "-13"),
+                        List.of(
+                                PREFIX + "-10",
+                                PREFIX + "-11",
+                                PREFIX + "-12",
+                                PREFIX + "-13",
+                                PREFIX + "-14")),
+                probesByWriter,
+                "Every writer must fence the released job's open transactions; a sibling's"
+                        + " probe can only extend another writer's scan by one ID");
+        Assertions.assertEquals(
+                1,
+                initializations.get(PREFIX + "-4"),
+                "Legacy cleanup must leave the checkpointed transaction to the committer");
+    }
+
+    @Test
     void shouldKeepLegacyPrefixWhenConfiguredPrefixWasOmitted() {
         try (MockedConstruction<KafkaInternalProducer> producers =
                 mockProducers(new ArrayList<>())) {
             List<KafkaSinkState> migratedState;
             try (TestWriter migrated = writerWithoutConfiguredPrefix(2, 3, legacyState())) {
-                migratedState = migrated.snapshotState(5);
+                migratedState = migrated.snapshotState(10);
                 Assertions.assertEquals(PREFIX, migratedState.get(0).getTransactionIdPrefix());
                 Assertions.assertEquals(
                         freshWriterPrefix(PREFIX, 2) + "-1",
@@ -548,9 +594,19 @@ class KafkaSinkWriterTest {
         }
     }
 
+    /**
+     * Released state after the checkpoint IDs jumped: the writer saved its open transaction P-4
+     * with checkpoint 9 and had then opened P-10.
+     */
     private static List<KafkaSinkState> legacyState() {
         return Collections.singletonList(
-                new KafkaSinkState(PREFIX + "-4", PREFIX, 4, new Properties()));
+                new KafkaSinkState(PREFIX + "-4", PREFIX, 9, new Properties()));
+    }
+
+    private static List<String> legacyIds(List<String> transactionIds) {
+        return transactionIds.stream()
+                .filter(id -> LEGACY_TRANSACTION_ID.matcher(id).matches())
+                .collect(Collectors.toList());
     }
 
     private static TestWriter writer(int index, List<KafkaSinkState> state) {
@@ -640,7 +696,7 @@ class KafkaSinkWriterTest {
     /** Replace only the external Kafka client; execute the real writer and transaction sender. */
     private static MockedConstruction<KafkaInternalProducer> mockProducers(
             List<String> initializedIds) {
-        return mockProducers(initializedIds, Collections.singleton(PREFIX + "-5"));
+        return mockProducers(initializedIds, Collections.singleton(PREFIX + "-10"));
     }
 
     private static MockedConstruction<KafkaInternalProducer> mockProducers(
@@ -659,6 +715,36 @@ class KafkaSinkWriterTest {
                     when(producer.getEpoch())
                             .thenReturn(
                                     unfinishedIds.contains(transactionId) ? (short) 1 : (short) 0);
+                    when(producer.isTxnStarted()).thenReturn(true);
+                });
+    }
+
+    /**
+     * Shares one broker across all writers: like Kafka, initializing a transactional ID returns
+     * epoch zero only the first time that ID is ever initialized.
+     */
+    private static MockedConstruction<KafkaInternalProducer> mockBroker(
+            Map<String, Integer> initializations, List<String> initializedIds) {
+        return mockConstruction(
+                KafkaInternalProducer.class,
+                (producer, context) -> {
+                    String transactionId = (String) context.arguments().get(1);
+                    short[] epoch = new short[1];
+                    doAnswer(
+                                    invocation -> {
+                                        initializedIds.add(transactionId);
+                                        epoch[0] =
+                                                (short)
+                                                        (initializations.merge(
+                                                                        transactionId,
+                                                                        1,
+                                                                        Integer::sum)
+                                                                - 1);
+                                        return null;
+                                    })
+                            .when(producer)
+                            .initTransactions();
+                    when(producer.getEpoch()).thenAnswer(invocation -> epoch[0]);
                     when(producer.isTxnStarted()).thenReturn(true);
                 });
     }
