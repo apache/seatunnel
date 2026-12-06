@@ -77,10 +77,11 @@ public class DebeziumJsonWriteStrategy extends AbstractWriteStrategy<FSDataOutpu
     }
 
     @Override
-    protected boolean retainsRowsAcrossWrites() {
+    protected boolean consumesRowSynchronously() {
         // With merge_update_event the serializer keeps the UPDATE_BEFORE row until the paired
-        // UPDATE_AFTER row, so the caller's row must not be retained by reference.
-        return mergeUpdateEventFlag;
+        // UPDATE_AFTER row, so the caller's row must not be retained by reference. Without the
+        // merge the serializer only reads the row during write, like the other built-in formats.
+        return !mergeUpdateEventFlag;
     }
 
     @Override

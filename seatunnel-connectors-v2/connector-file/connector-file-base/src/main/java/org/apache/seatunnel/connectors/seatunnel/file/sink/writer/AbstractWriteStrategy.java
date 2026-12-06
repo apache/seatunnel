@@ -349,17 +349,17 @@ public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
      * the row's arity. This mirrors {@link SeaTunnelRow#copy(int[])} but is safe for in-flight
      * old-schema rows arriving after an ADD_COLUMN schema change event.
      *
-     * <p>The projection is a no-op whenever the sink writes every column in row order and the row
-     * already has that width — the common case when no {@code sink_columns} subset is configured
-     * and no schema change is in flight. In that case the row is returned as is, because the
-     * formats only read the fields while serializing. Otherwise the column mapping cached by {@link
-     * #projection()} is applied to a copy of the row.
+     * <p>The projection is a no-op whenever the sink writes every column in row order, the row
+     * already has that width and this strategy declares through {@link #consumesRowSynchronously()}
+     * that its serializer only reads the row inside {@code write}. That is the common case when no
+     * {@code sink_columns} subset is configured and no schema change is in flight. Otherwise the
+     * column mapping cached by {@link #projection()} is applied to a copy of the row.
      */
     protected SeaTunnelRow safeProjectedRow(SeaTunnelRow row) {
         Projection current = projection();
         int[] indexMapping = current.indices;
         int arity = row.getArity();
-        if (current.identity && indexMapping.length == arity && !retainsRowsAcrossWrites()) {
+        if (current.identity && indexMapping.length == arity && consumesRowSynchronously()) {
             return row;
         }
         Object[] newFields = new Object[indexMapping.length];
@@ -375,16 +375,22 @@ public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
     }
 
     /**
-     * Whether the serializer of this strategy keeps a reference to a written row and reads it again
-     * after {@code write} returned. The changelog formats do that when {@code merge_update_event}
-     * is enabled: they hold the {@code UPDATE_BEFORE} row until the matching {@code UPDATE_AFTER}
-     * arrives. Such a strategy must not hand the caller's row to the serializer, because a caller
-     * that reuses or mutates the row would change the retained before-image, so the projection
-     * copies an identity mapping as well.
+     * Whether the serializer of this strategy consumes the row during {@code write} and never reads
+     * it again afterwards, so an identity projection may hand the caller's row to it instead of a
+     * copy.
      *
-     * @return true when a written row outlives the {@code write} call
+     * <p>The default is {@code false}: a subclass that does not opt in keeps the historical
+     * behaviour of {@link #safeProjectedRow(SeaTunnelRow)}, which always returned an owned row, so
+     * an extension that retains a written row cannot silently start sharing the caller's instance.
+     * Only the built-in formats that were traced to serialize the row synchronously opt in. A
+     * strategy whose serializer keeps a reference to a written row - the changelog formats do that
+     * when {@code merge_update_event} is enabled, because they hold the {@code UPDATE_BEFORE} row
+     * until the matching {@code UPDATE_AFTER} arrives - must not opt in, because a caller that
+     * reuses or mutates its row would change the retained before-image.
+     *
+     * @return true when the serializer only reads the row inside {@code write}
      */
-    protected boolean retainsRowsAcrossWrites() {
+    protected boolean consumesRowSynchronously() {
         return false;
     }
 

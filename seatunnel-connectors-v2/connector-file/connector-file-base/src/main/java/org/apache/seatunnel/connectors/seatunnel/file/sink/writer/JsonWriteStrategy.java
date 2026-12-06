@@ -72,6 +72,13 @@ public class JsonWriteStrategy extends AbstractWriteStrategy<FSDataOutputStream>
     }
 
     @Override
+    protected boolean consumesRowSynchronously() {
+        // The serializer writes the row inside write() and never reads it again, so an identity
+        // projection does not have to copy the caller's row.
+        return true;
+    }
+
+    @Override
     public synchronized void write(@NonNull SeaTunnelRow seaTunnelRow) {
         super.write(seaTunnelRow);
         String filePath = getOrCreateFilePathBeingWritten(seaTunnelRow);

@@ -384,12 +384,35 @@ class AbstractWriteStrategyTest {
 
     @Test
     void shouldSkipTheRowCopyWhenEverySinkColumnIsWrittenInRowOrder() {
+        TestTextWriteStrategy writeStrategy =
+                new TestTextWriteStrategy(newTextFileSinkConfig(PROJECTION_ROW_TYPE));
+        SeaTunnelRow row = new SeaTunnelRow(new Object[] {1, "seatunnel"});
+
+        // Nothing is projected away and the built-in text serializer only reads the row inside
+        // write, so the row can be serialized as is.
+        Assertions.assertSame(row, writeStrategy.safeProjectedRow(row));
+    }
+
+    @Test
+    void shouldReturnAnOwnedRowToASubclassThatDoesNotOptIn() {
+        // The protected helper used to always return an owned row. A subclass that does not
+        // declare that its serializer consumes the row synchronously must keep that contract,
+        // otherwise an extension that retains a written row would silently start sharing the
+        // caller's instance.
         TestWriteStrategy writeStrategy =
                 new TestWriteStrategy(newTextFileSinkConfig(PROJECTION_ROW_TYPE));
         SeaTunnelRow row = new SeaTunnelRow(new Object[] {1, "seatunnel"});
 
-        // Nothing is projected away, so the row can be serialized as is.
-        Assertions.assertSame(row, writeStrategy.safeProjectedRow(row));
+        SeaTunnelRow projected = writeStrategy.safeProjectedRow(row);
+
+        Assertions.assertNotSame(row, projected);
+        Assertions.assertEquals(1, projected.getField(0));
+        Assertions.assertEquals("seatunnel", projected.getField(1));
+        row.setField(1, "mutated");
+        Assertions.assertEquals(
+                "seatunnel",
+                projected.getField(1),
+                "mutating the caller's row must not change the projected row");
     }
 
     @Test
@@ -508,7 +531,7 @@ class AbstractWriteStrategyTest {
                         "catalog", "db", "public", "t1", PROJECTION_ROW_TYPE));
         SeaTunnelRow row = new SeaTunnelRow(new Object[] {1, "seatunnel"});
         // Derive and cache the projection for the two-column schema.
-        Assertions.assertSame(row, writeStrategy.safeProjectedRow(row));
+        Assertions.assertNotSame(row, writeStrategy.safeProjectedRow(row));
 
         writeStrategy.applySchemaChange(
                 AlterTableAddColumnEvent.add(
