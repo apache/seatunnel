@@ -34,7 +34,7 @@ more.
 The model provider to use. The available options are:
 OPENAI, DOUBAO, DEEPSEEK, KIMIAI, MICROSOFT, ZHIPU, CUSTOM
 
-> Note: QIANFAN is accepted by the option enum but the LLM transform does not implement it and fails at initialization; it is only supported by the embedding transform.
+> Note: QIANFAN, AMAZON and LOCAL are accepted by the option enum, but the LLM transform does not implement them and fails at initialization. QIANFAN and AMAZON are only supported by the embedding transform; LOCAL is not implemented by either transform.
 
 > tips: If you use Microsoft, please make sure api_path cannot be empty
 ### output_data_type

@@ -827,7 +827,7 @@ DAY_OF_MONTH(CREATED)
 
 ```DAY_OF_WEEK(dateAndTime) -> INT```
 
-返回星期几的数值（1-7）（星期一至星期日），根据本地化设置。
+返回星期几的数值（1-7）（星期一至星期日）。结果始终基于 ISO 定义（星期一为 1，星期日为 7），不受系统区域设置影响。
 
 示例:
 
@@ -845,9 +845,9 @@ DAY_OF_YEAR(CREATED)
 
 ### EXTRACT
 
-```EXTRACT ( datetimeField FROM dateAndTime) -> INT | NUMERIC```
+```EXTRACT ( datetimeField FROM dateAndTime) -> INT```
 
-从日期/时间值中返回特定时间单位的值。该方法对于 EPOCH 字段返回一个数值，对于其他字段返回一个整数。
+从日期/时间值中返回特定时间单位的值。所有字段（包括 EPOCH）均返回 `INT`。注意 EPOCH 秒数会被截断为 32 位整数，2038-01-19（UTC）之后的时间戳会发生溢出。
 
 EXTRACT函数支持以下字段名：
 
@@ -860,14 +860,14 @@ EXTRACT函数支持以下字段名：
 - `HOUR`：小时字段（0-23）
 - `ISODOW`：星期几，从周一（1）到周日（7），符合ISO 8601标准
 - `ISOYEAR`：ISO 8601周编号年份
-- `MICROSECONDS`：秒字段（包括小数部分）乘以1,000,000
+- `MICROSECONDS`：当前秒内的微秒字段（0-999999），不包含整秒部分
 - `MILLENNIUM`：千年；对于interval值，年份字段除以1000
-- `MILLISECONDS`：秒字段（包括小数部分）乘以1,000
+- `MILLISECONDS`：当前秒内的毫秒字段（0-999），不包含整秒部分
 - `MINUTE`：分钟字段（0-59）
 - `MONTH`：年份中的月份（1-12）；对于interval值，月份对12取模（0-11）
 - `QUARTER`：日期所在的季度（1-4）
 - `SECOND`：秒字段，包括任何小数秒
-- `WEEK`：ISO 8601周编号年份中的周数（1-53）
+- `WEEK`：基于 ISO 周定义的一年中的周数（每周从周一开始，含至少 4 天的第一周为第 1 周）；第一个完整周之前的日期返回 0（0-53）
 - `YEAR`：年份字段
 
 EXTRACT函数支持以下四种DateTime字面量类型：
@@ -1081,9 +1081,9 @@ SECOND(CREATED)
 
 ```WEEK(dateAndTime) -> INT```
 
-返回日期/时间值中的周数（1-53）。
+返回日期/时间值中一年内的周数（0-53）。
 
-该函数使用当前系统的区域设置。
+计算采用 ISO 周定义（每周从周一开始，含至少 4 天的第一周为第 1 周），因此第一个完整周之前的日期返回 0。结果不受系统区域设置影响。
 
 示例:
 
