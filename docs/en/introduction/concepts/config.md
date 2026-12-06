@@ -141,6 +141,10 @@ When a job contains multiple sources, transforms, or sinks, SeaTunnel needs a wa
 
 In simple one-source jobs, you can often omit them because SeaTunnel uses a default convention and passes the previous module's output forward automatically.
 
+### Config Keys And Path Expressions
+
+SeaTunnel's config path separator is `->`, so `a->b = 1` defines the nested `a.b`, while the dot in `job.mode` is part of the key name; every config file load runs keys through that path parser, including configs read by a config adapter and the internal re-parse that serves `-i` variable substitution even when no `-i` value is passed. A key that is a valid path expression is still parsed as a path (quotes are dropped and surrounding unquoted whitespace is trimmed), so a quoted `"a->b" = 1` is stored as the nested `a.b`; a key the parser rejects stays a single literal key instead of failing the load, for example the regex field name `^t_nova_.*$` or a key containing `$`, `:` or `${...}`. HOCON also treats some of those characters as syntax, so quote such keys in the file itself: write `"$systemId" = "string"`, not `$systemId = "string"`. REST submissions follow the same rules, see [REST API V2](../../engines/zeta/rest-api-v2.md).
+
 ## Multi-line Support
 
 In `hocon`, multiline strings are supported, which allows you to include extended passages of text without worrying about newline characters or special formatting. This is achieved by enclosing the text within triple quotes **`"""`** . For example:
@@ -201,6 +205,70 @@ Before writing the config file, please make sure that the name of the config fil
 }
 
 ```
+
+## Supported Formats And Custom Adapters
+
+SeaTunnel selects the parser from the config file extension:
+
+| Extension | Format | Provided by |
+|---|---|---|
+| `.conf`, or any extension that is not listed below | HOCON | built in, the default format |
+| `.json` | JSON | built in, parsed in JSON mode |
+| `.sql` | SQL | the `seatunnel-config-sql` adapter |
+
+All of them are submitted with the same command:
+
+```shell
+bin/seatunnel.sh --config job.conf -e local
+bin/seatunnel.sh --config job.json -e local
+bin/seatunnel.sh --config job.sql -e local
+```
+
+The lookup is implemented by the `ConfigAdapter` SPI, so a new format does not require a change in
+SeaTunnel itself: you can ship an adapter for it.
+
+### Writing Your Own Adapter
+
+1. Implement `org.apache.seatunnel.api.configuration.ConfigAdapter`:
+
+```java
+public class YamlConfigAdapter implements ConfigAdapter {
+
+    @Override
+    public String[] extensionIdentifiers() {
+        return new String[] {"yaml", "yml"};
+    }
+
+    @Override
+    public Map<String, Object> loadConfig(Path configFilePath) {
+        // Parse the file and return a nested map that mirrors the document.
+    }
+}
+```
+
+2. Register the implementation for `ServiceLoader`. The adapters shipped with SeaTunnel use
+   `@AutoService(ConfigAdapter.class)`; without that annotation, add the fully qualified class name
+   to `META-INF/services/org.apache.seatunnel.api.configuration.ConfigAdapter`.
+3. Put the jar into the `lib` directory of the SeaTunnel distribution, then submit the job with the
+   extension it declares: `bin/seatunnel.sh --config job.yaml -e local`.
+
+Keep these rules in mind:
+
+- The extension is the contract. A `.conf` file always goes to the HOCON parser, so a custom format
+  needs its own extension.
+- `loadConfig` returns a nested map that is converted to the same internal representation as HOCON.
+  Connector sections must therefore be arrays whose entries carry `plugin_name`, for example
+  `"source": [{"plugin_name": "FakeSource"}]`; the `source { FakeSource { ... } }` block style is a
+  HOCON-only shortcut.
+- Dotted keys such as `job.mode` are treated as paths, while keys that are not valid paths, for
+  example a schema field named `^t_nova_.*$`, are kept as literal keys.
+- `seatunnel-config-sql` is a complete reference implementation of the SPI.
+
+:::tip
+`ConfigBuilder` logs the adapter it selected, for example `With config adapter spi
+org.apache.seatunnel.config.sql.SqlConfigAdapter`. That log line is the quickest way to confirm that
+your jar is on the classpath and that the extension was matched.
+:::
 
 ## Config Variable Substitution
 
