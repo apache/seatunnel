@@ -145,7 +145,7 @@ connector will generate data as the following:
 
 ### Text Or CSV File Type
 
-If you set the `file_format_type` to `json`, `excel`, or `xml`, it is required to set the `schema` field to tell the connector how to parse data into rows. For `text` and `csv`, the `schema` field is optional: when it is omitted, the connector reads each input line into a single `content` string column.
+If you set the `file_format_type` to `json`, `excel`, or `xml`, it is required to set the `schema` field to tell the connector how to parse data into rows. For `text`, the `schema` field is optional: when it is omitted, the connector reads each input line into a single `content` string column. For `csv`, the `schema` field is also optional, but the reader still parses the CSV record and maps its fields to the output columns, so the whole raw line is never written to `content`: without a schema only the first field of each row reaches `content` (a header line is matched against `content` by name). Configure an explicit `schema` for every CSV field you need.
 
 If you set the `schema` field, you should also set the option `field_delimiter`, except the `file_format_type` is `csv`, `xml`, `excel`
 
