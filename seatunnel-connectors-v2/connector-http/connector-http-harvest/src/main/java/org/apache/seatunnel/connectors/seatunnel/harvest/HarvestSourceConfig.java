@@ -34,6 +34,7 @@ import static org.apache.seatunnel.connectors.seatunnel.harvest.HarvestSourceOpt
 import static org.apache.seatunnel.connectors.seatunnel.harvest.HarvestSourceOptions.BASE_URL;
 import static org.apache.seatunnel.connectors.seatunnel.harvest.HarvestSourceOptions.CONNECT_TIMEOUT_MS;
 import static org.apache.seatunnel.connectors.seatunnel.harvest.HarvestSourceOptions.FROM;
+import static org.apache.seatunnel.connectors.seatunnel.harvest.HarvestSourceOptions.MAX_RESPONSE_BYTES;
 import static org.apache.seatunnel.connectors.seatunnel.harvest.HarvestSourceOptions.MAX_RETRY_DELAY_MS;
 import static org.apache.seatunnel.connectors.seatunnel.harvest.HarvestSourceOptions.PAGE_SIZE;
 import static org.apache.seatunnel.connectors.seatunnel.harvest.HarvestSourceOptions.RETRY;
@@ -49,6 +50,7 @@ final class HarvestSourceConfig implements Serializable {
     final URI endpoint;
     final Map<String, String> filters;
     final int pageSize;
+    final int maxResponseBytes;
     final int retries;
     final int backoff;
     final int maxDelay;
@@ -83,6 +85,7 @@ final class HarvestSourceConfig implements Serializable {
         }
         endpoint = origin.resolve("/v2/time_entries");
         pageSize = integer(options, PAGE_SIZE, 1, 2000);
+        maxResponseBytes = integer(options, MAX_RESPONSE_BYTES, 1024, 16777216);
         retries = integer(options, RETRY, 0, Integer.MAX_VALUE - 1);
         backoff = integer(options, RETRY_BACKOFF_MS, 1, Integer.MAX_VALUE);
         maxDelay = integer(options, MAX_RETRY_DELAY_MS, backoff, Integer.MAX_VALUE);

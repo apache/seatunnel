@@ -81,6 +81,19 @@ class HarvestSourceFactoryTest {
     }
 
     @Test
+    void validatesResponseByteLimitAndDefault() {
+        Map<String, Object> options = options();
+        Assertions.assertEquals(
+                8388608, new HarvestSourceConfig(ReadonlyConfig.fromMap(options)).maxResponseBytes);
+        for (int limit : new int[] {1024, 16777216}) {
+            options.put("max_response_bytes", limit);
+            ReadonlyConfig config = ReadonlyConfig.fromMap(options);
+            ConfigValidator.of(config).validate(new HarvestSourceFactory().optionRule());
+            Assertions.assertEquals(limit, new HarvestSourceConfig(config).maxResponseBytes);
+        }
+    }
+
+    @Test
     void discoversFactoryAndProducesConfiguredSchema() {
         Assertions.assertTrue(
                 StreamSupport.stream(ServiceLoader.load(Factory.class).spliterator(), false)
@@ -104,6 +117,8 @@ class HarvestSourceFactoryTest {
     @CsvSource({
         "page_size,0",
         "page_size,2001",
+        "max_response_bytes,1023",
+        "max_response_bytes,16777217",
         "retry,-1",
         "retry_backoff_ms,0",
         "max_retry_delay_ms,0",

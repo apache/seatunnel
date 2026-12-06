@@ -44,7 +44,14 @@ public final class HarvestSourceOptions {
             Options.key("page_size")
                     .intType()
                     .defaultValue(100)
-                    .withDescription("Time entries per request, between 1 and 2000.");
+                    .withDescription(
+                            "Maximum time entries per requested and accepted page, between 1 and 2000.");
+    public static final Option<Integer> MAX_RESPONSE_BYTES =
+            Options.key("max_response_bytes")
+                    .intType()
+                    .defaultValue(8388608)
+                    .withDescription(
+                            "Maximum decoded response bytes per page, between 1024 and 16777216. Oversized responses fail before JSON parsing.");
     public static final Option<String> FROM =
             Options.key("from")
                     .stringType()

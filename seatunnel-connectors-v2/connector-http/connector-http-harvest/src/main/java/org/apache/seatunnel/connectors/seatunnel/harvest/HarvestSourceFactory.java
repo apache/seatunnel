@@ -53,6 +53,7 @@ public class HarvestSourceFactory implements TableSourceFactory {
                 .optional(
                         HarvestSourceOptions.BASE_URL,
                         HarvestSourceOptions.PAGE_SIZE,
+                        HarvestSourceOptions.MAX_RESPONSE_BYTES,
                         HarvestSourceOptions.FROM,
                         HarvestSourceOptions.TO,
                         HarvestSourceOptions.UPDATED_SINCE,

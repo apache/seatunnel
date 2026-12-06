@@ -17,6 +17,9 @@
 
 package org.apache.seatunnel.e2e.connector.harvest;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
+
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
@@ -30,20 +33,31 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.TestTemplate;
+import org.junit.jupiter.api.Timeout;
 import org.testcontainers.Testcontainers;
 import org.testcontainers.containers.Container;
 
+import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.awaitility.Awaitility.await;
 
@@ -53,9 +67,14 @@ import static org.awaitility.Awaitility.await;
 public class HarvestIT extends TestSuiteBase implements TestResource {
     private HttpServer server;
     private int port;
+    private ExecutorService serverExecutor;
+    private volatile HarvestResponseFixture responseFixture;
     private volatile CountDownLatch blockedRequest;
     private volatile CountDownLatch releaseRequest;
+    private volatile CountDownLatch finishedRequest;
     private final AtomicInteger requests = new AtomicInteger();
+    private final Queue<JsonNode> receivedRows = new ConcurrentLinkedQueue<>();
+    private final AtomicReference<IOException> sinkFailure = new AtomicReference<>();
 
     @BeforeAll
     @Override
@@ -63,14 +82,29 @@ public class HarvestIT extends TestSuiteBase implements TestResource {
         server = HttpServer.create(new InetSocketAddress(0), 0);
         port = server.getAddress().getPort();
         Testcontainers.exposeHostPorts(port);
+        serverExecutor = Executors.newFixedThreadPool(2);
+        server.setExecutor(serverExecutor);
+        server.createContext("/observed", this::recordRow);
         server.createContext(
                 "/v2/time_entries",
                 exchange -> {
+                    HarvestResponseFixture fixture = responseFixture;
+                    if (fixture != null) {
+                        fixture.handle(exchange);
+                        return;
+                    }
                     CountDownLatch blocked = blockedRequest;
                     if (blocked != null) {
-                        blocked.countDown();
+                        CountDownLatch release = releaseRequest;
+                        CountDownLatch finished = finishedRequest;
                         try {
-                            if (!releaseRequest.await(2, TimeUnit.MINUTES)) {
+                            exchange.getResponseHeaders().set("Content-Type", "application/json");
+                            exchange.sendResponseHeaders(200, 0);
+                            exchange.getResponseBody()
+                                    .write("{\"time_entries\":[".getBytes(StandardCharsets.UTF_8));
+                            exchange.getResponseBody().flush();
+                            blocked.countDown();
+                            if (!release.await(2, TimeUnit.MINUTES)) {
                                 throw new IOException(
                                         "Cancellation test did not release its request");
                             }
@@ -79,6 +113,7 @@ public class HarvestIT extends TestSuiteBase implements TestResource {
                             throw new IOException("Cancellation test server interrupted", e);
                         } finally {
                             exchange.close();
+                            finished.countDown();
                         }
                         return;
                     }
@@ -120,7 +155,14 @@ public class HarvestIT extends TestSuiteBase implements TestResource {
                         status = 400;
                         body = "{\"error\":\"unexpected page\"}";
                     }
-                    byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+                    // Exercise both sides of the acceptance boundary in the existing two-page job.
+                    byte[] bytes =
+                            status == 200
+                                    ? HarvestResponseFixture.padToBytes(
+                                            body,
+                                            HarvestResponseFixture.BYTE_LIMIT
+                                                    - (query.contains("page=1&") ? 1 : 0))
+                                    : body.getBytes(StandardCharsets.UTF_8);
                     exchange.getResponseHeaders().set("Content-Type", "application/json");
                     exchange.sendResponseHeaders(status, bytes.length);
                     try (OutputStream out = exchange.getResponseBody()) {
@@ -137,13 +179,19 @@ public class HarvestIT extends TestSuiteBase implements TestResource {
     @BeforeEach
     public void resetRequests() {
         requests.set(0);
+        receivedRows.clear();
+        sinkFailure.set(null);
     }
 
     @AfterAll
     @Override
-    public void tearDown() {
+    public void tearDown() throws InterruptedException {
         if (server != null) {
             server.stop(0);
+        }
+        if (serverExecutor != null) {
+            serverExecutor.shutdownNow();
+            Assertions.assertTrue(serverExecutor.awaitTermination(10, TimeUnit.SECONDS));
         }
     }
 
@@ -155,9 +203,92 @@ public class HarvestIT extends TestSuiteBase implements TestResource {
                         Collections.singletonList("harvest.test.port=" + port));
         Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
         Assertions.assertEquals(3, requests.get());
+        // Calibrate the same unbuffered HTTP sink used by the rejected-page case.
+        assertRowIds(1, 2, 3);
+        for (JsonNode row : receivedRows) {
+            Assertions.assertEquals("2026-11-23", row.path("spent_date").asText());
+        }
     }
-    /** Cancels through the real engine entry while the vendor endpoint has not replied. */
+
     @TestTemplate
+    @Timeout(value = 3, unit = TimeUnit.MINUTES)
+    public void rejectsOversizedChunkedResponse(TestContainer container) throws Exception {
+        Map<String, Integer> previousLogLines = new HashMap<>();
+        for (String line : container.getServerLogs().split("\\R")) {
+            previousLogLines.merge(line, 1, Integer::sum);
+        }
+        try (HarvestResponseFixture fixture = new HarvestResponseFixture()) {
+            responseFixture = fixture;
+            Container.ExecResult result =
+                    container.executeJob(
+                            "/harvest_bounded_to_http.conf",
+                            Collections.singletonList("harvest.test.port=" + port));
+            StringBuilder output =
+                    new StringBuilder(result.getStdout()).append('\n').append(result.getStderr());
+            // Flink combines multiple growing worker logs, so a single string offset is unsafe.
+            for (String line : container.getServerLogs().split("\\R")) {
+                int remaining = previousLogLines.getOrDefault(line, 0);
+                if (remaining > 0) {
+                    previousLogLines.put(line, remaining - 1);
+                } else {
+                    output.append('\n').append(line);
+                }
+            }
+            Assertions.assertNotEquals(0, result.getExitCode(), output.toString());
+            Assertions.assertTrue(
+                    output.toString()
+                            .contains(
+                                    "Harvest time_entries page 1: response exceeds max_response_bytes"),
+                    output.toString());
+            fixture.assertRequestedPage();
+            assertRowIds();
+            fixture.assertBodyStillOpen();
+        } finally {
+            responseFixture = null;
+        }
+    }
+
+    private void recordRow(HttpExchange exchange) throws IOException {
+        try {
+            if (!"POST".equals(exchange.getRequestMethod())) {
+                throw new IOException("Expected one HTTP POST per sink row");
+            }
+            JsonNode row = new ObjectMapper().readTree(exchange.getRequestBody());
+            if (row == null || !row.isObject() || !row.has("id")) {
+                throw new IOException("Expected a JSON object containing the sink row id");
+            }
+            receivedRows.add(row);
+            byte[] accepted = "{}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, accepted.length);
+            try (OutputStream output = exchange.getResponseBody()) {
+                output.write(accepted);
+            }
+        } catch (IOException e) {
+            sinkFailure.compareAndSet(null, e);
+            throw e;
+        } finally {
+            exchange.close();
+        }
+    }
+
+    private void assertRowIds(int... expected) {
+        Assertions.assertNull(sinkFailure.get(), "HTTP sink observation failed");
+        List<Integer> actualIds = new ArrayList<>();
+        for (JsonNode row : receivedRows) {
+            Assertions.assertTrue(row.get("id").isIntegralNumber(), row.toString());
+            actualIds.add(row.get("id").intValue());
+        }
+        Collections.sort(actualIds);
+        List<Integer> expectedIds = new ArrayList<>();
+        for (int id : expected) {
+            expectedIds.add(id);
+        }
+        Assertions.assertEquals(expectedIds, actualIds, "Rows observed by the HTTP sink");
+    }
+
+    /** Cancels through the real engine entry after headers and a partial body have arrived. */
+    @TestTemplate
+    @Timeout(value = 3, unit = TimeUnit.MINUTES)
     public void cancelsAnOutstandingRequest(TestContainer container) throws Exception {
         Assumptions.assumeTrue(
                 container.identifier() == TestContainerId.SEATUNNEL
@@ -165,6 +296,7 @@ public class HarvestIT extends TestSuiteBase implements TestResource {
                 "The Spark test container does not expose job cancellation");
         blockedRequest = new CountDownLatch(1);
         releaseRequest = new CountDownLatch(1);
+        finishedRequest = new CountDownLatch(1);
         try {
             if (container instanceof AbstractTestFlinkContainer) {
                 cancelFlinkRequest((AbstractTestFlinkContainer) container);
@@ -173,7 +305,13 @@ public class HarvestIT extends TestSuiteBase implements TestResource {
             }
         } finally {
             releaseRequest.countDown();
-            blockedRequest = null;
+            try {
+                if (blockedRequest.getCount() == 0) {
+                    Assertions.assertTrue(finishedRequest.await(10, TimeUnit.SECONDS));
+                }
+            } finally {
+                blockedRequest = null;
+            }
         }
     }
 
@@ -184,7 +322,8 @@ public class HarvestIT extends TestSuiteBase implements TestResource {
                         Collections.singletonList("harvest.test.port=" + port));
         try {
             Assertions.assertTrue(
-                    blockedRequest.await(60, TimeUnit.SECONDS), "Reader did not request a page");
+                    blockedRequest.await(60, TimeUnit.SECONDS),
+                    "Server did not send a partial body");
             container.cancelFlinkJob(jobId);
             // Keep the endpoint blocked: a cancellation acknowledgement is not task termination.
             await().atMost(20, TimeUnit.SECONDS)
@@ -219,7 +358,8 @@ public class HarvestIT extends TestSuiteBase implements TestResource {
                         });
         try {
             Assertions.assertTrue(
-                    blockedRequest.await(60, TimeUnit.SECONDS), "Reader did not request a page");
+                    blockedRequest.await(60, TimeUnit.SECONDS),
+                    "Server did not send a partial body");
             Assertions.assertFalse(job.isDone());
             Container.ExecResult cancel = container.cancelJob(jobId);
             Assertions.assertEquals(0, cancel.getExitCode(), cancel.getStderr());

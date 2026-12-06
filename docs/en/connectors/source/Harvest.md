@@ -35,7 +35,8 @@ Reads time entries from one Harvest account using `GET /v2/time_entries`. This s
 | account_id | String | yes | - | Numeric Harvest account ID accessible to this token. |
 | schema | Config | yes | - | Schema for fields in each time entry. Nested objects use ROW types; only configured fields are emitted. |
 | base_url | String | no | `https://api.harvestapp.com` | HTTP(S) origin without user info, query, fragment or path. Override only for a trusted proxy or testing. Plain HTTP sends credentials in clear text. Redirects are rejected. |
-| page_size | Int | no | 100 | Entries per page, 1–2000. |
+| page_size | Int | no | 100 | Maximum requested and accepted entries per page, 1–2000. |
+| max_response_bytes | Int | no | 8388608 | Maximum decoded response bytes per page (8 MiB by default), 1024–16777216. Includes decompression; enforced even without Content-Length. |
 | from | String | no | - | Inclusive lower `spent_date`, in `yyyy-MM-dd` format. |
 | to | String | no | - | Inclusive upper `spent_date`, in `yyyy-MM-dd` format; must not precede `from`. |
 | updated_since | String | no | - | ISO 8601 timestamp with offset, e.g. `2026-11-01T00:00:00Z`. Filters updates; it is not a persisted incremental cursor. |
@@ -49,6 +50,8 @@ Reads time entries from one Harvest account using `GET /v2/time_entries`. This s
 ## Reading and recovery
 
 The source requests pages sequentially and stops only when the response explicitly contains `next_page: null`. It validates the `time_entries` array, the current page and the consecutive next page before emitting data. Malformed responses, invalid paging metadata, schema conversion failures and HTTP errors fail the job; they are not treated as an empty result. No response URL is followed.
+
+Each successful response is limited to `max_response_bytes` before JSON parsing. An oversized response is aborted without draining the remaining body, and contributes no rows. A page containing more than `page_size` entries is rejected before row conversion or emission. These failures are not retried. Reduce `page_size` for large entries, or increase `max_response_bytes` within its range when the worker has sufficient memory. The byte limit bounds the decoded body, not total reader heap: JSON and converted rows also use memory.
 
 Only the status codes listed above are retried. Authentication errors, redirects, malformed JSON, conversion errors and network exceptions are not retried by this connector. A valid `Retry-After` (seconds or HTTP date) is combined with exponential backoff by taking the longer delay. Missing or malformed values use local backoff. A delay above `max_retry_delay_ms` fails rather than retrying earlier than requested. Interruption stops retries.
 

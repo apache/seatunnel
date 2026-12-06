@@ -27,15 +27,17 @@ import org.apache.seatunnel.connectors.seatunnel.common.source.SingleSplitReader
 import org.apache.seatunnel.format.json.JsonDeserializationSchema;
 
 import org.apache.http.Header;
+import org.apache.http.HttpEntity;
 import org.apache.http.client.config.RequestConfig;
 import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpGet;
 import org.apache.http.client.utils.URIBuilder;
 import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.impl.client.HttpClients;
-import org.apache.http.util.EntityUtils;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.ZonedDateTime;
@@ -52,6 +54,8 @@ import java.util.concurrent.Future;
 
 /** Reads one page at a time; network waits never hold the checkpoint lock. */
 final class HarvestSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> {
+    private static final int RESPONSE_BUFFER_SIZE = 8192;
+
     private final HarvestSourceConfig config;
     private final SingleSplitReaderContext context;
     private final JsonDeserializationSchema deserializer;
@@ -89,7 +93,7 @@ final class HarvestSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> 
         this.sleeper = sleeper == null ? Thread::sleep : sleeper;
     }
 
-    /** Creates a bounded HTTP client; redirects and implicit transport retries remain disabled. */
+    /** Configures request timeouts; redirects and implicit transport retries remain disabled. */
     @Override
     public void open() throws IOException {
         synchronized (lifecycle) {
@@ -150,6 +154,9 @@ final class HarvestSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> 
                         || page == Long.MAX_VALUE
                         || next.longValue() != page + 1)) {
             throw failure("next_page must advance by one");
+        }
+        if (entries.size() > config.pageSize) {
+            throw failure("time_entries exceeds page_size");
         }
         List<SeaTunnelRow> rows = new ArrayList<>(entries.size());
         for (JsonNode entry : entries) {
@@ -280,10 +287,7 @@ final class HarvestSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> 
             try (CloseableHttpResponse response = current.execute(request)) {
                 int status = response.getStatusLine().getStatusCode();
                 if (status == 200) {
-                    if (response.getEntity() == null) {
-                        throw failure("empty HTTP response");
-                    }
-                    byte[] body = EntityUtils.toByteArray(response.getEntity());
+                    byte[] body = readResponse(response.getEntity(), request);
                     try {
                         JsonNode json = deserializer.deserializeToJsonNode(body);
                         if (json == null || !json.isObject()) {
@@ -316,6 +320,40 @@ final class HarvestSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> 
                 throw e;
             }
             localDelay = Math.min((long) config.maxDelay, localDelay * 2);
+        }
+    }
+
+    /** Bounds decoded bytes, including compressed and chunked responses, before JSON allocation. */
+    private byte[] readResponse(HttpEntity entity, HttpGet request) throws IOException {
+        if (entity == null) {
+            throw failure("empty HTTP response");
+        }
+        if (entity.getContentLength() > config.maxResponseBytes) {
+            request.abort();
+            throw failure("response exceeds max_response_bytes");
+        }
+        try (InputStream input = entity.getContent()) {
+            ByteArrayOutputStream body = new ByteArrayOutputStream();
+            byte[] buffer = new byte[RESPONSE_BUFFER_SIZE];
+            int count;
+            // Keep reads positive: readNBytes may issue a zero-length read that waits for the next
+            // HTTP chunk even after the byte limit has already been exceeded.
+            while ((count =
+                            input.read(
+                                    buffer,
+                                    0,
+                                    Math.min(
+                                            buffer.length,
+                                            config.maxResponseBytes - body.size() + 1)))
+                    != -1) {
+                if (count > config.maxResponseBytes - body.size()) {
+                    // Abort before stream close so it cannot drain an unbounded body.
+                    request.abort();
+                    throw failure("response exceeds max_response_bytes");
+                }
+                body.write(buffer, 0, count);
+            }
+            return body.toByteArray();
         }
     }
 

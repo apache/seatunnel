@@ -29,6 +29,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
@@ -36,13 +37,16 @@ import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
 import okhttp3.mockwebserver.SocketPolicy;
+import okio.Buffer;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.math.BigDecimal;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketException;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
@@ -58,6 +62,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.zip.GZIPOutputStream;
 
 @Timeout(15)
 class HarvestSourceReaderTest {
@@ -104,6 +109,170 @@ class HarvestSourceReaderTest {
         @Override
         public Object getCheckpointLock() {
             return this;
+        }
+    }
+
+    @Test
+    void rejectsExcessEntriesBeforeConvertingOrEmittingRows() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.start();
+            // The second entry would fail conversion. Page cardinality must fail first.
+            server.enqueue(new MockResponse().setBody(page(1, "null", entry(1) + ",1")));
+            Map<String, Object> options = HarvestSourceFactoryTest.options();
+            options.put("page_size", 1);
+            SourceReader.Context context = Mockito.mock(SourceReader.Context.class);
+            Rows rows = new Rows();
+            try (HarvestSourceReader reader = reader(server, options, context, ignored -> {})) {
+                reader.open();
+                IOException error =
+                        Assertions.assertThrows(IOException.class, () -> reader.pollNext(rows));
+                Assertions.assertTrue(
+                        error.getMessage().contains("time_entries exceeds page_size"));
+                Assertions.assertTrue(rows.values.isEmpty());
+                Assertions.assertArrayEquals(
+                        new byte[] {1, 0}, reader.snapshotState(1).get(0).getState());
+                Mockito.verify(context, Mockito.never()).signalNoMoreElement();
+            }
+            Assertions.assertEquals(1, server.getRequestCount());
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "fixed,-1", "fixed,0", "fixed,1",
+        "chunked,-1", "chunked,0", "chunked,1",
+        "gzip,-1", "gzip,0", "gzip,1"
+    })
+    void boundsDecodedResponseBytesBeforeParsing(String encoding, int delta) throws Exception {
+        int limit = 1024;
+        String json =
+                page(1, "null", entry(1).replace("\"notes\":null", "\"notes\":\"private-€\""));
+        String body =
+                json + " ".repeat(limit + delta - json.getBytes(StandardCharsets.UTF_8).length);
+        byte[] decoded = body.getBytes(StandardCharsets.UTF_8);
+        Assertions.assertEquals(limit + delta, decoded.length);
+        MockResponse response = new MockResponse();
+        if ("gzip".equals(encoding)) {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            try (GZIPOutputStream gzip = new GZIPOutputStream(bytes)) {
+                gzip.write(decoded);
+            }
+            Assertions.assertTrue(bytes.size() < limit);
+            response.setHeader("Content-Encoding", "gzip")
+                    .setBody(new Buffer().write(bytes.toByteArray()));
+        } else if ("chunked".equals(encoding)) {
+            response.setChunkedBody(body, 67);
+            Assertions.assertNull(response.getHeaders().get("Content-Length"));
+        } else {
+            response.setBody(body);
+        }
+        try (MockWebServer server = new MockWebServer()) {
+            server.start();
+            server.enqueue(response);
+            Map<String, Object> options = HarvestSourceFactoryTest.options();
+            options.put("max_response_bytes", limit);
+            options.put("page_size", 1);
+            SourceReader.Context context = Mockito.mock(SourceReader.Context.class);
+            Rows rows = new Rows();
+            try (HarvestSourceReader reader = reader(server, options, context, ignored -> {})) {
+                reader.open();
+                if (delta > 0) {
+                    IOException error =
+                            Assertions.assertThrows(IOException.class, () -> reader.pollNext(rows));
+                    Assertions.assertTrue(
+                            error.getMessage().contains("response exceeds max_response_bytes"));
+                    Assertions.assertFalse(error.toString().contains("private-€"));
+                    Assertions.assertFalse(
+                            error.toString().contains(HarvestSourceFactoryTest.TOKEN));
+                    Assertions.assertTrue(rows.values.isEmpty());
+                    Assertions.assertArrayEquals(
+                            new byte[] {1, 0}, reader.snapshotState(1).get(0).getState());
+                    Mockito.verify(context, Mockito.never()).signalNoMoreElement();
+                } else {
+                    reader.pollNext(rows);
+                    Assertions.assertEquals(1, rows.values.size());
+                    Assertions.assertEquals(1L, rows.values.get(0).getField(0));
+                    Assertions.assertEquals("private-€", rows.values.get(0).getField(1));
+                    Mockito.verify(context).signalNoMoreElement();
+                }
+            }
+            Assertions.assertEquals(1, server.getRequestCount());
+        }
+    }
+
+    @Test
+    void abortsOversizedChunkedBodyWithoutWaitingForTheEnd() throws Exception {
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try (ServerSocket server = new ServerSocket(0)) {
+            Future<?> response =
+                    executor.submit(
+                            () -> {
+                                try (Socket socket = server.accept()) {
+                                    socket.setSoTimeout(5000);
+                                    BufferedReader input =
+                                            new BufferedReader(
+                                                    new InputStreamReader(
+                                                            socket.getInputStream(),
+                                                            StandardCharsets.US_ASCII));
+                                    String line;
+                                    while ((line = input.readLine()) != null && !line.isEmpty()) {}
+                                    socket.getOutputStream()
+                                            .write(
+                                                    ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n"
+                                                                    + "Content-Type: application/json\r\n\r\n401\r\n"
+                                                                    + " ".repeat(1025)
+                                                                    + "\r\n")
+                                                            .getBytes(StandardCharsets.US_ASCII));
+                                    socket.getOutputStream().flush();
+                                    // No terminating chunk: the reader must abort instead of
+                                    // draining.
+                                    try {
+                                        Assertions.assertEquals(-1, input.read());
+                                    } catch (SocketException disconnected) {
+                                        // Aborting with unread chunk framing can reset TCP instead
+                                        // of sending a graceful EOF. A timeout is never accepted.
+                                        Assertions.assertEquals(
+                                                "Connection reset", disconnected.getMessage());
+                                    }
+                                }
+                                return null;
+                            });
+            Map<String, Object> options = HarvestSourceFactoryTest.options();
+            options.put("base_url", "http://127.0.0.1:" + server.getLocalPort());
+            options.put("max_response_bytes", 1024);
+            options.put("socket_timeout_ms", 30000);
+            ReadonlyConfig config = ReadonlyConfig.fromMap(options);
+            SourceReader.Context context = Mockito.mock(SourceReader.Context.class);
+            try (HarvestSourceReader reader =
+                    new HarvestSourceReader(
+                            new HarvestSourceConfig(config),
+                            CatalogTableUtil.buildWithConfig(config),
+                            new SingleSplitReaderContext(context))) {
+                reader.open();
+                Rows rows = new Rows();
+                Future<?> read =
+                        executor.submit(
+                                () -> {
+                                    reader.pollNext(rows);
+                                    return null;
+                                });
+                ExecutionException failure =
+                        Assertions.assertThrows(
+                                ExecutionException.class, () -> read.get(5, TimeUnit.SECONDS));
+                Assertions.assertInstanceOf(IOException.class, failure.getCause());
+                Assertions.assertTrue(
+                        failure.getCause()
+                                .getMessage()
+                                .contains("response exceeds max_response_bytes"));
+                Assertions.assertTrue(rows.values.isEmpty());
+                Assertions.assertArrayEquals(
+                        new byte[] {1, 0}, reader.snapshotState(1).get(0).getState());
+                Mockito.verify(context, Mockito.never()).signalNoMoreElement();
+                response.get(5, TimeUnit.SECONDS);
+            }
+        } finally {
+            executor.shutdownNow();
+            Assertions.assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
         }
     }
 
