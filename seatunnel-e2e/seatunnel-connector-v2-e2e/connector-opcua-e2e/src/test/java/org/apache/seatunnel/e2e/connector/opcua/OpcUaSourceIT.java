@@ -24,6 +24,7 @@ import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.apache.seatunnel.e2e.common.container.EngineType;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
+import org.apache.seatunnel.e2e.common.container.flink.AbstractTestFlinkContainer;
 import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
 import org.apache.seatunnel.e2e.common.util.ContainerUtil;
 import org.apache.seatunnel.e2e.common.util.JobIdGenerator;
@@ -38,6 +39,7 @@ import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.testcontainers.containers.Container;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
+import org.testcontainers.images.builder.Transferable;
 import org.testcontainers.utility.DockerImageName;
 import org.testcontainers.utility.MountableFile;
 
@@ -325,7 +327,7 @@ class OpcUaSourceIT extends TestSuiteBase implements TestResource {
     @TestTemplate
     void selectsTheRequestedSecurityModeAndChecksCertificateIdentity(TestContainer engine)
             throws Exception {
-        engine.copyAbsolutePathToContainer(keys.resolve("client.p12").toString(), WORKER_KEYS);
+        copyClientKeyStore(engine, keys.resolve("client.p12"), WORKER_KEYS);
         ObjectNode options =
                 single(
                         JSON.createObjectNode()
@@ -373,7 +375,7 @@ class OpcUaSourceIT extends TestSuiteBase implements TestResource {
         Path untrusted = certificate("untrusted-" + UUID.randomUUID(), CLIENT_URI, "untrusted");
         String untrustedPath = "/tmp/seatunnel-opcua-untrusted.p12";
         try {
-            engine.copyAbsolutePathToContainer(untrusted.toString(), untrustedPath);
+            copyClientKeyStore(engine, untrusted, untrustedPath);
             X509Certificate leaf =
                     (X509Certificate) OpcUaFixture.load(untrusted).getCertificate("test");
             fail(
@@ -514,6 +516,19 @@ class OpcUaSourceIT extends TestSuiteBase implements TestResource {
             List<String[]> after = output(engine, resumeLog, resumed);
             Assertions.assertEquals(16 - emitted, after.size());
             after.forEach(row -> Assertions.assertEquals(SAMPLE, row[1]));
+        }
+    }
+
+    private static void copyClientKeyStore(TestContainer engine, Path keyStore, String target)
+            throws IOException, InterruptedException {
+        if (engine instanceof AbstractTestFlinkContainer) {
+            // The Flink source runs on a TaskManager. The default copy only reaches the JobManager.
+            Transferable contents = Transferable.of(Files.readAllBytes(keyStore));
+            ((AbstractTestFlinkContainer) engine)
+                    .executeExtraCommands(
+                            container -> container.copyFileToContainer(contents, target));
+        } else {
+            engine.copyAbsolutePathToContainer(keyStore.toString(), target);
         }
     }
 
