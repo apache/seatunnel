@@ -41,6 +41,7 @@ import lombok.extern.slf4j.Slf4j;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -312,10 +313,14 @@ public class HdfsStorage extends AbstractCheckpointStorage {
         // cycle must not fail on the files that cycle already removed. An empty namespace
         // therefore means every requested file is gone, not that the request was invalid.
         List<String> failedCheckpointIds = new ArrayList<>();
+        // The requested ids are matched against every file of the namespace, so a membership set
+        // keeps one delete call linear in the number of files instead of quadratic in the size of
+        // the requested batch.
+        Set<String> requestedCheckpointIds = new HashSet<>(checkpointIdList);
         for (String fileName : fileNames) {
             String checkpointIdByFileName = getCheckpointIdByFileName(fileName);
             if (pipelineId.equals(getPipelineIdByFileName(fileName))
-                    && checkpointIdList.contains(checkpointIdByFileName)) {
+                    && requestedCheckpointIds.contains(checkpointIdByFileName)) {
                 try {
                     if (!fs.delete(
                             new Path(path + DEFAULT_CHECKPOINT_FILE_PATH_SPLIT + fileName),

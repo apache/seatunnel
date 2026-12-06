@@ -95,6 +95,18 @@ import static org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTask
 public class CheckpointCoordinator {
     private static final Logger LOG = LoggerFactory.getLogger(CheckpointCoordinator.class);
 
+    /**
+     * Upper bound of the checkpoint ids one retention cycle hands to {@link
+     * CheckpointStorage#deleteCheckpoint(String, String, List)}.
+     *
+     * <p>A cycle deletes at least {@code max-retained} ids, so the configured retention is still
+     * reached in one cycle in steady state. The bound only limits the catch-up work after a
+     * deletion outage: without it a namespace that can create files but cannot delete them would
+     * make every cycle reconstruct and delete the whole growing excess while the completion
+     * callback holds the coordinator monitor.
+     */
+    private static final int MAX_RETENTION_DELETE_BATCH_SIZE = 100;
+
     private final long jobId;
 
     private final int pipelineId;
@@ -1464,15 +1476,41 @@ public class CheckpointCoordinator {
                     // In steady state the ledger holds maxRetained ids after a cycle and the next
                     // cycle deletes exactly maxRetained of the oldest ones. A cycle whose deletion
                     // failed keeps its ids, so the ledger can be far above the threshold when the
-                    // storage recovers: prune every id that is older than the newest maxRetained
+                    // storage recovers: prune the ids that are older than the newest maxRetained
                     // ones, otherwise each later successful cycle only offsets the checkpoints
                     // stored since the failure and the excess stays forever.
+                    //
+                    // The work of one cycle stays bounded. A namespace that can create files but
+                    // cannot delete them would otherwise make every cycle reconstruct and hand
+                    // over the whole growing excess while the completion callback holds this
+                    // monitor, which can block normal checkpoint completion. The oldest
+                    // MAX_RETENTION_DELETE_BATCH_SIZE ids are attempted per cycle and the
+                    // following cycles continue with the rest, so a persistent deletion outage
+                    // costs one bounded delete call per cycle instead of an unbounded one. The
+                    // ids are never discarded to reach a memory bound: an id only leaves the
+                    // ledger once its file is really gone.
+                    int excessCheckpointIds =
+                            completedCheckpointIds.size() - maxRetainedCheckpoints;
+                    int deleteBatchSize =
+                            Math.min(
+                                    excessCheckpointIds,
+                                    Math.max(
+                                            maxRetainedCheckpoints,
+                                            MAX_RETENTION_DELETE_BATCH_SIZE));
+                    if (deleteBatchSize < excessCheckpointIds) {
+                        LOG.warn(
+                                "The retention ledger of job {}, pipeline {} holds {} checkpoint ids, {} more than the configured max-retained {}. This cycle deletes the oldest {} of them and the following cycles continue with the rest.",
+                                completedCheckpoint.getJobId(),
+                                completedCheckpoint.getPipelineId(),
+                                completedCheckpointIds.size(),
+                                excessCheckpointIds,
+                                maxRetainedCheckpoints,
+                                deleteBatchSize);
+                    }
                     List<String> needDeleteCheckpointId =
                             new ArrayList<>(
                                     completedCheckpointIds.stream()
-                                            .limit(
-                                                    completedCheckpointIds.size()
-                                                            - maxRetainedCheckpoints)
+                                            .limit(deleteBatchSize)
                                             .collect(Collectors.toList()));
                     boolean expiredCheckpointsDeleted = true;
                     try {

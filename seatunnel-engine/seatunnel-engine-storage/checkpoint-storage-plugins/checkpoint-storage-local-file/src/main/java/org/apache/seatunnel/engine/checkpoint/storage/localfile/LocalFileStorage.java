@@ -42,6 +42,7 @@ import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -539,12 +540,16 @@ public class LocalFileStorage extends AbstractCheckpointStorage {
         // cycle must not fail on the files that cycle already removed. An empty namespace
         // therefore means every requested file is gone, not that the request was invalid.
         List<String> failedCheckpointIds = new ArrayList<>();
+        // The requested ids are matched against every file of the namespace, so a membership set
+        // keeps one delete call linear in the number of files instead of quadratic in the size of
+        // the requested batch.
+        Set<String> requestedCheckpointIds = new HashSet<>(checkpointIdList);
         fileList.forEach(
                 file -> {
                     String fileName = file.getName();
                     String checkpointIdByFileName = getCheckpointIdByFileName(fileName);
                     if (pipelineId.equals(getPipelineIdByFileName(fileName))
-                            && checkpointIdList.contains(checkpointIdByFileName)) {
+                            && requestedCheckpointIds.contains(checkpointIdByFileName)) {
                         try {
                             FileUtils.delete(file);
                         } catch (Exception e) {

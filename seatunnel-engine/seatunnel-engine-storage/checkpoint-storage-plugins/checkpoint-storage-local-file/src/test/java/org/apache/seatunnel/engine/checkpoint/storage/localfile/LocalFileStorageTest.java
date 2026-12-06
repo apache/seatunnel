@@ -46,6 +46,7 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.condition.OS.LINUX;
@@ -149,6 +150,7 @@ public class LocalFileStorageTest {
         CountDownLatch bytesWritten = new CountDownLatch(1);
         CountDownLatch publish = new CountDownLatch(1);
         AtomicBoolean pausePublish = new AtomicBoolean(false);
+        AtomicLong nameTimestamp = new AtomicLong(0L);
         LocalFileStorage storage =
                 new LocalFileStorage(null) {
                     @Override
@@ -168,6 +170,20 @@ public class LocalFileStorageTest {
                         }
                         super.publishCheckPointData(tempFile, target);
                     }
+
+                    @Override
+                    public String getCheckPointName(PipelineState state) {
+                        // The checkpoint name is ordered by its store timestamp, so the fixture
+                        // controls that timestamp instead of sleeping: two writes inside the same
+                        // millisecond would otherwise leave the order to the random name segment
+                        // and the reader could select the previous checkpoint.
+                        String name = super.getCheckPointName(state);
+                        long timestamp =
+                                nameTimestamp.updateAndGet(
+                                        previous ->
+                                                Math.max(System.currentTimeMillis(), previous + 1));
+                        return timestamp + name.substring(name.indexOf(FILE_NAME_SPLIT));
+                    }
                 };
         FileUtils.forceMkdir(new File(storage.getStorageParentDirectory() + jobId));
         PipelineState previous =
@@ -178,9 +194,6 @@ public class LocalFileStorageTest {
                         .states(new byte[] {1})
                         .build();
         storage.storeCheckPoint(previous);
-        // The checkpoint name is ordered by the store timestamp, so the two writes need distinct
-        // milliseconds for the second one to be the newest candidate.
-        Thread.sleep(10L);
 
         PipelineState next =
                 PipelineState.builder()
@@ -204,25 +217,28 @@ public class LocalFileStorageTest {
         writer.setDaemon(true);
         writer.start();
 
-        Assertions.assertTrue(
-                bytesWritten.await(30, TimeUnit.SECONDS),
-                "the writer must reach the publication step");
+        try {
+            Assertions.assertTrue(
+                    bytesWritten.await(30, TimeUnit.SECONDS),
+                    "the writer must reach the publication step");
 
-        // While the bytes only exist in the temporary file, the latest readable checkpoint is still
-        // the previous one and the incomplete checkpoint is not a candidate.
-        PipelineState latest = storage.getLatestCheckpointByJobIdAndPipelineId(jobId, "1");
-        Assertions.assertEquals(1, latest.getCheckpointId());
-        List<PipelineState> visible = storage.getAllCheckpoints(jobId);
-        Assertions.assertEquals(1, visible.size());
-        Assertions.assertEquals(1, visible.get(0).getCheckpointId());
-
-        publish.countDown();
-        writer.join(TimeUnit.SECONDS.toMillis(30));
+            // While the bytes only exist in the temporary file, the latest readable checkpoint is
+            // still the previous one and the incomplete checkpoint is not a candidate.
+            PipelineState latest = storage.getLatestCheckpointByJobIdAndPipelineId(jobId, "1");
+            Assertions.assertEquals(1, latest.getCheckpointId());
+            List<PipelineState> visible = storage.getAllCheckpoints(jobId);
+            Assertions.assertEquals(1, visible.size());
+            Assertions.assertEquals(1, visible.get(0).getCheckpointId());
+        } finally {
+            // A failing assertion must not leave the paused writer waiting for the publication.
+            publish.countDown();
+            writer.join(TimeUnit.SECONDS.toMillis(30));
+        }
         Assertions.assertFalse(writer.isAlive(), "the writer must finish after publication");
         Assertions.assertNull(
                 writerFailure.get(), () -> "the writer failed: " + writerFailure.get());
 
-        latest = storage.getLatestCheckpointByJobIdAndPipelineId(jobId, "1");
+        PipelineState latest = storage.getLatestCheckpointByJobIdAndPipelineId(jobId, "1");
         Assertions.assertEquals(2, latest.getCheckpointId());
         Assertions.assertEquals(2, storage.getAllCheckpoints(jobId).size());
         storage.deleteCheckpoint(jobId);
