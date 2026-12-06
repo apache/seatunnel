@@ -54,9 +54,11 @@ import java.security.cert.X509Certificate;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
@@ -681,7 +683,24 @@ class OpcUaSourceIT extends TestSuiteBase implements TestResource {
 
     private static String fresh(TestContainer engine, String baseline) {
         String log = engine.getServerLogs();
-        return log.startsWith(baseline) ? log.substring(baseline.length()) : "";
+        if (log.startsWith(baseline)) {
+            return log.substring(baseline.length());
+        }
+
+        // Flink concatenates independent log streams. Growth in an earlier stream can
+        // change the snapshot prefix even when the task manager has emitted new rows.
+        Map<String, Integer> seen = new HashMap<>();
+        baseline.lines().forEach(line -> seen.merge(line, 1, Integer::sum));
+        List<String> additions = new ArrayList<>();
+        for (String line : log.split("\\R")) {
+            int before = seen.getOrDefault(line, 0);
+            if (before > 0) {
+                seen.put(line, before - 1);
+            } else {
+                additions.add(line);
+            }
+        }
+        return String.join("\n", additions);
     }
 
     private static void succeed(Container.ExecResult result) {
