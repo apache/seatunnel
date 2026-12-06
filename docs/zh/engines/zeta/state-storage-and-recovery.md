@@ -117,6 +117,10 @@ curl -X POST http://<master>:8080/stop-job \
 $SEATUNNEL_HOME/bin/seatunnel.sh --config job.conf --restore <job-id>
 ```
 
+恢复必须有已存储的状态：如果该作业没有任何 Savepoint bundle（也没有旧式 Savepoint），恢复会被
+拒绝，而不是静默启动一个新作业。周期 Checkpoint timer 关闭时同样如此——显式 Savepoint 恢复仍会
+查找已存储的 bundle。如需启动全新作业，请不要携带 `--restore`。
+
 ### 从最新成功完成的 Checkpoint 恢复
 
 ```bash

@@ -124,6 +124,11 @@ curl -X POST http://<master>:8080/stop-job \
 $SEATUNNEL_HOME/bin/seatunnel.sh --config job.conf --restore <job-id>
 ```
 
+A restore requires stored state: if the job has no savepoint bundle (and no legacy savepoint), the
+restore is rejected instead of silently starting a fresh job. This also holds when the periodic
+checkpoint timer is disabled - an explicit savepoint restore still looks up the stored bundle.
+To start a new run, omit `--restore`.
+
 ### Restoring from the latest completed checkpoint
 
 ```bash
