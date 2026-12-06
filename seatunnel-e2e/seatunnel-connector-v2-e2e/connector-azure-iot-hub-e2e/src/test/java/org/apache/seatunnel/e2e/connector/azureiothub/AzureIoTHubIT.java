@@ -87,7 +87,7 @@ class AzureIoTHubIT extends TestSuiteBase {
     private static final ObjectMapper JSON_MAPPER =
             new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
 
-    @TempDir private Path temp;
+    @TempDir private static Path temp;
     private AzureIoTHubFixture hub;
     private AzureIoTHubFixture untrustedHub;
     private SeaTunnelContainer engine;
