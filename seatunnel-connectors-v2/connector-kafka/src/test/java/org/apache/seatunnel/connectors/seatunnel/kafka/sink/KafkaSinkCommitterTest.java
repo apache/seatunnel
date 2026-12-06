@@ -18,6 +18,8 @@
 package org.apache.seatunnel.connectors.seatunnel.kafka.sink;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.sink.RestorableSinkCommitter;
+import org.apache.seatunnel.api.sink.multitablesink.MultiTableSink;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
@@ -29,7 +31,14 @@ import org.apache.seatunnel.connectors.seatunnel.kafka.state.KafkaCommitInfo;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.ObjectInputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
@@ -66,6 +75,47 @@ class KafkaSinkCommitterTest {
         Assertions.assertFalse(sink(KafkaSemantics.AT_LEAST_ONCE).isCommitRestorable());
         Assertions.assertFalse(sink(KafkaSemantics.NON).isCommitRestorable());
         Assertions.assertFalse(sink(null).isCommitRestorable());
+    }
+
+    /**
+     * Zeta stores the sink in the job plan. The 3.1.0 release jars serialized these fixtures: an
+     * AT_LEAST_ONCE KafkaSink, and a MultiTableSink over two EXACTLY_ONCE KafkaSinks. A plan stored
+     * by 3.1.0 must still load and declare the capability its options give it.
+     */
+    @Test
+    void testSinksStoredBy310StillLoad() throws Exception {
+        KafkaSink sink = (KafkaSink) readFixture("/serialization/kafka-sink-3.1.0.base64");
+        Assertions.assertFalse(sink.isCommitRestorable());
+
+        MultiTableSink multiTableSink =
+                (MultiTableSink) readFixture("/serialization/kafka-multi-table-sink-3.1.0.base64");
+        Assertions.assertEquals(2, multiTableSink.getSinks().size());
+        Assertions.assertTrue(multiTableSink.isCommitRestorable());
+        Assertions.assertTrue(
+                multiTableSink.createCommitter().get() instanceof RestorableSinkCommitter);
+    }
+
+    private static Object readFixture(String resource) throws Exception {
+        try (InputStream input = KafkaSinkCommitterTest.class.getResourceAsStream(resource)) {
+            Assertions.assertNotNull(input);
+            BufferedReader reader =
+                    new BufferedReader(new InputStreamReader(input, StandardCharsets.US_ASCII));
+            String line;
+            while ((line = reader.readLine()) != null && !"-----BEGIN BASE64-----".equals(line)) {
+                // Skip the license header.
+            }
+            Assertions.assertNotNull(line);
+            StringBuilder encoded = new StringBuilder();
+            while ((line = reader.readLine()) != null) {
+                encoded.append(line);
+            }
+            try (ObjectInputStream objects =
+                    new ObjectInputStream(
+                            new ByteArrayInputStream(
+                                    Base64.getDecoder().decode(encoded.toString())))) {
+                return objects.readObject();
+            }
+        }
     }
 
     private static KafkaSink sink(KafkaSemantics semantics) {

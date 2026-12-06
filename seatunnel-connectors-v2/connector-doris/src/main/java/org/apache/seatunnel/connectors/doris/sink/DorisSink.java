@@ -64,10 +64,22 @@ public class DorisSink
                 SupportSchemaEvolutionSink,
                 SupportRestorableCommit {
 
+    /**
+     * The value the JVM computed for this class in 3.1.0. Zeta stores the sink in the job plan, so
+     * a plan stored by 3.1.0 only loads while this value stays the same.
+     */
+    private static final long serialVersionUID = -3065307770181581447L;
+
     private final DorisSinkConfig dorisSinkConfig;
     private final ReadonlyConfig config;
     private final CatalogTable catalogTable;
+
+    /**
+     * Null in a sink loaded from a plan stored by 3.1.0, which did not have this field. {@link
+     * DorisSinkWriter} then uses an empty source table discriminator.
+     */
     private final String sourceTableId;
+
     private String jobId;
 
     public DorisSink(ReadonlyConfig config, CatalogTable catalogTable) {

@@ -18,6 +18,7 @@
 package org.apache.seatunnel.connectors.doris.sink.committer;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.sink.RestorableSinkCommitter;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
@@ -47,12 +48,19 @@ import org.mockito.ArgumentCaptor;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
+import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.ObjectInputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -453,6 +461,40 @@ public class DorisCommitterTest {
         Assertions.assertTrue(dorisSink(true).isCommitRestorable());
         Assertions.assertFalse(dorisSink(false).isCommitRestorable());
         Assertions.assertFalse(dorisSink(null).isCommitRestorable());
+    }
+
+    /**
+     * Zeta stores the sink in the job plan. The 3.1.0 release jars serialized this DorisSink with
+     * 2PC enabled. A plan stored by 3.1.0 must still load and declare a restorable commit.
+     */
+    @Test
+    public void testSinkStoredBy310StillLoads() throws Exception {
+        DorisSink sink = (DorisSink) readFixture("/serialization/doris-sink-3.1.0.base64");
+        Assertions.assertTrue(sink.isCommitRestorable());
+        Assertions.assertTrue(sink.createCommitter().get() instanceof RestorableSinkCommitter);
+    }
+
+    private static Object readFixture(String resource) throws Exception {
+        try (InputStream input = DorisCommitterTest.class.getResourceAsStream(resource)) {
+            Assertions.assertNotNull(input);
+            BufferedReader reader =
+                    new BufferedReader(new InputStreamReader(input, StandardCharsets.US_ASCII));
+            String line;
+            while ((line = reader.readLine()) != null && !"-----BEGIN BASE64-----".equals(line)) {
+                // Skip the license header.
+            }
+            Assertions.assertNotNull(line);
+            StringBuilder encoded = new StringBuilder();
+            while ((line = reader.readLine()) != null) {
+                encoded.append(line);
+            }
+            try (ObjectInputStream objects =
+                    new ObjectInputStream(
+                            new ByteArrayInputStream(
+                                    Base64.getDecoder().decode(encoded.toString())))) {
+                return objects.readObject();
+            }
+        }
     }
 
     private DorisSink dorisSink(Boolean enable2PC) {

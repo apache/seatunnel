@@ -47,6 +47,12 @@ public class KafkaSink
                         SeaTunnelRow, KafkaSinkState, KafkaCommitInfo, KafkaAggregatedCommitInfo>,
                 SupportRestorableCommit {
 
+    /**
+     * The value the JVM computed for this class in 3.1.0. Zeta stores the sink in the job plan, so
+     * a plan stored by 3.1.0 only loads while this value stays the same.
+     */
+    private static final long serialVersionUID = -1060088994587208276L;
+
     private final ReadonlyConfig pluginConfig;
     private final SeaTunnelRowType seaTunnelRowType;
     private final CatalogTable catalogTable;

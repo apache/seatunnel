@@ -70,6 +70,12 @@ public class MultiTableSink
                 SupportSchemaEvolutionSink,
                 SupportRestorableCommit {
 
+    /**
+     * The value the JVM computed for this class in 3.1.0. Zeta stores the sink in the job plan, so
+     * a plan stored by 3.1.0 only loads while this value stays the same.
+     */
+    private static final long serialVersionUID = 5361314820845566657L;
+
     @Getter private final Map<TablePath, SeaTunnelSink> sinks;
     private final int replicaNum;
     @Getter private final MultiTableFailurePolicy failurePolicy;
