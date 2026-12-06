@@ -39,6 +39,11 @@ import org.apache.seatunnel.engine.server.execution.TaskGroup;
 import org.apache.seatunnel.engine.server.execution.TaskGroupDefaultImpl;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.metrics.archive.ExecutionReceiptKey;
+import org.apache.seatunnel.engine.server.metrics.archive.InitExecutionReceiptEntryProcessor;
+import org.apache.seatunnel.engine.server.metrics.archive.MetricsArchiveCoordinator;
+import org.apache.seatunnel.engine.server.metrics.archive.RunArchiveEntryProcessor;
+import org.apache.seatunnel.engine.server.metrics.archive.TaskStatusStateAck;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
@@ -58,10 +63,13 @@ import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
 
 import java.net.URL;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -119,12 +127,31 @@ public class PhysicalVertex {
 
     private JobMaster jobMaster;
 
+    /** Default non-renewable receipt creation deadline window (D) from dispatch time. */
+    public static final long DEFAULT_RECEIPT_INIT_WINDOW_MS = TimeUnit.MINUTES.toMillis(5);
+
     private volatile ExecutionState currExecutionState;
 
     public volatile boolean isRunning = false;
 
     /** The error throw by physicalVertex, should be set when physicalVertex throw error. */
     private AtomicReference<String> errorByPhysicalVertex = new AtomicReference<>();
+
+    private volatile String jobRunId;
+
+    private final AtomicInteger attemptSeqGenerator = new AtomicInteger(0);
+
+    private volatile int currentAttemptSeq;
+
+    private volatile Long currentExecutionId;
+
+    private volatile int previousAttemptSeq;
+
+    private volatile Long previousExecutionId;
+
+    private volatile String currentMemberUuid;
+
+    private volatile long currentInitDeadlineMs;
 
     public PhysicalVertex(
             int subTaskGroupIndex,
@@ -263,6 +290,7 @@ public class PhysicalVertex {
 
     private TaskDeployState deployOnLocal(@NonNull SlotProfile slotProfile) throws Exception {
         return deployInternal(
+                slotProfile,
                 taskGroupImmutableInformation -> {
                     SeaTunnelServer server = nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
                     return server.getSlotService()
@@ -274,6 +302,7 @@ public class PhysicalVertex {
 
     private TaskDeployState deployOnRemote(@NonNull SlotProfile slotProfile) {
         return deployInternal(
+                slotProfile,
                 taskGroupImmutableInformation -> {
                     try {
                         return (TaskDeployState)
@@ -319,10 +348,33 @@ public class PhysicalVertex {
         }
     }
 
-    private TaskDeployState deployInternal(
+    /**
+     * Executes the full deployment preparation, archive pre-creation/handover, consumer callback,
+     * and state transition sequence; exposed for deterministic unit tests without mocking private
+     * methods.
+     *
+     * @param slotProfile target slot profile, or {@code null} when member UUID is omitted in tests
+     * @param taskGroupConsumer deploy transport callback receiving the constructed immutable info
+     * @return deployment state outcome
+     */
+    @VisibleForTesting
+    public TaskDeployState deployWithConsumer(
+            SlotProfile slotProfile,
             Function<TaskGroupImmutableInformation, TaskDeployState> taskGroupConsumer) {
+        return deployInternal(slotProfile, taskGroupConsumer);
+    }
+
+    private TaskDeployState deployInternal(
+            SlotProfile slotProfile,
+            Function<TaskGroupImmutableInformation, TaskDeployState> taskGroupConsumer) {
+        String targetMemberUuid = resolveMemberUuid(slotProfile);
         TaskGroupImmutableInformation taskGroupImmutableInformation =
-                getTaskGroupImmutableInformation();
+                createTaskGroupImmutableInformation(targetMemberUuid);
+        TaskDeployState preCreateFailure =
+                preCreateExecutionReceiptIfEnabled(taskGroupImmutableInformation);
+        if (preCreateFailure != null) {
+            return finishDeployment(preCreateFailure);
+        }
         TaskDeployState state = taskGroupConsumer.apply(taskGroupImmutableInformation);
         return finishDeployment(state);
     }
@@ -337,19 +389,189 @@ public class PhysicalVertex {
 
     @VisibleForTesting
     public TaskGroupImmutableInformation getTaskGroupImmutableInformation() {
+        return createTaskGroupImmutableInformation(null);
+    }
+
+    private TaskGroupImmutableInformation createTaskGroupImmutableInformation(
+            String targetMemberUuid) {
         List<Data> tasksData =
                 this.taskGroup.getTasks().stream()
                         .map(task -> (Data) nodeEngine.getSerializationService().toData(task))
                         .collect(Collectors.toList());
+        String effectiveRunId = getEffectiveJobRunId();
+        int attemptSeq = attemptSeqGenerator.incrementAndGet();
+        long executionId = flakeIdGenerator.newId();
+        long nowMs = System.currentTimeMillis();
+        long initDeadlineMs = nowMs + DEFAULT_RECEIPT_INIT_WINDOW_MS;
+        this.currentAttemptSeq = attemptSeq;
+        this.currentExecutionId = executionId;
+        this.currentMemberUuid = targetMemberUuid;
+        this.currentInitDeadlineMs = initDeadlineMs;
         return new TaskGroupImmutableInformation(
                 this.taskGroup.getTaskGroupLocation().getJobId(),
-                flakeIdGenerator.newId(),
+                executionId,
                 this.taskGroup.getTaskGroupType(),
                 this.taskGroup.getTaskGroupLocation(),
                 this.taskGroup.getTaskGroupName(),
                 tasksData,
                 this.pluginJarsUrls,
-                this.connectorJarIdentifiers);
+                this.connectorJarIdentifiers,
+                effectiveRunId,
+                attemptSeq,
+                targetMemberUuid,
+                initDeadlineMs);
+    }
+
+    private String resolveMemberUuid(SlotProfile slotProfile) {
+        if (slotProfile == null
+                || slotProfile.getWorker() == null
+                || nodeEngine == null
+                || nodeEngine.getClusterService() == null) {
+            return null;
+        }
+        Member member = nodeEngine.getClusterService().getMember(slotProfile.getWorker());
+        return member != null && member.getUuid() != null ? member.getUuid().toString() : null;
+    }
+
+    private TaskDeployState preCreateExecutionReceiptIfEnabled(TaskGroupImmutableInformation info) {
+        if (info.getJobRunId() == null
+                || info.getAttemptSeq() <= 0
+                || nodeEngine == null
+                || nodeEngine.getHazelcastInstance() == null) {
+            return null;
+        }
+        MetricsArchiveCoordinator archiveCoordinator = resolveMetricsArchiveCoordinator();
+        long nowMs = System.currentTimeMillis();
+        if (archiveCoordinator != null) {
+            int pipelineId = info.getTaskGroupLocation().getPipelineId();
+            Set<TaskGroupLocation> expectedGroups = resolvePipelineExpectedGroups(pipelineId);
+            RunArchiveEntryProcessor.Outcome authOutcome =
+                    archiveCoordinator.authorizePipelineDispatch(
+                            info.getJobRunId(),
+                            info.getJobId(),
+                            pipelineId,
+                            1L,
+                            expectedGroups,
+                            false);
+            if (authOutcome == RunArchiveEntryProcessor.Outcome.APPLIED
+                    || authOutcome == RunArchiveEntryProcessor.Outcome.ALREADY_APPLIED) {
+                boolean prepared;
+                if (previousAttemptSeq > 0
+                        && previousExecutionId != null
+                        && info.getAttemptSeq() > previousAttemptSeq) {
+                    prepared =
+                            archiveCoordinator.replaceGroupExecutionWithHandover(
+                                    info.getJobRunId(),
+                                    pipelineId,
+                                    info.getTaskGroupLocation(),
+                                    info.getAttemptSeq(),
+                                    previousAttemptSeq,
+                                    previousExecutionId,
+                                    info.getAttemptSeq(),
+                                    info.getExecutionId(),
+                                    info.getTargetMemberUuid(),
+                                    info.getInitDeadlineMs(),
+                                    nowMs);
+                } else {
+                    prepared =
+                            archiveCoordinator.authorizeAndPrepareAttempt(
+                                    info.getJobRunId(),
+                                    pipelineId,
+                                    info.getTaskGroupLocation(),
+                                    info.getAttemptSeq(),
+                                    info.getAttemptSeq(),
+                                    info.getExecutionId(),
+                                    info.getTargetMemberUuid(),
+                                    info.getInitDeadlineMs(),
+                                    nowMs,
+                                    true);
+                }
+                if (prepared) {
+                    return null;
+                }
+                String msg =
+                        String.format(
+                                "Failed to authorize/prepare archive attempt for %s (runId=%s, attemptSeq=%d, executionId=%d)",
+                                info.getTaskGroupLocation(),
+                                info.getJobRunId(),
+                                info.getAttemptSeq(),
+                                info.getExecutionId());
+                log.error(msg);
+                return TaskDeployState.failed(new TaskGroupDeployException(msg));
+            }
+            if (authOutcome == RunArchiveEntryProcessor.Outcome.DISPATCH_CLOSED
+                    || authOutcome == RunArchiveEntryProcessor.Outcome.EXPIRED) {
+                String msg =
+                        String.format(
+                                "Rejecting dispatch for %s because run %s is closed/expired (%s)",
+                                info.getTaskGroupLocation(), info.getJobRunId(), authOutcome);
+                log.warn(msg);
+                return TaskDeployState.failed(new TaskGroupDeployException(msg));
+            }
+            // When Run manifest was not registered (e.g. isolated unit test without submitJob),
+            // fall through to standalone receipt pre-creation below.
+        }
+        IMap<Object, Object> groupStateMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_METRICS_GROUP_STATE);
+        if (groupStateMap == null) {
+            return null;
+        }
+        ExecutionReceiptKey receiptKey =
+                new ExecutionReceiptKey(
+                        info.getJobRunId(), info.getTaskGroupLocation(), info.getAttemptSeq());
+        InitExecutionReceiptEntryProcessor.Result result =
+                groupStateMap.executeOnKey(
+                        receiptKey,
+                        new InitExecutionReceiptEntryProcessor(
+                                info.getExecutionId(),
+                                info.getTargetMemberUuid(),
+                                info.getInitDeadlineMs(),
+                                nowMs));
+        if (result == InitExecutionReceiptEntryProcessor.Result.CREATED
+                || result == InitExecutionReceiptEntryProcessor.Result.ALREADY_EXISTS) {
+            return null;
+        }
+        String message =
+                String.format(
+                        "Failed to pre-create execution receipt for %s (runId=%s, attemptSeq=%d, executionId=%d): %s",
+                        info.getTaskGroupLocation(),
+                        info.getJobRunId(),
+                        info.getAttemptSeq(),
+                        info.getExecutionId(),
+                        result);
+        log.error(message);
+        return TaskDeployState.failed(new TaskGroupDeployException(message));
+    }
+
+    private MetricsArchiveCoordinator resolveMetricsArchiveCoordinator() {
+        if (jobMaster == null
+                || jobMaster.getSeaTunnelServer() == null
+                || jobMaster.getSeaTunnelServer().getCoordinatorService() == null) {
+            return null;
+        }
+        return jobMaster
+                .getSeaTunnelServer()
+                .getCoordinatorService()
+                .getMetricsArchiveCoordinator();
+    }
+
+    private Set<TaskGroupLocation> resolvePipelineExpectedGroups(int pipelineId) {
+        Set<TaskGroupLocation> groups = new LinkedHashSet<>();
+        if (jobMaster != null && jobMaster.getPhysicalPlan() != null) {
+            for (SubPlan subPlan : jobMaster.getPhysicalPlan().getPipelineList()) {
+                if (subPlan.getPipelineLocation().getPipelineId() == pipelineId) {
+                    subPlan.getCoordinatorVertexList()
+                            .forEach(v -> groups.add(v.getTaskGroupLocation()));
+                    subPlan.getPhysicalVertexList()
+                            .forEach(v -> groups.add(v.getTaskGroupLocation()));
+                    break;
+                }
+            }
+        }
+        if (groups.isEmpty()) {
+            groups.add(this.taskGroupLocation);
+        }
+        return groups;
     }
 
     @VisibleForTesting
@@ -560,6 +782,13 @@ public class PhysicalVertex {
                                 getTaskFullName(), ExecutionState.CREATED));
             }
             this.currExecutionState = ExecutionState.CREATED;
+            if (this.currentAttemptSeq > 0 && this.currentExecutionId != null) {
+                this.previousAttemptSeq = this.currentAttemptSeq;
+                this.previousExecutionId = this.currentExecutionId;
+            }
+            this.currentExecutionId = null;
+            this.currentMemberUuid = null;
+            this.currentInitDeadlineMs = 0L;
             log.info(String.format("%s turn to state %s.", taskFullName, ExecutionState.CREATED));
         }
     }
@@ -573,14 +802,100 @@ public class PhysicalVertex {
     }
 
     public void updateStateByExecutionService(TaskExecutionState taskExecutionState) {
+        applyTerminalStateFromExecutionService(taskExecutionState);
+    }
+
+    /**
+     * Applies a terminal execution state reported by a worker only when its run and execution
+     * identity matches the active attempt, returning an explicit state-channel acknowledgement.
+     *
+     * @param taskExecutionState terminal state notification from worker or coordinator failover
+     * @return state-channel acknowledgement
+     */
+    public synchronized TaskStatusStateAck applyTerminalStateFromExecutionService(
+            TaskExecutionState taskExecutionState) {
         if (!taskExecutionState.getExecutionState().isEndState()) {
             throw new SeaTunnelEngineException(
                     String.format(
                             "The state must be end state from ExecutionService, can not be %s",
                             taskExecutionState.getExecutionState()));
         }
+        String effectiveRunId = getEffectiveJobRunId();
+        if (effectiveRunId != null
+                && taskExecutionState.getJobRunId() != null
+                && !effectiveRunId.equals(taskExecutionState.getJobRunId())) {
+            log.info(
+                    "Ignore stale terminal state for {} from runId {} (active runId={})",
+                    taskFullName,
+                    taskExecutionState.getJobRunId(),
+                    effectiveRunId);
+            return TaskStatusStateAck.STALE_EXECUTION;
+        }
+        Long activeExecutionId = this.currentExecutionId;
+        if (activeExecutionId != null
+                && taskExecutionState.getExecutionId() != null
+                && !activeExecutionId.equals(taskExecutionState.getExecutionId())) {
+            log.info(
+                    "Ignore stale terminal state for {} from executionId {} (active executionId={})",
+                    taskFullName,
+                    taskExecutionState.getExecutionId(),
+                    activeExecutionId);
+            return TaskStatusStateAck.STALE_EXECUTION;
+        }
+        int activeAttemptSeq = this.currentAttemptSeq;
+        if (activeAttemptSeq > 0
+                && taskExecutionState.getAttemptSeq() > 0
+                && activeAttemptSeq != taskExecutionState.getAttemptSeq()) {
+            log.info(
+                    "Ignore stale terminal state for {} from attemptSeq {} (active attemptSeq={})",
+                    taskFullName,
+                    taskExecutionState.getAttemptSeq(),
+                    activeAttemptSeq);
+            return TaskStatusStateAck.STALE_EXECUTION;
+        }
+        if (currExecutionState != null && currExecutionState.isEndState()) {
+            return TaskStatusStateAck.ALREADY_APPLIED;
+        }
         errorByPhysicalVertex.compareAndSet(null, taskExecutionState.getThrowableMsg());
         updateTaskState(taskExecutionState.getExecutionState());
+        return TaskStatusStateAck.APPLIED;
+    }
+
+    /**
+     * Binds an explicit job run identifier to this vertex (also inherited from {@link JobMaster}).
+     *
+     * @param jobRunId owning job run identifier
+     */
+    public void setJobRunId(String jobRunId) {
+        this.jobRunId = jobRunId;
+    }
+
+    /**
+     * Returns the effective job run identifier for this vertex.
+     *
+     * @return job run identifier, or {@code null} when running under legacy/test setup without one
+     */
+    public String getEffectiveJobRunId() {
+        if (this.jobRunId != null) {
+            return this.jobRunId;
+        }
+        return this.jobMaster != null ? this.jobMaster.getJobRunId() : null;
+    }
+
+    public int getCurrentAttemptSeq() {
+        return currentAttemptSeq;
+    }
+
+    public Long getCurrentExecutionId() {
+        return currentExecutionId;
+    }
+
+    public String getCurrentMemberUuid() {
+        return currentMemberUuid;
+    }
+
+    public long getCurrentInitDeadlineMs() {
+        return currentInitDeadlineMs;
     }
 
     public synchronized void forceStop() {

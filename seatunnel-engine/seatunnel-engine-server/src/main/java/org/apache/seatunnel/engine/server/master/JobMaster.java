@@ -69,6 +69,7 @@ import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointPlan;
 import org.apache.seatunnel.engine.server.dag.DAGUtils;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
+import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.PlanUtils;
 import org.apache.seatunnel.engine.server.dag.physical.ResourceUtils;
@@ -78,6 +79,9 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
+import org.apache.seatunnel.engine.server.metrics.archive.MetricsArchiveCoordinator;
+import org.apache.seatunnel.engine.server.metrics.archive.PipelineHistoryRecord;
+import org.apache.seatunnel.engine.server.metrics.archive.TaskStatusStateAck;
 import org.apache.seatunnel.engine.server.resourcemanager.AbstractResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotAllocationStrategy;
@@ -116,6 +120,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 
@@ -191,6 +196,8 @@ public class JobMaster {
 
     @Getter private Long jobId;
 
+    @Getter private volatile String jobRunId;
+
     public String getErrorMessage() {
         return errorMessage;
     }
@@ -210,7 +217,55 @@ public class JobMaster {
             @NonNull IMap<Long, JobInfo> runningJobInfoIMap,
             EngineConfig engineConfig,
             SeaTunnelServer seaTunnelServer) {
+        this(
+                jobId,
+                null,
+                jobImmutableInformationData,
+                nodeEngine,
+                executorService,
+                resourceManager,
+                jobHistoryService,
+                runningJobStateIMap,
+                runningJobStateTimestampsIMap,
+                ownedSlotProfilesIMap,
+                runningJobInfoIMap,
+                engineConfig,
+                seaTunnelServer);
+    }
+
+    /**
+     * Creates a job master bound to a unique run identifier.
+     *
+     * @param jobId job identifier
+     * @param jobRunId unique run identifier isolating runs that reuse {@code jobId}
+     * @param jobImmutableInformationData serialized immutable job information
+     * @param nodeEngine Hazelcast node engine
+     * @param executorService job executor service
+     * @param resourceManager cluster resource manager
+     * @param jobHistoryService finished job history service
+     * @param runningJobStateIMap running job state map
+     * @param runningJobStateTimestampsIMap running job state timestamp map
+     * @param ownedSlotProfilesIMap owned slot profiles map
+     * @param runningJobInfoIMap running job info map
+     * @param engineConfig engine configuration
+     * @param seaTunnelServer SeaTunnel server instance
+     */
+    public JobMaster(
+            @NonNull Long jobId,
+            String jobRunId,
+            @NonNull Data jobImmutableInformationData,
+            @NonNull NodeEngine nodeEngine,
+            @NonNull ExecutorService executorService,
+            @NonNull ResourceManager resourceManager,
+            @NonNull JobHistoryService jobHistoryService,
+            @NonNull IMap runningJobStateIMap,
+            @NonNull IMap runningJobStateTimestampsIMap,
+            @NonNull IMap ownedSlotProfilesIMap,
+            @NonNull IMap<Long, JobInfo> runningJobInfoIMap,
+            EngineConfig engineConfig,
+            SeaTunnelServer seaTunnelServer) {
         this.jobId = jobId;
+        this.jobRunId = jobRunId;
         this.jobImmutableInformationData = jobImmutableInformationData;
         this.nodeEngine = nodeEngine;
         this.executorService = executorService;
@@ -1042,6 +1097,7 @@ public class JobMaster {
         checkpointManager.clearCheckpointIfNeed(physicalPlan.getJobStatus());
         jobHistoryService.storeJobInfo(jobImmutableInformation.getJobId(), getJobDAGInfo());
         jobHistoryService.storeFinishedJobState(this);
+        finalizeRunMetricsArchive();
         scheduleRemoveJobStateMaps();
     }
 
@@ -1078,6 +1134,15 @@ public class JobMaster {
 
     public ResourceManager getResourceManager() {
         return resourceManager;
+    }
+
+    /**
+     * Returns the owning {@link SeaTunnelServer} instance for internal coordinator/archive hooks.
+     *
+     * @return owning SeaTunnel server, or {@code null} in isolated tests
+     */
+    public SeaTunnelServer getSeaTunnelServer() {
+        return seaTunnelServer;
     }
 
     public CheckpointManager getCheckpointManager() {
@@ -1185,12 +1250,103 @@ public class JobMaster {
         List<RawJobMetrics> currJobMetrics =
                 this.getCurrJobMetrics(Collections.singletonList(pipelineLocation));
         JobMetrics jobMetrics = JobMetricsUtil.toJobMetrics(currJobMetrics);
+        PipelineHistoryRecord archived = archivePipelineMetricsForRun(pipelineLocation);
+        JobMetrics archivedJobMetrics = MetricsArchiveCoordinator.toJobMetrics(archived);
+        JobMetrics effectiveMetrics =
+                archivedJobMetrics != null ? jobMetrics.merge(archivedJobMetrics) : jobMetrics;
         long jobId = this.getJobImmutableInformation().getJobId();
         synchronized (metricsLock) {
-            jobHistoryService.storeFinishedPipelineMetrics(jobId, jobMetrics);
+            jobHistoryService.storeFinishedPipelineMetrics(jobId, effectiveMetrics);
         }
         // Clean TaskGroupContext for TaskExecutionServer
         this.cleanTaskGroupContext(pipelineLocation);
+    }
+
+    private PipelineHistoryRecord archivePipelineMetricsForRun(PipelineLocation pipelineLocation) {
+        if (jobRunId == null
+                || pipelineLocation == null
+                || seaTunnelServer == null
+                || seaTunnelServer.getCoordinatorService() == null) {
+            return null;
+        }
+        MetricsArchiveCoordinator archiveCoordinator =
+                seaTunnelServer.getCoordinatorService().getMetricsArchiveCoordinator();
+        if (archiveCoordinator == null) {
+            return null;
+        }
+        try {
+            Object rawStatus = runningJobStateIMap.get(pipelineLocation);
+            String statusName =
+                    rawStatus != null ? rawStatus.toString() : PipelineStatus.FINISHED.name();
+            return archiveCoordinator.archivePipeline(
+                    jobRunId,
+                    pipelineLocation.getPipelineId(),
+                    statusName,
+                    System.currentTimeMillis());
+        } catch (Exception e) {
+            LOGGER.warning(
+                    String.format(
+                            "Failed to archive pipeline metrics for runId=%s, pipeline=%s: %s",
+                            jobRunId, pipelineLocation, ExceptionUtils.getMessage(e)));
+            return null;
+        }
+    }
+
+    private void finalizeRunMetricsArchive() {
+        if (jobRunId == null
+                || seaTunnelServer == null
+                || seaTunnelServer.getCoordinatorService() == null) {
+            return;
+        }
+        MetricsArchiveCoordinator archiveCoordinator =
+                seaTunnelServer.getCoordinatorService().getMetricsArchiveCoordinator();
+        if (archiveCoordinator == null) {
+            return;
+        }
+        try {
+            long now = System.currentTimeMillis();
+            JobStatus status =
+                    physicalPlan != null && physicalPlan.getJobStatus() != null
+                            ? physicalPlan.getJobStatus()
+                            : JobStatus.FINISHED;
+            long retentionMs =
+                    Math.max(
+                            engineConfig != null
+                                    ? TimeUnit.MINUTES.toMillis(
+                                            engineConfig.getHistoryJobExpireMinutes())
+                                    : TimeUnit.MINUTES.toMillis(30),
+                            TimeUnit.MINUTES.toMillis(30));
+            archiveCoordinator.markJobTerminal(
+                    jobRunId,
+                    status.name(),
+                    now,
+                    TimeUnit.SECONDS.toMillis(60),
+                    TimeUnit.MINUTES.toMillis(10),
+                    retentionMs,
+                    null);
+            if (physicalPlan != null) {
+                for (SubPlan subPlan : physicalPlan.getPipelineList()) {
+                    PipelineHistoryRecord published =
+                            archiveCoordinator.archivePipeline(
+                                    jobRunId,
+                                    subPlan.getPipelineLocation().getPipelineId(),
+                                    status.name(),
+                                    now);
+                    JobMetrics archivedMetrics = MetricsArchiveCoordinator.toJobMetrics(published);
+                    if (archivedMetrics != null) {
+                        synchronized (metricsLock) {
+                            jobHistoryService.storeFinishedPipelineMetrics(jobId, archivedMetrics);
+                        }
+                    }
+                }
+            }
+            archiveCoordinator.tryPublishJobCommit(jobRunId, now);
+        } catch (Exception e) {
+            LOGGER.warning(
+                    String.format(
+                            "Failed to finalize job metrics archive for runId=%s, jobId=%s: %s",
+                            jobRunId, jobId, ExceptionUtils.getMessage(e)));
+        }
     }
 
     public void enqueuePipelineCleanupIfNeeded(
@@ -1345,50 +1501,63 @@ public class JobMaster {
     }
 
     public void updateTaskExecutionState(TaskExecutionState taskExecutionState) {
-        this.physicalPlan
-                .getPipelineList()
-                .forEach(
-                        pipeline -> {
-                            if (pipeline.getPipelineLocation().getPipelineId()
-                                    != taskExecutionState.getTaskGroupLocation().getPipelineId()) {
-                                return;
-                            }
+        applyTaskExecutionState(taskExecutionState);
+    }
 
-                            pipeline.getCoordinatorVertexList()
-                                    .forEach(
-                                            task -> {
-                                                if (!task.getTaskGroupLocation()
-                                                        .equals(
-                                                                taskExecutionState
-                                                                        .getTaskGroupLocation())) {
-                                                    return;
-                                                }
+    /**
+     * Applies a terminal task execution state notification to the matching vertex and releases
+     * task-group resources only when the notification transitions the active attempt.
+     *
+     * @param taskExecutionState terminal execution state reported by worker
+     * @return explicit state-channel acknowledgement
+     */
+    public TaskStatusStateAck applyTaskExecutionState(TaskExecutionState taskExecutionState) {
+        String activeRunId = this.jobRunId;
+        if (activeRunId != null
+                && taskExecutionState.getJobRunId() != null
+                && !activeRunId.equals(taskExecutionState.getJobRunId())) {
+            LOGGER.info(
+                    String.format(
+                            "Ignore stale task status for job %s from runId %s (active runId=%s)",
+                            jobId, taskExecutionState.getJobRunId(), activeRunId));
+            return TaskStatusStateAck.STALE_EXECUTION;
+        }
+        if (this.physicalPlan == null) {
+            return TaskStatusStateAck.RETRY_LATER;
+        }
+        TaskGroupLocation targetLocation = taskExecutionState.getTaskGroupLocation();
+        for (SubPlan pipeline : this.physicalPlan.getPipelineList()) {
+            if (pipeline.getPipelineLocation().getPipelineId() != targetLocation.getPipelineId()) {
+                continue;
+            }
+            for (PhysicalVertex task : pipeline.getCoordinatorVertexList()) {
+                if (task.getTaskGroupLocation().equals(targetLocation)) {
+                    return task.applyTerminalStateFromExecutionService(taskExecutionState);
+                }
+            }
+            for (PhysicalVertex task : pipeline.getPhysicalVertexList()) {
+                if (task.getTaskGroupLocation().equals(targetLocation)) {
+                    TaskStatusStateAck ack =
+                            task.applyTerminalStateFromExecutionService(taskExecutionState);
+                    if (ack == TaskStatusStateAck.APPLIED
+                            && taskExecutionState.getExecutionState().isEndState()) {
+                        releaseTaskGroupResource(
+                                pipeline.getPipelineLocation(), task.getTaskGroupLocation());
+                    }
+                    return ack;
+                }
+            }
+        }
+        return TaskStatusStateAck.STALE_EXECUTION;
+    }
 
-                                                task.updateStateByExecutionService(
-                                                        taskExecutionState);
-                                            });
-
-                            pipeline.getPhysicalVertexList()
-                                    .forEach(
-                                            task -> {
-                                                if (!task.getTaskGroupLocation()
-                                                        .equals(
-                                                                taskExecutionState
-                                                                        .getTaskGroupLocation())) {
-                                                    return;
-                                                }
-
-                                                task.updateStateByExecutionService(
-                                                        taskExecutionState);
-                                                if (taskExecutionState
-                                                        .getExecutionState()
-                                                        .isEndState()) {
-                                                    releaseTaskGroupResource(
-                                                            pipeline.getPipelineLocation(),
-                                                            task.getTaskGroupLocation());
-                                                }
-                                            });
-                        });
+    /**
+     * Updates the job run identifier (used by tests or restore flows before plan execution).
+     *
+     * @param jobRunId unique run identifier
+     */
+    public void setJobRunId(String jobRunId) {
+        this.jobRunId = jobRunId;
     }
 
     /** Execute savePoint, which will cause the job to end. */

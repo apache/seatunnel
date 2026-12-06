@@ -1,0 +1,441 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.seatunnel.engine.server.metrics.archive;
+
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
+
+import com.hazelcast.map.EntryProcessor;
+import com.hazelcast.nio.ObjectDataInput;
+import com.hazelcast.nio.ObjectDataOutput;
+import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
+
+import java.io.IOException;
+import java.util.LinkedHashSet;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Partition-side {@link EntryProcessor} governing atomic updates to {@link PipelineWorkRecord},
+ * including B-1 sequential cursor advancement and B-2 conditional physical deletion of settled work
+ * entries.
+ */
+public class PipelineWorkEntryProcessor
+        implements EntryProcessor<Object, Object, PipelineWorkEntryProcessor.Outcome>,
+                IdentifiedDataSerializable {
+
+    /** Supported atomic work transitions. */
+    public enum Action {
+        CREATE_OR_ENSURE,
+        RECORD_AUTHORIZED_ATTEMPT,
+        COMPACT_FOR_CLEANUP,
+        ADVANCE_RECLAIM_CURSOR,
+        MARK_WORKER_CLEANED,
+        MARK_GROUP_TOMBSTONE_DELETED,
+        MARK_SAVEPOINT_HANDOVER_DONE,
+        DEFER_NEXT_DELETE,
+        DELETE_IF_SETTLED
+    }
+
+    /** Result codes returned by work transitions. */
+    public enum Outcome {
+        APPLIED,
+        ALREADY_APPLIED,
+        ABSENT,
+        NOT_SETTLED,
+        CREATE_CLOSED,
+        VERSION_MISMATCH,
+        CONFLICT
+    }
+
+    private Action action;
+    private String jobRunId;
+    private long jobId;
+    private int pipelineId;
+    private long manifestVersion;
+    private Set<TaskGroupLocation> expectedGroups;
+    private boolean dispatchAuthorized;
+    private boolean savepointHandoverRequired;
+    private TaskGroupLocation location;
+    private int attemptSeq;
+    private long deadlineMs;
+    private String targetMemberUuid;
+    private String pipelineStatus;
+    private String pipelineCommitId;
+    private long nextDeleteAtMs;
+    private int expectedCursor;
+    private int newCursor;
+    private long expectedVersion;
+
+    /** Default constructor required by Hazelcast serialization. */
+    public PipelineWorkEntryProcessor() {}
+
+    /**
+     * Creates a processor that idempotently creates a pipeline work record.
+     *
+     * @param jobRunId owning job run ID
+     * @param jobId job ID
+     * @param pipelineId pipeline ID
+     * @param manifestVersion manifest version
+     * @param expectedGroups expected task group locations
+     * @param dispatchAuthorized whether dispatch has been authorized
+     * @param savepointHandoverRequired whether savepoint handover is required
+     * @return configured processor
+     */
+    public static PipelineWorkEntryProcessor createOrEnsure(
+            String jobRunId,
+            long jobId,
+            int pipelineId,
+            long manifestVersion,
+            Set<TaskGroupLocation> expectedGroups,
+            boolean dispatchAuthorized,
+            boolean savepointHandoverRequired) {
+        PipelineWorkEntryProcessor p = new PipelineWorkEntryProcessor();
+        p.action = Action.CREATE_OR_ENSURE;
+        p.jobRunId = jobRunId;
+        p.jobId = jobId;
+        p.pipelineId = pipelineId;
+        p.manifestVersion = manifestVersion;
+        p.expectedGroups =
+                expectedGroups == null
+                        ? new LinkedHashSet<>()
+                        : new LinkedHashSet<>(expectedGroups);
+        p.dispatchAuthorized = dispatchAuthorized;
+        p.savepointHandoverRequired = savepointHandoverRequired;
+        return p;
+    }
+
+    /**
+     * Creates a processor that records an authorized attempt's {@code attemptSeq} (updating N) and
+     * creation deadline (updating maxD) before slot creation or worker dispatch.
+     *
+     * @param location task group location
+     * @param attemptSeq authorized attempt sequence
+     * @param deadlineMs creation deadline D
+     * @param targetMemberUuid target worker member UUID
+     * @return configured processor
+     */
+    public static PipelineWorkEntryProcessor recordAuthorizedAttempt(
+            TaskGroupLocation location, int attemptSeq, long deadlineMs, String targetMemberUuid) {
+        PipelineWorkEntryProcessor p = new PipelineWorkEntryProcessor();
+        p.action = Action.RECORD_AUTHORIZED_ATTEMPT;
+        p.location = location;
+        p.attemptSeq = attemptSeq;
+        p.deadlineMs = deadlineMs;
+        p.targetMemberUuid = targetMemberUuid;
+        return p;
+    }
+
+    /**
+     * Creates a processor that transitions the work record to {@link
+     * PipelineWorkRecord.Stage#CLEANUP_COMPACTED} after pipeline history becomes READY (B-2).
+     *
+     * @param pipelineStatus terminal pipeline status
+     * @param pipelineCommitId committed history identifier
+     * @param nextDeleteAtMs earliest safe physical deletion timestamp
+     * @return configured processor
+     */
+    public static PipelineWorkEntryProcessor compactForCleanup(
+            String pipelineStatus, String pipelineCommitId, long nextDeleteAtMs) {
+        PipelineWorkEntryProcessor p = new PipelineWorkEntryProcessor();
+        p.action = Action.COMPACT_FOR_CLEANUP;
+        p.pipelineStatus = pipelineStatus;
+        p.pipelineCommitId = pipelineCommitId;
+        p.nextDeleteAtMs = nextDeleteAtMs;
+        return p;
+    }
+
+    /**
+     * Creates a processor that conditionally advances the B-1 sequential reclamation cursor.
+     *
+     * @param location task group location
+     * @param expectedCursor previously observed cursor value
+     * @param newCursor next contiguous cursor value
+     * @return configured processor
+     */
+    public static PipelineWorkEntryProcessor advanceReclaimCursor(
+            TaskGroupLocation location, int expectedCursor, int newCursor) {
+        PipelineWorkEntryProcessor p = new PipelineWorkEntryProcessor();
+        p.action = Action.ADVANCE_RECLAIM_CURSOR;
+        p.location = location;
+        p.expectedCursor = expectedCursor;
+        p.newCursor = newCursor;
+        return p;
+    }
+
+    /**
+     * Creates a processor that marks worker-local context cleanup settled for a group.
+     *
+     * @param location task group location
+     * @return configured processor
+     */
+    public static PipelineWorkEntryProcessor markWorkerCleaned(TaskGroupLocation location) {
+        PipelineWorkEntryProcessor p = new PipelineWorkEntryProcessor();
+        p.action = Action.MARK_WORKER_CLEANED;
+        p.location = location;
+        return p;
+    }
+
+    /**
+     * Creates a processor that marks the group tombstone physically deleted (or confirmed absent).
+     *
+     * @param location task group location
+     * @return configured processor
+     */
+    public static PipelineWorkEntryProcessor markGroupTombstoneDeleted(TaskGroupLocation location) {
+        PipelineWorkEntryProcessor p = new PipelineWorkEntryProcessor();
+        p.action = Action.MARK_GROUP_TOMBSTONE_DELETED;
+        p.location = location;
+        return p;
+    }
+
+    /**
+     * Creates a processor that records savepoint baseline handover completion.
+     *
+     * @return configured processor
+     */
+    public static PipelineWorkEntryProcessor markSavepointHandoverDone() {
+        PipelineWorkEntryProcessor p = new PipelineWorkEntryProcessor();
+        p.action = Action.MARK_SAVEPOINT_HANDOVER_DONE;
+        return p;
+    }
+
+    /**
+     * Creates a processor that defers {@code nextDeleteAtMs} when clock/partition is untrusted or
+     * safety window has not elapsed yet.
+     *
+     * @param nextDeleteAtMs next retry timestamp
+     * @return configured processor
+     */
+    public static PipelineWorkEntryProcessor deferNextDelete(long nextDeleteAtMs) {
+        PipelineWorkEntryProcessor p = new PipelineWorkEntryProcessor();
+        p.action = Action.DEFER_NEXT_DELETE;
+        p.nextDeleteAtMs = nextDeleteAtMs;
+        return p;
+    }
+
+    /**
+     * Creates a processor that physically deletes the work key only if every B-1 and B-2 obligation
+     * is settled and the version matches.
+     *
+     * @param expectedVersion expected work record version
+     * @return configured processor
+     */
+    public static PipelineWorkEntryProcessor deleteIfSettled(long expectedVersion) {
+        PipelineWorkEntryProcessor p = new PipelineWorkEntryProcessor();
+        p.action = Action.DELETE_IF_SETTLED;
+        p.expectedVersion = expectedVersion;
+        return p;
+    }
+
+    @Override
+    public Outcome process(Map.Entry<Object, Object> entry) {
+        Object raw = entry.getValue();
+        PipelineWorkRecord existing =
+                raw instanceof PipelineWorkRecord ? (PipelineWorkRecord) raw : null;
+        if (raw != null && existing == null) {
+            return Outcome.CONFLICT;
+        }
+        switch (action) {
+            case CREATE_OR_ENSURE:
+                if (existing != null) {
+                    if (existing.getManifestVersion() != manifestVersion) {
+                        return Outcome.CONFLICT;
+                    }
+                    return Outcome.ALREADY_APPLIED;
+                }
+                entry.setValue(
+                        new PipelineWorkRecord(
+                                jobRunId,
+                                jobId,
+                                pipelineId,
+                                manifestVersion,
+                                expectedGroups,
+                                dispatchAuthorized,
+                                savepointHandoverRequired));
+                return Outcome.APPLIED;
+
+            case RECORD_AUTHORIZED_ATTEMPT:
+                if (existing == null) {
+                    return Outcome.ABSENT;
+                }
+                if (existing.isCreateEligibilityClosed()) {
+                    return Outcome.CREATE_CLOSED;
+                }
+                PipelineWorkRecord recorded = existing.copy();
+                recorded.recordAuthorizedAttempt(
+                        location, attemptSeq, deadlineMs, targetMemberUuid);
+                entry.setValue(recorded);
+                return Outcome.APPLIED;
+
+            case COMPACT_FOR_CLEANUP:
+                if (existing == null) {
+                    return Outcome.ABSENT;
+                }
+                if (existing.getStage() == PipelineWorkRecord.Stage.CLEANUP_COMPACTED) {
+                    return Outcome.ALREADY_APPLIED;
+                }
+                PipelineWorkRecord compacted = existing.copy();
+                compacted.compactForCleanup(pipelineStatus, pipelineCommitId, nextDeleteAtMs);
+                entry.setValue(compacted);
+                return Outcome.APPLIED;
+
+            case ADVANCE_RECLAIM_CURSOR:
+                if (existing == null) {
+                    return Outcome.ABSENT;
+                }
+                int currentCursor = existing.getReclaimCursor(location);
+                if (currentCursor >= newCursor) {
+                    return Outcome.ALREADY_APPLIED;
+                }
+                if (expectedCursor > 0 && currentCursor != expectedCursor) {
+                    return Outcome.VERSION_MISMATCH;
+                }
+                PipelineWorkRecord advanced = existing.copy();
+                advanced.advanceReclaimCursor(location, newCursor);
+                entry.setValue(advanced);
+                return Outcome.APPLIED;
+
+            case MARK_WORKER_CLEANED:
+                if (existing == null) {
+                    return Outcome.ABSENT;
+                }
+                if (existing.getWorkerCleanedGroups().contains(location)) {
+                    return Outcome.ALREADY_APPLIED;
+                }
+                PipelineWorkRecord workerDone = existing.copy();
+                workerDone.markWorkerCleaned(location);
+                entry.setValue(workerDone);
+                return Outcome.APPLIED;
+
+            case MARK_GROUP_TOMBSTONE_DELETED:
+                if (existing == null) {
+                    return Outcome.ABSENT;
+                }
+                if (existing.getGroupTombstoneDeleted().contains(location)) {
+                    return Outcome.ALREADY_APPLIED;
+                }
+                PipelineWorkRecord tombDone = existing.copy();
+                tombDone.markGroupTombstoneDeleted(location);
+                entry.setValue(tombDone);
+                return Outcome.APPLIED;
+
+            case MARK_SAVEPOINT_HANDOVER_DONE:
+                if (existing == null) {
+                    return Outcome.ABSENT;
+                }
+                if (existing.isSavepointHandoverDone()) {
+                    return Outcome.ALREADY_APPLIED;
+                }
+                PipelineWorkRecord spDone = existing.copy();
+                spDone.markSavepointHandoverDone();
+                entry.setValue(spDone);
+                return Outcome.APPLIED;
+
+            case DEFER_NEXT_DELETE:
+                if (existing == null) {
+                    return Outcome.ABSENT;
+                }
+                PipelineWorkRecord deferred = existing.copy();
+                deferred.updateNextDeleteAtMs(nextDeleteAtMs);
+                entry.setValue(deferred);
+                return Outcome.APPLIED;
+
+            case DELETE_IF_SETTLED:
+                if (existing == null) {
+                    return Outcome.ABSENT;
+                }
+                if (expectedVersion > 0L && existing.getVersion() != expectedVersion) {
+                    return Outcome.VERSION_MISMATCH;
+                }
+                if (!existing.isFullySettledForDeletion()) {
+                    return Outcome.NOT_SETTLED;
+                }
+                entry.setValue(null);
+                return Outcome.APPLIED;
+
+            default:
+                return Outcome.CONFLICT;
+        }
+    }
+
+    @Override
+    public int getFactoryId() {
+        return TaskDataSerializerHook.FACTORY_ID;
+    }
+
+    @Override
+    public int getClassId() {
+        return TaskDataSerializerHook.PIPELINE_WORK_PROCESSOR;
+    }
+
+    @Override
+    public void writeData(ObjectDataOutput out) throws IOException {
+        out.writeString(action == null ? null : action.name());
+        out.writeString(jobRunId);
+        out.writeLong(jobId);
+        out.writeInt(pipelineId);
+        out.writeLong(manifestVersion);
+        int egSize = expectedGroups == null ? 0 : expectedGroups.size();
+        out.writeInt(egSize);
+        if (expectedGroups != null) {
+            for (TaskGroupLocation loc : expectedGroups) {
+                out.writeObject(loc);
+            }
+        }
+        out.writeBoolean(dispatchAuthorized);
+        out.writeBoolean(savepointHandoverRequired);
+        out.writeObject(location);
+        out.writeInt(attemptSeq);
+        out.writeLong(deadlineMs);
+        out.writeString(targetMemberUuid);
+        out.writeString(pipelineStatus);
+        out.writeString(pipelineCommitId);
+        out.writeLong(nextDeleteAtMs);
+        out.writeInt(expectedCursor);
+        out.writeInt(newCursor);
+        out.writeLong(expectedVersion);
+    }
+
+    @Override
+    public void readData(ObjectDataInput in) throws IOException {
+        String actionName = in.readString();
+        this.action = actionName == null ? null : Action.valueOf(actionName);
+        this.jobRunId = in.readString();
+        this.jobId = in.readLong();
+        this.pipelineId = in.readInt();
+        this.manifestVersion = in.readLong();
+        int egSize = in.readInt();
+        this.expectedGroups = new LinkedHashSet<>(egSize);
+        for (int i = 0; i < egSize; i++) {
+            this.expectedGroups.add(in.readObject());
+        }
+        this.dispatchAuthorized = in.readBoolean();
+        this.savepointHandoverRequired = in.readBoolean();
+        this.location = in.readObject();
+        this.attemptSeq = in.readInt();
+        this.deadlineMs = in.readLong();
+        this.targetMemberUuid = in.readString();
+        this.pipelineStatus = in.readString();
+        this.pipelineCommitId = in.readString();
+        this.nextDeleteAtMs = in.readLong();
+        this.expectedCursor = in.readInt();
+        this.newCursor = in.readInt();
+        this.expectedVersion = in.readLong();
+    }
+}

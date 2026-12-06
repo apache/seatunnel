@@ -20,6 +20,27 @@ package org.apache.seatunnel.engine.server.serializable;
 import org.apache.seatunnel.engine.common.serializeable.SeaTunnelFactoryIdConstant;
 import org.apache.seatunnel.engine.server.event.JobEventReportOperation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.metrics.archive.AcceptTerminalSampleEntryProcessor;
+import org.apache.seatunnel.engine.server.metrics.archive.DeleteExecutionReceiptEntryProcessor;
+import org.apache.seatunnel.engine.server.metrics.archive.ExecutionReceiptKey;
+import org.apache.seatunnel.engine.server.metrics.archive.ExecutionReceiptRecord;
+import org.apache.seatunnel.engine.server.metrics.archive.GroupStateEntryProcessor;
+import org.apache.seatunnel.engine.server.metrics.archive.GroupStateKey;
+import org.apache.seatunnel.engine.server.metrics.archive.GroupStateRecord;
+import org.apache.seatunnel.engine.server.metrics.archive.InitExecutionReceiptEntryProcessor;
+import org.apache.seatunnel.engine.server.metrics.archive.PipelineHistoryEntryProcessor;
+import org.apache.seatunnel.engine.server.metrics.archive.PipelineHistoryKey;
+import org.apache.seatunnel.engine.server.metrics.archive.PipelineHistoryRecord;
+import org.apache.seatunnel.engine.server.metrics.archive.PipelineWorkEntryProcessor;
+import org.apache.seatunnel.engine.server.metrics.archive.PipelineWorkKey;
+import org.apache.seatunnel.engine.server.metrics.archive.PipelineWorkRecord;
+import org.apache.seatunnel.engine.server.metrics.archive.RunArchiveEntryProcessor;
+import org.apache.seatunnel.engine.server.metrics.archive.RunArchiveRecord;
+import org.apache.seatunnel.engine.server.metrics.archive.SavepointBaselineEntryProcessor;
+import org.apache.seatunnel.engine.server.metrics.archive.SavepointBaselineRecord;
+import org.apache.seatunnel.engine.server.metrics.archive.SealExecutionReceiptEntryProcessor;
+import org.apache.seatunnel.engine.server.metrics.archive.TaskStatusAckResponse;
+import org.apache.seatunnel.engine.server.metrics.archive.TerminalMetricsSummary;
 import org.apache.seatunnel.engine.server.task.Progress;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.CancelTaskOperation;
@@ -113,6 +134,48 @@ public class TaskDataSerializerHook implements DataSerializerHook {
 
     public static final int SOURCE_ENUMERATOR_EVENT_TYPE = 29;
 
+    public static final int TASK_STATUS_ACK_RESPONSE = 30;
+
+    public static final int TERMINAL_METRICS_SUMMARY = 31;
+
+    public static final int EXECUTION_RECEIPT_KEY = 32;
+
+    public static final int EXECUTION_RECEIPT_RECORD = 33;
+
+    public static final int INIT_EXECUTION_RECEIPT_PROCESSOR = 34;
+
+    public static final int ACCEPT_TERMINAL_SAMPLE_PROCESSOR = 35;
+
+    public static final int SEAL_EXECUTION_RECEIPT_PROCESSOR = 36;
+
+    public static final int DELETE_EXECUTION_RECEIPT_PROCESSOR = 37;
+
+    public static final int RUN_ARCHIVE_RECORD = 38;
+
+    public static final int RUN_ARCHIVE_PROCESSOR = 39;
+
+    public static final int GROUP_STATE_KEY = 40;
+
+    public static final int GROUP_STATE_RECORD = 41;
+
+    public static final int GROUP_STATE_PROCESSOR = 42;
+
+    public static final int PIPELINE_WORK_KEY = 43;
+
+    public static final int PIPELINE_HISTORY_KEY = 44;
+
+    public static final int PIPELINE_WORK_RECORD = 45;
+
+    public static final int PIPELINE_WORK_PROCESSOR = 46;
+
+    public static final int PIPELINE_HISTORY_RECORD = 47;
+
+    public static final int PIPELINE_HISTORY_PROCESSOR = 48;
+
+    public static final int SAVEPOINT_BASELINE_RECORD = 49;
+
+    public static final int SAVEPOINT_BASELINE_PROCESSOR = 50;
+
     public static final int FACTORY_ID =
             FactoryIdHelper.getFactoryId(
                     SeaTunnelFactoryIdConstant.SEATUNNEL_TASK_DATA_SERIALIZER_FACTORY,
@@ -191,6 +254,48 @@ public class TaskDataSerializerHook implements DataSerializerHook {
                     return new CleanLogOperation();
                 case REPORT_METRICS_OPERATION:
                     return new ReportMetricsOperation();
+                case TASK_STATUS_ACK_RESPONSE:
+                    return new TaskStatusAckResponse();
+                case TERMINAL_METRICS_SUMMARY:
+                    return new TerminalMetricsSummary();
+                case EXECUTION_RECEIPT_KEY:
+                    return new ExecutionReceiptKey();
+                case EXECUTION_RECEIPT_RECORD:
+                    return new ExecutionReceiptRecord();
+                case INIT_EXECUTION_RECEIPT_PROCESSOR:
+                    return new InitExecutionReceiptEntryProcessor();
+                case ACCEPT_TERMINAL_SAMPLE_PROCESSOR:
+                    return new AcceptTerminalSampleEntryProcessor();
+                case SEAL_EXECUTION_RECEIPT_PROCESSOR:
+                    return new SealExecutionReceiptEntryProcessor();
+                case DELETE_EXECUTION_RECEIPT_PROCESSOR:
+                    return new DeleteExecutionReceiptEntryProcessor();
+                case RUN_ARCHIVE_RECORD:
+                    return new RunArchiveRecord();
+                case RUN_ARCHIVE_PROCESSOR:
+                    return new RunArchiveEntryProcessor();
+                case GROUP_STATE_KEY:
+                    return new GroupStateKey();
+                case GROUP_STATE_RECORD:
+                    return new GroupStateRecord();
+                case GROUP_STATE_PROCESSOR:
+                    return new GroupStateEntryProcessor();
+                case PIPELINE_WORK_KEY:
+                    return new PipelineWorkKey();
+                case PIPELINE_HISTORY_KEY:
+                    return new PipelineHistoryKey();
+                case PIPELINE_WORK_RECORD:
+                    return new PipelineWorkRecord();
+                case PIPELINE_WORK_PROCESSOR:
+                    return new PipelineWorkEntryProcessor();
+                case PIPELINE_HISTORY_RECORD:
+                    return new PipelineHistoryRecord();
+                case PIPELINE_HISTORY_PROCESSOR:
+                    return new PipelineHistoryEntryProcessor();
+                case SAVEPOINT_BASELINE_RECORD:
+                    return new SavepointBaselineRecord();
+                case SAVEPOINT_BASELINE_PROCESSOR:
+                    return new SavepointBaselineEntryProcessor();
                 default:
                     throw new IllegalArgumentException("Unknown type id " + typeId);
             }
