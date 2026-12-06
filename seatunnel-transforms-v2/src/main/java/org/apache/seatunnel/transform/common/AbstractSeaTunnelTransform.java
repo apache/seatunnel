@@ -32,14 +32,6 @@ import java.util.List;
 @Slf4j
 public abstract class AbstractSeaTunnelTransform<T, R> implements SeaTunnelTransform<T> {
 
-    /**
-     * Identifier this class had while its UID was implicit. Pinned so job plans serialized by older
-     * versions keep deserializing now that the class has an additional method, and so later changes
-     * cannot silently break them. The legacy fixtures under {@code src/test/resources} archive
-     * streams carrying this value.
-     */
-    private static final long serialVersionUID = 8110967804669404390L;
-
     protected final ErrorHandleWay rowErrorHandleWay;
     protected CatalogTable inputCatalogTable;
 
