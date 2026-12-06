@@ -2,28 +2,38 @@
 
 > LLM：调用大语言模型完成清洗、标注、推理或数据丰富
 
+## 支持的引擎
+
+> Spark<br/>
+> Flink<br/>
+> SeaTunnel Zeta<br/>
+
 ## 描述
 
-LLM 转换插件利用大型语言模型（LLM）的能力处理数据，将输入内容发送到 LLM 并接收生成结果，可用于标记、清理、丰富数据以及执行数据推理等场景。
+LLM 转换插件利用大型语言模型（LLM）的能力处理数据，将输入内容发送到 LLM 并接收生成结果，可用于标记、清理、丰富数据以及执行数据推理等场景。该插件支持多表配置，参见[多表配置](#多表配置)。
 
 ## 属性
 
-| 名称                       | 类型   | 是否必须 | 默认值         |
-|------------------------| ------ | -------- |-------------|
-| model_provider         | enum   | yes      |             |
-| output_data_type       | enum   | no       | String      |
-| strict_boolean_output  | boolean | no      | false       |
-| output_column_name     | string | no       | llm_output   |
-| prompt                 | string | yes      |             |
-| inference_columns      | list   | no       |             |
-| model                  | string | yes      |             |
-| api_key                    | string | 条件必填（OPENAI、DOUBAO、MICROSOFT 时必填） |             |
-| api_path               | string | no       |             |
-| process_batch_size     | int    | no       | 100         |
-| custom_config          | map    | no       |             |
-| custom_response_parse  | string | no       |             |
-| custom_request_headers | map    | no       |             |
-| custom_request_body    | map    | no       |             |
+| 名称 | 类型 | 是否必须 | 默认值 | 描述 |
+|------|------|----------|--------|------|
+| model_provider | enum | 是 | - | 模型提供者，支持 `OPENAI`、`DOUBAO`、`DEEPSEEK`、`KIMIAI`、`MICROSOFT`、`ZHIPU`、`CUSTOM`；QIANFAN 的限制见下文。 |
+| model | string | 是 | - | 所选模型提供者接受的模型名称。 |
+| prompt | string | 是 | - | 用于处理每条输入记录的提示词。 |
+| api_key | string | 条件必填 | - | 选项规则要求 `OPENAI`、`DOUBAO`、`MICROSOFT` 提供；`CUSTOM` 不使用该选项。 |
+| api_path | string | 否 | 提供者默认值 | 模型 API 端点；兼容旧名称 `openai.api_path`。 |
+| output_data_type | enum | 否 | `STRING` | 输出类型：`STRING`、`INT`、`BIGINT`、`DOUBLE`、`BOOLEAN`。 |
+| strict_boolean_output | boolean | 否 | `false` | 当 `output_data_type = BOOLEAN` 时，是否要求模型恰好返回一个有效的非 null 布尔结果。 |
+| output_column_name | string | 否 | `llm_output` | 输出字段名，不能与已有输入字段重名。 |
+| inference_columns | array&lt;String&gt; | 否 | 全部输入字段 | 发送给模型的输入字段。 |
+| process_batch_size | int | 否 | `100` | 仅为兼容保留；当前不会改变逐行请求行为。兼容旧名称 `inference_batch_size`。 |
+| custom_config | map | `CUSTOM` 时条件必填 | - | 自定义提供者配置，包括响应解析和请求构造。 |
+| custom_response_parse | string | 否 | - | 用于提取模型响应的 JsonPath，只在 `custom_config` 内读取。 |
+| custom_request_headers | map | 否 | - | 自定义请求头，只在 `custom_config` 内读取。 |
+| custom_request_body | map | 否 | - | 自定义请求体，支持 `${model}`、`${input}`、`${prompt}`，只在 `custom_config` 内读取。 |
+| table_match_regex | string | 否 | `.*` | 选择使用转换级规则的上游表路径正则。 |
+| table_transform | array&lt;Map&gt; | 否 | - | 按表配置的完整 LLM 规则，参见[多表转换](transform-multi-table.md)。 |
+| rule_match_mode | enum | 否 | `FIRST_MATCH` | 同一 `table_path` 存在多条规则时使用 `FIRST_MATCH` 或 `ALL_MATCH`。 |
+| common options | - | 否 | - | 转换插件公共参数，参见 [Transform Plugin](common-options/common-options.md)。 |
 
 > 注意：`process_batch_size` 仅为兼容保留并被 LLM 转换工厂接受，默认值为 `100`，但当前 LLM 转换并未使用该配置：每行数据都会以单条请求发送给模型，调整该值不会改变批处理行为。
 
@@ -176,6 +186,51 @@ transform {
 - `${model}`：用于模型名称的占位符。
 - `${input}`：用于确定输入值的占位符,同时根据 body value 的类型定义请求体请求类型。例如：`"${input}"` -> "input"。
 - `${prompt}`：用于 LLM 模型提示的占位符。
+
+### process_batch_size [int]
+
+默认值为 `100`，并兼容旧名称 `inference_batch_size`。当前 LLM 实现逐行发送模型请求，不会使用该值对记录分组，因此修改它不会改变请求批处理行为。
+
+### table_match_regex [String]
+
+匹配真实上游表路径（不是 `plugin_output`）的正则表达式。配置转换级规则后，该规则只应用于匹配的表；默认 `.*` 匹配所有表。对于精确匹配的 `table_path`，`table_transform` 中的规则优先于转换级规则。
+
+### table_transform [Array&lt;Map&gt;]
+
+按表配置的规则列表。每项必须包含非空的 `table_path`，格式为 `databaseName[.schemaName].tableName`，并进行精确匹配。每个条目都会独立构造一个 `LLMTransform`，因此请在条目内提供该表所需的提供者、模型、提示词、密钥和自定义配置，不能依赖外层 LLM 块补齐这些设置。
+
+### rule_match_mode [String]
+
+控制同一精确 `table_path` 出现多条规则时的行为。`FIRST_MATCH` 只使用第一条；`ALL_MATCH` 按声明顺序依次应用全部规则。如果存在重复路径而未显式配置该选项，配置校验会拒绝该任务。
+
+## 多表配置
+
+`LLMMultiCatalogTransform` 会先选择 `table_transform` 条目，再考虑转换级规则。因此，对于命中条目的表，该条目会替代外层 LLM 配置。其他表在配置了转换级规则且路径匹配 `table_match_regex` 时使用该规则，否则保持不变。
+
+下面的 Transform 块展示了按表配置时需要提供的设置；可将上文示例中的 `FakeSource` 和 `Console` 块与其组合成完整任务：
+
+```hocon
+transform {
+  LLM {
+    model_provider = OPENAI
+    model = gpt-4o-mini
+    api_key = sk-xxx
+    prompt = "Classify the input row"
+    table_match_regex = "test.a.*"
+
+    table_transform = [
+      {
+        table_path = "test.xyz"
+        model_provider = OPENAI
+        model = gpt-4o-mini
+        api_key = sk-xxx
+        prompt = "Classify this table's input row"
+        inference_columns = ["name"]
+      }
+    ]
+  }
+}
+```
 
 ### common options [string]
 
