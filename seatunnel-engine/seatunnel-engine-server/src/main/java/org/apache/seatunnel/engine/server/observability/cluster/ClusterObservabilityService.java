@@ -25,8 +25,10 @@ import lombok.Getter;
 /**
  * Tracks lightweight cluster-topology observability state for operator-facing metrics.
  *
- * <p>This service intentionally keeps a SeaTunnel Engine view of recent topology changes instead of
- * exposing Hazelcast-native listener state directly.
+ * <p>The counters and timestamps are this node's own view of the Hazelcast membership events it has
+ * received since the process started. Every member keeps its own tally in memory and only the
+ * active master exports it, so a master change switches the exported values to the tally of the new
+ * master.
  */
 public class ClusterObservabilityService {
 
@@ -115,6 +117,11 @@ public class ClusterObservabilityService {
         return node.getMasterAddress();
     }
 
+    /**
+     * Immutable point-in-time copy of this node's topology counters and timestamps. Timestamps are
+     * epoch milliseconds and {@code 0} means this node has not observed the event since it started.
+     * The master-change timestamp is the time the change was observed, not the time it happened.
+     */
     @Getter
     @AllArgsConstructor
     public static class ClusterObservabilitySnapshot {
