@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.checkpoint;
 
+import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorageFactory;
@@ -37,6 +38,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import org.mockito.Mockito;
 
 import java.time.Instant;
 import java.util.Arrays;
@@ -44,6 +46,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 
 import static org.apache.seatunnel.engine.common.Constant.IMAP_RUNNING_JOB_STATE;
 
@@ -475,6 +478,60 @@ public class CheckpointManagerTest extends AbstractSeaTunnelServerTest {
         Assertions.assertTrue(
                 allCompletedManager.selectSavepointCoordinators().isEmpty(),
                 "A request where every pipeline already completed cleanly has no participant");
+    }
+
+    /**
+     * The completion marker of a finished sibling is written before any active coordinator starts a
+     * barrier. A storage failure in that preparation step must fail the request without leaving a
+     * skip set behind, because {@code isSavePointEnd()} would then report a completed savepoint for
+     * a job that keeps running. A later retry of the same request has to succeed.
+     */
+    @Test
+    public void testSavepointMarkerStoreFailureLeavesNoSkipSetAndStaysRetryable() throws Exception {
+        long jobId = (long) (Math.random() * 1000000L);
+        CheckpointStorage checkpointStorage = Mockito.spy(createCheckpointStorage());
+        CheckpointManager checkpointManager =
+                createCheckpointManager(jobId, false, checkpointStorage, new CheckpointConfig(), 2);
+        // Pipeline 1 finished cleanly before the savepoint, pipeline 2 is still running.
+        checkpointManager
+                .getCheckpointCoordinator(1)
+                .completePendingCheckpoint(
+                        completedCheckpoint(jobId, 1, 3L, CheckpointType.COMPLETED_POINT_TYPE));
+
+        Mockito.doThrow(new CheckpointStorageException("injected marker store failure"))
+                .when(checkpointStorage)
+                .storeCheckPoint(Mockito.any());
+
+        Assertions.assertThrows(
+                Exception.class, () -> checkpointManager.selectSavepointCoordinators());
+
+        @SuppressWarnings("unchecked")
+        Set<Integer> skipSet =
+                (Set<Integer>)
+                        ReflectionUtils.getField(
+                                        checkpointManager, "completedPipelineIdsBeforeSavepoint")
+                                .orElseThrow(
+                                        () ->
+                                                new IllegalStateException(
+                                                        "completedPipelineIdsBeforeSavepoint field"
+                                                                + " not found"));
+        Assertions.assertTrue(
+                skipSet.isEmpty(),
+                "a rejected request must not leave a skip set behind for a savepoint that never"
+                        + " happened");
+
+        // The storage recovers: the retry of the same request selects the running pipeline and
+        // persists the marker of the finished one.
+        Mockito.doCallRealMethod().when(checkpointStorage).storeCheckPoint(Mockito.any());
+        Map<Integer, CheckpointCoordinator> selected =
+                checkpointManager.selectSavepointCoordinators();
+        Assertions.assertEquals(
+                Collections.singleton(2),
+                selected.keySet(),
+                "the retry must select only the pipeline that is still running");
+        Assertions.assertNotNull(
+                readLatestCheckpoint(checkpointStorage, jobId, 1),
+                "the retry must persist the completion marker of the skipped pipeline");
     }
 
     /**

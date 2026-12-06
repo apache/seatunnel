@@ -444,6 +444,38 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
                 ((CheckpointException) result.getExceptions().get(0)).getCheckpointFailureReason());
     }
 
+    /**
+     * The savepoint fan-out writes the durable completion markers of the finished siblings before
+     * any active coordinator starts a barrier. A storage failure in that preparation step must be
+     * classified as a retryable pre-start failure: the job is restored to RUNNING and the caller
+     * gets the original error, instead of a job-wide stop of pipelines that never suspended.
+     */
+    @Test
+    void testSavepointFanOutFailureBeforeAnyBarrierKeepsTheJobRetryable() {
+        long jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
+        JobMaster jobMaster =
+                newJobMaster(
+                        jobId,
+                        "stream_fakesource_to_file.conf",
+                        "test_savepoint_fan_out_failure_before_barrier",
+                        false);
+
+        Exception injected = new java.io.IOException("injected marker store failure");
+        Object savepointCompletionResult =
+                JobMaster.SavepointCompletionResult.beforeAnyBarrier(injected);
+
+        Assertions.assertTrue(
+                isSavepointStartPreconditionFailure(jobMaster, savepointCompletionResult),
+                "a failure before any barrier was issued must keep the job retryable");
+        Optional<Exception> failureException =
+                getSavepointFailureException(jobMaster, savepointCompletionResult);
+        Assertions.assertTrue(failureException.isPresent());
+        Assertions.assertSame(
+                injected,
+                failureException.get(),
+                "the caller must receive the original preparation error");
+    }
+
     @Test
     void testSavepointCompletionRequiresEveryParticipantToSuspend() {
         java.util.concurrent.CompletableFuture<CheckpointCoordinatorState> suspendedFuture =

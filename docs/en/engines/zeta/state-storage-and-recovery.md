@@ -144,6 +144,11 @@ A savepoint request for a job whose pipelines have all finished cleanly has no p
 reported as a failure; the job's checkpoint data is then removed by the normal terminal cleanup
 instead of being retained as if a savepoint had been written.
 
+The completion markers are written before any active pipeline starts a savepoint barrier. If a
+marker cannot be stored, the request fails before any barrier was issued: the job returns to
+`RUNNING`, no pipeline is stopped, and the caller receives the storage error, so the same request
+can be retried once the checkpoint storage is available again.
+
 ### Savepoint path layout
 
 A savepoint is a checkpoint of savepoint type: it is written to the same checkpoint storage

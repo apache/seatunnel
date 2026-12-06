@@ -453,7 +453,16 @@ public class CheckpointManager {
         Set<Integer> completedPipelineIds = new HashSet<>(coordinatorMap.keySet());
         completedPipelineIds.removeAll(activeCoordinators.keySet());
         completedPipelineIdsBeforeSavepoint = completedPipelineIds;
-        ExceptionUtil.sneaky(() -> persistCompletedPipelineMarkers(completedPipelineIds));
+        try {
+            ExceptionUtil.sneaky(() -> persistCompletedPipelineMarkers(completedPipelineIds));
+        } catch (Exception e) {
+            // The markers are written before any active coordinator starts a barrier, so this
+            // request can still be retried. It must not leave the skip set behind: isSavePointEnd()
+            // would then report a completed savepoint for a job that keeps running.
+            completedPipelineIdsBeforeSavepoint = Collections.emptySet();
+            ExceptionUtil.sneakyThrow(e);
+            throw new IllegalStateException("unreachable", e);
+        }
         return activeCoordinators;
     }
 
