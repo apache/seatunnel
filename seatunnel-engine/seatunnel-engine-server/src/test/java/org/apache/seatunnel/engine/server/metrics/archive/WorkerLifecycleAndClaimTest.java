@@ -20,8 +20,11 @@ package org.apache.seatunnel.engine.server.metrics.archive;
 import org.apache.seatunnel.api.common.metrics.MetricNames;
 import org.apache.seatunnel.api.common.metrics.MetricsContext;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.core.dag.actions.SourceAction;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.dag.physical.config.SourceConfig;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.ProgressState;
 import org.apache.seatunnel.engine.server.execution.Task;
@@ -30,7 +33,11 @@ import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupDefaultImpl;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
+import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
+import org.apache.seatunnel.engine.server.task.flow.FlowLifeCycle;
+import org.apache.seatunnel.engine.server.task.flow.SourceFlowLifeCycle;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -246,6 +253,92 @@ public class WorkerLifecycleAndClaimTest
                         .contains("task_close_failed"));
     }
 
+    @Test
+    public void testSeaTunnelTaskCloseFailureAvoidsDoubleCloseAndDegradesSwallowedIOException()
+            throws Exception {
+        TaskExecutionService executionService = server.getTaskExecutionService();
+
+        // Case A: FlowLifeCycle.close() throws RuntimeException inside call() -> entered close once
+        // and TaskExecutionService.completeTask must NOT invoke close() a second time, while
+        // degrading quality to PARTIAL.
+        TaskGroupLocation rtLoc = new TaskGroupLocation(3011L, 1, 1);
+        FailingCloseSeaTunnelTask runtimeCloseTask =
+                new FailingCloseSeaTunnelTask(3011L, new TaskLocation(rtLoc, 1L, 0), true, false);
+        TaskGroupDefaultImpl rtGroup =
+                new TaskGroupDefaultImpl(
+                        rtLoc, "st-runtime-close", Collections.singletonList(runtimeCloseTask));
+        TaskExecutionState rtState =
+                deployWithRunIdentity(executionService, rtGroup, "run-st-rt", 1, 601L)
+                        .get(15, TimeUnit.SECONDS);
+        Assertions.assertEquals(ExecutionState.FAILED, rtState.getExecutionState());
+        Assertions.assertEquals(
+                1,
+                runtimeCloseTask.getCycleCloseCount(),
+                "SeaTunnelTask.close() throwing RuntimeException must never be closed twice");
+        Assertions.assertEquals(
+                MetricsQuality.PARTIAL, rtState.getTerminalMetricsSummary().getQuality());
+        Assertions.assertTrue(
+                rtState.getTerminalMetricsSummary()
+                        .getDegradationReason()
+                        .contains("task_close_failed"));
+
+        // Case B: FlowLifeCycle.close() throws IOException (swallowed inside SeaTunnelTask.close)
+        // -> closes once, reports failure detail, and MUST degrade quality to PARTIAL (not
+        // COMPLETE).
+        TaskGroupLocation ioLoc = new TaskGroupLocation(3012L, 1, 1);
+        FailingCloseSeaTunnelTask ioCloseTask =
+                new FailingCloseSeaTunnelTask(3012L, new TaskLocation(ioLoc, 2L, 0), false, true);
+        TaskGroupDefaultImpl ioGroup =
+                new TaskGroupDefaultImpl(
+                        ioLoc, "st-io-close", Collections.singletonList(ioCloseTask));
+        TaskExecutionState ioState =
+                deployWithRunIdentity(executionService, ioGroup, "run-st-io", 1, 602L)
+                        .get(15, TimeUnit.SECONDS);
+        Assertions.assertEquals(ExecutionState.FINISHED, ioState.getExecutionState());
+        Assertions.assertEquals(1, ioCloseTask.getCycleCloseCount());
+        Assertions.assertNotNull(ioCloseTask.getCloseFailureDetail());
+        Assertions.assertEquals(
+                MetricsQuality.PARTIAL, ioState.getTerminalMetricsSummary().getQuality());
+        Assertions.assertTrue(
+                ioState.getTerminalMetricsSummary()
+                        .getDegradationReason()
+                        .contains("task_close_failed"));
+    }
+
+    @Test
+    public void testNotifyCleanTaskGroupExecutionCleansFinishedContextAndFreesDeploymentClaim()
+            throws Exception {
+        TaskExecutionService executionService = server.getTaskExecutionService();
+        WorkerDeploymentClaimRegistry registry = executionService.getDeploymentClaimRegistry();
+        String localUuid = nodeEngine.getLocalMember().getUuid().toString();
+
+        TaskGroupLocation loc = new TaskGroupLocation(3021L, 1, 1);
+        RecordingMetricTask task = new RecordingMetricTask(201L, 123L, 0, false, false, true);
+        TaskGroupDefaultImpl group =
+                new TaskGroupDefaultImpl(loc, "clean-claim-group", Collections.singletonList(task));
+
+        Assertions.assertEquals(
+                WorkerDeploymentClaimRegistry.ClaimAction.PROCEED,
+                registry.tryClaim("run-clean-1", loc, 1, 701L, localUuid).getAction());
+        registry.recordDeployResult("run-clean-1", loc, 1, 701L, TaskDeployState.success());
+
+        TaskExecutionState finished =
+                deployWithRunIdentity(executionService, group, "run-clean-1", 1, 701L)
+                        .get(15, TimeUnit.SECONDS);
+        Assertions.assertEquals(ExecutionState.FINISHED, finished.getExecutionState());
+
+        // Mismatched executionId must return true (nothing matching) without wiping active claim
+        // for 701.
+        Assertions.assertTrue(
+                executionService.notifyCleanTaskGroupExecution(loc, "run-clean-1", 1, 701L, true));
+        // After freeing claim with canFreeClaim=true, a fresh attempt with the same key would not
+        // be retained in memory (registry does not leak unbounded entries).
+        Assertions.assertEquals(
+                WorkerDeploymentClaimRegistry.ClaimAction.PROCEED,
+                registry.tryClaim("run-clean-1", loc, 1, 701L, localUuid).getAction());
+        registry.closeClaim("run-clean-1", loc, 1, 701L, true);
+    }
+
     private PassiveCompletableFuture<TaskExecutionState> deployWithRunIdentity(
             TaskExecutionService executionService,
             TaskGroupDefaultImpl group,
@@ -436,6 +529,89 @@ public class WorkerLifecycleAndClaimTest
 
         int getCloseCount() {
             return closeCount.get();
+        }
+    }
+
+    private static final class FailingCloseSeaTunnelTask extends SeaTunnelTask {
+        private final boolean throwRuntimeOnClose;
+        private final boolean throwIOOnClose;
+        private final AtomicInteger cycleCloseCount = new AtomicInteger(0);
+        private final SeaTunnelMetricsContext localMetricsContext = new SeaTunnelMetricsContext();
+
+        private FailingCloseSeaTunnelTask(
+                long jobID,
+                TaskLocation taskID,
+                boolean throwRuntimeOnClose,
+                boolean throwIOOnClose) {
+            super(jobID, taskID, 0, null, Collections.emptyMap());
+            this.throwRuntimeOnClose = throwRuntimeOnClose;
+            this.throwIOOnClose = throwIOOnClose;
+            this.localMetricsContext.counter(MetricNames.SINK_WRITE_COUNT).inc(321L);
+        }
+
+        @Override
+        public boolean isThreadsShare() {
+            return false;
+        }
+
+        @Override
+        public void init() {
+            this.allCycles =
+                    Collections.singletonList(
+                            new FlowLifeCycle() {
+                                @Override
+                                public void close() throws IOException {
+                                    cycleCloseCount.incrementAndGet();
+                                    if (throwRuntimeOnClose) {
+                                        throw new IllegalStateException("cycle_runtime_close_err");
+                                    }
+                                    if (throwIOOnClose) {
+                                        throw new IOException("cycle_io_close_err");
+                                    }
+                                }
+                            });
+        }
+
+        @Override
+        protected SourceFlowLifeCycle<?, ?> createSourceFlowLifeCycle(
+                SourceAction<?, ?, ?> sourceAction,
+                SourceConfig config,
+                CompletableFuture<Void> completableFuture,
+                MetricsContext metricsContext) {
+            return null;
+        }
+
+        @Override
+        protected void collect() {}
+
+        @NonNull @Override
+        public ProgressState call() throws Exception {
+            if (throwIOOnClose) {
+                try {
+                    close();
+                } catch (IOException ignored) {
+                    // Simulate caller swallowing close IOException; closeFailureDetail must still
+                    // degrade snapshot quality to PARTIAL.
+                }
+            } else {
+                close();
+            }
+            return ProgressState.DONE;
+        }
+
+        @Override
+        public SeaTunnelMetricsContext getMetricsContext() {
+            return localMetricsContext;
+        }
+
+        @Override
+        public void provideDynamicMetrics(
+                MetricDescriptor descriptor, MetricsCollectionContext context) {
+            localMetricsContext.provideDynamicMetrics(descriptor, context);
+        }
+
+        int getCycleCloseCount() {
+            return cycleCloseCount.get();
         }
     }
 }

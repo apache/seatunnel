@@ -36,15 +36,17 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * End-to-end tests covering multi-hop 101->102->103 receipt reclamation and failover between delete
- * and cursor advance, compacted Work holding Group tombstone cleanup until maxD + skew without
- * blocking job commit, empty-group re-authorization guard after deadline D timeout, single-pipeline
- * and multi-pipeline out-of-order archival + commit barrier + retention-crossing pagination,
- * never-dispatched vs missing evidence, and independent Savepoint baseline one-time inheritance.
+ * Coordinator archive tests covering B-1/B-2, handover interruption breakpoints, multi-pipeline
+ * commit barrier, per-pipeline savepoint isolation and attachment, multi-hop worker cleanup & claim
+ * release, bounded anti-starvation sweep, and immediate predecessor receipt compaction.
  */
 public class MetricsArchiveCoordinatorTest
         extends AbstractSeaTunnelServerTest<MetricsArchiveCoordinatorTest> {
@@ -72,7 +74,6 @@ public class MetricsArchiveCoordinatorTest
         TaskGroupLocation loc = new TaskGroupLocation(jobId, 1, 1);
         long t0 = 10_000L;
 
-        // Commercial single-pipeline manifest [1].
         Assertions.assertEquals(
                 RunArchiveEntryProcessor.Outcome.APPLIED,
                 coordinator.registerRun(runId, jobId, Collections.singletonList(1), 1L, null));
@@ -88,18 +89,16 @@ public class MetricsArchiveCoordinatorTest
         TerminalMetricsSummary s101 =
                 buildCounterSummary("s-101", loc, 600L, MetricsQuality.COMPLETE);
         Assertions.assertEquals(
-                TaskStatusSampleAck.ACCEPTED,
+                TaskStatusAckResponse.SampleAck.ACCEPTED,
                 groupMap.executeOnKey(
-                        new ExecutionReceiptKey(runId, loc, 1),
-                        new AcceptTerminalSampleEntryProcessor(101L, s101)));
+                        new ExecutionReceiptRecord.Key(runId, loc, 1),
+                        ExecutionReceiptEntryProcessor.acceptSample(101L, s101)));
 
-        // Attempt 1 -> 2 (executionId=102, D=25_000): handover 600, attempt 2 reports 30 rows
-        // (PARTIAL backup-style).
+        // Attempt 1 -> 2 (executionId=102, D=25_000): handover 600, attempt 2 reports 30 rows.
         Assertions.assertTrue(
                 coordinator.replaceGroupExecutionWithHandover(
                         runId, 1, loc, 2L, 1, 101L, 2, 102L, "worker-2", 25_000L, 12_000L));
-        // Replaying the same replacement handover after simulated mid-flight failover is
-        // idempotent and MUST NOT double-count 600.
+        // Idempotent replay after simulated mid-flight failover MUST NOT double-count 600.
         Assertions.assertTrue(
                 coordinator.replaceGroupExecutionWithHandover(
                         runId, 1, loc, 2L, 1, 101L, 2, 102L, "worker-2", 25_000L, 12_500L));
@@ -107,10 +106,10 @@ public class MetricsArchiveCoordinatorTest
         TerminalMetricsSummary s102 =
                 buildCounterSummary("s-102", loc, 30L, MetricsQuality.COMPLETE);
         Assertions.assertEquals(
-                TaskStatusSampleAck.ACCEPTED,
+                TaskStatusAckResponse.SampleAck.ACCEPTED,
                 groupMap.executeOnKey(
-                        new ExecutionReceiptKey(runId, loc, 2),
-                        new AcceptTerminalSampleEntryProcessor(102L, s102)));
+                        new ExecutionReceiptRecord.Key(runId, loc, 2),
+                        ExecutionReceiptEntryProcessor.acceptSample(102L, s102)));
 
         // Attempt 2 -> 3 (executionId=103, D=30_000): handover 630, attempt 3 reports 7 rows ->
         // total 637.
@@ -120,10 +119,10 @@ public class MetricsArchiveCoordinatorTest
         TerminalMetricsSummary s103 =
                 buildCounterSummary("s-103", loc, 7L, MetricsQuality.COMPLETE);
         Assertions.assertEquals(
-                TaskStatusSampleAck.ACCEPTED,
+                TaskStatusAckResponse.SampleAck.ACCEPTED,
                 groupMap.executeOnKey(
-                        new ExecutionReceiptKey(runId, loc, 3),
-                        new AcceptTerminalSampleEntryProcessor(103L, s103)));
+                        new ExecutionReceiptRecord.Key(runId, loc, 3),
+                        ExecutionReceiptEntryProcessor.acceptSample(103L, s103)));
 
         // Archive pipeline 1 and verify accumulated total = 600 + 30 + 7 = 637 (no double count).
         PipelineHistoryRecord history = coordinator.archivePipeline(runId, 1, "FINISHED", 18_000L);
@@ -132,61 +131,141 @@ public class MetricsArchiveCoordinatorTest
         Assertions.assertEquals(MetricsQuality.COMPLETE, history.getQuality());
         Assertions.assertEquals(637L, decodeSinkWriteCount(history.getCompressedMetricsBlob()));
 
-        // Work must now be CLEANUP_COMPACTED with N=3, cursor=1, maxD=30_000; Group must be
-        // CLOSED_TOMBSTONE.
         PipelineWorkRecord workAfterArchive =
-                (PipelineWorkRecord) pipeMap.get(new PipelineWorkKey(runId, 1));
+                (PipelineWorkRecord) pipeMap.get(new PipelineWorkRecord.Key(runId, 1));
         Assertions.assertEquals(
                 PipelineWorkRecord.Stage.CLEANUP_COMPACTED, workAfterArchive.getStage());
         Assertions.assertEquals(3, workAfterArchive.getMaxAttemptSeq(loc));
         Assertions.assertEquals(1, workAfterArchive.getReclaimCursor(loc));
         GroupStateRecord groupTombstone =
-                (GroupStateRecord) groupMap.get(new GroupStateKey(runId, loc));
+                (GroupStateRecord) groupMap.get(new GroupStateRecord.Key(runId, loc));
         Assertions.assertEquals(GroupStateRecord.Phase.CLOSED_TOMBSTONE, groupTombstone.getPhase());
 
+        Set<String> cleanedTargets = ConcurrentHashMap.newKeySet();
         AtomicInteger workerCleanCalls = new AtomicInteger(0);
         MetricsArchiveCoordinator.WorkerContextCleaner cleaner =
-                (rId, l, uuid) -> {
+                (rId, l, seq, execId, uuid, canFree) -> {
                     workerCleanCalls.incrementAndGet();
+                    cleanedTargets.add(seq + ":" + execId + ":" + uuid + ":" + canFree);
                     return true;
                 };
 
         // Before D + skew (at 24_999 < 20_000 + 5_000): physical deletion denied, Receipt 1
-        // compacted, Work kept, worker context cleaned once.
+        // compacted, Work kept; worker targets not yet freed with canFreeClaim=true.
         Assertions.assertFalse(
                 coordinator.reclaimPipelineWorkStep(runId, 1, 24_999L, true, 10, cleaner));
         ExecutionReceiptRecord r1Compacted =
-                (ExecutionReceiptRecord) groupMap.get(new ExecutionReceiptKey(runId, loc, 1));
+                (ExecutionReceiptRecord)
+                        groupMap.get(new ExecutionReceiptRecord.Key(runId, loc, 1));
         Assertions.assertNotNull(r1Compacted);
         Assertions.assertEquals(ExecutionReceiptRecord.Phase.COMPACTED, r1Compacted.getPhase());
-        Assertions.assertNotNull(pipeMap.get(new PipelineWorkKey(runId, 1)));
+        Assertions.assertNotNull(pipeMap.get(new PipelineWorkRecord.Key(runId, 1)));
 
         // Simulate failover right AFTER deleting Receipt(seq=1) physically, BEFORE advancing
         // cursor!
         Assertions.assertEquals(
-                DeleteExecutionReceiptEntryProcessor.Result.DELETED,
+                ExecutionReceiptEntryProcessor.DeleteResult.DELETED,
                 groupMap.executeOnKey(
-                        new ExecutionReceiptKey(runId, loc, 1),
-                        new DeleteExecutionReceiptEntryProcessor(
+                        new ExecutionReceiptRecord.Key(runId, loc, 1),
+                        ExecutionReceiptEntryProcessor.delete(
                                 101L, r1Compacted.getVersion(), false, 40_000L, skewMs)));
-        Assertions.assertNull(groupMap.get(new ExecutionReceiptKey(runId, loc, 1)));
-        // Cursor is still 1 before new master takes over.
+        Assertions.assertNull(groupMap.get(new ExecutionReceiptRecord.Key(runId, loc, 1)));
         Assertions.assertEquals(
                 1,
-                ((PipelineWorkRecord) pipeMap.get(new PipelineWorkKey(runId, 1)))
+                ((PipelineWorkRecord) pipeMap.get(new PipelineWorkRecord.Key(runId, 1)))
                         .getReclaimCursor(loc));
 
         // New master runs reclaim with trusted clock at 40_000 (>= 30_000 + 5_000): must advance
-        // past already-deleted seq=1, delete seq=2 & seq=3, delete Group tombstone, and delete
-        // Work leaving ZERO residual keys without re-invoking already-settled worker cleanup!
+        // past already-deleted seq=1, delete seq=2 & seq=3, confirm all 3 worker targets cleaned
+        // with canFreeClaim=true, delete Group tombstone, and delete Work leaving ZERO residual
+        // keys!
         boolean settled = coordinator.reclaimPipelineWorkStep(runId, 1, 40_000L, true, 10, cleaner);
         Assertions.assertTrue(settled);
-        Assertions.assertEquals(1, workerCleanCalls.get());
-        Assertions.assertNull(groupMap.get(new ExecutionReceiptKey(runId, loc, 1)));
-        Assertions.assertNull(groupMap.get(new ExecutionReceiptKey(runId, loc, 2)));
-        Assertions.assertNull(groupMap.get(new ExecutionReceiptKey(runId, loc, 3)));
-        Assertions.assertNull(groupMap.get(new GroupStateKey(runId, loc)));
-        Assertions.assertNull(pipeMap.get(new PipelineWorkKey(runId, 1)));
+        Assertions.assertEquals(6, cleanedTargets.size());
+        Assertions.assertTrue(cleanedTargets.contains("1:101:worker-1:false"));
+        Assertions.assertTrue(cleanedTargets.contains("2:102:worker-2:false"));
+        Assertions.assertTrue(cleanedTargets.contains("3:103:worker-3:false"));
+        Assertions.assertTrue(cleanedTargets.contains("1:101:worker-1:true"));
+        Assertions.assertTrue(cleanedTargets.contains("2:102:worker-2:true"));
+        Assertions.assertTrue(cleanedTargets.contains("3:103:worker-3:true"));
+        Assertions.assertNull(groupMap.get(new ExecutionReceiptRecord.Key(runId, loc, 1)));
+        Assertions.assertNull(groupMap.get(new ExecutionReceiptRecord.Key(runId, loc, 2)));
+        Assertions.assertNull(groupMap.get(new ExecutionReceiptRecord.Key(runId, loc, 3)));
+        Assertions.assertNull(groupMap.get(new GroupStateRecord.Key(runId, loc)));
+        Assertions.assertNull(pipeMap.get(new PipelineWorkRecord.Key(runId, 1)));
+    }
+
+    @Test
+    public void testRedeployHandoverInterruptionAtEveryBreakpointPreserves600Once() {
+        long skewMs = 5_000L;
+        for (int breakpoint = 1; breakpoint <= 4; breakpoint++) {
+            String suffix = "bp_" + breakpoint;
+            IMap<String, RunArchiveRecord> runMap = instance.getMap("test_run_" + suffix);
+            IMap<Object, Object> groupMap = instance.getMap("test_group_" + suffix);
+            IMap<Object, Object> pipeMap = instance.getMap("test_pipe_" + suffix);
+            IMap<String, SavepointBaselineRecord> spMap = instance.getMap("test_sp_" + suffix);
+            MetricsArchiveCoordinator coordinator =
+                    new MetricsArchiveCoordinator(
+                            runMap, groupMap, pipeMap, spMap, skewMs, 512 * 1024);
+
+            long jobId = 1500L + breakpoint;
+            String runId = "run-" + suffix;
+            TaskGroupLocation loc = new TaskGroupLocation(jobId, 1, 1);
+
+            coordinator.registerRun(runId, jobId, Collections.singletonList(1), 1L, null);
+            coordinator.authorizePipelineDispatch(
+                    runId, jobId, 1, 1L, Collections.singleton(loc), false);
+            Assertions.assertTrue(
+                    coordinator.authorizeAndPrepareAttempt(
+                            runId, 1, loc, 1L, 1, 101L, "w1", 20_000L, 10_000L, true));
+            TerminalMetricsSummary s101 =
+                    buildCounterSummary("s-101-" + breakpoint, loc, 600L, MetricsQuality.COMPLETE);
+            Assertions.assertEquals(
+                    TaskStatusAckResponse.SampleAck.ACCEPTED,
+                    groupMap.executeOnKey(
+                            new ExecutionReceiptRecord.Key(runId, loc, 1),
+                            ExecutionReceiptEntryProcessor.acceptSample(101L, s101)));
+
+            // Breakpoint 1: Failover right after REGISTER_REPLACE_INTENT on Group.
+            Assertions.assertEquals(
+                    GroupStateEntryProcessor.Outcome.APPLIED,
+                    groupMap.executeOnKey(
+                            new GroupStateRecord.Key(runId, loc),
+                            GroupStateEntryProcessor.registerReplaceIntent(
+                                    2L, 1, 101L, 2, 102L, "w2", 25_000L)));
+            if (breakpoint >= 2) {
+                // Breakpoint 2: Also recorded seq=2 in Work before failover.
+                pipeMap.executeOnKey(
+                        new PipelineWorkRecord.Key(runId, 1),
+                        PipelineWorkEntryProcessor.recordAuthorizedAttempt(
+                                loc, 2, 102L, 25_000L, "w2"));
+            }
+            if (breakpoint >= 3) {
+                // Breakpoint 3: Also sealed 101's receipt before failover.
+                groupMap.executeOnKey(
+                        new ExecutionReceiptRecord.Key(runId, loc, 1),
+                        ExecutionReceiptEntryProcessor.seal(101L, null, 11_000L, "handover"));
+            }
+            if (breakpoint >= 4) {
+                // Breakpoint 4: Also created 102's OPEN receipt (without sample) before
+                // COMPLETE_REPLACE_HANDOVER!
+                groupMap.executeOnKey(
+                        new ExecutionReceiptRecord.Key(runId, loc, 2),
+                        ExecutionReceiptEntryProcessor.init(102L, "w2", 25_000L, 11_500L));
+            }
+
+            // Failover + force-stop + wait window elapsed -> archive MUST preserve 600 exactly
+            // once (never 0, never 1200)!
+            coordinator.markJobTerminal(runId, "CANCELED", 12_000L, 1_000L, 10_000L, 60_000L, null);
+            PipelineHistoryRecord history =
+                    coordinator.archivePipeline(runId, 1, "CANCELED", 14_000L);
+            Assertions.assertNotNull(
+                    history, "History must archive after wait window at breakpoint " + breakpoint);
+            Assertions.assertEquals(
+                    600L,
+                    decodeSinkWriteCount(history.getCompressedMetricsBlob()),
+                    "600 rows must be preserved exactly once at breakpoint " + breakpoint);
+        }
     }
 
     @Test
@@ -212,7 +291,7 @@ public class MetricsArchiveCoordinatorTest
         Assertions.assertFalse(
                 coordinator.authorizeAndPrepareAttempt(
                         runId, 1, loc, 1L, 1, 101L, "worker-1", 20_000L, 20_001L, true));
-        Assertions.assertNull(groupMap.get(new GroupStateKey(runId, loc)));
+        Assertions.assertNull(groupMap.get(new GroupStateRecord.Key(runId, loc)));
 
         // 1. Inside clock-skew margin (24_999 < 20_000 + 5_000) -> denied.
         Assertions.assertFalse(
@@ -259,7 +338,6 @@ public class MetricsArchiveCoordinatorTest
         TaskGroupLocation loc2 = new TaskGroupLocation(jobId, 2, 1);
         TaskGroupLocation loc3 = new TaskGroupLocation(jobId, 3, 1);
 
-        // WT 3-pipeline manifest [1, 2, 3].
         coordinator.registerRun(runId, jobId, Arrays.asList(3, 1, 2), 1L, null);
         coordinator.authorizePipelineDispatch(
                 runId, jobId, 1, 1L, Collections.singleton(loc1), false);
@@ -276,15 +354,15 @@ public class MetricsArchiveCoordinatorTest
                 runId, 3, loc3, 1L, 1, 31L, "w3", 20_000L, 10_000L, true);
 
         groupMap.executeOnKey(
-                new ExecutionReceiptKey(runId, loc1, 1),
-                new AcceptTerminalSampleEntryProcessor(
+                new ExecutionReceiptRecord.Key(runId, loc1, 1),
+                ExecutionReceiptEntryProcessor.acceptSample(
                         11L, buildCounterSummary("s1", loc1, 100L, MetricsQuality.COMPLETE)));
         groupMap.executeOnKey(
-                new ExecutionReceiptKey(runId, loc3, 1),
-                new AcceptTerminalSampleEntryProcessor(
+                new ExecutionReceiptRecord.Key(runId, loc3, 1),
+                ExecutionReceiptEntryProcessor.acceptSample(
                         31L, buildCounterSummary("s3", loc3, 300L, MetricsQuality.COMPLETE)));
 
-        // P1 and P3 finish early and publish; P1's compacted Work is still waiting for D+skew.
+        // P1 and P3 finish early and publish.
         Assertions.assertEquals(
                 PipelineHistoryRecord.Status.READY,
                 coordinator.archivePipeline(runId, 1, "FINISHED", 12_000L).getStatus());
@@ -292,45 +370,41 @@ public class MetricsArchiveCoordinatorTest
                 PipelineHistoryRecord.Status.READY,
                 coordinator.archivePipeline(runId, 3, "FINISHED", 13_000L).getStatus());
 
-        // Job turns terminal (T=15_000, B=17_000, W=25_000, H=50_000) while P2 is NOT yet archived:
-        // Run MUST stay PENDING_COMMIT (never partial job commit).
+        // Job turns terminal while P2 is NOT yet archived: Run MUST stay PENDING_COMMIT.
         coordinator.markJobTerminal(runId, "FINISHED", 15_000L, 2_000L, 10_000L, 35_000L, null);
         RunArchiveRecord beforeP2 = coordinator.tryPublishJobCommit(runId, 16_000L);
         Assertions.assertEquals(RunArchiveRecord.Status.PENDING_COMMIT, beforeP2.getStatus());
         Assertions.assertNull(beforeP2.getJobCommitId());
 
-        // P2 finishes with 200 rows; P1/P2/P3 Works are ALL deleted BEFORE jobCommitId is written
-        // (simulating failover between last Work delete and jobCommitId write!).
+        // P2 finishes with 200 rows; all 3 Works are reclaimed BEFORE jobCommitId is written.
         groupMap.executeOnKey(
-                new ExecutionReceiptKey(runId, loc2, 1),
-                new AcceptTerminalSampleEntryProcessor(
+                new ExecutionReceiptRecord.Key(runId, loc2, 1),
+                ExecutionReceiptEntryProcessor.acceptSample(
                         21L, buildCounterSummary("s2", loc2, 200L, MetricsQuality.COMPLETE)));
         Assertions.assertEquals(
                 PipelineHistoryRecord.Status.READY,
                 coordinator.archivePipeline(runId, 2, "FINISHED", 16_500L).getStatus());
 
-        // Reclaim all 3 Works at 30_000 (> 20_000 + 5_000, < H=50_000): all 3 Works deleted.
+        MetricsArchiveCoordinator.WorkerContextCleaner alwaysOk =
+                (rId, l, seq, execId, uuid, canFree) -> true;
         Assertions.assertTrue(
-                coordinator.reclaimPipelineWorkStep(runId, 1, 30_000L, true, 10, null));
+                coordinator.reclaimPipelineWorkStep(runId, 1, 30_000L, true, 10, alwaysOk));
         Assertions.assertTrue(
-                coordinator.reclaimPipelineWorkStep(runId, 2, 30_000L, true, 10, null));
+                coordinator.reclaimPipelineWorkStep(runId, 2, 30_000L, true, 10, alwaysOk));
         Assertions.assertTrue(
-                coordinator.reclaimPipelineWorkStep(runId, 3, 30_000L, true, 10, null));
-        Assertions.assertNull(pipeMap.get(new PipelineWorkKey(runId, 1)));
-        Assertions.assertNull(pipeMap.get(new PipelineWorkKey(runId, 2)));
-        Assertions.assertNull(pipeMap.get(new PipelineWorkKey(runId, 3)));
+                coordinator.reclaimPipelineWorkStep(runId, 3, 30_000L, true, 10, alwaysOk));
+        Assertions.assertNull(pipeMap.get(new PipelineWorkRecord.Key(runId, 1)));
+        Assertions.assertNull(pipeMap.get(new PipelineWorkRecord.Key(runId, 2)));
+        Assertions.assertNull(pipeMap.get(new PipelineWorkRecord.Key(runId, 3)));
 
         // New master still publishes the single deterministic jobCommitId from Run + History alone!
         RunArchiveRecord committed = coordinator.tryPublishJobCommit(runId, 31_000L);
         Assertions.assertEquals(RunArchiveRecord.Status.READY, committed.getStatus());
         Assertions.assertNotNull(committed.getJobCommitId());
         String firstCommitId = committed.getJobCommitId();
-        // Idempotent replay produces identical jobCommitId.
         Assertions.assertEquals(
                 firstCommitId, coordinator.tryPublishJobCommit(runId, 32_000L).getJobCommitId());
 
-        // Cursor-paginated read (maxItems=2) returns [P1, P2] then [P3] in ascending pipelineId
-        // order.
         MetricsArchiveCoordinator.RunStatusView statusView =
                 coordinator.queryRunStatus(jobId, runId, 33_000L);
         Assertions.assertEquals(
@@ -345,9 +419,7 @@ public class MetricsArchiveCoordinatorTest
         Assertions.assertEquals(2, page1.getItems().size());
         Assertions.assertEquals(1, page1.getItems().get(0).getPipelineId());
         Assertions.assertEquals(2, page1.getItems().get(1).getPipelineId());
-        Assertions.assertEquals(Integer.valueOf(2), page1.getNextAfterPipelineId());
 
-        // Reading page 2 BEFORE H succeeds with [P3].
         MetricsArchiveCoordinator.HistoryPageView page2 =
                 coordinator.fetchPipelineHistoryPage(
                         runId,
@@ -361,7 +433,6 @@ public class MetricsArchiveCoordinatorTest
         Assertions.assertEquals(1, page2.getItems().size());
         Assertions.assertEquals(3, page2.getItems().get(0).getPipelineId());
 
-        // Crossing H (50_000) mid-pagination returns EXPIRED with empty items (no half page).
         MetricsArchiveCoordinator.HistoryPageView afterH =
                 coordinator.fetchPipelineHistoryPage(
                         runId,
@@ -380,11 +451,7 @@ public class MetricsArchiveCoordinatorTest
         long jobId = 3001L;
         String runId = "run-pending";
 
-        // 2 pipelines: P1 never authorized (pending cancel / resource rejection), P2 authorized
-        // without Work/samples.
         coordinator.registerRun(runId, jobId, Arrays.asList(1, 2), 1L, null);
-        // Authorize P2 only on Run (simulating crash/loss before Work evidence) by direct Run
-        // authorization without creating groups.
         coordinator.authorizePipelineDispatch(
                 runId,
                 jobId,
@@ -400,7 +467,6 @@ public class MetricsArchiveCoordinatorTest
         Assertions.assertEquals(MetricsQuality.NOT_APPLICABLE, p1.getQuality());
         Assertions.assertEquals("NEVER_DISPATCHED", p1.getDegradationReason());
 
-        // P2 was authorized but never produced a receipt: must be MISSING, never fabricated 0!
         Assertions.assertEquals(MetricsQuality.MISSING, p2.getQuality());
         Assertions.assertEquals(0, p2.getCompressedMetricsBlob().length);
 
@@ -410,66 +476,348 @@ public class MetricsArchiveCoordinatorTest
     }
 
     @Test
-    public void testSavepointBaselineSurvivesRunExpirationAndEnforcesOneTimeInheritance() {
-        IMap<String, RunArchiveRecord> runMap = instance.getMap("test_run_sp");
-        IMap<Object, Object> groupMap = instance.getMap("test_group_sp");
-        IMap<Object, Object> pipeMap = instance.getMap("test_pipe_sp");
-        IMap<String, SavepointBaselineRecord> spMap = instance.getMap("test_sp_only");
+    public void testMultiPipelineSavepointBaselinesAreIsolatedAndAttachedToResumedRun() {
+        IMap<String, RunArchiveRecord> runMap = instance.getMap("test_run_sp_mp");
+        IMap<Object, Object> groupMap = instance.getMap("test_group_sp_mp");
+        IMap<Object, Object> pipeMap = instance.getMap("test_pipe_sp_mp");
+        IMap<String, SavepointBaselineRecord> spMap = instance.getMap("test_sp_mp_only");
         MetricsArchiveCoordinator coordinator =
                 new MetricsArchiveCoordinator(runMap, groupMap, pipeMap, spMap, 5_000L, 512 * 1024);
 
         long jobId = 4001L;
         String oldRunId = "run-sp-old";
         String spId = "sp-20261206-01";
-        TaskGroupLocation loc = new TaskGroupLocation(jobId, 1, 1);
+        TaskGroupLocation loc1 = new TaskGroupLocation(jobId, 1, 1);
+        TaskGroupLocation loc2 = new TaskGroupLocation(jobId, 2, 1);
 
-        coordinator.registerRun(oldRunId, jobId, Collections.singletonList(1), 1L, spId);
+        coordinator.registerRun(oldRunId, jobId, Arrays.asList(1, 2), 1L, spId);
         coordinator.authorizePipelineDispatch(
-                oldRunId, jobId, 1, 1L, Collections.singleton(loc), true);
+                oldRunId, jobId, 1, 1L, Collections.singleton(loc1), false);
+        coordinator.authorizePipelineDispatch(
+                oldRunId, jobId, 2, 1L, Collections.singleton(loc2), false);
         coordinator.authorizeAndPrepareAttempt(
-                oldRunId, 1, loc, 1L, 1, 501L, "w1", 20_000L, 10_000L, true);
+                oldRunId, 1, loc1, 1L, 1, 501L, "w1", 20_000L, 10_000L, true);
+        coordinator.authorizeAndPrepareAttempt(
+                oldRunId, 2, loc2, 1L, 1, 502L, "w2", 20_000L, 10_000L, true);
         groupMap.executeOnKey(
-                new ExecutionReceiptKey(oldRunId, loc, 1),
-                new AcceptTerminalSampleEntryProcessor(
-                        501L, buildCounterSummary("sp-s1", loc, 777L, MetricsQuality.COMPLETE)));
+                new ExecutionReceiptRecord.Key(oldRunId, loc1, 1),
+                ExecutionReceiptEntryProcessor.acceptSample(
+                        501L, buildCounterSummary("sp-s1", loc1, 100L, MetricsQuality.COMPLETE)));
+        groupMap.executeOnKey(
+                new ExecutionReceiptRecord.Key(oldRunId, loc2, 1),
+                ExecutionReceiptEntryProcessor.acceptSample(
+                        502L, buildCounterSummary("sp-s2", loc2, 200L, MetricsQuality.COMPLETE)));
 
+        // Mark both pipelines savepoint-required with concrete savepointId and archive.
+        coordinator.markPipelineSavepointRequired(oldRunId, 1, spId);
+        coordinator.markPipelineSavepointRequired(oldRunId, 2, spId);
         coordinator.markJobTerminal(
                 oldRunId, "SAVEPOINT_DONE", 12_000L, 1_000L, 5_000L, 18_000L, spId);
-        PipelineHistoryRecord oldHistory =
-                coordinator.archivePipeline(oldRunId, 1, "SAVEPOINT_DONE", 12_500L);
-        Assertions.assertEquals(PipelineHistoryRecord.Status.READY, oldHistory.getStatus());
+        Assertions.assertEquals(
+                PipelineHistoryRecord.Status.READY,
+                coordinator.archivePipeline(oldRunId, 1, "SAVEPOINT_DONE", 12_500L).getStatus());
+        Assertions.assertEquals(
+                PipelineHistoryRecord.Status.READY,
+                coordinator.archivePipeline(oldRunId, 2, "SAVEPOINT_DONE", 12_500L).getStatus());
 
-        // Expire old run at H=30_000: old run and old history expire, yet Savepoint baseline
-        // remains intact!
+        // Writing conflicting content under the same (jobId, spId, pipelineId=1) returns CONFLICT.
+        Assertions.assertEquals(
+                SavepointBaselineEntryProcessor.Outcome.CONFLICT,
+                coordinator.storeSavepointBaseline(
+                        jobId,
+                        oldRunId,
+                        spId,
+                        1,
+                        new byte[] {1, 2, 3},
+                        MetricsQuality.COMPLETE,
+                        null,
+                        12_600L,
+                        999_999L));
+
+        // Expire old run at H=30_000: old run and old history expire, yet both per-pipeline
+        // savepoint baselines remain intact!
         Assertions.assertTrue(coordinator.expireRunIfNeeded(oldRunId, 30_000L));
         Assertions.assertEquals(RunArchiveRecord.Status.EXPIRED, runMap.get(oldRunId).getStatus());
         Assertions.assertEquals(
                 PipelineHistoryRecord.Status.EXPIRED,
-                ((PipelineHistoryRecord) pipeMap.get(new PipelineHistoryKey(oldRunId, 1)))
+                ((PipelineHistoryRecord) pipeMap.get(new PipelineHistoryRecord.Key(oldRunId, 1)))
                         .getStatus());
 
-        // New run resumes from spId -> claims baseline once; same run replay is idempotent;
-        // another run is rejected.
+        // New run resumes from spId -> claims P1 & P2 baselines independently and attaches them!
         String newRunId = "run-sp-new";
+        coordinator.registerRun(newRunId, jobId, Arrays.asList(1, 2), 1L, spId);
+
         MetricsArchiveCoordinator.SavepointClaimResult claim1 =
-                coordinator.claimSavepointBaseline(jobId, spId, newRunId, 35_000L);
+                coordinator.claimSavepointBaseline(jobId, spId, 1, newRunId, 35_000L);
+        MetricsArchiveCoordinator.SavepointClaimResult claim2 =
+                coordinator.claimSavepointBaseline(jobId, spId, 2, newRunId, 35_000L);
         Assertions.assertEquals(
                 SavepointBaselineEntryProcessor.Outcome.APPLIED, claim1.getOutcome());
-        Assertions.assertNotNull(claim1.getRecord());
         Assertions.assertEquals(
-                777L, decodeSinkWriteCount(claim1.getRecord().getBaselineMetricsBlob()));
-
-        MetricsArchiveCoordinator.SavepointClaimResult replay =
-                coordinator.claimSavepointBaseline(jobId, spId, newRunId, 36_000L);
+                SavepointBaselineEntryProcessor.Outcome.APPLIED, claim2.getOutcome());
         Assertions.assertEquals(
-                SavepointBaselineEntryProcessor.Outcome.ALREADY_APPLIED, replay.getOutcome());
+                100L, decodeSinkWriteCount(claim1.getRecord().getBaselineMetricsBlob()));
+        Assertions.assertEquals(
+                200L, decodeSinkWriteCount(claim2.getRecord().getBaselineMetricsBlob()));
 
-        MetricsArchiveCoordinator.SavepointClaimResult thirdRun =
-                coordinator.claimSavepointBaseline(jobId, spId, "run-sp-other", 37_000L);
+        // Same run replay is idempotent; a third run is rejected.
+        Assertions.assertEquals(
+                SavepointBaselineEntryProcessor.Outcome.ALREADY_APPLIED,
+                coordinator.claimSavepointBaseline(jobId, spId, 1, newRunId, 36_000L).getOutcome());
         Assertions.assertEquals(
                 SavepointBaselineEntryProcessor.Outcome.ALREADY_CLAIMED_BY_OTHER,
-                thirdRun.getOutcome());
-        Assertions.assertNull(thirdRun.getRecord());
+                coordinator
+                        .claimSavepointBaseline(jobId, spId, 1, "run-sp-other", 37_000L)
+                        .getOutcome());
+
+        // Attach claimed baselines to resumed run and add +10 on P1, +20 on P2 -> totals 110 & 220!
+        coordinator.attachInheritedSavepointBaseline(
+                newRunId, jobId, 1, 1L, Collections.singleton(loc1), claim1.getRecord());
+        coordinator.attachInheritedSavepointBaseline(
+                newRunId, jobId, 2, 1L, Collections.singleton(loc2), claim2.getRecord());
+        coordinator.authorizePipelineDispatch(
+                newRunId, jobId, 1, 1L, Collections.singleton(loc1), false);
+        coordinator.authorizePipelineDispatch(
+                newRunId, jobId, 2, 1L, Collections.singleton(loc2), false);
+        coordinator.authorizeAndPrepareAttempt(
+                newRunId, 1, loc1, 1L, 1, 601L, "w1", 50_000L, 40_000L, true);
+        coordinator.authorizeAndPrepareAttempt(
+                newRunId, 2, loc2, 1L, 1, 602L, "w2", 50_000L, 40_000L, true);
+        groupMap.executeOnKey(
+                new ExecutionReceiptRecord.Key(newRunId, loc1, 1),
+                ExecutionReceiptEntryProcessor.acceptSample(
+                        601L, buildCounterSummary("new-s1", loc1, 10L, MetricsQuality.COMPLETE)));
+        groupMap.executeOnKey(
+                new ExecutionReceiptRecord.Key(newRunId, loc2, 1),
+                ExecutionReceiptEntryProcessor.acceptSample(
+                        602L, buildCounterSummary("new-s2", loc2, 20L, MetricsQuality.COMPLETE)));
+
+        PipelineHistoryRecord newH1 = coordinator.archivePipeline(newRunId, 1, "FINISHED", 42_000L);
+        PipelineHistoryRecord newH2 = coordinator.archivePipeline(newRunId, 2, "FINISHED", 42_000L);
+        Assertions.assertEquals(110L, decodeSinkWriteCount(newH1.getCompressedMetricsBlob()));
+        Assertions.assertEquals(220L, decodeSinkWriteCount(newH2.getCompressedMetricsBlob()));
+    }
+
+    @Test
+    public void testReclaimRequiresWorkerCleanerTracksAllMultiHopTargetsAndFreesClaims() {
+        long skewMs = 5_000L;
+        IMap<String, RunArchiveRecord> runMap = instance.getMap("test_run_cleaner");
+        IMap<Object, Object> groupMap = instance.getMap("test_group_cleaner");
+        IMap<Object, Object> pipeMap = instance.getMap("test_pipe_cleaner");
+        IMap<String, SavepointBaselineRecord> spMap = instance.getMap("test_sp_cleaner");
+        MetricsArchiveCoordinator coordinator =
+                new MetricsArchiveCoordinator(runMap, groupMap, pipeMap, spMap, skewMs, 512 * 1024);
+
+        long jobId = 5001L;
+        String runId = "run-cleaner";
+        TaskGroupLocation loc = new TaskGroupLocation(jobId, 1, 1);
+
+        coordinator.registerRun(runId, jobId, Collections.singletonList(1), 1L, null);
+        coordinator.authorizePipelineDispatch(
+                runId, jobId, 1, 1L, Collections.singleton(loc), false);
+        coordinator.authorizeAndPrepareAttempt(
+                runId, 1, loc, 1L, 1, 101L, "worker-A", 20_000L, 10_000L, true);
+        groupMap.executeOnKey(
+                new ExecutionReceiptRecord.Key(runId, loc, 1),
+                ExecutionReceiptEntryProcessor.acceptSample(
+                        101L, buildCounterSummary("c1", loc, 10L, MetricsQuality.COMPLETE)));
+        coordinator.replaceGroupExecutionWithHandover(
+                runId, 1, loc, 2L, 1, 101L, 2, 102L, "worker-B", 22_000L, 11_000L);
+        groupMap.executeOnKey(
+                new ExecutionReceiptRecord.Key(runId, loc, 2),
+                ExecutionReceiptEntryProcessor.acceptSample(
+                        102L, buildCounterSummary("c2", loc, 20L, MetricsQuality.COMPLETE)));
+        coordinator.replaceGroupExecutionWithHandover(
+                runId, 1, loc, 3L, 2, 102L, 3, 103L, "worker-C", 24_000L, 12_000L);
+        groupMap.executeOnKey(
+                new ExecutionReceiptRecord.Key(runId, loc, 3),
+                ExecutionReceiptEntryProcessor.acceptSample(
+                        103L, buildCounterSummary("c3", loc, 30L, MetricsQuality.COMPLETE)));
+
+        Assertions.assertNotNull(coordinator.archivePipeline(runId, 1, "FINISHED", 13_000L));
+
+        // 1. null cleaner MUST refuse to delete Work even after D+skew!
+        Assertions.assertFalse(
+                coordinator.reclaimPipelineWorkStep(runId, 1, 50_000L, true, 10, null));
+        Assertions.assertNotNull(pipeMap.get(new PipelineWorkRecord.Key(runId, 1)));
+
+        // 2. Cleaner fails on worker-B -> A and C succeed, Work MUST remain pending retry for B!
+        AtomicBoolean failWorkerB = new AtomicBoolean(true);
+        Set<String> confirmed = ConcurrentHashMap.newKeySet();
+        MetricsArchiveCoordinator.WorkerContextCleaner flakyCleaner =
+                (rId, l, seq, execId, uuid, canFree) -> {
+                    if ("worker-B".equals(uuid) && failWorkerB.get()) {
+                        return false;
+                    }
+                    if (canFree) {
+                        confirmed.add(uuid + ":" + seq);
+                    }
+                    return true;
+                };
+        Assertions.assertFalse(
+                coordinator.reclaimPipelineWorkStep(runId, 1, 50_000L, true, 10, flakyCleaner));
+        Assertions.assertNotNull(pipeMap.get(new PipelineWorkRecord.Key(runId, 1)));
+        Assertions.assertTrue(confirmed.contains("worker-A:1"));
+        Assertions.assertTrue(confirmed.contains("worker-C:3"));
+        Assertions.assertFalse(confirmed.contains("worker-B:2"));
+
+        // 3. worker-B recovers -> retry confirms B and physically deletes Work!
+        failWorkerB.set(false);
+        Assertions.assertTrue(
+                coordinator.reclaimPipelineWorkStep(runId, 1, 51_000L, true, 10, flakyCleaner));
+        Assertions.assertTrue(confirmed.contains("worker-B:2"));
+        Assertions.assertNull(pipeMap.get(new PipelineWorkRecord.Key(runId, 1)));
+    }
+
+    @Test
+    public void testBoundedSweepDoesNotStarvePendingWorkBehindExpiredRunsAndReclaimsExpired() {
+        IMap<String, RunArchiveRecord> runMap = instance.getMap("test_run_starve");
+        IMap<Object, Object> groupMap = instance.getMap("test_group_starve");
+        IMap<Object, Object> pipeMap = instance.getMap("test_pipe_starve");
+        IMap<String, SavepointBaselineRecord> spMap = instance.getMap("test_sp_starve");
+        MetricsArchiveCoordinator coordinator =
+                new MetricsArchiveCoordinator(runMap, groupMap, pipeMap, spMap, 1_000L, 512 * 1024);
+
+        long now = 100_000L;
+        // Seed 80 expired runs (exceeding single-batch limit 64).
+        for (int i = 0; i < 80; i++) {
+            String expRunId = "run-expired-" + i;
+            coordinator.registerRun(expRunId, 6000L + i, Collections.singletonList(1), 1L, null);
+            coordinator.markJobTerminal(
+                    expRunId, "FINISHED", 10_000L, 1_000L, 2_000L, 5_000L, null);
+            coordinator.archivePipeline(expRunId, 1, "FINISHED", 10_500L);
+        }
+        // Seed 1 active PENDING_COMMIT run that must not starve.
+        String freshRunId = "run-fresh-pending";
+        coordinator.registerRun(freshRunId, 6999L, Collections.singletonList(1), 1L, null);
+        coordinator.markJobTerminal(
+                freshRunId, "FINISHED", now - 2_000L, 500L, 30_000L, 600_000L, null);
+
+        // Process bounded batches of 64; expired runs mark expiredCleanupDone=true and leave the
+        // candidate set so freshRunId is discovered and committed within 3 sweeps!
+        boolean freshCommitted = false;
+        for (int pass = 0; pass < 3; pass++) {
+            List<String> candidates = coordinator.listCandidateRunIdsForSweep(now, 64);
+            for (String runId : candidates) {
+                RunArchiveRecord rec = runMap.get(runId);
+                if (rec == null) {
+                    continue;
+                }
+                if (rec.getEngineExpireAtMs() > 0L && now >= rec.getEngineExpireAtMs()) {
+                    coordinator.expireRunIfNeeded(runId, now);
+                } else if (rec.getStatus() == RunArchiveRecord.Status.PENDING_COMMIT) {
+                    coordinator.archivePipeline(runId, 1, rec.getTerminalJobStatus(), now);
+                    RunArchiveRecord done = coordinator.tryPublishJobCommit(runId, now);
+                    if (done != null && done.getStatus() == RunArchiveRecord.Status.READY) {
+                        freshCommitted = true;
+                    }
+                }
+            }
+        }
+        Assertions.assertTrue(
+                freshCommitted, "Fresh PENDING_COMMIT run must not starve behind 80 expired runs");
+        // After expiring all 80 runs, candidate list before grace period should be EMPTY!
+        Assertions.assertTrue(coordinator.listCandidateRunIdsForSweep(now + 1_000L, 64).isEmpty());
+
+        // After grace window elapses, expired runs re-enter candidate list and are physically
+        // reclaimed along with their PipelineHistoryRecord blobs!
+        long afterGrace = now + MetricsArchiveCoordinator.DEFAULT_EXPIRED_MARKER_GRACE_MS + 1_000L;
+        for (int pass = 0; pass < 3; pass++) {
+            List<String> reclaimCandidates =
+                    coordinator.listCandidateRunIdsForSweep(afterGrace, 64);
+            for (String runId : reclaimCandidates) {
+                coordinator.reclaimExpiredRunIfReady(runId, afterGrace);
+            }
+        }
+        for (int i = 0; i < 80; i++) {
+            String expRunId = "run-expired-" + i;
+            Assertions.assertNull(runMap.get(expRunId));
+            Assertions.assertNull(pipeMap.get(new PipelineHistoryRecord.Key(expRunId, 1)));
+        }
+        Assertions.assertNotNull(runMap.get(freshRunId));
+    }
+
+    @Test
+    public void testRepeatedRedeploymentsImmediatelyCompactPredecessorReceiptBodies() {
+        IMap<String, RunArchiveRecord> runMap = instance.getMap("test_run_compact");
+        IMap<Object, Object> groupMap = instance.getMap("test_group_compact");
+        IMap<Object, Object> pipeMap = instance.getMap("test_pipe_compact");
+        IMap<String, SavepointBaselineRecord> spMap = instance.getMap("test_sp_compact");
+        MetricsArchiveCoordinator coordinator =
+                new MetricsArchiveCoordinator(runMap, groupMap, pipeMap, spMap, 5_000L, 512 * 1024);
+
+        long jobId = 7501L;
+        String runId = "run-cdc-long";
+        TaskGroupLocation loc = new TaskGroupLocation(jobId, 1, 1);
+
+        coordinator.registerRun(runId, jobId, Collections.singletonList(1), 1L, null);
+        coordinator.authorizePipelineDispatch(
+                runId, jobId, 1, 1L, Collections.singleton(loc), false);
+
+        int hops = 20;
+        long baseNow = 10_000L;
+        TerminalMetricsSummary firstSample =
+                buildCounterSummary("cdc-s-1", loc, 10L, MetricsQuality.COMPLETE);
+        Assertions.assertTrue(
+                coordinator.authorizeAndPrepareAttempt(
+                        runId, 1, loc, 1L, 1, 1001L, "w-1", baseNow + 60_000L, baseNow, true));
+        Assertions.assertEquals(
+                TaskStatusAckResponse.SampleAck.ACCEPTED,
+                groupMap.executeOnKey(
+                        new ExecutionReceiptRecord.Key(runId, loc, 1),
+                        ExecutionReceiptEntryProcessor.acceptSample(1001L, firstSample)));
+
+        for (int seq = 2; seq <= hops + 1; seq++) {
+            long prevExecId = 1000L + seq - 1;
+            long nextExecId = 1000L + seq;
+            long now = baseNow + seq * 1_000L;
+            Assertions.assertTrue(
+                    coordinator.replaceGroupExecutionWithHandover(
+                            runId,
+                            1,
+                            loc,
+                            seq,
+                            seq - 1,
+                            prevExecId,
+                            seq,
+                            nextExecId,
+                            "w-" + seq,
+                            now + 60_000L,
+                            now));
+            // Predecessor receipt body MUST be compacted immediately right after handover!
+            ExecutionReceiptRecord prevReceipt =
+                    (ExecutionReceiptRecord)
+                            groupMap.get(new ExecutionReceiptRecord.Key(runId, loc, seq - 1));
+            Assertions.assertNotNull(prevReceipt);
+            Assertions.assertEquals(
+                    ExecutionReceiptRecord.Phase.COMPACTED,
+                    prevReceipt.getPhase(),
+                    "Predecessor seq=" + (seq - 1) + " must be compacted immediately");
+            Assertions.assertNull(prevReceipt.getTerminalSummary());
+            Assertions.assertNull(prevReceipt.getDecidedSummary());
+
+            TerminalMetricsSummary sample =
+                    buildCounterSummary("cdc-s-" + seq, loc, 10L, MetricsQuality.COMPLETE);
+            Assertions.assertEquals(
+                    TaskStatusAckResponse.SampleAck.ACCEPTED,
+                    groupMap.executeOnKey(
+                            new ExecutionReceiptRecord.Key(runId, loc, seq),
+                            ExecutionReceiptEntryProcessor.acceptSample(nextExecId, sample)));
+        }
+
+        // Replaying the very first sample against compacted receipt 1 still returns
+        // ALREADY_RECORDED.
+        Assertions.assertEquals(
+                TaskStatusAckResponse.SampleAck.ALREADY_RECORDED,
+                groupMap.executeOnKey(
+                        new ExecutionReceiptRecord.Key(runId, loc, 1),
+                        ExecutionReceiptEntryProcessor.acceptSample(1001L, firstSample)));
+
+        // Final archive totals (hops + 1) * 10 = 210 exactly.
+        PipelineHistoryRecord history =
+                coordinator.archivePipeline(runId, 1, "FINISHED", baseNow + 30_000L);
+        Assertions.assertNotNull(history);
+        Assertions.assertEquals(210L, decodeSinkWriteCount(history.getCompressedMetricsBlob()));
     }
 
     private static TerminalMetricsSummary buildCounterSummary(

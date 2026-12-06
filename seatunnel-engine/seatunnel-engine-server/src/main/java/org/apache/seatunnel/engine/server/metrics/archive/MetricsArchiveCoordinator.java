@@ -28,6 +28,8 @@ import com.hazelcast.internal.metrics.MetricConsumer;
 import com.hazelcast.internal.metrics.MetricDescriptor;
 import com.hazelcast.internal.metrics.impl.MetricsCompressor;
 import com.hazelcast.map.IMap;
+import com.hazelcast.query.Predicate;
+import com.hazelcast.query.Predicates;
 import lombok.extern.slf4j.Slf4j;
 
 import java.nio.charset.StandardCharsets;
@@ -48,31 +50,38 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Single coordinator-side engine orchestrating run manifests, group state transitions, 101-to-102
- * predecessor handover, per-pipeline bounded history publication, B-1 sequential receipt
- * reclamation, B-2 delayed tombstone/work cleanup, unified multi-pipeline job commit barriers,
- * savepoint baseline inheritance, and paginated Web queries.
- *
- * <p>Commercial single-pipeline jobs and WT multi-pipeline jobs share this exact implementation.
- * All cross-key work executes outside Hazelcast partition threads using bounded step budgets.
+ * predecessor handover, per-pipeline bounded history publication, wait-window enforcement, B-1
+ * sequential receipt reclamation, B-2 delayed tombstone/work cleanup, unified multi-pipeline job
+ * commit barriers, per-pipeline savepoint baseline inheritance, and bounded background sweeps.
  */
 @Slf4j
 public class MetricsArchiveCoordinator {
 
-    /** Callback used to retire worker-local task group contexts with full identity verification. */
+    /** Callback used to retire worker-local execution contexts and deployment claims. */
     @FunctionalInterface
     public interface WorkerContextCleaner {
 
         /**
-         * Attempts to retire a worker-local context for a settled task group.
+         * Attempts to retire one specific worker execution context and close/free its deployment
+         * claim.
          *
          * @param jobRunId owning job run ID
          * @param location task group location
+         * @param attemptSeq attempt sequence of the execution
+         * @param executionId execution ID of the attempt
          * @param targetMemberUuid expected worker member UUID
-         * @return {@code true} if confirmed cleaned or member UUID is permanently offline and
-         *     storage rejects stale writes
+         * @param canFreeClaim {@code true} once {@code D + clockSkewMarginMs} has elapsed so the
+         *     worker can remove the claim entry completely
+         * @return {@code true} only when confirmed cleaned by the target worker or the target
+         *     member UUID has permanently left the cluster
          */
-        boolean cleanWorkerContext(
-                String jobRunId, TaskGroupLocation location, String targetMemberUuid);
+        boolean cleanWorkerExecution(
+                String jobRunId,
+                TaskGroupLocation location,
+                int attemptSeq,
+                long executionId,
+                String targetMemberUuid,
+                boolean canFreeClaim);
     }
 
     /** External query status returned to Web and legacy adapters. */
@@ -214,6 +223,12 @@ public class MetricsArchiveCoordinator {
     /** Default cluster clock-skew safety margin (30 seconds). */
     public static final long DEFAULT_CLOCK_SKEW_MARGIN_MS = TimeUnit.SECONDS.toMillis(30);
 
+    /** Default wait window for an early-finished pipeline before sealing missing samples. */
+    public static final long DEFAULT_PIPELINE_WAIT_BUDGET_MS = TimeUnit.SECONDS.toMillis(60);
+
+    /** Extra retention after H before physically deleting expired Run/History markers. */
+    public static final long DEFAULT_EXPIRED_MARKER_GRACE_MS = TimeUnit.MINUTES.toMillis(5);
+
     private static final Set<String> ADDITIVE_COUNTER_PREFIXES =
             new HashSet<>(
                     Arrays.asList(
@@ -231,16 +246,8 @@ public class MetricsArchiveCoordinator {
     private final IMap<String, SavepointBaselineRecord> savepointBaselineMap;
     private final long clockSkewMarginMs;
     private final int maxPipelineHistoryBytes;
+    private final long defaultPipelineWaitBudgetMs;
 
-    /**
-     * Creates a metrics archive coordinator with default clock-skew margin and 512 KiB per-pipeline
-     * history budget.
-     *
-     * @param runArchiveMap distributed map for {@code Run(jobRunId)}
-     * @param groupStateMap distributed map for {@code Group} and {@code Receipt}
-     * @param pipelineArchiveMap distributed map for {@code Work} and {@code History}
-     * @param savepointBaselineMap distributed map for independent savepoint baselines
-     */
     public MetricsArchiveCoordinator(
             IMap<String, RunArchiveRecord> runArchiveMap,
             IMap<Object, Object> groupStateMap,
@@ -252,20 +259,10 @@ public class MetricsArchiveCoordinator {
                 pipelineArchiveMap,
                 savepointBaselineMap,
                 DEFAULT_CLOCK_SKEW_MARGIN_MS,
-                PipelineHistoryRecord.DEFAULT_MAX_HISTORY_BYTES);
+                PipelineHistoryRecord.DEFAULT_MAX_HISTORY_BYTES,
+                DEFAULT_PIPELINE_WAIT_BUDGET_MS);
     }
 
-    /**
-     * Creates a metrics archive coordinator with explicit safety margin and per-pipeline history
-     * byte budget.
-     *
-     * @param runArchiveMap distributed map for {@code Run(jobRunId)}
-     * @param groupStateMap distributed map for {@code Group} and {@code Receipt}
-     * @param pipelineArchiveMap distributed map for {@code Work} and {@code History}
-     * @param savepointBaselineMap distributed map for independent savepoint baselines
-     * @param clockSkewMarginMs cluster clock-skew safety margin
-     * @param maxPipelineHistoryBytes maximum serialized blob bytes per pipeline history record
-     */
     public MetricsArchiveCoordinator(
             IMap<String, RunArchiveRecord> runArchiveMap,
             IMap<Object, Object> groupStateMap,
@@ -273,6 +270,24 @@ public class MetricsArchiveCoordinator {
             IMap<String, SavepointBaselineRecord> savepointBaselineMap,
             long clockSkewMarginMs,
             int maxPipelineHistoryBytes) {
+        this(
+                runArchiveMap,
+                groupStateMap,
+                pipelineArchiveMap,
+                savepointBaselineMap,
+                clockSkewMarginMs,
+                maxPipelineHistoryBytes,
+                DEFAULT_PIPELINE_WAIT_BUDGET_MS);
+    }
+
+    public MetricsArchiveCoordinator(
+            IMap<String, RunArchiveRecord> runArchiveMap,
+            IMap<Object, Object> groupStateMap,
+            IMap<Object, Object> pipelineArchiveMap,
+            IMap<String, SavepointBaselineRecord> savepointBaselineMap,
+            long clockSkewMarginMs,
+            int maxPipelineHistoryBytes,
+            long defaultPipelineWaitBudgetMs) {
         this.runArchiveMap = runArchiveMap;
         this.groupStateMap = groupStateMap;
         this.pipelineArchiveMap = pipelineArchiveMap;
@@ -282,19 +297,32 @@ public class MetricsArchiveCoordinator {
                 maxPipelineHistoryBytes > 0
                         ? maxPipelineHistoryBytes
                         : PipelineHistoryRecord.DEFAULT_MAX_HISTORY_BYTES;
+        this.defaultPipelineWaitBudgetMs = Math.max(0L, defaultPipelineWaitBudgetMs);
     }
 
-    /**
-     * Registers a new run manifest and pre-creates {@code PENDING} history slots for every expected
-     * pipeline so later publications never create missing keys.
-     *
-     * @param jobRunId unique job run identifier
-     * @param jobId SeaTunnel job identifier
-     * @param expectedPipelineIds expected pipeline identifiers
-     * @param manifestVersion manifest version
-     * @param savepointId optional savepoint identifier
-     * @return registration outcome on the parent run key
-     */
+    public GroupStateRecord getGroupState(String jobRunId, TaskGroupLocation location) {
+        if (jobRunId == null || location == null || groupStateMap == null) {
+            return null;
+        }
+        Object raw = groupStateMap.get(new GroupStateRecord.Key(jobRunId, location));
+        return raw instanceof GroupStateRecord ? (GroupStateRecord) raw : null;
+    }
+
+    public PipelineWorkRecord getPipelineWork(String jobRunId, int pipelineId) {
+        if (jobRunId == null || pipelineArchiveMap == null) {
+            return null;
+        }
+        Object raw = pipelineArchiveMap.get(new PipelineWorkRecord.Key(jobRunId, pipelineId));
+        return raw instanceof PipelineWorkRecord ? (PipelineWorkRecord) raw : null;
+    }
+
+    public RunArchiveRecord getRunArchive(String jobRunId) {
+        if (jobRunId == null || runArchiveMap == null) {
+            return null;
+        }
+        return runArchiveMap.get(jobRunId);
+    }
+
     public RunArchiveEntryProcessor.Outcome registerRun(
             String jobRunId,
             long jobId,
@@ -310,7 +338,7 @@ public class MetricsArchiveCoordinator {
                 || outcome == RunArchiveEntryProcessor.Outcome.ALREADY_APPLIED) {
             for (Integer pid : expectedPipelineIds) {
                 pipelineArchiveMap.executeOnKey(
-                        new PipelineHistoryKey(jobRunId, pid),
+                        new PipelineHistoryRecord.Key(jobRunId, pid),
                         PipelineHistoryEntryProcessor.precreatePending(
                                 jobRunId, jobId, pid, manifestVersion));
             }
@@ -318,19 +346,6 @@ public class MetricsArchiveCoordinator {
         return outcome;
     }
 
-    /**
-     * Atomically authorizes first dispatch for a pipeline on {@code Run(jobRunId)} and ensures its
-     * {@code Work(jobRunId, pipelineId)} exists.
-     *
-     * @param jobRunId job run identifier
-     * @param jobId job identifier
-     * @param pipelineId pipeline identifier
-     * @param manifestVersion expected manifest version
-     * @param expectedGroups expected task group locations
-     * @param savepointHandoverRequired whether savepoint handover must finish before cleanup
-     * @return authorization outcome (only {@code APPLIED} or {@code ALREADY_APPLIED} permits
-     *     dispatch)
-     */
     public RunArchiveEntryProcessor.Outcome authorizePipelineDispatch(
             String jobRunId,
             long jobId,
@@ -344,7 +359,7 @@ public class MetricsArchiveCoordinator {
         if (outcome == RunArchiveEntryProcessor.Outcome.APPLIED
                 || outcome == RunArchiveEntryProcessor.Outcome.ALREADY_APPLIED) {
             pipelineArchiveMap.executeOnKey(
-                    new PipelineWorkKey(jobRunId, pipelineId),
+                    new PipelineWorkRecord.Key(jobRunId, pipelineId),
                     PipelineWorkEntryProcessor.createOrEnsure(
                             jobRunId,
                             jobId,
@@ -358,21 +373,9 @@ public class MetricsArchiveCoordinator {
     }
 
     /**
-     * Persistently records an authorized attempt's {@code attemptSeq} (updating N and maxD on
-     * {@code Work}) and pre-creates {@code Group} (on first attempt) and {@code Receipt} prior to
-     * dispatching the worker.
-     *
-     * @param jobRunId owning job run ID
-     * @param pipelineId pipeline ID
-     * @param location task group location
-     * @param ownerEpoch scheduling owner epoch
-     * @param attemptSeq monotonic 1-based attempt sequence
-     * @param executionId unique execution ID
-     * @param targetMemberUuid assigned worker member UUID
-     * @param deadlineMs non-renewable creation deadline D
-     * @param nowMs deterministic current time checked against D
-     * @param isFirstAttempt {@code true} to initialize {@code Group} on first deployment
-     * @return {@code true} only when Work, Group (if first), and Receipt are all created/matched
+     * Records an authorized attempt on {@code Work}, initializes {@code Group} (on first attempt),
+     * and pre-creates {@code Receipt}. Pass {@code nowMs <= 0L} in production so partition primary
+     * evaluates its own wall clock against deadline {@code D}.
      */
     public boolean authorizeAndPrepareAttempt(
             String jobRunId,
@@ -388,9 +391,13 @@ public class MetricsArchiveCoordinator {
         PipelineWorkEntryProcessor.Outcome workOutcome =
                 (PipelineWorkEntryProcessor.Outcome)
                         pipelineArchiveMap.executeOnKey(
-                                new PipelineWorkKey(jobRunId, pipelineId),
+                                new PipelineWorkRecord.Key(jobRunId, pipelineId),
                                 PipelineWorkEntryProcessor.recordAuthorizedAttempt(
-                                        location, attemptSeq, deadlineMs, targetMemberUuid));
+                                        location,
+                                        attemptSeq,
+                                        executionId,
+                                        deadlineMs,
+                                        targetMemberUuid));
         if (workOutcome != PipelineWorkEntryProcessor.Outcome.APPLIED
                 && workOutcome != PipelineWorkEntryProcessor.Outcome.ALREADY_APPLIED) {
             return false;
@@ -399,7 +406,7 @@ public class MetricsArchiveCoordinator {
             GroupStateEntryProcessor.Outcome groupOutcome =
                     (GroupStateEntryProcessor.Outcome)
                             groupStateMap.executeOnKey(
-                                    new GroupStateKey(jobRunId, location),
+                                    new GroupStateRecord.Key(jobRunId, location),
                                     GroupStateEntryProcessor.initFirst(
                                             ownerEpoch,
                                             attemptSeq,
@@ -412,29 +419,16 @@ public class MetricsArchiveCoordinator {
                 return false;
             }
         }
-        InitExecutionReceiptEntryProcessor.Result receiptResult =
-                (InitExecutionReceiptEntryProcessor.Result)
+        ExecutionReceiptEntryProcessor.InitResult receiptResult =
+                (ExecutionReceiptEntryProcessor.InitResult)
                         groupStateMap.executeOnKey(
-                                new ExecutionReceiptKey(jobRunId, location, attemptSeq),
-                                new InitExecutionReceiptEntryProcessor(
+                                new ExecutionReceiptRecord.Key(jobRunId, location, attemptSeq),
+                                ExecutionReceiptEntryProcessor.init(
                                         executionId, targetMemberUuid, deadlineMs, nowMs));
-        return receiptResult == InitExecutionReceiptEntryProcessor.Result.CREATED
-                || receiptResult == InitExecutionReceiptEntryProcessor.Result.ALREADY_EXISTS;
+        return receiptResult == ExecutionReceiptEntryProcessor.InitResult.CREATED
+                || receiptResult == ExecutionReceiptEntryProcessor.InitResult.ALREADY_EXISTS;
     }
 
-    /**
-     * Enforces the B-2 three-condition guard before issuing a new first-creation authorization on a
-     * still-empty group key after an earlier creation attempt expired past {@code D}.
-     *
-     * @param jobRunId owning job run ID
-     * @param pipelineId pipeline ID
-     * @param location task group location
-     * @param safeNowMs trusted clock reading
-     * @param clockTrusted whether cluster clock is confirmed trustworthy
-     * @param hasPendingDispatch whether any earlier dispatch for this location is still unresolved
-     * @param oldIntentSettled whether all prior creation intents are confirmed settled
-     * @return {@code true} only when all three B-2 conditions hold and the group key is empty
-     */
     public boolean canReauthorizeEmptyGroupAfterInitTimeout(
             String jobRunId,
             int pipelineId,
@@ -452,11 +446,11 @@ public class MetricsArchiveCoordinator {
                 || run.getStatus() != RunArchiveRecord.Status.ACTIVE) {
             return false;
         }
-        Object rawGroup = groupStateMap.get(new GroupStateKey(jobRunId, location));
+        Object rawGroup = groupStateMap.get(new GroupStateRecord.Key(jobRunId, location));
         if (rawGroup != null) {
             return false;
         }
-        Object rawWork = pipelineArchiveMap.get(new PipelineWorkKey(jobRunId, pipelineId));
+        Object rawWork = pipelineArchiveMap.get(new PipelineWorkRecord.Key(jobRunId, pipelineId));
         if (!(rawWork instanceof PipelineWorkRecord)) {
             return false;
         }
@@ -469,23 +463,17 @@ public class MetricsArchiveCoordinator {
     }
 
     /**
-     * Performs an atomic 101-to-102 replacement with predecessor handover: registers intent, seals
-     * the predecessor receipt (preferring terminal sample, falling back to sealed backup, or
-     * marking missing), merges the predecessor base once, activates the successor, and pre-creates
-     * the successor receipt.
+     * Performs an atomic 101-to-102 replacement with predecessor handover:
      *
-     * @param jobRunId owning job run ID
-     * @param pipelineId pipeline ID
-     * @param location task group location
-     * @param ownerEpoch scheduling owner epoch
-     * @param fromAttemptSeq predecessor attempt sequence
-     * @param fromExecutionId predecessor execution ID
-     * @param toAttemptSeq successor attempt sequence
-     * @param toExecutionId successor execution ID
-     * @param toMemberUuid successor worker member UUID
-     * @param toDeadlineMs successor creation deadline D
-     * @param nowMs deterministic current time
-     * @return {@code true} when handover and successor activation succeeded
+     * <ol>
+     *   <li>Registers replacement intent on {@code Group} first so failover always observes the
+     *       pending transition.
+     *   <li>Records the authorized attempt on {@code Work} (extending N and worker cleanup
+     *       targets).
+     *   <li>Seals predecessor receipt (preferring terminal sample over backup) and merges once.
+     *   <li>Pre-creates successor receipt and commits {@code COMPLETE_REPLACE_HANDOVER}.
+     *   <li>Immediately compacts predecessor receipt payload bytes to lightweight credentials.
+     * </ol>
      */
     public boolean replaceGroupExecutionWithHandover(
             String jobRunId,
@@ -499,18 +487,7 @@ public class MetricsArchiveCoordinator {
             String toMemberUuid,
             long toDeadlineMs,
             long nowMs) {
-        PipelineWorkEntryProcessor.Outcome workOutcome =
-                (PipelineWorkEntryProcessor.Outcome)
-                        pipelineArchiveMap.executeOnKey(
-                                new PipelineWorkKey(jobRunId, pipelineId),
-                                PipelineWorkEntryProcessor.recordAuthorizedAttempt(
-                                        location, toAttemptSeq, toDeadlineMs, toMemberUuid));
-        if (workOutcome != PipelineWorkEntryProcessor.Outcome.APPLIED
-                && workOutcome != PipelineWorkEntryProcessor.Outcome.ALREADY_APPLIED) {
-            return false;
-        }
-
-        GroupStateKey groupKey = new GroupStateKey(jobRunId, location);
+        GroupStateRecord.Key groupKey = new GroupStateRecord.Key(jobRunId, location);
         GroupStateEntryProcessor.Outcome intentOutcome =
                 (GroupStateEntryProcessor.Outcome)
                         groupStateMap.executeOnKey(
@@ -528,6 +505,21 @@ public class MetricsArchiveCoordinator {
             return false;
         }
 
+        PipelineWorkEntryProcessor.Outcome workOutcome =
+                (PipelineWorkEntryProcessor.Outcome)
+                        pipelineArchiveMap.executeOnKey(
+                                new PipelineWorkRecord.Key(jobRunId, pipelineId),
+                                PipelineWorkEntryProcessor.recordAuthorizedAttempt(
+                                        location,
+                                        toAttemptSeq,
+                                        toExecutionId,
+                                        toDeadlineMs,
+                                        toMemberUuid));
+        if (workOutcome != PipelineWorkEntryProcessor.Outcome.APPLIED
+                && workOutcome != PipelineWorkEntryProcessor.Outcome.ALREADY_APPLIED) {
+            return false;
+        }
+
         GroupStateRecord groupSnapshot = (GroupStateRecord) groupStateMap.get(groupKey);
         if (groupSnapshot == null) {
             return false;
@@ -535,43 +527,29 @@ public class MetricsArchiveCoordinator {
         if (groupSnapshot.getPhase() == GroupStateRecord.Phase.ACTIVE
                 && groupSnapshot.getCurrentAttemptSeq() == toAttemptSeq
                 && groupSnapshot.getCurrentExecutionId() == toExecutionId) {
-            // Replacement already completed before replay; ensure successor receipt exists without
-            // re-adding predecessor metrics.
-            InitExecutionReceiptEntryProcessor.Result ensureReceipt =
-                    (InitExecutionReceiptEntryProcessor.Result)
+            ExecutionReceiptEntryProcessor.InitResult ensureReceipt =
+                    (ExecutionReceiptEntryProcessor.InitResult)
                             groupStateMap.executeOnKey(
-                                    new ExecutionReceiptKey(jobRunId, location, toAttemptSeq),
-                                    new InitExecutionReceiptEntryProcessor(
+                                    new ExecutionReceiptRecord.Key(
+                                            jobRunId, location, toAttemptSeq),
+                                    ExecutionReceiptEntryProcessor.init(
                                             toExecutionId, toMemberUuid, toDeadlineMs, nowMs));
-            return ensureReceipt == InitExecutionReceiptEntryProcessor.Result.CREATED
-                    || ensureReceipt == InitExecutionReceiptEntryProcessor.Result.ALREADY_EXISTS;
+            compactPredecessorReceiptPayload(jobRunId, location, fromAttemptSeq, fromExecutionId);
+            return ensureReceipt == ExecutionReceiptEntryProcessor.InitResult.CREATED
+                    || ensureReceipt == ExecutionReceiptEntryProcessor.InitResult.ALREADY_EXISTS;
         }
 
-        // Seal predecessor receipt (preferring accepted terminal sample over backup).
-        ExecutionReceiptKey fromReceiptKey =
-                new ExecutionReceiptKey(jobRunId, location, fromAttemptSeq);
-        ExecutionReceiptRecord fromReceipt =
-                (ExecutionReceiptRecord) groupStateMap.get(fromReceiptKey);
-        TerminalMetricsSummary backupFallback = null;
-        if (fromReceipt != null && fromReceipt.getTerminalSummary() == null) {
-            groupStateMap.executeOnKey(
-                    groupKey, GroupStateEntryProcessor.sealBackup(fromAttemptSeq, fromExecutionId));
-            GroupStateRecord sealedGroup = (GroupStateRecord) groupStateMap.get(groupKey);
-            if (sealedGroup != null) {
-                backupFallback = sealedGroup.getLatestBackupSummary();
-            }
-        }
+        long decisionTimeMs = nowMs > 0L ? nowMs : System.currentTimeMillis();
         ExecutionReceiptRecord sealedFrom =
-                (ExecutionReceiptRecord)
-                        groupStateMap.executeOnKey(
-                                fromReceiptKey,
-                                new SealExecutionReceiptEntryProcessor(
-                                        fromExecutionId,
-                                        backupFallback,
-                                        nowMs,
-                                        "predecessor_handover"));
+                sealReceiptWithGroupBackup(
+                        jobRunId,
+                        location,
+                        groupKey,
+                        fromAttemptSeq,
+                        fromExecutionId,
+                        decisionTimeMs,
+                        "predecessor_handover");
 
-        // Merge prior accumulated predecessor base + newly sealed predecessor once.
         MergedBlob merged =
                 mergeAdditiveBlobs(
                         groupSnapshot.getPredecessorBaseBlob(),
@@ -585,15 +563,14 @@ public class MetricsArchiveCoordinator {
                                 : MetricsQuality.MISSING,
                         sealedFrom != null ? sealedFrom.getDecisionNote() : "missing_predecessor");
 
-        // Pre-create successor receipt before activating successor.
-        InitExecutionReceiptEntryProcessor.Result successorReceipt =
-                (InitExecutionReceiptEntryProcessor.Result)
+        ExecutionReceiptEntryProcessor.InitResult successorReceipt =
+                (ExecutionReceiptEntryProcessor.InitResult)
                         groupStateMap.executeOnKey(
-                                new ExecutionReceiptKey(jobRunId, location, toAttemptSeq),
-                                new InitExecutionReceiptEntryProcessor(
+                                new ExecutionReceiptRecord.Key(jobRunId, location, toAttemptSeq),
+                                ExecutionReceiptEntryProcessor.init(
                                         toExecutionId, toMemberUuid, toDeadlineMs, nowMs));
-        if (successorReceipt != InitExecutionReceiptEntryProcessor.Result.CREATED
-                && successorReceipt != InitExecutionReceiptEntryProcessor.Result.ALREADY_EXISTS) {
+        if (successorReceipt != ExecutionReceiptEntryProcessor.InitResult.CREATED
+                && successorReceipt != ExecutionReceiptEntryProcessor.InitResult.ALREADY_EXISTS) {
             return false;
         }
 
@@ -608,25 +585,65 @@ public class MetricsArchiveCoordinator {
                                         merged.blob,
                                         merged.quality,
                                         merged.reason));
-        return handoverOutcome == GroupStateEntryProcessor.Outcome.APPLIED
-                || handoverOutcome == GroupStateEntryProcessor.Outcome.ALREADY_APPLIED;
+        boolean succeeded =
+                handoverOutcome == GroupStateEntryProcessor.Outcome.APPLIED
+                        || handoverOutcome == GroupStateEntryProcessor.Outcome.ALREADY_APPLIED;
+        if (succeeded) {
+            // Immediately compact predecessor payload body once successor base holds its counts.
+            compactPredecessorReceiptPayload(jobRunId, location, fromAttemptSeq, fromExecutionId);
+        }
+        return succeeded;
+    }
+
+    /** Marks a pipeline work item as requiring savepoint handover with its concrete savepointId. */
+    public void markPipelineSavepointRequired(String jobRunId, int pipelineId, String savepointId) {
+        if (jobRunId == null || pipelineArchiveMap == null) {
+            return;
+        }
+        pipelineArchiveMap.executeOnKey(
+                new PipelineWorkRecord.Key(jobRunId, pipelineId),
+                PipelineWorkEntryProcessor.markSavepointRequired(savepointId));
+    }
+
+    /** Persists a claimed savepoint baseline onto a resuming pipeline's work record. */
+    public void attachInheritedSavepointBaseline(
+            String jobRunId,
+            long jobId,
+            int pipelineId,
+            long manifestVersion,
+            Set<TaskGroupLocation> expectedGroups,
+            SavepointBaselineRecord baseline) {
+        if (jobRunId == null || baseline == null || pipelineArchiveMap == null) {
+            return;
+        }
+        PipelineWorkRecord.Key workKey = new PipelineWorkRecord.Key(jobRunId, pipelineId);
+        pipelineArchiveMap.executeOnKey(
+                workKey,
+                PipelineWorkEntryProcessor.createOrEnsure(
+                        jobRunId,
+                        jobId,
+                        pipelineId,
+                        manifestVersion,
+                        expectedGroups,
+                        false,
+                        false));
+        pipelineArchiveMap.executeOnKey(
+                workKey,
+                PipelineWorkEntryProcessor.setInheritedBaseline(
+                        baseline.getBaselineMetricsBlob(),
+                        baseline.getQuality(),
+                        baseline.getDegradationReason()));
     }
 
     /**
-     * Idempotently seals remaining open receipts for a pipeline, aggregates predecessor bases plus
-     * final receipts outside partition threads, publishes bounded {@code History(jobRunId,
-     * pipelineId)}, compacts {@code Group} records into tombstones, and transitions {@code Work}
-     * into {@link PipelineWorkRecord.Stage#CLEANUP_COMPACTED} (B-2).
+     * Archives one pipeline respecting the wait window {@code B} and reconciling any unfinished
+     * 101-to-102 replacement before sealing receipts.
      *
-     * <p>Shared by {@code SubPlan.restorePipelineState()}, the Coordinator background scanner, and
-     * {@code cleanupTerminalZombieJob()}.
-     *
-     * @param jobRunId owning job run ID
-     * @param pipelineId pipeline ID
-     * @param terminalPipelineStatus terminal pipeline status name
-     * @param nowMs deterministic current timestamp
-     * @return published or existing {@link PipelineHistoryRecord}, or {@code null} if run/slot is
-     *     missing or expired
+     * <p>If every active attempt already delivered its terminal sample, archives immediately. If
+     * any active attempt is still {@code OPEN} without a terminal sample and {@code nowMs <
+     * effectiveWaitDeadlineMs}, returns {@code null} (leaving {@code History} in {@code PENDING})
+     * so legitimate late terminal samples are still accepted. Once the wait window elapses, seals
+     * remaining open receipts using confirmed periodic backups or {@code MISSING}.
      */
     public PipelineHistoryRecord archivePipeline(
             String jobRunId, int pipelineId, String terminalPipelineStatus, long nowMs) {
@@ -638,7 +655,7 @@ public class MetricsArchiveCoordinator {
             return null;
         }
 
-        PipelineHistoryKey historyKey = new PipelineHistoryKey(jobRunId, pipelineId);
+        PipelineHistoryRecord.Key historyKey = new PipelineHistoryRecord.Key(jobRunId, pipelineId);
         Object rawHistory = pipelineArchiveMap.get(historyKey);
         if (rawHistory instanceof PipelineHistoryRecord) {
             PipelineHistoryRecord existing = (PipelineHistoryRecord) rawHistory;
@@ -650,49 +667,65 @@ public class MetricsArchiveCoordinator {
                 return existing;
             }
         } else {
-            // Never create missing history slot during publish.
             return null;
         }
 
-        PipelineWorkKey workKey = new PipelineWorkKey(jobRunId, pipelineId);
+        PipelineWorkRecord.Key workKey = new PipelineWorkRecord.Key(jobRunId, pipelineId);
         Object rawWork = pipelineArchiveMap.get(workKey);
         PipelineWorkRecord work =
                 rawWork instanceof PipelineWorkRecord ? (PipelineWorkRecord) rawWork : null;
 
         boolean authorizedOnRun = run.isPipelineAuthorized(pipelineId);
         if (!authorizedOnRun && (work == null || !work.isDispatchAuthorized())) {
-            // Proven never dispatched (e.g. pending cancel / pending stop / resource rejection).
             return publishNeverDispatchedHistory(
-                    run, historyKey, workKey, work, terminalPipelineStatus, nowMs);
+                    run, historyKey, work, terminalPipelineStatus, nowMs);
         }
 
         if (work == null) {
-            // Dispatch was authorized on Run, yet Work is missing: do not fabricate zero!
             return publishMissingHistory(
-                    run,
-                    historyKey,
-                    terminalPipelineStatus,
-                    "authorized_without_work_evidence",
-                    nowMs);
+                    run, historyKey, "authorized_without_work_evidence", nowMs);
         }
+
+        long effectiveWaitDeadlineMs = resolveEffectiveWaitDeadlineMs(run, workKey, work, nowMs);
+        boolean waitWindowOpen = effectiveWaitDeadlineMs > 0L && nowMs < effectiveWaitDeadlineMs;
 
         List<TaskGroupLocation> sortedGroups = new ArrayList<>(work.getExpectedGroups());
         sortedGroups.sort(Comparator.comparingLong(TaskGroupLocation::getTaskGroupId));
 
+        // Phase 1: Reconcile any unfinished replacement handovers and check whether any active
+        // attempt is still waiting for a terminal sample within the wait window.
+        Map<TaskGroupLocation, GroupArchivePlan> plans = new LinkedHashMap<>();
+        for (TaskGroupLocation loc : sortedGroups) {
+            GroupArchivePlan plan = buildGroupArchivePlan(jobRunId, loc, work, nowMs);
+            if (waitWindowOpen && plan.hasPendingOpenSample) {
+                // Keep History PENDING so late terminal samples arriving within B are accepted.
+                return null;
+            }
+            plans.put(loc, plan);
+        }
+
+        // Phase 2: All samples are either present or wait window B has elapsed; seal & aggregate.
         MergedBlob aggregated = new MergedBlob(new byte[0], null, null);
+        if (work.getInheritedBaselineBlob() != null && work.getInheritedBaselineBlob().length > 0) {
+            aggregated =
+                    mergeAdditiveBlobs(
+                            aggregated.blob,
+                            aggregated.quality,
+                            aggregated.reason,
+                            work.getInheritedBaselineBlob(),
+                            work.getInheritedBaselineQuality(),
+                            work.getInheritedBaselineReason());
+        }
+
         long latestSampledAtMs = 0L;
         boolean anyTruncated = false;
         int totalOmitted = 0;
 
         for (TaskGroupLocation loc : sortedGroups) {
-            int maxSeq = work.getMaxAttemptSeq(loc);
-            GroupStateKey groupKey = new GroupStateKey(jobRunId, loc);
-            Object rawGroup = groupStateMap.get(groupKey);
-            GroupStateRecord group =
-                    rawGroup instanceof GroupStateRecord ? (GroupStateRecord) rawGroup : null;
+            GroupArchivePlan plan = plans.get(loc);
+            GroupStateRecord.Key groupKey = new GroupStateRecord.Key(jobRunId, loc);
 
-            if (maxSeq <= 0) {
-                // Authorized pipeline, but this specific group was never assigned an attemptSeq.
+            if (plan.neverAttempted) {
                 aggregated =
                         mergeAdditiveBlobs(
                                 aggregated.blob,
@@ -704,25 +737,18 @@ public class MetricsArchiveCoordinator {
                 continue;
             }
 
-            // Include accumulated predecessor base from prior 101->102 replacements, if any.
-            if (group != null && group.getPredecessorBaseBlob() != null) {
+            if (plan.predecessorBaseBlob != null) {
                 aggregated =
                         mergeAdditiveBlobs(
                                 aggregated.blob,
                                 aggregated.quality,
                                 aggregated.reason,
-                                group.getPredecessorBaseBlob(),
-                                group.getPredecessorQuality(),
-                                group.getPredecessorDegradationReason());
+                                plan.predecessorBaseBlob,
+                                plan.predecessorQuality,
+                                plan.predecessorReason);
             }
 
-            ExecutionReceiptKey latestReceiptKey = new ExecutionReceiptKey(jobRunId, loc, maxSeq);
-            Object rawReceipt = groupStateMap.get(latestReceiptKey);
-            ExecutionReceiptRecord receipt =
-                    rawReceipt instanceof ExecutionReceiptRecord
-                            ? (ExecutionReceiptRecord) rawReceipt
-                            : null;
-            if (receipt == null) {
+            if (plan.receiptSeqsToInclude.isEmpty()) {
                 aggregated =
                         mergeAdditiveBlobs(
                                 aggregated.blob,
@@ -730,62 +756,71 @@ public class MetricsArchiveCoordinator {
                                 aggregated.reason,
                                 null,
                                 MetricsQuality.MISSING,
-                                "missing_receipt:" + loc.getTaskGroupId() + ":" + maxSeq);
+                                "missing_receipt:" + loc.getTaskGroupId());
                 continue;
             }
 
-            if (receipt.getPhase() == ExecutionReceiptRecord.Phase.OPEN) {
-                TerminalMetricsSummary backupFallback = null;
-                if (receipt.getTerminalSummary() == null && group != null) {
-                    groupStateMap.executeOnKey(
-                            groupKey,
-                            GroupStateEntryProcessor.sealBackup(maxSeq, receipt.getExecutionId()));
-                    GroupStateRecord sealedGroup = (GroupStateRecord) groupStateMap.get(groupKey);
-                    if (sealedGroup != null) {
-                        backupFallback = sealedGroup.getLatestBackupSummary();
+            for (Integer seq : plan.receiptSeqsToInclude) {
+                ExecutionReceiptRecord.Key rKey =
+                        new ExecutionReceiptRecord.Key(jobRunId, loc, seq);
+                Object rawReceipt = groupStateMap.get(rKey);
+                ExecutionReceiptRecord receipt =
+                        rawReceipt instanceof ExecutionReceiptRecord
+                                ? (ExecutionReceiptRecord) rawReceipt
+                                : null;
+                if (receipt == null) {
+                    aggregated =
+                            mergeAdditiveBlobs(
+                                    aggregated.blob,
+                                    aggregated.quality,
+                                    aggregated.reason,
+                                    null,
+                                    MetricsQuality.MISSING,
+                                    "missing_receipt:" + loc.getTaskGroupId() + ":" + seq);
+                    continue;
+                }
+                if (receipt.getPhase() == ExecutionReceiptRecord.Phase.OPEN) {
+                    receipt =
+                            sealReceiptWithGroupBackup(
+                                    jobRunId,
+                                    loc,
+                                    groupKey,
+                                    seq,
+                                    receipt.getExecutionId(),
+                                    nowMs,
+                                    "pipeline_archive_seal");
+                }
+                if (receipt == null) {
+                    aggregated =
+                            mergeAdditiveBlobs(
+                                    aggregated.blob,
+                                    aggregated.quality,
+                                    aggregated.reason,
+                                    null,
+                                    MetricsQuality.MISSING,
+                                    "seal_failed:" + loc.getTaskGroupId());
+                    continue;
+                }
+                TerminalMetricsSummary decidedSummary = receipt.getDecidedSummary();
+                if (decidedSummary != null) {
+                    latestSampledAtMs =
+                            Math.max(latestSampledAtMs, decidedSummary.getSampledAtMs());
+                    if (decidedSummary.isTruncated()) {
+                        anyTruncated = true;
+                        totalOmitted += decidedSummary.getOmittedMeasurementCount();
                     }
                 }
-                receipt =
-                        (ExecutionReceiptRecord)
-                                groupStateMap.executeOnKey(
-                                        latestReceiptKey,
-                                        new SealExecutionReceiptEntryProcessor(
-                                                receipt.getExecutionId(),
-                                                backupFallback,
-                                                nowMs,
-                                                "pipeline_archive_seal"));
-            }
-
-            if (receipt == null) {
                 aggregated =
                         mergeAdditiveBlobs(
                                 aggregated.blob,
                                 aggregated.quality,
                                 aggregated.reason,
-                                null,
-                                MetricsQuality.MISSING,
-                                "seal_failed:" + loc.getTaskGroupId());
-                continue;
+                                decidedSummary == null
+                                        ? null
+                                        : decidedSummary.getCompressedMetricsBlob(),
+                                receipt.getDecidedQuality(),
+                                receipt.getDecisionNote());
             }
-
-            TerminalMetricsSummary decidedSummary = receipt.getDecidedSummary();
-            if (decidedSummary != null) {
-                latestSampledAtMs = Math.max(latestSampledAtMs, decidedSummary.getSampledAtMs());
-                if (decidedSummary.isTruncated()) {
-                    anyTruncated = true;
-                    totalOmitted += decidedSummary.getOmittedMeasurementCount();
-                }
-            }
-            aggregated =
-                    mergeAdditiveBlobs(
-                            aggregated.blob,
-                            aggregated.quality,
-                            aggregated.reason,
-                            decidedSummary == null
-                                    ? null
-                                    : decidedSummary.getCompressedMetricsBlob(),
-                            receipt.getDecidedQuality(),
-                            receipt.getDecisionNote());
         }
 
         MetricsQuality finalQuality =
@@ -851,27 +886,33 @@ public class MetricsArchiveCoordinator {
             return null;
         }
 
-        // Only after History READY is confirmed, hand over savepoint baseline (if required),
-        // compact Group records to tombstones, and transition Work to CLEANUP_COMPACTED (B-2).
+        // Persist per-pipeline savepoint baseline before compacting groups & work.
+        String effectiveSavepointId =
+                work.getSavepointId() != null ? work.getSavepointId() : run.getSavepointId();
         if (work.isSavepointHandoverRequired()
                 && !work.isSavepointHandoverDone()
-                && run.getSavepointId() != null) {
-            storeSavepointBaseline(
-                    run.getJobId(),
-                    run.getJobRunId(),
-                    run.getSavepointId(),
-                    published.getCompressedMetricsBlob(),
-                    published.getQuality(),
-                    published.getDegradationReason(),
-                    nowMs,
-                    0L);
-            pipelineArchiveMap.executeOnKey(
-                    workKey, PipelineWorkEntryProcessor.markSavepointHandoverDone());
+                && effectiveSavepointId != null) {
+            SavepointBaselineEntryProcessor.Outcome spOutcome =
+                    storeSavepointBaseline(
+                            run.getJobId(),
+                            run.getJobRunId(),
+                            effectiveSavepointId,
+                            pipelineId,
+                            published.getCompressedMetricsBlob(),
+                            published.getQuality(),
+                            published.getDegradationReason(),
+                            nowMs,
+                            0L);
+            if (spOutcome == SavepointBaselineEntryProcessor.Outcome.APPLIED
+                    || spOutcome == SavepointBaselineEntryProcessor.Outcome.ALREADY_APPLIED) {
+                pipelineArchiveMap.executeOnKey(
+                        workKey, PipelineWorkEntryProcessor.markSavepointHandoverDone());
+            }
         }
 
         for (TaskGroupLocation loc : sortedGroups) {
             groupStateMap.executeOnKey(
-                    new GroupStateKey(jobRunId, loc),
+                    new GroupStateRecord.Key(jobRunId, loc),
                     GroupStateEntryProcessor.closeToTombstone(nowMs));
         }
         ensureWorkCompacted(jobRunId, pipelineId, terminalPipelineStatus, published, nowMs);
@@ -881,18 +922,8 @@ public class MetricsArchiveCoordinator {
     /**
      * Executes one bounded B-1 + B-2 cleanup step for a compacted pipeline work item.
      *
-     * <p>Reclaims historical receipts sequentially from each group's cursor to {@code N}, retires
-     * worker contexts with identity verification, removes {@code Group} closed tombstones only
-     * after {@code safeNowMs >= maxD + clockSkewMarginMs} with a trusted clock, and finally deletes
-     * {@code Work} only when every obligation is settled.
-     *
-     * @param jobRunId owning job run ID
-     * @param pipelineId pipeline ID
-     * @param safeNowMs trusted clock reading
-     * @param clockTrusted whether cluster clock is confirmed trustworthy
-     * @param maxReceiptSteps maximum receipt keys inspected in this step
-     * @param workerCleaner optional worker context cleaner callback
-     * @return {@code true} if {@code Work} has been physically deleted (or is already absent)
+     * <p>Every historical execution target (A-&gt;B-&gt;C) must be explicitly confirmed cleaned by
+     * {@code workerCleaner} (passing {@code null} never marks targets cleaned).
      */
     public boolean reclaimPipelineWorkStep(
             String jobRunId,
@@ -901,7 +932,7 @@ public class MetricsArchiveCoordinator {
             boolean clockTrusted,
             int maxReceiptSteps,
             WorkerContextCleaner workerCleaner) {
-        PipelineWorkKey workKey = new PipelineWorkKey(jobRunId, pipelineId);
+        PipelineWorkRecord.Key workKey = new PipelineWorkRecord.Key(jobRunId, pipelineId);
         Object rawWork = pipelineArchiveMap.get(workKey);
         if (rawWork == null) {
             return true;
@@ -918,19 +949,38 @@ public class MetricsArchiveCoordinator {
         int stepsUsed = 0;
         long earliestRetryMs = 0L;
 
-        for (TaskGroupLocation loc : work.getExpectedGroups()) {
-            // 1. Settle worker-local context cleanup target if still pending.
-            String targetUuid = work.getWorkerCleanTargets().get(loc);
-            if (targetUuid != null && !work.getWorkerCleanedGroups().contains(loc)) {
+        // 1. Settle every historical execution target (A->B->C) via real workerCleaner proof.
+        if (workerCleaner != null) {
+            for (Map.Entry<String, PipelineWorkRecord.WorkerCleanTarget> entry :
+                    work.getWorkerCleanTargets().entrySet()) {
+                String targetKey = entry.getKey();
+                if (work.getWorkerCleanedTargets().contains(targetKey)) {
+                    continue;
+                }
+                PipelineWorkRecord.WorkerCleanTarget target = entry.getValue();
+                long safeClaimThreshold = target.getCreateDeadlineMs() + clockSkewMarginMs;
+                boolean canFreeClaim =
+                        clockTrusted
+                                && (target.getCreateDeadlineMs() <= 0L
+                                        || safeNowMs >= safeClaimThreshold);
                 boolean cleaned =
-                        workerCleaner == null
-                                || workerCleaner.cleanWorkerContext(jobRunId, loc, targetUuid);
-                if (cleaned) {
+                        workerCleaner.cleanWorkerExecution(
+                                jobRunId,
+                                target.getLocation(),
+                                target.getAttemptSeq(),
+                                target.getExecutionId(),
+                                target.getMemberUuid(),
+                                canFreeClaim);
+                if (cleaned && canFreeClaim) {
                     pipelineArchiveMap.executeOnKey(
-                            workKey, PipelineWorkEntryProcessor.markWorkerCleaned(loc));
+                            workKey, PipelineWorkEntryProcessor.markWorkerTargetCleaned(targetKey));
+                } else if (target.getCreateDeadlineMs() > 0L && !canFreeClaim) {
+                    earliestRetryMs = minPositive(earliestRetryMs, safeClaimThreshold);
                 }
             }
+        }
 
+        for (TaskGroupLocation loc : work.getExpectedGroups()) {
             // 2. B-1 sequential receipt reclamation from cursor .. N.
             int cursor = work.getReclaimCursor(loc);
             int maxSeq = work.getMaxAttemptSeq(loc);
@@ -938,11 +988,10 @@ public class MetricsArchiveCoordinator {
 
             while (cursor <= maxSeq && stepsUsed < budget) {
                 stepsUsed++;
-                ExecutionReceiptKey rKey = new ExecutionReceiptKey(jobRunId, loc, cursor);
+                ExecutionReceiptRecord.Key rKey =
+                        new ExecutionReceiptRecord.Key(jobRunId, loc, cursor);
                 Object rawReceipt = groupStateMap.get(rKey);
                 if (rawReceipt == null) {
-                    // Key already deleted (e.g. failover between delete and cursor advance) or
-                    // never created: advance cursor only once old creation deadline is safely past.
                     long safeThreshold = groupMaxD + clockSkewMarginMs;
                     if (clockTrusted && (groupMaxD <= 0L || safeNowMs >= safeThreshold)) {
                         PipelineWorkEntryProcessor.Outcome adv =
@@ -966,12 +1015,11 @@ public class MetricsArchiveCoordinator {
                 }
                 ExecutionReceiptRecord receipt = (ExecutionReceiptRecord) rawReceipt;
                 if (receipt.getPhase() == ExecutionReceiptRecord.Phase.OPEN) {
-                    // Seal residual open receipt before reclaiming.
                     receipt =
                             (ExecutionReceiptRecord)
                                     groupStateMap.executeOnKey(
                                             rKey,
-                                            new SealExecutionReceiptEntryProcessor(
+                                            ExecutionReceiptEntryProcessor.seal(
                                                     receipt.getExecutionId(),
                                                     null,
                                                     safeNowMs,
@@ -986,12 +1034,10 @@ public class MetricsArchiveCoordinator {
                                 && (receipt.getCreateDeadlineMs() <= 0L
                                         || safeNowMs >= receiptSafeThreshold);
                 if (!canDeletePhysically) {
-                    // Compact payload bytes immediately while retaining dedup credentials until D +
-                    // skew.
                     if (receipt.getPhase() == ExecutionReceiptRecord.Phase.DECIDED) {
                         groupStateMap.executeOnKey(
                                 rKey,
-                                new DeleteExecutionReceiptEntryProcessor(
+                                ExecutionReceiptEntryProcessor.delete(
                                         receipt.getExecutionId(),
                                         receipt.getVersion(),
                                         true,
@@ -1001,18 +1047,18 @@ public class MetricsArchiveCoordinator {
                     earliestRetryMs = minPositive(earliestRetryMs, receiptSafeThreshold);
                     break;
                 }
-                DeleteExecutionReceiptEntryProcessor.Result del =
-                        (DeleteExecutionReceiptEntryProcessor.Result)
+                ExecutionReceiptEntryProcessor.DeleteResult del =
+                        (ExecutionReceiptEntryProcessor.DeleteResult)
                                 groupStateMap.executeOnKey(
                                         rKey,
-                                        new DeleteExecutionReceiptEntryProcessor(
+                                        ExecutionReceiptEntryProcessor.delete(
                                                 receipt.getExecutionId(),
                                                 receipt.getVersion(),
                                                 false,
                                                 safeNowMs,
                                                 clockSkewMarginMs));
-                if (del == DeleteExecutionReceiptEntryProcessor.Result.DELETED
-                        || del == DeleteExecutionReceiptEntryProcessor.Result.ABSENT) {
+                if (del == ExecutionReceiptEntryProcessor.DeleteResult.DELETED
+                        || del == ExecutionReceiptEntryProcessor.DeleteResult.ABSENT) {
                     PipelineWorkEntryProcessor.Outcome adv =
                             (PipelineWorkEntryProcessor.Outcome)
                                     pipelineArchiveMap.executeOnKey(
@@ -1028,8 +1074,7 @@ public class MetricsArchiveCoordinator {
                 break;
             }
 
-            // 3. B-2 group tombstone physical deletion once receipts & worker cleanup are settled
-            // and trusted clock passed maxD + clockSkewMarginMs.
+            // 3. B-2 group tombstone physical deletion once receipts are settled & past maxD+skew.
             if (cursor > maxSeq && !work.getGroupTombstoneDeleted().contains(loc)) {
                 long groupSafeThreshold = groupMaxD + clockSkewMarginMs;
                 if (!clockTrusted || (groupMaxD > 0L && safeNowMs < groupSafeThreshold)) {
@@ -1038,7 +1083,7 @@ public class MetricsArchiveCoordinator {
                     }
                     continue;
                 }
-                GroupStateKey gKey = new GroupStateKey(jobRunId, loc);
+                GroupStateRecord.Key gKey = new GroupStateRecord.Key(jobRunId, loc);
                 Object rawGroup = groupStateMap.get(gKey);
                 if (rawGroup == null) {
                     if (work.isCreateEligibilityClosed()) {
@@ -1079,7 +1124,6 @@ public class MetricsArchiveCoordinator {
             }
         }
 
-        // Re-read latest work state and delete conditionally if fully settled.
         Object refreshedRaw = pipelineArchiveMap.get(workKey);
         if (!(refreshedRaw instanceof PipelineWorkRecord)) {
             return true;
@@ -1102,18 +1146,6 @@ public class MetricsArchiveCoordinator {
         return false;
     }
 
-    /**
-     * Marks a job run business-terminal, closes new dispatches, and freezes {@code T < B < W < H}.
-     *
-     * @param jobRunId job run ID
-     * @param terminalJobStatus terminal job status name
-     * @param terminalAtMs T (business terminal timestamp)
-     * @param waitBudgetMs B - T
-     * @param webWindowMs W - T (must exceed waitBudgetMs)
-     * @param engineRetentionMs H - T (must exceed webWindowMs)
-     * @param savepointId optional savepoint identifier
-     * @return run update outcome
-     */
     public RunArchiveEntryProcessor.Outcome markJobTerminal(
             String jobRunId,
             String terminalJobStatus,
@@ -1131,18 +1163,6 @@ public class MetricsArchiveCoordinator {
                         terminalJobStatus, terminalAtMs, b, w, h, terminalAtMs, savepointId));
     }
 
-    /**
-     * Checks all expected pipeline histories against the fixed manifest and conditionally publishes
-     * the single job-wide {@code jobCommitId} on {@code Run(jobRunId)}.
-     *
-     * <p>Independent of whether {@code Work} entries have already been deleted or are still waiting
-     * in {@code CLEANUP_COMPACTED} for {@code maxD + clockSkewMarginMs}.
-     *
-     * @param jobRunId job run ID
-     * @param nowMs deterministic current timestamp checked against H
-     * @return updated {@link RunArchiveRecord} (with {@code READY} and {@code jobCommitId} if
-     *     complete), or current record if still pending/expired
-     */
     public RunArchiveRecord tryPublishJobCommit(String jobRunId, long nowMs) {
         RunArchiveRecord run = runArchiveMap.get(jobRunId);
         if (run == null) {
@@ -1168,7 +1188,7 @@ public class MetricsArchiveCoordinator {
         commitParts.add(String.valueOf(run.getManifestVersion()));
 
         for (Integer pid : expectedIds) {
-            Object raw = pipelineArchiveMap.get(new PipelineHistoryKey(jobRunId, pid));
+            Object raw = pipelineArchiveMap.get(new PipelineHistoryRecord.Key(jobRunId, pid));
             if (!(raw instanceof PipelineHistoryRecord)) {
                 return run;
             }
@@ -1200,13 +1220,31 @@ public class MetricsArchiveCoordinator {
     }
 
     /**
-     * Expires a run once {@code nowMs >= H}: stops external visibility and new publications on
-     * {@code Run} first, then expires child {@code History} payloads while preserving independent
-     * {@code SavepointBaselineRecord} entries untouched.
-     *
-     * @param jobRunId job run ID
-     * @param nowMs deterministic current time
-     * @return {@code true} if the run is now {@code EXPIRED}
+     * Builds the unified {@link JobMetrics} snapshot across all expected pipelines of a committed
+     * ({@code READY}) run for atomic legacy {@code JobHistoryService} projection.
+     */
+    public JobMetrics buildFullJobMetricsForCommittedRun(String jobRunId) {
+        RunArchiveRecord run = runArchiveMap.get(jobRunId);
+        if (run == null || run.getStatus() != RunArchiveRecord.Status.READY) {
+            return null;
+        }
+        JobMetrics combined = null;
+        for (Integer pid : run.getExpectedPipelineIds()) {
+            Object raw = pipelineArchiveMap.get(new PipelineHistoryRecord.Key(jobRunId, pid));
+            if (raw instanceof PipelineHistoryRecord) {
+                JobMetrics pm = toJobMetrics((PipelineHistoryRecord) raw);
+                if (pm != null) {
+                    combined = combined == null ? pm : combined.merge(pm);
+                }
+            }
+        }
+        return combined;
+    }
+
+    /**
+     * Expires a run once {@code nowMs >= H}: flips Run and child Histories to {@code EXPIRED}, then
+     * marks {@code expiredCleanupDone = true} so subsequent sweeps do not re-process it until its
+     * post-expiration physical deletion window elapses.
      */
     public boolean expireRunIfNeeded(String jobRunId, long nowMs) {
         RunArchiveRecord run = runArchiveMap.get(jobRunId);
@@ -1223,27 +1261,113 @@ public class MetricsArchiveCoordinator {
                 || outcome == RunArchiveEntryProcessor.Outcome.ALREADY_APPLIED) {
             for (Integer pid : run.getExpectedPipelineIds()) {
                 pipelineArchiveMap.executeOnKey(
-                        new PipelineHistoryKey(jobRunId, pid),
+                        new PipelineHistoryRecord.Key(jobRunId, pid),
                         PipelineHistoryEntryProcessor.markExpired());
             }
+            long deleteAfterMs =
+                    Math.max(run.getEngineExpireAtMs(), nowMs)
+                            + clockSkewMarginMs
+                            + DEFAULT_EXPIRED_MARKER_GRACE_MS;
+            runArchiveMap.executeOnKey(
+                    jobRunId, RunArchiveEntryProcessor.markExpiredCleanupDone(deleteAfterMs));
             return true;
         }
         return false;
     }
 
     /**
-     * Stores an independent savepoint metrics baseline keyed by {@code (jobId, savepointId)}.
-     *
-     * @param jobId SeaTunnel job ID
-     * @param sourceJobRunId originating job run ID
-     * @param savepointId concrete savepoint identifier
-     * @param baselineBlob compressed confirmed baseline counters
-     * @param quality baseline quality
-     * @param degradationReason optional degradation reason
-     * @param nowMs creation timestamp
-     * @param independentExpireAtMs independent retention deadline (0 = policy managed)
-     * @return savepoint store outcome
+     * Physically deletes an already-expired Run and its expired History entries once the
+     * anti-recreation grace window has elapsed and no child Work remains.
      */
+    public boolean reclaimExpiredRunIfReady(String jobRunId, long nowMs) {
+        RunArchiveRecord run = runArchiveMap.get(jobRunId);
+        if (run == null
+                || run.getStatus() != RunArchiveRecord.Status.EXPIRED
+                || !run.isExpiredCleanupDone()) {
+            return false;
+        }
+        if (run.getNextActionAtMs() > 0L && nowMs < run.getNextActionAtMs()) {
+            return false;
+        }
+        for (Integer pid : run.getExpectedPipelineIds()) {
+            if (pipelineArchiveMap.containsKey(new PipelineWorkRecord.Key(jobRunId, pid))) {
+                return false;
+            }
+        }
+        for (Integer pid : run.getExpectedPipelineIds()) {
+            pipelineArchiveMap.executeOnKey(
+                    new PipelineHistoryRecord.Key(jobRunId, pid),
+                    PipelineHistoryEntryProcessor.deleteIfExpired());
+        }
+        RunArchiveEntryProcessor.Outcome del =
+                runArchiveMap.executeOnKey(
+                        jobRunId,
+                        RunArchiveEntryProcessor.deleteIfExpired(run.getVersion(), nowMs));
+        return del == RunArchiveEntryProcessor.Outcome.APPLIED
+                || del == RunArchiveEntryProcessor.Outcome.ABSENT;
+    }
+
+    /**
+     * Returns a bounded list of candidate run IDs needing background action without loading
+     * already-cleaned expired runs that are not yet eligible for deletion.
+     */
+    @SuppressWarnings("unchecked")
+    public List<String> listCandidateRunIdsForSweep(long nowMs, int limit) {
+        if (runArchiveMap == null || limit <= 0) {
+            return Collections.emptyList();
+        }
+        Predicate<String, RunArchiveRecord> predicate =
+                Predicates.or(
+                        Predicates.equal("status", RunArchiveRecord.Status.PENDING_COMMIT),
+                        Predicates.and(
+                                Predicates.equal("status", RunArchiveRecord.Status.READY),
+                                Predicates.lessEqual("engineExpireAtMs", nowMs),
+                                Predicates.greaterThan("engineExpireAtMs", 0L)),
+                        Predicates.and(
+                                Predicates.equal("status", RunArchiveRecord.Status.EXPIRED),
+                                Predicates.equal("expiredCleanupDone", false)),
+                        Predicates.and(
+                                Predicates.equal("status", RunArchiveRecord.Status.EXPIRED),
+                                Predicates.equal("expiredCleanupDone", true),
+                                Predicates.lessEqual("nextActionAtMs", nowMs)));
+        Set<String> keys = runArchiveMap.keySet(predicate);
+        List<String> result = new ArrayList<>(Math.min(limit, keys.size()));
+        for (String key : keys) {
+            result.add(key);
+            if (result.size() >= limit) {
+                break;
+            }
+        }
+        return result;
+    }
+
+    /**
+     * Returns a bounded list of compacted {@link PipelineWorkRecord.Key} keys ready for cleanup
+     * without deserializing or transferring any {@link PipelineHistoryRecord} payloads.
+     */
+    @SuppressWarnings("unchecked")
+    public List<PipelineWorkRecord.Key> listCompactedWorkKeysForSweep(long nowMs, int limit) {
+        if (pipelineArchiveMap == null || limit <= 0) {
+            return Collections.emptyList();
+        }
+        Predicate<Object, Object> predicate =
+                Predicates.and(
+                        Predicates.instanceOf(PipelineWorkRecord.class),
+                        Predicates.equal("stage", PipelineWorkRecord.Stage.CLEANUP_COMPACTED),
+                        Predicates.lessEqual("nextDeleteAtMs", nowMs));
+        Set<Object> keys = pipelineArchiveMap.keySet(predicate);
+        List<PipelineWorkRecord.Key> result = new ArrayList<>(Math.min(limit, keys.size()));
+        for (Object key : keys) {
+            if (key instanceof PipelineWorkRecord.Key) {
+                result.add((PipelineWorkRecord.Key) key);
+                if (result.size() >= limit) {
+                    break;
+                }
+            }
+        }
+        return result;
+    }
+
     public SavepointBaselineEntryProcessor.Outcome storeSavepointBaseline(
             long jobId,
             String sourceJobRunId,
@@ -1267,18 +1391,46 @@ public class MetricsArchiveCoordinator {
                         independentExpireAtMs));
     }
 
-    /**
-     * Claims at-most-once inheritance of a specific savepoint baseline for a resuming run.
-     *
-     * @param jobId SeaTunnel job ID
-     * @param savepointId concrete savepoint identifier
-     * @param targetJobRunId resuming job run ID
-     * @param nowMs deterministic current time
-     * @return claim outcome paired with the baseline record if available to this run
-     */
+    public SavepointBaselineEntryProcessor.Outcome storeSavepointBaseline(
+            long jobId,
+            String sourceJobRunId,
+            String savepointId,
+            int pipelineId,
+            byte[] baselineBlob,
+            MetricsQuality quality,
+            String degradationReason,
+            long nowMs,
+            long independentExpireAtMs) {
+        String key = SavepointBaselineRecord.buildKey(jobId, savepointId, pipelineId);
+        return savepointBaselineMap.executeOnKey(
+                key,
+                SavepointBaselineEntryProcessor.storeBaseline(
+                        jobId,
+                        sourceJobRunId,
+                        savepointId,
+                        baselineBlob,
+                        quality,
+                        degradationReason,
+                        nowMs,
+                        independentExpireAtMs));
+    }
+
     public SavepointClaimResult claimSavepointBaseline(
             long jobId, String savepointId, String targetJobRunId, long nowMs) {
-        String key = SavepointBaselineRecord.buildKey(jobId, savepointId);
+        return claimSavepointBaselineByKey(
+                SavepointBaselineRecord.buildKey(jobId, savepointId), targetJobRunId, nowMs);
+    }
+
+    public SavepointClaimResult claimSavepointBaseline(
+            long jobId, String savepointId, int pipelineId, String targetJobRunId, long nowMs) {
+        return claimSavepointBaselineByKey(
+                SavepointBaselineRecord.buildKey(jobId, savepointId, pipelineId),
+                targetJobRunId,
+                nowMs);
+    }
+
+    private SavepointClaimResult claimSavepointBaselineByKey(
+            String key, String targetJobRunId, long nowMs) {
         SavepointBaselineEntryProcessor.Outcome outcome =
                 savepointBaselineMap.executeOnKey(
                         key,
@@ -1290,14 +1442,6 @@ public class MetricsArchiveCoordinator {
         return new SavepointClaimResult(outcome, null);
     }
 
-    /**
-     * Queries the authoritative archive status of a run for Web or legacy APIs.
-     *
-     * @param jobId SeaTunnel job ID
-     * @param jobRunId job run ID
-     * @param nowMs deterministic current time checked against H
-     * @return status view ({@code PENDING / READY / EXPIRED / UNKNOWN})
-     */
     public RunStatusView queryRunStatus(long jobId, String jobRunId, long nowMs) {
         if (jobRunId == null) {
             return new RunStatusView(QueryStatus.UNKNOWN, null, jobId, null, 0L, 0, 0L, 0L);
@@ -1340,20 +1484,6 @@ public class MetricsArchiveCoordinator {
                 run.getEngineExpireAtMs());
     }
 
-    /**
-     * Fetches one cursor-paginated slice of committed pipeline history records ordered by {@code
-     * pipelineId ASC}, enforcing the fixed {@code expectedJobCommitId}, item limit, byte ceiling,
-     * and {@code H} expiration boundary (crossing H mid-read returns {@code EXPIRED} with no half
-     * page).
-     *
-     * @param jobRunId job run ID
-     * @param expectedJobCommitId job commit ID obtained from {@link #queryRunStatus}
-     * @param afterPipelineId exclusive lower bound cursor, or {@code null} for first page
-     * @param maxItems maximum pipeline records in this page
-     * @param maxBytes maximum cumulative payload bytes in this page
-     * @param nowMs deterministic current time checked against H
-     * @return paginated view
-     */
     public HistoryPageView fetchPipelineHistoryPage(
             String jobRunId,
             String expectedJobCommitId,
@@ -1390,7 +1520,7 @@ public class MetricsArchiveCoordinator {
             if (afterPipelineId != null && pid <= afterPipelineId) {
                 continue;
             }
-            Object raw = pipelineArchiveMap.get(new PipelineHistoryKey(jobRunId, pid));
+            Object raw = pipelineArchiveMap.get(new PipelineHistoryRecord.Key(jobRunId, pid));
             if (!(raw instanceof PipelineHistoryRecord)) {
                 return new HistoryPageView(
                         QueryStatus.EXPIRED, run.getJobCommitId(), null, null, false);
@@ -1420,10 +1550,144 @@ public class MetricsArchiveCoordinator {
                 QueryStatus.READY, run.getJobCommitId(), page, hasMore ? lastPid : null, hasMore);
     }
 
+    private long resolveEffectiveWaitDeadlineMs(
+            RunArchiveRecord run,
+            PipelineWorkRecord.Key workKey,
+            PipelineWorkRecord work,
+            long nowMs) {
+        if (run.getWaitBudgetDeadlineMs() > 0L) {
+            return run.getWaitBudgetDeadlineMs();
+        }
+        if (work.getWaitDeadlineMs() > 0L) {
+            return work.getWaitDeadlineMs();
+        }
+        if (defaultPipelineWaitBudgetMs <= 0L) {
+            return 0L;
+        }
+        long deadline = nowMs + defaultPipelineWaitBudgetMs;
+        pipelineArchiveMap.executeOnKey(
+                workKey, PipelineWorkEntryProcessor.setWaitDeadlineIfAbsent(deadline));
+        Object refreshed = pipelineArchiveMap.get(workKey);
+        if (refreshed instanceof PipelineWorkRecord) {
+            return ((PipelineWorkRecord) refreshed).getWaitDeadlineMs();
+        }
+        return deadline;
+    }
+
+    /**
+     * Reconciles Group live state (including interrupted 101->102 replacements) against Work's
+     * upper bound so archival never skips an already-ACKed predecessor when a replacement was
+     * interrupted by failover or force-stop.
+     */
+    private GroupArchivePlan buildGroupArchivePlan(
+            String jobRunId, TaskGroupLocation loc, PipelineWorkRecord work, long nowMs) {
+        int maxSeq = work.getMaxAttemptSeq(loc);
+        GroupStateRecord.Key groupKey = new GroupStateRecord.Key(jobRunId, loc);
+        Object rawGroup = groupStateMap.get(groupKey);
+        GroupStateRecord group =
+                rawGroup instanceof GroupStateRecord ? (GroupStateRecord) rawGroup : null;
+
+        if (maxSeq <= 0 && (group == null || group.getCurrentAttemptSeq() <= 0)) {
+            return GroupArchivePlan.neverAttempted();
+        }
+
+        byte[] baseBlob = group != null ? group.getPredecessorBaseBlob() : null;
+        MetricsQuality baseQuality = group != null ? group.getPredecessorQuality() : null;
+        String baseReason = group != null ? group.getPredecessorDegradationReason() : null;
+
+        int startSeq;
+        if (group != null && group.getCurrentAttemptSeq() > 0) {
+            startSeq = group.getCurrentAttemptSeq();
+        } else {
+            startSeq = Math.max(1, maxSeq);
+        }
+        int endSeq = Math.max(startSeq, maxSeq);
+        if (group != null
+                && group.getPhase() == GroupStateRecord.Phase.REPLACING
+                && group.getPendingReplaceToAttemptSeq() > endSeq) {
+            endSeq = group.getPendingReplaceToAttemptSeq();
+        }
+
+        List<Integer> seqsToInclude = new ArrayList<>();
+        boolean hasPendingOpenSample = false;
+
+        for (int seq = startSeq; seq <= endSeq; seq++) {
+            ExecutionReceiptRecord.Key rKey = new ExecutionReceiptRecord.Key(jobRunId, loc, seq);
+            Object rawReceipt = groupStateMap.get(rKey);
+            if (!(rawReceipt instanceof ExecutionReceiptRecord)) {
+                // If seq == startSeq (active attempt) and receipt is missing, include seq so Phase
+                // 2 reports MISSING; for a higher uncreated successor attempt (interrupted replace
+                // before init), skip without discarding the predecessor's ACKed sample.
+                if (seq == startSeq && seqsToInclude.isEmpty()) {
+                    seqsToInclude.add(seq);
+                }
+                continue;
+            }
+            ExecutionReceiptRecord receipt = (ExecutionReceiptRecord) rawReceipt;
+            seqsToInclude.add(seq);
+            if (receipt.getPhase() == ExecutionReceiptRecord.Phase.OPEN
+                    && receipt.getTerminalSummary() == null) {
+                hasPendingOpenSample = true;
+            }
+        }
+
+        return new GroupArchivePlan(
+                false, baseBlob, baseQuality, baseReason, seqsToInclude, hasPendingOpenSample);
+    }
+
+    private ExecutionReceiptRecord sealReceiptWithGroupBackup(
+            String jobRunId,
+            TaskGroupLocation loc,
+            GroupStateRecord.Key groupKey,
+            int attemptSeq,
+            long executionId,
+            long nowMs,
+            String note) {
+        ExecutionReceiptRecord.Key rKey = new ExecutionReceiptRecord.Key(jobRunId, loc, attemptSeq);
+        Object rawReceipt = groupStateMap.get(rKey);
+        ExecutionReceiptRecord current =
+                rawReceipt instanceof ExecutionReceiptRecord
+                        ? (ExecutionReceiptRecord) rawReceipt
+                        : null;
+        TerminalMetricsSummary backupFallback = null;
+        if (current != null && current.getTerminalSummary() == null) {
+            groupStateMap.executeOnKey(
+                    groupKey, GroupStateEntryProcessor.sealBackup(attemptSeq, executionId));
+            Object rawGroup = groupStateMap.get(groupKey);
+            if (rawGroup instanceof GroupStateRecord) {
+                GroupStateRecord sealedGroup = (GroupStateRecord) rawGroup;
+                if (sealedGroup.getCurrentAttemptSeq() == attemptSeq
+                        && sealedGroup.getCurrentExecutionId() == executionId) {
+                    backupFallback = sealedGroup.getLatestBackupSummary();
+                }
+            }
+        }
+        return (ExecutionReceiptRecord)
+                groupStateMap.executeOnKey(
+                        rKey,
+                        ExecutionReceiptEntryProcessor.seal(
+                                executionId, backupFallback, nowMs, note));
+    }
+
+    private void compactPredecessorReceiptPayload(
+            String jobRunId, TaskGroupLocation loc, int fromAttemptSeq, long fromExecutionId) {
+        ExecutionReceiptRecord.Key fromKey =
+                new ExecutionReceiptRecord.Key(jobRunId, loc, fromAttemptSeq);
+        Object raw = groupStateMap.get(fromKey);
+        if (raw instanceof ExecutionReceiptRecord) {
+            ExecutionReceiptRecord rec = (ExecutionReceiptRecord) raw;
+            if (rec.getPhase() == ExecutionReceiptRecord.Phase.DECIDED) {
+                groupStateMap.executeOnKey(
+                        fromKey,
+                        ExecutionReceiptEntryProcessor.delete(
+                                fromExecutionId, rec.getVersion(), true, 0L, clockSkewMarginMs));
+            }
+        }
+    }
+
     private PipelineHistoryRecord publishNeverDispatchedHistory(
             RunArchiveRecord run,
-            PipelineHistoryKey historyKey,
-            PipelineWorkKey workKey,
+            PipelineHistoryRecord.Key historyKey,
             PipelineWorkRecord work,
             String terminalPipelineStatus,
             long nowMs) {
@@ -1478,11 +1742,7 @@ public class MetricsArchiveCoordinator {
     }
 
     private PipelineHistoryRecord publishMissingHistory(
-            RunArchiveRecord run,
-            PipelineHistoryKey historyKey,
-            String terminalPipelineStatus,
-            String reason,
-            long nowMs) {
+            RunArchiveRecord run, PipelineHistoryRecord.Key historyKey, String reason, long nowMs) {
         byte[] empty = new byte[0];
         String fp =
                 TerminalMetricsSnapshotBuilder.computeFingerprint(
@@ -1526,7 +1786,7 @@ public class MetricsArchiveCoordinator {
             String terminalPipelineStatus,
             PipelineHistoryRecord published,
             long nowMs) {
-        PipelineWorkKey workKey = new PipelineWorkKey(jobRunId, pipelineId);
+        PipelineWorkRecord.Key workKey = new PipelineWorkRecord.Key(jobRunId, pipelineId);
         Object rawWork = pipelineArchiveMap.get(workKey);
         if (!(rawWork instanceof PipelineWorkRecord)) {
             return;
@@ -1545,15 +1805,6 @@ public class MetricsArchiveCoordinator {
                         terminalPipelineStatus, published.getPipelineCommitId(), nextDeleteAt));
     }
 
-    /**
-     * Converts a committed {@link PipelineHistoryRecord} back into legacy {@link JobMetrics} so
-     * existing REST/Web/Client callers reading {@code JobHistoryService.getJobMetrics(jobId)}
-     * immediately observe accurate terminal and handover-accumulated counters with zero external
-     * changes.
-     *
-     * @param history committed pipeline history record
-     * @return decoded {@link JobMetrics}, or {@code null} when history is not READY or has no blob
-     */
     public static JobMetrics toJobMetrics(PipelineHistoryRecord history) {
         if (history == null
                 || history.getStatus() != PipelineHistoryRecord.Status.READY
@@ -1564,11 +1815,6 @@ public class MetricsArchiveCoordinator {
                 Collections.singletonList(RawJobMetrics.of(history.getCompressedMetricsBlob())));
     }
 
-    /**
-     * Merges two compressed metric blobs outside partition threads using these rules: additive
-     * counters sum, queue gauges take max, and non-additive rate/latency metrics retain the newer
-     * observation without cumulative inheritance.
-     */
     static MergedBlob mergeAdditiveBlobs(
             byte[] baseBlob,
             MetricsQuality baseQuality,
@@ -1724,13 +1970,10 @@ public class MetricsArchiveCoordinator {
         if (left == MetricsQuality.PARTIAL || right == MetricsQuality.PARTIAL) {
             return MetricsQuality.PARTIAL;
         }
-        // Mixing COMPLETE with BACKUP or MISSING produces PARTIAL (mixed provenance or gap).
         return MetricsQuality.PARTIAL;
     }
 
     private static String descriptorKey(MetricDescriptor descriptor) {
-        // Exclude node-specific MEMBER and ADDRESS tags so cross-worker 101->102 redeployments
-        // accumulate onto the same logical task metric entry (matching JobMetrics.merge semantics).
         TreeMap<String, String> logicalTags = new TreeMap<>();
         for (int i = 0; i < descriptor.tagCount(); i++) {
             String tagName = descriptor.tag(i);
@@ -1822,6 +2065,34 @@ public class MetricsArchiveCoordinator {
             return new String(hex);
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 algorithm unavailable", e);
+        }
+    }
+
+    private static final class GroupArchivePlan {
+        final boolean neverAttempted;
+        final byte[] predecessorBaseBlob;
+        final MetricsQuality predecessorQuality;
+        final String predecessorReason;
+        final List<Integer> receiptSeqsToInclude;
+        final boolean hasPendingOpenSample;
+
+        private GroupArchivePlan(
+                boolean neverAttempted,
+                byte[] predecessorBaseBlob,
+                MetricsQuality predecessorQuality,
+                String predecessorReason,
+                List<Integer> receiptSeqsToInclude,
+                boolean hasPendingOpenSample) {
+            this.neverAttempted = neverAttempted;
+            this.predecessorBaseBlob = predecessorBaseBlob;
+            this.predecessorQuality = predecessorQuality;
+            this.predecessorReason = predecessorReason;
+            this.receiptSeqsToInclude = receiptSeqsToInclude;
+            this.hasPendingOpenSample = hasPendingOpenSample;
+        }
+
+        static GroupArchivePlan neverAttempted() {
+            return new GroupArchivePlan(true, null, null, null, Collections.emptyList(), false);
         }
     }
 

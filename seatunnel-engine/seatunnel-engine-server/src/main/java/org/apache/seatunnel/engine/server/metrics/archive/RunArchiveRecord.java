@@ -67,6 +67,8 @@ public class RunArchiveRecord implements IdentifiedDataSerializable, Serializabl
     private long nextActionAtMs;
     private String jobCommitId;
     private String savepointId;
+    private boolean expiredCleanupDone;
+    private long expiredAtMs;
     private long version;
 
     /** Default constructor required by Hazelcast serialization. */
@@ -127,6 +129,8 @@ public class RunArchiveRecord implements IdentifiedDataSerializable, Serializabl
         copy.nextActionAtMs = this.nextActionAtMs;
         copy.jobCommitId = this.jobCommitId;
         copy.savepointId = this.savepointId;
+        copy.expiredCleanupDone = this.expiredCleanupDone;
+        copy.expiredAtMs = this.expiredAtMs;
         copy.version = this.version;
         return copy;
     }
@@ -195,6 +199,14 @@ public class RunArchiveRecord implements IdentifiedDataSerializable, Serializabl
         return savepointId;
     }
 
+    public boolean isExpiredCleanupDone() {
+        return expiredCleanupDone;
+    }
+
+    public long getExpiredAtMs() {
+        return expiredAtMs;
+    }
+
     public long getVersion() {
         return version;
     }
@@ -233,10 +245,19 @@ public class RunArchiveRecord implements IdentifiedDataSerializable, Serializabl
         this.version++;
     }
 
-    void markExpired(long nextActionAtMs) {
+    void markExpired(long expiredAtMs, long nextActionAtMs) {
         this.dispatchClosed = true;
         this.status = Status.EXPIRED;
+        if (this.expiredAtMs <= 0L) {
+            this.expiredAtMs = expiredAtMs;
+        }
         this.nextActionAtMs = nextActionAtMs;
+        this.version++;
+    }
+
+    void markExpiredCleanupDone(long deleteAfterMs) {
+        this.expiredCleanupDone = true;
+        this.nextActionAtMs = Math.max(this.nextActionAtMs, deleteAfterMs);
         this.version++;
     }
 
@@ -274,6 +295,8 @@ public class RunArchiveRecord implements IdentifiedDataSerializable, Serializabl
         out.writeLong(nextActionAtMs);
         out.writeString(jobCommitId);
         out.writeString(savepointId);
+        out.writeBoolean(expiredCleanupDone);
+        out.writeLong(expiredAtMs);
         out.writeLong(version);
     }
 
@@ -303,6 +326,8 @@ public class RunArchiveRecord implements IdentifiedDataSerializable, Serializabl
         this.nextActionAtMs = in.readLong();
         this.jobCommitId = in.readString();
         this.savepointId = in.readString();
+        this.expiredCleanupDone = in.readBoolean();
+        this.expiredAtMs = in.readLong();
         this.version = in.readLong();
     }
 }

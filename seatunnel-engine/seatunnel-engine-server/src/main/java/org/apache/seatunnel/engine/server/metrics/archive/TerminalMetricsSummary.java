@@ -43,7 +43,7 @@ public class TerminalMetricsSummary implements IdentifiedDataSerializable, Seria
     /** Current schema version for wire and archive payload compatibility. */
     public static final int CURRENT_SCHEMA_VERSION = 1;
 
-    /** Default per-group serialized summary ceiling (64 KiB). */
+    /** Default per-group serialized summary ceiling (64 KiB) from the Lite baseline. */
     public static final int DEFAULT_MAX_SUMMARY_BYTES = 64 * 1024;
 
     private int schemaVersion;

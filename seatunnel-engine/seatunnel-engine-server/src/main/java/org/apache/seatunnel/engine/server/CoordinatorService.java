@@ -76,17 +76,13 @@ import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
-import org.apache.seatunnel.engine.server.metrics.archive.AcceptTerminalSampleEntryProcessor;
-import org.apache.seatunnel.engine.server.metrics.archive.ExecutionReceiptKey;
+import org.apache.seatunnel.engine.server.metrics.archive.ExecutionReceiptEntryProcessor;
+import org.apache.seatunnel.engine.server.metrics.archive.ExecutionReceiptRecord;
 import org.apache.seatunnel.engine.server.metrics.archive.MetricsArchiveCoordinator;
-import org.apache.seatunnel.engine.server.metrics.archive.PipelineHistoryRecord;
-import org.apache.seatunnel.engine.server.metrics.archive.PipelineWorkKey;
 import org.apache.seatunnel.engine.server.metrics.archive.PipelineWorkRecord;
 import org.apache.seatunnel.engine.server.metrics.archive.RunArchiveRecord;
 import org.apache.seatunnel.engine.server.metrics.archive.SavepointBaselineRecord;
 import org.apache.seatunnel.engine.server.metrics.archive.TaskStatusAckResponse;
-import org.apache.seatunnel.engine.server.metrics.archive.TaskStatusSampleAck;
-import org.apache.seatunnel.engine.server.metrics.archive.TaskStatusStateAck;
 import org.apache.seatunnel.engine.server.resourcemanager.NoEnoughResourceException;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
@@ -100,6 +96,7 @@ import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 import org.apache.seatunnel.engine.server.utils.PeekBlockingQueue;
 
 import com.hazelcast.cluster.Address;
+import com.hazelcast.cluster.Member;
 import com.hazelcast.config.Config;
 import com.hazelcast.core.HazelcastInstanceNotActiveException;
 import com.hazelcast.internal.serialization.Data;
@@ -145,6 +142,7 @@ import static org.apache.seatunnel.engine.server.metrics.JobMetricsUtil.toJobMet
 /** Coordinates job submission, scheduling, recovery, and event reporting on the master node. */
 public class CoordinatorService {
     private static final int PIPELINE_CLEANUP_INTERVAL_SECONDS = 60;
+    private static final int METRICS_ARCHIVE_SWEEP_INTERVAL_SECONDS = 5;
     private final NodeEngineImpl nodeEngine;
     private final SeaTunnelEngineContext engineContext;
     private final ILogger logger;
@@ -266,6 +264,8 @@ public class CoordinatorService {
 
     private final ScheduledExecutorService pipelineCleanupScheduler;
 
+    private final ScheduledExecutorService metricsArchiveSweepScheduler;
+
     private final EngineConfig engineConfig;
 
     private final ResourceManagerFactory resourceManagerFactory;
@@ -331,6 +331,17 @@ public class CoordinatorService {
                 this::cleanupPendingPipelines,
                 PIPELINE_CLEANUP_INTERVAL_SECONDS,
                 PIPELINE_CLEANUP_INTERVAL_SECONDS,
+                TimeUnit.SECONDS);
+        metricsArchiveSweepScheduler =
+                Executors.newSingleThreadScheduledExecutor(
+                        new ThreadFactoryBuilder()
+                                .setDaemon(true)
+                                .setNameFormat("seatunnel-metrics-archive-sweep-%d")
+                                .build());
+        metricsArchiveSweepScheduler.scheduleAtFixedRate(
+                this::runMetricsArchiveSweepSafely,
+                METRICS_ARCHIVE_SWEEP_INTERVAL_SECONDS,
+                METRICS_ARCHIVE_SWEEP_INTERVAL_SECONDS,
                 TimeUnit.SECONDS);
         scheduleStrategy = engineConfig.getScheduleStrategy();
         isWaitStrategy = scheduleStrategy.equals(ScheduleStrategy.WAIT);
@@ -755,6 +766,12 @@ public class CoordinatorService {
                                 ExceptionUtils.getMessage(t)),
                         t);
             }
+        }
+    }
+
+    private void runMetricsArchiveSweepSafely() {
+        if (!isActive) {
+            return;
         }
         processMetricsArchiveBackgroundSweep(System.currentTimeMillis());
     }
@@ -1200,6 +1217,10 @@ public class CoordinatorService {
                 jobInfo.getJobRunId() != null
                         ? jobInfo.getJobRunId()
                         : UUID.randomUUID().toString();
+        if (jobHistoryService != null) {
+            jobHistoryService.registerActiveRunOwner(
+                    jobId, restoredJobRunId, jobInfo.getInitializationTimestamp());
+        }
         JobMaster jobMaster =
                 new JobMaster(
                         jobId,
@@ -1540,6 +1561,8 @@ public class CoordinatorService {
                                 new JobInfo(
                                         initializationTimestamp, jobImmutableInformation, jobRunId);
                         runningJobInfoIMap.put(jobId, submittedJobInfo);
+                        getJobHistoryService()
+                                .registerActiveRunOwner(jobId, jobRunId, initializationTimestamp);
                         jobMaster.init(initializationTimestamp, false);
                         registerJobRunArchiveManifest(jobMaster);
                         // Initialize the JobMaster and add it to the pendingJobQueue, ensuring that
@@ -2217,49 +2240,51 @@ public class CoordinatorService {
                         stateDelivered,
                         sampleDelivered));
 
-        TaskStatusSampleAck sampleAck;
+        TaskStatusAckResponse.SampleAck sampleAck;
         String detail = null;
         if (sampleDelivered || taskExecutionState.getTerminalMetricsSummary() == null) {
-            sampleAck = TaskStatusSampleAck.ALREADY_RECORDED;
+            sampleAck = TaskStatusAckResponse.SampleAck.ALREADY_RECORDED;
         } else {
             sampleAck = acceptTerminalMetricsSample(taskExecutionState);
-            if (sampleAck == TaskStatusSampleAck.CONFLICT) {
+            if (sampleAck == TaskStatusAckResponse.SampleAck.CONFLICT) {
                 detail = "Receipt conflict for " + location;
             }
         }
 
-        TaskStatusStateAck stateAck;
+        TaskStatusAckResponse.StateAck stateAck;
         if (stateDelivered) {
-            stateAck = TaskStatusStateAck.ALREADY_APPLIED;
+            stateAck = TaskStatusAckResponse.StateAck.ALREADY_APPLIED;
         } else {
             stateAck = applyTerminalTaskState(taskExecutionState);
         }
         return new TaskStatusAckResponse(stateAck, sampleAck, detail);
     }
 
-    private TaskStatusSampleAck acceptTerminalMetricsSample(TaskExecutionState state) {
+    private TaskStatusAckResponse.SampleAck acceptTerminalMetricsSample(TaskExecutionState state) {
         if (state.getJobRunId() == null
                 || state.getAttemptSeq() <= 0
                 || state.getExecutionId() == null) {
-            return TaskStatusSampleAck.ALREADY_RECORDED;
+            return TaskStatusAckResponse.SampleAck.ALREADY_RECORDED;
         }
         IMap<Object, Object> groupStateMap = getMetricsGroupStateIMap();
         if (groupStateMap == null) {
-            return TaskStatusSampleAck.RETRY_LATER;
+            return TaskStatusAckResponse.SampleAck.RETRY_LATER;
         }
-        ExecutionReceiptKey receiptKey =
-                new ExecutionReceiptKey(
+        ExecutionReceiptRecord.Key receiptKey =
+                new ExecutionReceiptRecord.Key(
                         state.getJobRunId(), state.getTaskGroupLocation(), state.getAttemptSeq());
         try {
-            TaskStatusSampleAck ack =
-                    groupStateMap.executeOnKey(
-                            receiptKey,
-                            new AcceptTerminalSampleEntryProcessor(
-                                    state.getExecutionId(), state.getTerminalMetricsSummary()));
-            if (ack == TaskStatusSampleAck.STALE_EXECUTION && isMasterRestoring()) {
-                return TaskStatusSampleAck.RETRY_LATER;
+            TaskStatusAckResponse.SampleAck ack =
+                    (TaskStatusAckResponse.SampleAck)
+                            groupStateMap.executeOnKey(
+                                    receiptKey,
+                                    ExecutionReceiptEntryProcessor.acceptSample(
+                                            state.getExecutionId(),
+                                            state.getTerminalMetricsSummary()));
+            if (ack == TaskStatusAckResponse.SampleAck.STALE_EXECUTION && isMasterRestoring()) {
+                return TaskStatusAckResponse.SampleAck.RETRY_LATER;
             }
-            return ack != null ? ack : TaskStatusSampleAck.RETRY_LATER;
+            return ack != null ? ack : TaskStatusAckResponse.SampleAck.RETRY_LATER;
         } catch (Exception e) {
             logger.warning(
                     String.format(
@@ -2268,11 +2293,11 @@ public class CoordinatorService {
                             state.getJobRunId(),
                             state.getAttemptSeq(),
                             ExceptionUtils.getMessage(e)));
-            return TaskStatusSampleAck.RETRY_LATER;
+            return TaskStatusAckResponse.SampleAck.RETRY_LATER;
         }
     }
 
-    private TaskStatusStateAck applyTerminalTaskState(TaskExecutionState state) {
+    private TaskStatusAckResponse.StateAck applyTerminalTaskState(TaskExecutionState state) {
         TaskGroupLocation location = state.getTaskGroupLocation();
         long jobId = location.getJobId();
         JobMaster runningJobMaster = runningJobMasterMap.get(jobId);
@@ -2280,22 +2305,22 @@ public class CoordinatorService {
             return runningJobMaster.applyTaskExecutionState(state);
         }
         if (isMasterRestoring() || pendingJobQueue.contains(jobId)) {
-            return TaskStatusStateAck.RETRY_LATER;
+            return TaskStatusAckResponse.StateAck.RETRY_LATER;
         }
         if (jobHistoryService != null) {
             try {
                 if (jobHistoryService.getJobDetailState(jobId) != null) {
-                    return TaskStatusStateAck.ALREADY_APPLIED;
+                    return TaskStatusAckResponse.StateAck.ALREADY_APPLIED;
                 }
             } catch (Exception e) {
                 logger.warning(
                         String.format(
                                 "Failed to query job history while acknowledging terminal state for %s: %s",
                                 location, ExceptionUtils.getMessage(e)));
-                return TaskStatusStateAck.RETRY_LATER;
+                return TaskStatusAckResponse.StateAck.RETRY_LATER;
             }
         }
-        return TaskStatusStateAck.JOB_EXPIRED;
+        return TaskStatusAckResponse.StateAck.JOB_EXPIRED;
     }
 
     private boolean isMasterRestoring() {
@@ -2393,7 +2418,8 @@ public class CoordinatorService {
                         now);
             }
         }
-        archiveCoordinator.tryPublishJobCommit(jobRunId, now);
+        RunArchiveRecord committed = archiveCoordinator.tryPublishJobCommit(jobRunId, now);
+        syncCommittedRunToJobHistory(committed);
     }
 
     private void handoverTerminalZombieMetricsArchive(JobInfo jobInfo, JobStatus finalStatus) {
@@ -2415,31 +2441,90 @@ public class CoordinatorService {
                 metricsRunArchiveIMap != null ? metricsRunArchiveIMap.get(jobRunId) : null;
         if (run != null) {
             for (Integer pid : run.getExpectedPipelineIds()) {
-                PipelineHistoryRecord published =
-                        archiveCoordinator.archivePipeline(jobRunId, pid, finalStatus.name(), now);
-                syncArchivedPipelineToJobHistory(published);
+                archiveCoordinator.archivePipeline(jobRunId, pid, finalStatus.name(), now);
             }
-            archiveCoordinator.tryPublishJobCommit(jobRunId, now);
+            RunArchiveRecord committed = archiveCoordinator.tryPublishJobCommit(jobRunId, now);
+            syncCommittedRunToJobHistory(committed);
         }
     }
 
     /**
-     * Mirrors a committed {@link PipelineHistoryRecord} into {@link JobHistoryService} so existing
-     * REST and client callers reading {@code getJobMetrics(jobId)} immediately see final terminal
-     * counts (including late samples and handover totals) without breaking external contracts.
+     * Atomically projects a job-wide committed run snapshot into {@link JobHistoryService} once all
+     * expected pipelines have committed, guarded by active run ownership so stale runs cannot
+     * overwrite a newer savepoint-resumed run sharing the same {@code jobId}.
      */
-    private void syncArchivedPipelineToJobHistory(PipelineHistoryRecord published) {
-        if (published == null || jobHistoryService == null) {
+    private void syncCommittedRunToJobHistory(RunArchiveRecord committed) {
+        if (committed == null
+                || committed.getStatus() != RunArchiveRecord.Status.READY
+                || jobHistoryService == null
+                || metricsArchiveCoordinator == null) {
             return;
         }
-        JobMetrics metrics = MetricsArchiveCoordinator.toJobMetrics(published);
-        if (metrics != null) {
-            jobHistoryService.storeFinishedPipelineMetrics(published.getJobId(), metrics);
+        JobMetrics fullMetrics =
+                metricsArchiveCoordinator.buildFullJobMetricsForCommittedRun(
+                        committed.getJobRunId());
+        if (fullMetrics != null) {
+            long epoch =
+                    committed.getTerminalAtMs() > 0L
+                            ? committed.getTerminalAtMs()
+                            : System.currentTimeMillis();
+            jobHistoryService.storeRunMetricsIfLatest(
+                    committed.getJobId(), committed.getJobRunId(), epoch, fullMetrics, true);
         }
     }
 
+    private MetricsArchiveCoordinator.WorkerContextCleaner createWorkerContextCleaner() {
+        return (jobRunId, location, attemptSeq, executionId, targetMemberUuid, canFreeClaim) -> {
+            if (nodeEngine == null || nodeEngine.getClusterService() == null) {
+                return false;
+            }
+            if (targetMemberUuid == null || targetMemberUuid.isEmpty()) {
+                return true;
+            }
+            Member targetMember = null;
+            for (Member member : nodeEngine.getClusterService().getMembers()) {
+                if (targetMemberUuid.equals(member.getUuid().toString())) {
+                    targetMember = member;
+                    break;
+                }
+            }
+            if (targetMember == null) {
+                // Target member incarnation is no longer part of the cluster.
+                return true;
+            }
+            try {
+                Object result =
+                        NodeEngineUtil.sendOperationToMemberNode(
+                                        nodeEngine,
+                                        new CleanTaskGroupContextOperation(
+                                                location,
+                                                jobRunId,
+                                                attemptSeq,
+                                                executionId,
+                                                canFreeClaim),
+                                        targetMember.getAddress())
+                                .get(10, TimeUnit.SECONDS);
+                return Boolean.TRUE.equals(result);
+            } catch (HazelcastInstanceNotActiveException e) {
+                logger.warning(
+                        String.format(
+                                "Clean execution context failed for %s (runId=%s, seq=%d): %s",
+                                location, jobRunId, attemptSeq, ExceptionUtils.getMessage(e)));
+                return false;
+            } catch (Exception e) {
+                logger.warning(
+                        String.format(
+                                "Clean execution context failed for %s (runId=%s, seq=%d): %s",
+                                location, jobRunId, attemptSeq, ExceptionUtils.getMessage(e)));
+                return false;
+            }
+        };
+    }
+
     /**
-     * Executes one bounded background pass over run manifests and compacted cleanup work items.
+     * Executes one bounded background pass over run manifests and compacted cleanup work items
+     * without scanning full {@code PipelineHistoryRecord} blobs or starving pending work behind
+     * already-expired runs.
      *
      * @param nowMs current wall-clock timestamp
      */
@@ -2452,62 +2537,49 @@ public class CoordinatorService {
             return;
         }
         try {
-            int runProcessed = 0;
-            for (Map.Entry<String, RunArchiveRecord> entry : metricsRunArchiveIMap.entrySet()) {
-                if (runProcessed >= MAX_ARCHIVE_RUNS_PER_SWEEP) {
-                    break;
-                }
-                RunArchiveRecord run = entry.getValue();
+            List<String> candidateRunIds =
+                    archiveCoordinator.listCandidateRunIdsForSweep(
+                            nowMs, MAX_ARCHIVE_RUNS_PER_SWEEP);
+            for (String runId : candidateRunIds) {
+                RunArchiveRecord run = metricsRunArchiveIMap.get(runId);
                 if (run == null) {
                     continue;
                 }
+                if (run.getStatus() == RunArchiveRecord.Status.EXPIRED) {
+                    if (run.isExpiredCleanupDone()) {
+                        archiveCoordinator.reclaimExpiredRunIfReady(runId, nowMs);
+                    } else {
+                        archiveCoordinator.expireRunIfNeeded(runId, nowMs);
+                    }
+                    continue;
+                }
                 if (run.getEngineExpireAtMs() > 0L && nowMs >= run.getEngineExpireAtMs()) {
-                    archiveCoordinator.expireRunIfNeeded(run.getJobRunId(), nowMs);
-                    runProcessed++;
+                    archiveCoordinator.expireRunIfNeeded(runId, nowMs);
                     continue;
                 }
                 if (run.getStatus() == RunArchiveRecord.Status.PENDING_COMMIT) {
-                    boolean noActiveMaster = !runningJobMasterMap.containsKey(run.getJobId());
-                    boolean waitBudgetElapsed =
-                            run.getWaitBudgetDeadlineMs() > 0L
-                                    && nowMs >= run.getWaitBudgetDeadlineMs();
-                    if (noActiveMaster || waitBudgetElapsed) {
-                        for (Integer pid : run.getExpectedPipelineIds()) {
-                            PipelineHistoryRecord published =
-                                    archiveCoordinator.archivePipeline(
-                                            run.getJobRunId(),
-                                            pid,
-                                            run.getTerminalJobStatus(),
-                                            nowMs);
-                            syncArchivedPipelineToJobHistory(published);
-                        }
+                    for (Integer pid : run.getExpectedPipelineIds()) {
+                        archiveCoordinator.archivePipeline(
+                                run.getJobRunId(), pid, run.getTerminalJobStatus(), nowMs);
                     }
-                    archiveCoordinator.tryPublishJobCommit(run.getJobRunId(), nowMs);
-                    runProcessed++;
+                    RunArchiveRecord committed =
+                            archiveCoordinator.tryPublishJobCommit(run.getJobRunId(), nowMs);
+                    syncCommittedRunToJobHistory(committed);
                 }
             }
 
-            int workProcessed = 0;
-            for (Map.Entry<Object, Object> entry : metricsPipelineArchiveIMap.entrySet()) {
-                if (workProcessed >= MAX_ARCHIVE_WORKS_PER_SWEEP) {
-                    break;
-                }
-                if (!(entry.getKey() instanceof PipelineWorkKey)
-                        || !(entry.getValue() instanceof PipelineWorkRecord)) {
-                    continue;
-                }
-                PipelineWorkRecord work = (PipelineWorkRecord) entry.getValue();
-                if (work.getStage() == PipelineWorkRecord.Stage.CLEANUP_COMPACTED
-                        && (work.getNextDeleteAtMs() <= 0L || work.getNextDeleteAtMs() <= nowMs)) {
-                    archiveCoordinator.reclaimPipelineWorkStep(
-                            work.getJobRunId(),
-                            work.getPipelineId(),
-                            nowMs,
-                            true,
-                            MAX_RECEIPT_STEPS_PER_WORK,
-                            null);
-                    workProcessed++;
-                }
+            MetricsArchiveCoordinator.WorkerContextCleaner cleaner = createWorkerContextCleaner();
+            List<PipelineWorkRecord.Key> compactedWorkKeys =
+                    archiveCoordinator.listCompactedWorkKeysForSweep(
+                            nowMs, MAX_ARCHIVE_WORKS_PER_SWEEP);
+            for (PipelineWorkRecord.Key workKey : compactedWorkKeys) {
+                archiveCoordinator.reclaimPipelineWorkStep(
+                        workKey.getJobRunId(),
+                        workKey.getPipelineId(),
+                        nowMs,
+                        true,
+                        MAX_RECEIPT_STEPS_PER_WORK,
+                        cleaner);
             }
         } catch (HazelcastInstanceNotActiveException e) {
             logger.warning(
@@ -2534,9 +2606,13 @@ public class CoordinatorService {
         if (pipelineCleanupScheduler != null) {
             pipelineCleanupScheduler.shutdown();
         }
+        if (metricsArchiveSweepScheduler != null) {
+            metricsArchiveSweepScheduler.shutdown();
+        }
         clearCoordinatorService();
         awaitSchedulerTermination("master active listener", masterActiveListener);
         awaitSchedulerTermination("pipeline cleanup scheduler", pipelineCleanupScheduler);
+        awaitSchedulerTermination("metrics archive sweep scheduler", metricsArchiveSweepScheduler);
     }
 
     /** return true if this node is a master node and the coordinator service init finished. */

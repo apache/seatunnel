@@ -44,7 +44,8 @@ public class PipelineHistoryEntryProcessor
     public enum Action {
         PRECREATE_PENDING,
         PUBLISH_READY,
-        MARK_EXPIRED
+        MARK_EXPIRED,
+        DELETE_IF_EXPIRED
     }
 
     /** Result codes returned by history transitions. */
@@ -152,6 +153,12 @@ public class PipelineHistoryEntryProcessor
         return p;
     }
 
+    public static PipelineHistoryEntryProcessor deleteIfExpired() {
+        PipelineHistoryEntryProcessor p = new PipelineHistoryEntryProcessor();
+        p.action = Action.DELETE_IF_EXPIRED;
+        return p;
+    }
+
     @Override
     public Outcome process(Map.Entry<Object, Object> entry) {
         Object raw = entry.getValue();
@@ -219,6 +226,16 @@ public class PipelineHistoryEntryProcessor
                 PipelineHistoryRecord expired = existing.copy();
                 expired.markExpired();
                 entry.setValue(expired);
+                return Outcome.APPLIED;
+
+            case DELETE_IF_EXPIRED:
+                if (existing == null) {
+                    return Outcome.ABSENT;
+                }
+                if (existing.getStatus() != PipelineHistoryRecord.Status.EXPIRED) {
+                    return Outcome.CONFLICT;
+                }
+                entry.setValue(null);
                 return Outcome.APPLIED;
 
             default:

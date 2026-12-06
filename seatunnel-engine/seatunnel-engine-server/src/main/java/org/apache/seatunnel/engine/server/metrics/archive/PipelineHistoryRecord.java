@@ -26,18 +26,78 @@ import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 import java.io.IOException;
 import java.io.Serializable;
 import java.util.Arrays;
+import java.util.Objects;
 
 /**
  * Bounded per-pipeline archived history {@code History(jobRunId, pipelineId)} stored in {@code
  * Constant.IMAP_METRICS_PIPELINE_ARCHIVE}.
- *
- * <p>Pre-created in {@link Status#PENDING} when authorized, atomically flipped once to {@link
- * Status#READY} with a deterministic {@code pipelineCommitId} and SHA-256 {@code
- * contentFingerprint}, and retained until the parent run's unified expiration deadline {@code H}.
  */
 public class PipelineHistoryRecord implements IdentifiedDataSerializable, Serializable {
 
     private static final long serialVersionUID = 1L;
+
+    /** Typed Hazelcast key {@code History(jobRunId, pipelineId)}. */
+    public static final class Key implements IdentifiedDataSerializable, Serializable {
+
+        private static final long serialVersionUID = 1L;
+
+        private String jobRunId;
+        private int pipelineId;
+
+        public Key() {}
+
+        public Key(String jobRunId, int pipelineId) {
+            this.jobRunId = jobRunId;
+            this.pipelineId = pipelineId;
+        }
+
+        public String getJobRunId() {
+            return jobRunId;
+        }
+
+        public int getPipelineId() {
+            return pipelineId;
+        }
+
+        @Override
+        public int getFactoryId() {
+            return TaskDataSerializerHook.FACTORY_ID;
+        }
+
+        @Override
+        public int getClassId() {
+            return TaskDataSerializerHook.PIPELINE_HISTORY_KEY;
+        }
+
+        @Override
+        public void writeData(ObjectDataOutput out) throws IOException {
+            out.writeString(jobRunId);
+            out.writeInt(pipelineId);
+        }
+
+        @Override
+        public void readData(ObjectDataInput in) throws IOException {
+            this.jobRunId = in.readString();
+            this.pipelineId = in.readInt();
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) {
+                return true;
+            }
+            if (o == null || getClass() != o.getClass()) {
+                return false;
+            }
+            Key that = (Key) o;
+            return pipelineId == that.pipelineId && Objects.equals(jobRunId, that.jobRunId);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(jobRunId, pipelineId);
+        }
+    }
 
     /**
      * Default per-pipeline history payload ceiling (512 KiB, tunable across 256 KiB / 512 KiB / 1

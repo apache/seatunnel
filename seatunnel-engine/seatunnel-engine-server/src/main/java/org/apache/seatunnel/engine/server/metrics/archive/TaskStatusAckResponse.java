@@ -30,21 +30,54 @@ import java.util.Objects;
 /**
  * Dual-channel acknowledgement returned by {@code NotifyTaskStatusOperation}.
  *
- * <p>Decouples scheduling state delivery from terminal metrics sample delivery so a late sample can
- * still be accepted after the owning JobMaster has exited or a new run for the same jobId has
- * started.
+ * <p>Decouples task state-machine progression ({@link StateAck}) from execution-scoped terminal
+ * metrics sample receipt ({@link SampleAck}) so workers retry only unacknowledged channels and
+ * release sample memory immediately once {@code sampleAck} reaches a terminal state.
  */
 public class TaskStatusAckResponse implements IdentifiedDataSerializable, Serializable {
 
     private static final long serialVersionUID = 1L;
 
-    /** Acknowledgement for the task execution state channel. */
-    private TaskStatusStateAck stateAck;
+    /** Explicit acknowledgement codes for the task state-machine notification channel. */
+    public enum StateAck {
+        APPLIED(true),
+        ALREADY_APPLIED(true),
+        STALE_EXECUTION(true),
+        JOB_EXPIRED(true),
+        RETRY_LATER(false);
 
-    /** Acknowledgement for the terminal metrics sample channel. */
-    private TaskStatusSampleAck sampleAck;
+        private final boolean terminal;
 
-    /** Optional bounded diagnostic message explaining rejections or conflicts. */
+        StateAck(boolean terminal) {
+            this.terminal = terminal;
+        }
+
+        public boolean isTerminal() {
+            return terminal;
+        }
+    }
+
+    /** Explicit acknowledgement codes for the terminal metrics sample receipt channel. */
+    public enum SampleAck {
+        ACCEPTED(true),
+        ALREADY_RECORDED(true),
+        STALE_EXECUTION(true),
+        CONFLICT(true),
+        RETRY_LATER(false);
+
+        private final boolean terminal;
+
+        SampleAck(boolean terminal) {
+            this.terminal = terminal;
+        }
+
+        public boolean isTerminal() {
+            return terminal;
+        }
+    }
+
+    private StateAck stateAck;
+    private SampleAck sampleAck;
     private String detail;
 
     /** Default constructor required by Hazelcast serialization. */
@@ -53,27 +86,33 @@ public class TaskStatusAckResponse implements IdentifiedDataSerializable, Serial
     /**
      * Creates a dual-channel acknowledgement response.
      *
-     * @param stateAck acknowledgement for the state channel
-     * @param sampleAck acknowledgement for the sample channel
-     * @param detail optional diagnostic detail
+     * @param stateAck acknowledgement for the task state channel
+     * @param sampleAck acknowledgement for the terminal metrics sample channel
+     * @param detail optional bounded diagnostic message
      */
-    public TaskStatusAckResponse(
-            TaskStatusStateAck stateAck, TaskStatusSampleAck sampleAck, String detail) {
+    public TaskStatusAckResponse(StateAck stateAck, SampleAck sampleAck, String detail) {
         this.stateAck = stateAck;
         this.sampleAck = sampleAck;
         this.detail = detail;
     }
 
-    public TaskStatusStateAck getStateAck() {
+    public StateAck getStateAck() {
         return stateAck;
     }
 
-    public TaskStatusSampleAck getSampleAck() {
+    public SampleAck getSampleAck() {
         return sampleAck;
     }
 
     public String getDetail() {
         return detail;
+    }
+
+    public boolean isFullyAcknowledged() {
+        return stateAck != null
+                && stateAck.isTerminal()
+                && sampleAck != null
+                && sampleAck.isTerminal();
     }
 
     @Override
@@ -96,9 +135,9 @@ public class TaskStatusAckResponse implements IdentifiedDataSerializable, Serial
     @Override
     public void readData(ObjectDataInput in) throws IOException {
         String stateName = in.readString();
-        this.stateAck = stateName == null ? null : TaskStatusStateAck.valueOf(stateName);
+        this.stateAck = stateName == null ? null : StateAck.valueOf(stateName);
         String sampleName = in.readString();
-        this.sampleAck = sampleName == null ? null : TaskStatusSampleAck.valueOf(sampleName);
+        this.sampleAck = sampleName == null ? null : SampleAck.valueOf(sampleName);
         this.detail = in.readString();
     }
 

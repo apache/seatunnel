@@ -26,24 +26,138 @@ import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 
 import java.io.IOException;
 import java.io.Serializable;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
  * Per-pipeline archive and cleanup work state {@code Work(jobRunId, pipelineId)}.
  *
- * <p>Implements both B-1 (per-group maximum authorized {@code attemptSeq} N and monotonic
- * sequential reclamation cursor starting at 1) and B-2 (compacting into {@link
- * Stage#CLEANUP_COMPACTED} with {@code nextDeleteAtMs} after {@code History} becomes {@code READY},
- * holding reclamation obligations until every receipt, worker target, and group tombstone has been
- * safely settled).
+ * <p>Tracks per-group maximum authorized {@code attemptSeq} N, monotonic sequential reclamation
+ * cursor, per-execution worker cleanup targets across multi-hop redeployments (A-&gt;B-&gt;C),
+ * persistent pipeline-level wait deadline, savepoint handover/inherited baseline state, and B-2
+ * compacted tombstone cleanup obligations.
  */
 public class PipelineWorkRecord implements IdentifiedDataSerializable, Serializable {
 
     private static final long serialVersionUID = 1L;
+
+    /** Typed Hazelcast key {@code Work(jobRunId, pipelineId)}. */
+    public static final class Key implements IdentifiedDataSerializable, Serializable {
+
+        private static final long serialVersionUID = 1L;
+
+        private String jobRunId;
+        private int pipelineId;
+
+        public Key() {}
+
+        public Key(String jobRunId, int pipelineId) {
+            this.jobRunId = jobRunId;
+            this.pipelineId = pipelineId;
+        }
+
+        public String getJobRunId() {
+            return jobRunId;
+        }
+
+        public int getPipelineId() {
+            return pipelineId;
+        }
+
+        @Override
+        public int getFactoryId() {
+            return TaskDataSerializerHook.FACTORY_ID;
+        }
+
+        @Override
+        public int getClassId() {
+            return TaskDataSerializerHook.PIPELINE_WORK_KEY;
+        }
+
+        @Override
+        public void writeData(ObjectDataOutput out) throws IOException {
+            out.writeString(jobRunId);
+            out.writeInt(pipelineId);
+        }
+
+        @Override
+        public void readData(ObjectDataInput in) throws IOException {
+            this.jobRunId = in.readString();
+            this.pipelineId = in.readInt();
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) {
+                return true;
+            }
+            if (o == null || getClass() != o.getClass()) {
+                return false;
+            }
+            Key that = (Key) o;
+            return pipelineId == that.pipelineId && Objects.equals(jobRunId, that.jobRunId);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(jobRunId, pipelineId);
+        }
+    }
+
+    /** Execution-scoped worker cleanup target retained for every dispatched attempt. */
+    public static final class WorkerCleanTarget implements Serializable {
+
+        private static final long serialVersionUID = 1L;
+
+        private final TaskGroupLocation location;
+        private final int attemptSeq;
+        private final long executionId;
+        private final String memberUuid;
+        private final long createDeadlineMs;
+
+        public WorkerCleanTarget(
+                TaskGroupLocation location,
+                int attemptSeq,
+                long executionId,
+                String memberUuid,
+                long createDeadlineMs) {
+            this.location = location;
+            this.attemptSeq = attemptSeq;
+            this.executionId = executionId;
+            this.memberUuid = memberUuid;
+            this.createDeadlineMs = createDeadlineMs;
+        }
+
+        public static String targetKey(
+                TaskGroupLocation location, int attemptSeq, long executionId) {
+            return location.getTaskGroupId() + ":" + attemptSeq + ":" + executionId;
+        }
+
+        public TaskGroupLocation getLocation() {
+            return location;
+        }
+
+        public int getAttemptSeq() {
+            return attemptSeq;
+        }
+
+        public long getExecutionId() {
+            return executionId;
+        }
+
+        public String getMemberUuid() {
+            return memberUuid;
+        }
+
+        public long getCreateDeadlineMs() {
+            return createDeadlineMs;
+        }
+    }
 
     /** Lifecycle stage of a pipeline archive work item. */
     public enum Stage {
@@ -64,30 +178,22 @@ public class PipelineWorkRecord implements IdentifiedDataSerializable, Serializa
     private Map<TaskGroupLocation, Integer> groupReclaimCursor = new LinkedHashMap<>();
     private Map<TaskGroupLocation, Long> groupMaxDeadlineMs = new LinkedHashMap<>();
     private Set<TaskGroupLocation> groupTombstoneDeleted = new LinkedHashSet<>();
-    private Map<TaskGroupLocation, String> workerCleanTargets = new LinkedHashMap<>();
-    private Set<TaskGroupLocation> workerCleanedGroups = new LinkedHashSet<>();
+    private Map<String, WorkerCleanTarget> workerCleanTargets = new LinkedHashMap<>();
+    private Set<String> workerCleanedTargets = new LinkedHashSet<>();
     private long waitDeadlineMs;
     private long nextDeleteAtMs;
     private String pipelineCommitId;
     private boolean savepointHandoverRequired;
     private boolean savepointHandoverDone;
+    private String savepointId;
+    private byte[] inheritedBaselineBlob;
+    private MetricsQuality inheritedBaselineQuality;
+    private String inheritedBaselineReason;
     private long version;
 
     /** Default constructor required by Hazelcast serialization. */
     public PipelineWorkRecord() {}
 
-    /**
-     * Creates a new pipeline archive work record.
-     *
-     * @param jobRunId owning job run ID
-     * @param jobId SeaTunnel job ID
-     * @param pipelineId pipeline ID
-     * @param manifestVersion parent run manifest version
-     * @param expectedGroups expected task group locations for this pipeline
-     * @param dispatchAuthorized whether first dispatch has been authorized for this pipeline
-     * @param savepointHandoverRequired whether savepoint baseline handover is required before
-     *     cleanup
-     */
     public PipelineWorkRecord(
             String jobRunId,
             long jobId,
@@ -114,11 +220,6 @@ public class PipelineWorkRecord implements IdentifiedDataSerializable, Serializa
         this.version = 1L;
     }
 
-    /**
-     * Creates a copy for atomic mutations inside entry processors.
-     *
-     * @return copy of this record
-     */
     public PipelineWorkRecord copy() {
         PipelineWorkRecord copy = new PipelineWorkRecord();
         copy.jobRunId = this.jobRunId;
@@ -135,23 +236,24 @@ public class PipelineWorkRecord implements IdentifiedDataSerializable, Serializa
         copy.groupMaxDeadlineMs = new LinkedHashMap<>(this.groupMaxDeadlineMs);
         copy.groupTombstoneDeleted = new LinkedHashSet<>(this.groupTombstoneDeleted);
         copy.workerCleanTargets = new LinkedHashMap<>(this.workerCleanTargets);
-        copy.workerCleanedGroups = new LinkedHashSet<>(this.workerCleanedGroups);
+        copy.workerCleanedTargets = new LinkedHashSet<>(this.workerCleanedTargets);
         copy.waitDeadlineMs = this.waitDeadlineMs;
         copy.nextDeleteAtMs = this.nextDeleteAtMs;
         copy.pipelineCommitId = this.pipelineCommitId;
         copy.savepointHandoverRequired = this.savepointHandoverRequired;
         copy.savepointHandoverDone = this.savepointHandoverDone;
+        copy.savepointId = this.savepointId;
+        copy.inheritedBaselineBlob =
+                this.inheritedBaselineBlob == null
+                        ? null
+                        : Arrays.copyOf(
+                                this.inheritedBaselineBlob, this.inheritedBaselineBlob.length);
+        copy.inheritedBaselineQuality = this.inheritedBaselineQuality;
+        copy.inheritedBaselineReason = this.inheritedBaselineReason;
         copy.version = this.version;
         return copy;
     }
 
-    /**
-     * Checks whether all B-1 and B-2 obligations for this work record are settled so it can be
-     * physically deleted.
-     *
-     * @return {@code true} only when all receipts, worker targets, group tombstones, savepoint
-     *     handover, and creation closure are complete
-     */
     public boolean isFullySettledForDeletion() {
         if (stage != Stage.CLEANUP_COMPACTED || !createEligibilityClosed) {
             return false;
@@ -168,7 +270,9 @@ public class PipelineWorkRecord implements IdentifiedDataSerializable, Serializa
             if (!groupTombstoneDeleted.contains(loc)) {
                 return false;
             }
-            if (workerCleanTargets.containsKey(loc) && !workerCleanedGroups.contains(loc)) {
+        }
+        for (String targetKey : workerCleanTargets.keySet()) {
+            if (!workerCleanedTargets.contains(targetKey)) {
                 return false;
             }
         }
@@ -239,12 +343,12 @@ public class PipelineWorkRecord implements IdentifiedDataSerializable, Serializa
         return Collections.unmodifiableSet(groupTombstoneDeleted);
     }
 
-    public Map<TaskGroupLocation, String> getWorkerCleanTargets() {
+    public Map<String, WorkerCleanTarget> getWorkerCleanTargets() {
         return Collections.unmodifiableMap(workerCleanTargets);
     }
 
-    public Set<TaskGroupLocation> getWorkerCleanedGroups() {
-        return Collections.unmodifiableSet(workerCleanedGroups);
+    public Set<String> getWorkerCleanedTargets() {
+        return Collections.unmodifiableSet(workerCleanedTargets);
     }
 
     public long getWaitDeadlineMs() {
@@ -267,12 +371,34 @@ public class PipelineWorkRecord implements IdentifiedDataSerializable, Serializa
         return savepointHandoverDone;
     }
 
+    public String getSavepointId() {
+        return savepointId;
+    }
+
+    public byte[] getInheritedBaselineBlob() {
+        return inheritedBaselineBlob == null
+                ? null
+                : Arrays.copyOf(inheritedBaselineBlob, inheritedBaselineBlob.length);
+    }
+
+    public MetricsQuality getInheritedBaselineQuality() {
+        return inheritedBaselineQuality;
+    }
+
+    public String getInheritedBaselineReason() {
+        return inheritedBaselineReason;
+    }
+
     public long getVersion() {
         return version;
     }
 
     void recordAuthorizedAttempt(
-            TaskGroupLocation location, int attemptSeq, long deadlineMs, String targetMemberUuid) {
+            TaskGroupLocation location,
+            int attemptSeq,
+            long executionId,
+            long deadlineMs,
+            String targetMemberUuid) {
         this.expectedGroups.add(location);
         this.dispatchAuthorized = true;
         int prevMax = this.groupMaxAttemptSeq.getOrDefault(location, 0);
@@ -285,7 +411,11 @@ public class PipelineWorkRecord implements IdentifiedDataSerializable, Serializa
             this.groupMaxDeadlineMs.put(location, deadlineMs);
         }
         if (targetMemberUuid != null) {
-            this.workerCleanTargets.put(location, targetMemberUuid);
+            String key = WorkerCleanTarget.targetKey(location, attemptSeq, executionId);
+            this.workerCleanTargets.putIfAbsent(
+                    key,
+                    new WorkerCleanTarget(
+                            location, attemptSeq, executionId, targetMemberUuid, deadlineMs));
         }
         this.version++;
     }
@@ -298,8 +428,8 @@ public class PipelineWorkRecord implements IdentifiedDataSerializable, Serializa
         }
     }
 
-    void markWorkerCleaned(TaskGroupLocation location) {
-        if (this.workerCleanedGroups.add(location)) {
+    void markWorkerTargetCleaned(String targetKey) {
+        if (targetKey != null && this.workerCleanedTargets.add(targetKey)) {
             this.version++;
         }
     }
@@ -310,9 +440,33 @@ public class PipelineWorkRecord implements IdentifiedDataSerializable, Serializa
         }
     }
 
+    void setWaitDeadlineIfAbsent(long deadlineMs) {
+        if (this.waitDeadlineMs <= 0L && deadlineMs > 0L) {
+            this.waitDeadlineMs = deadlineMs;
+            this.version++;
+        }
+    }
+
+    void markSavepointHandoverRequired(String savepointId) {
+        this.savepointHandoverRequired = true;
+        if (savepointId != null) {
+            this.savepointId = savepointId;
+        }
+        this.version++;
+    }
+
     void markSavepointHandoverDone() {
         if (!this.savepointHandoverDone) {
             this.savepointHandoverDone = true;
+            this.version++;
+        }
+    }
+
+    void setInheritedBaseline(byte[] blob, MetricsQuality quality, String reason) {
+        if (this.inheritedBaselineBlob == null && blob != null) {
+            this.inheritedBaselineBlob = Arrays.copyOf(blob, blob.length);
+            this.inheritedBaselineQuality = quality;
+            this.inheritedBaselineReason = reason;
             this.version++;
         }
     }
@@ -327,11 +481,12 @@ public class PipelineWorkRecord implements IdentifiedDataSerializable, Serializa
             this.pipelineCommitId = pipelineCommitId;
         }
         this.nextDeleteAtMs = nextDeleteAtMs;
+        this.inheritedBaselineBlob = null;
         this.version++;
     }
 
-    void updateNextDeleteAtMs(long nextDeleteAtMs) {
-        this.nextDeleteAtMs = nextDeleteAtMs;
+    void deferNextDelete(long nextDeleteAtMs) {
+        this.nextDeleteAtMs = Math.max(this.nextDeleteAtMs, nextDeleteAtMs);
         this.version++;
     }
 
@@ -379,19 +534,28 @@ public class PipelineWorkRecord implements IdentifiedDataSerializable, Serializa
             out.writeObject(loc);
         }
         out.writeInt(workerCleanTargets.size());
-        for (Map.Entry<TaskGroupLocation, String> e : workerCleanTargets.entrySet()) {
-            out.writeObject(e.getKey());
-            out.writeString(e.getValue());
+        for (Map.Entry<String, WorkerCleanTarget> e : workerCleanTargets.entrySet()) {
+            WorkerCleanTarget t = e.getValue();
+            out.writeString(e.getKey());
+            out.writeObject(t.getLocation());
+            out.writeInt(t.getAttemptSeq());
+            out.writeLong(t.getExecutionId());
+            out.writeString(t.getMemberUuid());
+            out.writeLong(t.getCreateDeadlineMs());
         }
-        out.writeInt(workerCleanedGroups.size());
-        for (TaskGroupLocation loc : workerCleanedGroups) {
-            out.writeObject(loc);
+        out.writeInt(workerCleanedTargets.size());
+        for (String key : workerCleanedTargets) {
+            out.writeString(key);
         }
         out.writeLong(waitDeadlineMs);
         out.writeLong(nextDeleteAtMs);
         out.writeString(pipelineCommitId);
         out.writeBoolean(savepointHandoverRequired);
         out.writeBoolean(savepointHandoverDone);
+        out.writeString(savepointId);
+        out.writeByteArray(inheritedBaselineBlob);
+        out.writeString(inheritedBaselineQuality == null ? null : inheritedBaselineQuality.name());
+        out.writeString(inheritedBaselineReason);
         out.writeLong(version);
     }
 
@@ -406,54 +570,57 @@ public class PipelineWorkRecord implements IdentifiedDataSerializable, Serializa
         this.pipelineStatus = in.readString();
         this.dispatchAuthorized = in.readBoolean();
         this.createEligibilityClosed = in.readBoolean();
-
-        int egSize = in.readInt();
-        this.expectedGroups = new LinkedHashSet<>(egSize);
-        for (int i = 0; i < egSize; i++) {
+        int expSize = in.readInt();
+        this.expectedGroups = new LinkedHashSet<>(expSize);
+        for (int i = 0; i < expSize; i++) {
             this.expectedGroups.add(in.readObject());
         }
-
-        int maxSeqSize = in.readInt();
-        this.groupMaxAttemptSeq = new LinkedHashMap<>(maxSeqSize);
-        for (int i = 0; i < maxSeqSize; i++) {
+        int maxSize = in.readInt();
+        this.groupMaxAttemptSeq = new LinkedHashMap<>(maxSize);
+        for (int i = 0; i < maxSize; i++) {
             this.groupMaxAttemptSeq.put(in.readObject(), in.readInt());
         }
-
         int curSize = in.readInt();
         this.groupReclaimCursor = new LinkedHashMap<>(curSize);
         for (int i = 0; i < curSize; i++) {
             this.groupReclaimCursor.put(in.readObject(), in.readInt());
         }
-
-        int maxDSize = in.readInt();
-        this.groupMaxDeadlineMs = new LinkedHashMap<>(maxDSize);
-        for (int i = 0; i < maxDSize; i++) {
+        int ddlSize = in.readInt();
+        this.groupMaxDeadlineMs = new LinkedHashMap<>(ddlSize);
+        for (int i = 0; i < ddlSize; i++) {
             this.groupMaxDeadlineMs.put(in.readObject(), in.readLong());
         }
-
         int tombSize = in.readInt();
         this.groupTombstoneDeleted = new LinkedHashSet<>(tombSize);
         for (int i = 0; i < tombSize; i++) {
             this.groupTombstoneDeleted.add(in.readObject());
         }
-
         int targetSize = in.readInt();
         this.workerCleanTargets = new LinkedHashMap<>(targetSize);
         for (int i = 0; i < targetSize; i++) {
-            this.workerCleanTargets.put(in.readObject(), in.readString());
+            String key = in.readString();
+            TaskGroupLocation loc = in.readObject();
+            int seq = in.readInt();
+            long execId = in.readLong();
+            String uuid = in.readString();
+            long ddl = in.readLong();
+            this.workerCleanTargets.put(key, new WorkerCleanTarget(loc, seq, execId, uuid, ddl));
         }
-
         int cleanedSize = in.readInt();
-        this.workerCleanedGroups = new LinkedHashSet<>(cleanedSize);
+        this.workerCleanedTargets = new LinkedHashSet<>(cleanedSize);
         for (int i = 0; i < cleanedSize; i++) {
-            this.workerCleanedGroups.add(in.readObject());
+            this.workerCleanedTargets.add(in.readString());
         }
-
         this.waitDeadlineMs = in.readLong();
         this.nextDeleteAtMs = in.readLong();
         this.pipelineCommitId = in.readString();
         this.savepointHandoverRequired = in.readBoolean();
         this.savepointHandoverDone = in.readBoolean();
+        this.savepointId = in.readString();
+        this.inheritedBaselineBlob = in.readByteArray();
+        String qName = in.readString();
+        this.inheritedBaselineQuality = qName == null ? null : MetricsQuality.valueOf(qName);
+        this.inheritedBaselineReason = in.readString();
         this.version = in.readLong();
     }
 }

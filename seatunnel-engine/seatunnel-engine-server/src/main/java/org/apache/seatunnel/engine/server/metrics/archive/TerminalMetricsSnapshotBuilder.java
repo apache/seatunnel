@@ -225,6 +225,60 @@ public final class TerminalMetricsSnapshotBuilder {
     }
 
     /**
+     * Captures a bounded periodic backup snapshot with {@link MetricsQuality#BACKUP} (or {@link
+     * MetricsQuality#PARTIAL} when truncated) sharing the exact tag layout and byte budget as
+     * terminal snapshots.
+     */
+    public static TerminalMetricsSummary buildBackup(
+            String jobRunId,
+            int attemptSeq,
+            long executionId,
+            TaskGroup taskGroup,
+            Member localMember,
+            long publishSeq,
+            long sampledAtMs,
+            int maxSummaryBytes) {
+        TerminalMetricsSummary raw =
+                build(
+                        jobRunId,
+                        attemptSeq,
+                        executionId,
+                        taskGroup,
+                        localMember,
+                        publishSeq,
+                        sampledAtMs,
+                        false,
+                        null,
+                        maxSummaryBytes);
+        MetricsQuality backupQuality =
+                raw.getQuality() == MetricsQuality.COMPLETE
+                        ? MetricsQuality.BACKUP
+                        : raw.getQuality();
+        if (backupQuality == raw.getQuality()) {
+            return raw;
+        }
+        String fp =
+                computeFingerprint(
+                        raw.getSampleId(),
+                        backupQuality,
+                        raw.getDegradationReason(),
+                        raw.isTruncated(),
+                        raw.getOmittedMeasurementCount(),
+                        raw.getCompressedMetricsBlob());
+        return new TerminalMetricsSummary(
+                raw.getSchemaVersion(),
+                raw.getSampleId(),
+                fp,
+                raw.getSampledAtMs(),
+                raw.getPublishSeq(),
+                backupQuality,
+                raw.getDegradationReason(),
+                raw.isTruncated(),
+                raw.getOmittedMeasurementCount(),
+                raw.getCompressedMetricsBlob());
+    }
+
+    /**
      * Builds a deterministic sample identifier for a task-group execution attempt.
      *
      * @param jobRunId owning job run ID

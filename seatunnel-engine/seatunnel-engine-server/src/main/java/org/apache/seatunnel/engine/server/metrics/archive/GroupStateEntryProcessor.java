@@ -80,6 +80,9 @@ public class GroupStateEntryProcessor
     private String degradationReason;
     private long expectedVersion;
 
+    private transient long resolvedNowMs;
+    private transient boolean mutated;
+
     /** Default constructor required by Hazelcast serialization. */
     public GroupStateEntryProcessor() {}
 
@@ -248,6 +251,8 @@ public class GroupStateEntryProcessor
 
     @Override
     public Outcome process(Map.Entry<Object, Object> entry) {
+        this.mutated = false;
+        this.resolvedNowMs = nowMs > 0L ? nowMs : System.currentTimeMillis();
         Object raw = entry.getValue();
         GroupStateRecord existing = raw instanceof GroupStateRecord ? (GroupStateRecord) raw : null;
         if (raw != null && existing == null) {
@@ -265,12 +270,13 @@ public class GroupStateEntryProcessor
                     }
                     return Outcome.CONFLICT;
                 }
-                if (deadlineMs > 0L && nowMs > deadlineMs) {
+                if (deadlineMs > 0L && resolvedNowMs > deadlineMs) {
                     return Outcome.EXPIRED_DEADLINE;
                 }
                 entry.setValue(
                         new GroupStateRecord(
                                 ownerEpoch, attemptSeq, executionId, memberUuid, deadlineMs));
+                mutated = true;
                 return Outcome.APPLIED;
 
             case UPDATE_BACKUP:
@@ -291,6 +297,7 @@ public class GroupStateEntryProcessor
                 GroupStateRecord updated = existing.copy();
                 updated.updateBackup(publishSeq, backupSummary);
                 entry.setValue(updated);
+                mutated = true;
                 return Outcome.APPLIED;
 
             case SEAL_BACKUP:
@@ -307,6 +314,7 @@ public class GroupStateEntryProcessor
                 GroupStateRecord sealed = existing.copy();
                 sealed.sealBackup();
                 entry.setValue(sealed);
+                mutated = true;
                 return Outcome.APPLIED;
 
             case REGISTER_REPLACE_INTENT:
@@ -344,6 +352,7 @@ public class GroupStateEntryProcessor
                 replacing.registerReplaceIntent(
                         ownerEpoch, toAttemptSeq, toExecutionId, toMemberUuid, toDeadlineMs);
                 entry.setValue(replacing);
+                mutated = true;
                 return Outcome.APPLIED;
 
             case COMPLETE_REPLACE_HANDOVER:
@@ -370,6 +379,7 @@ public class GroupStateEntryProcessor
                 activated.completeReplaceHandover(
                         mergedPredecessorBlob, mergedPredecessorQuality, degradationReason);
                 entry.setValue(activated);
+                mutated = true;
                 return Outcome.APPLIED;
 
             case CLOSE_TO_TOMBSTONE:
@@ -380,8 +390,9 @@ public class GroupStateEntryProcessor
                     return Outcome.ALREADY_APPLIED;
                 }
                 GroupStateRecord closed = existing.copy();
-                closed.closeToTombstone(nowMs);
+                closed.closeToTombstone(resolvedNowMs);
                 entry.setValue(closed);
+                mutated = true;
                 return Outcome.APPLIED;
 
             case DELETE_TOMBSTONE:
@@ -396,15 +407,43 @@ public class GroupStateEntryProcessor
                 }
                 long safeThreshold =
                         existing.getMaxCreateDeadlineMs() + Math.max(0L, clockSkewMarginMs);
-                if (existing.getMaxCreateDeadlineMs() > 0L && nowMs < safeThreshold) {
+                if (existing.getMaxCreateDeadlineMs() > 0L && resolvedNowMs < safeThreshold) {
                     return Outcome.DEADLINE_NOT_ELAPSED;
                 }
                 entry.setValue(null);
+                mutated = true;
                 return Outcome.APPLIED;
 
             default:
                 return Outcome.CONFLICT;
         }
+    }
+
+    @Override
+    public EntryProcessor<Object, Object, Outcome> getBackupProcessor() {
+        if (!mutated) {
+            return null;
+        }
+        GroupStateEntryProcessor backup = new GroupStateEntryProcessor();
+        backup.action = this.action;
+        backup.ownerEpoch = this.ownerEpoch;
+        backup.attemptSeq = this.attemptSeq;
+        backup.executionId = this.executionId;
+        backup.memberUuid = this.memberUuid;
+        backup.deadlineMs = this.deadlineMs;
+        backup.nowMs = this.resolvedNowMs;
+        backup.clockSkewMarginMs = this.clockSkewMarginMs;
+        backup.publishSeq = this.publishSeq;
+        backup.backupSummary = this.backupSummary;
+        backup.toAttemptSeq = this.toAttemptSeq;
+        backup.toExecutionId = this.toExecutionId;
+        backup.toMemberUuid = this.toMemberUuid;
+        backup.toDeadlineMs = this.toDeadlineMs;
+        backup.mergedPredecessorBlob = this.mergedPredecessorBlob;
+        backup.mergedPredecessorQuality = this.mergedPredecessorQuality;
+        backup.degradationReason = this.degradationReason;
+        backup.expectedVersion = this.expectedVersion;
+        return backup;
     }
 
     @Override

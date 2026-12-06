@@ -17,12 +17,15 @@
 
 package org.apache.seatunnel.engine.server.metrics.archive;
 
+import org.apache.seatunnel.api.common.metrics.JobMetrics;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupType;
+import org.apache.seatunnel.engine.server.master.JobHistoryService;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
+import org.apache.seatunnel.engine.server.task.operation.CleanTaskGroupContextOperation;
 import org.apache.seatunnel.engine.server.task.operation.NotifyTaskStatusOperation;
 
 import org.junit.jupiter.api.Assertions;
@@ -36,13 +39,14 @@ import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 
 /**
- * Serialization round-trip tests verifying all new {@code IdentifiedDataSerializable} records,
- * entry processors, and extended RPC/identity messages under Hazelcast's serialization service.
+ * Serialization round-trip tests verifying all {@code IdentifiedDataSerializable} archive records,
+ * entry processors, and extended RPC/identity messages under Hazelcast's real serialization
+ * service.
  */
 public class MetricsArchiveSerializationTest {
 
     @Test
-    public void testAllPhaseOneObjectsRoundTripThroughHazelcastSerialization() {
+    public void testAllMetricsArchiveObjectsRoundTripThroughHazelcastSerialization() {
         InternalSerializationService serializationService =
                 new DefaultSerializationServiceBuilder().build();
 
@@ -75,16 +79,18 @@ public class MetricsArchiveSerializationTest {
 
         TaskStatusAckResponse ack =
                 new TaskStatusAckResponse(
-                        TaskStatusStateAck.STALE_EXECUTION,
-                        TaskStatusSampleAck.ACCEPTED,
+                        TaskStatusAckResponse.StateAck.STALE_EXECUTION,
+                        TaskStatusAckResponse.SampleAck.ACCEPTED,
                         "accepted_for_old_run");
         TaskStatusAckResponse ackRt = roundTrip(serializationService, ack);
-        Assertions.assertEquals(TaskStatusStateAck.STALE_EXECUTION, ackRt.getStateAck());
-        Assertions.assertEquals(TaskStatusSampleAck.ACCEPTED, ackRt.getSampleAck());
+        Assertions.assertEquals(
+                TaskStatusAckResponse.StateAck.STALE_EXECUTION, ackRt.getStateAck());
+        Assertions.assertEquals(TaskStatusAckResponse.SampleAck.ACCEPTED, ackRt.getSampleAck());
         Assertions.assertEquals("accepted_for_old_run", ackRt.getDetail());
 
-        ExecutionReceiptKey receiptKey = new ExecutionReceiptKey("run-x", location, 2);
-        ExecutionReceiptKey receiptKeyRt = roundTrip(serializationService, receiptKey);
+        ExecutionReceiptRecord.Key receiptKey =
+                new ExecutionReceiptRecord.Key("run-x", location, 2);
+        ExecutionReceiptRecord.Key receiptKeyRt = roundTrip(serializationService, receiptKey);
         Assertions.assertEquals(receiptKey, receiptKeyRt);
         Assertions.assertEquals(receiptKey.hashCode(), receiptKeyRt.hashCode());
 
@@ -100,21 +106,22 @@ public class MetricsArchiveSerializationTest {
         Assertions.assertEquals(
                 summary.getContentFingerprint(), receiptRecordRt.getAcceptedFingerprint());
 
-        InitExecutionReceiptEntryProcessor initProc =
-                new InitExecutionReceiptEntryProcessor(101L, "member-1", 50_000L, 40_000L);
-        Assertions.assertNotNull(roundTrip(serializationService, initProc));
-
-        AcceptTerminalSampleEntryProcessor acceptProc =
-                new AcceptTerminalSampleEntryProcessor(101L, summary);
-        Assertions.assertNotNull(roundTrip(serializationService, acceptProc));
-
-        SealExecutionReceiptEntryProcessor sealProc =
-                new SealExecutionReceiptEntryProcessor(101L, summary, 52_000L, "note");
-        Assertions.assertNotNull(roundTrip(serializationService, sealProc));
-
-        DeleteExecutionReceiptEntryProcessor deleteProc =
-                new DeleteExecutionReceiptEntryProcessor(101L, 3L, false, 60_000L, 5_000L);
-        Assertions.assertNotNull(roundTrip(serializationService, deleteProc));
+        Assertions.assertNotNull(
+                roundTrip(
+                        serializationService,
+                        ExecutionReceiptEntryProcessor.init(101L, "member-1", 50_000L, 40_000L)));
+        Assertions.assertNotNull(
+                roundTrip(
+                        serializationService,
+                        ExecutionReceiptEntryProcessor.acceptSample(101L, summary)));
+        Assertions.assertNotNull(
+                roundTrip(
+                        serializationService,
+                        ExecutionReceiptEntryProcessor.seal(101L, summary, 52_000L, "note")));
+        Assertions.assertNotNull(
+                roundTrip(
+                        serializationService,
+                        ExecutionReceiptEntryProcessor.delete(101L, 3L, false, 60_000L, 5_000L)));
 
         TaskGroupImmutableInformation deployInfo =
                 new TaskGroupImmutableInformation(
@@ -147,8 +154,11 @@ public class MetricsArchiveSerializationTest {
                         "member-1",
                         summary);
         NotifyTaskStatusOperation op = new NotifyTaskStatusOperation(location, state, false, true);
-        NotifyTaskStatusOperation opRt = roundTrip(serializationService, op);
-        Assertions.assertNotNull(opRt);
+        Assertions.assertNotNull(roundTrip(serializationService, op));
+
+        CleanTaskGroupContextOperation cleanOp =
+                new CleanTaskGroupContextOperation(location, "run-x", 2, 101L, true);
+        Assertions.assertNotNull(roundTrip(serializationService, cleanOp));
 
         JobInfo jobInfo =
                 new JobInfo(123456L, serializationService.toData("dummy-payload"), "run-x");
@@ -156,7 +166,6 @@ public class MetricsArchiveSerializationTest {
         Assertions.assertEquals("run-x", jobInfoRt.getJobRunId());
         Assertions.assertEquals(123456L, jobInfoRt.getInitializationTimestamp());
 
-        // Run, group, pipeline, and savepoint archive records & entry processors (classIds 38..50)
         RunArchiveRecord runRec =
                 new RunArchiveRecord("run-x", 1001L, Collections.singletonList(1), 1L, "sp-1");
         RunArchiveRecord runRecRt = roundTrip(serializationService, runRec);
@@ -168,8 +177,16 @@ public class MetricsArchiveSerializationTest {
                         serializationService,
                         RunArchiveEntryProcessor.markTerminal(
                                 "FINISHED", 100L, 200L, 300L, 400L, 100L, "sp-1")));
+        Assertions.assertNotNull(
+                roundTrip(
+                        serializationService,
+                        RunArchiveEntryProcessor.markExpiredCleanupDone(500L)));
+        Assertions.assertNotNull(
+                roundTrip(
+                        serializationService,
+                        RunArchiveEntryProcessor.deleteIfExpired(900L, 100L)));
 
-        GroupStateKey gKey = new GroupStateKey("run-x", location);
+        GroupStateRecord.Key gKey = new GroupStateRecord.Key("run-x", location);
         Assertions.assertEquals(gKey, roundTrip(serializationService, gKey));
 
         GroupStateRecord gRec = new GroupStateRecord(1L, 1, 101L, "member-1", 50_000L);
@@ -181,23 +198,42 @@ public class MetricsArchiveSerializationTest {
                         serializationService,
                         GroupStateEntryProcessor.registerReplaceIntent(
                                 2L, 1, 101L, 2, 102L, "member-2", 60_000L)));
+        Assertions.assertNotNull(
+                roundTrip(
+                        serializationService,
+                        GroupStateEntryProcessor.updateBackup(1, 101L, 5L, summary)));
 
-        PipelineWorkKey wKey = new PipelineWorkKey("run-x", 2);
+        PipelineWorkRecord.Key wKey = new PipelineWorkRecord.Key("run-x", 2);
         Assertions.assertEquals(wKey, roundTrip(serializationService, wKey));
 
-        PipelineHistoryKey hKey = new PipelineHistoryKey("run-x", 2);
+        PipelineHistoryRecord.Key hKey = new PipelineHistoryRecord.Key("run-x", 2);
         Assertions.assertEquals(hKey, roundTrip(serializationService, hKey));
 
         PipelineWorkRecord wRec =
                 new PipelineWorkRecord(
                         "run-x", 1001L, 2, 1L, Collections.singleton(location), true, false);
+        wRec.recordAuthorizedAttempt(location, 1, 101L, 50_000L, "member-1");
         PipelineWorkRecord wRecRt = roundTrip(serializationService, wRec);
         Assertions.assertEquals(2, wRecRt.getPipelineId());
+        Assertions.assertEquals(1, wRecRt.getWorkerCleanTargets().size());
 
         Assertions.assertNotNull(
                 roundTrip(
                         serializationService,
                         PipelineWorkEntryProcessor.advanceReclaimCursor(location, 1, 2)));
+        Assertions.assertNotNull(
+                roundTrip(
+                        serializationService,
+                        PipelineWorkEntryProcessor.setWaitDeadlineIfAbsent(77_000L)));
+        Assertions.assertNotNull(
+                roundTrip(
+                        serializationService,
+                        PipelineWorkEntryProcessor.markSavepointRequired("sp-1")));
+        Assertions.assertNotNull(
+                roundTrip(
+                        serializationService,
+                        PipelineWorkEntryProcessor.setInheritedBaseline(
+                                blob, MetricsQuality.COMPLETE, null)));
 
         PipelineHistoryRecord hRec = new PipelineHistoryRecord("run-x", 1001L, 2, 1L);
         PipelineHistoryRecord hRecRt = roundTrip(serializationService, hRec);
@@ -218,10 +254,12 @@ public class MetricsArchiveSerializationTest {
                                 9999L,
                                 10000L,
                                 50000L)));
+        Assertions.assertNotNull(
+                roundTrip(serializationService, PipelineHistoryEntryProcessor.deleteIfExpired()));
 
         SavepointBaselineRecord spRec =
                 new SavepointBaselineRecord(
-                        "1001:sp-1",
+                        SavepointBaselineRecord.buildKey(1001L, "sp-1", 2),
                         1001L,
                         "run-x",
                         "sp-1",
@@ -237,6 +275,12 @@ public class MetricsArchiveSerializationTest {
                 roundTrip(
                         serializationService,
                         SavepointBaselineEntryProcessor.claimInheritance("run-y", 2000L)));
+
+        Assertions.assertNotNull(
+                roundTrip(
+                        serializationService,
+                        new JobHistoryService.MetricsHistoryEntryProcessor(
+                                JobMetrics.empty(), false)));
     }
 
     @SuppressWarnings("unchecked")

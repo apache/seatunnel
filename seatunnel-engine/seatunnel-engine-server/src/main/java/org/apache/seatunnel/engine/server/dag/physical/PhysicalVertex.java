@@ -39,11 +39,13 @@ import org.apache.seatunnel.engine.server.execution.TaskGroup;
 import org.apache.seatunnel.engine.server.execution.TaskGroupDefaultImpl;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
-import org.apache.seatunnel.engine.server.metrics.archive.ExecutionReceiptKey;
-import org.apache.seatunnel.engine.server.metrics.archive.InitExecutionReceiptEntryProcessor;
+import org.apache.seatunnel.engine.server.metrics.archive.ExecutionReceiptEntryProcessor;
+import org.apache.seatunnel.engine.server.metrics.archive.ExecutionReceiptRecord;
+import org.apache.seatunnel.engine.server.metrics.archive.GroupStateRecord;
 import org.apache.seatunnel.engine.server.metrics.archive.MetricsArchiveCoordinator;
+import org.apache.seatunnel.engine.server.metrics.archive.PipelineWorkRecord;
 import org.apache.seatunnel.engine.server.metrics.archive.RunArchiveEntryProcessor;
-import org.apache.seatunnel.engine.server.metrics.archive.TaskStatusStateAck;
+import org.apache.seatunnel.engine.server.metrics.archive.TaskStatusAckResponse;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
@@ -152,6 +154,14 @@ public class PhysicalVertex {
     private volatile String currentMemberUuid;
 
     private volatile long currentInitDeadlineMs;
+
+    private volatile boolean currentAttemptActivated;
+
+    private volatile int lastRevokedAttemptSeq;
+
+    private volatile Long lastRevokedExecutionId;
+
+    private volatile boolean identityRestored;
 
     public PhysicalVertex(
             int subTaskGroupIndex,
@@ -441,10 +451,16 @@ public class PhysicalVertex {
             return null;
         }
         MetricsArchiveCoordinator archiveCoordinator = resolveMetricsArchiveCoordinator();
-        long nowMs = System.currentTimeMillis();
         if (archiveCoordinator != null) {
             int pipelineId = info.getTaskGroupLocation().getPipelineId();
             Set<TaskGroupLocation> expectedGroups = resolvePipelineExpectedGroups(pipelineId);
+            boolean savepointRequired =
+                    jobMaster != null
+                            && jobMaster.getCheckpointManager() != null
+                            && jobMaster
+                                    .getCheckpointManager()
+                                    .isPipelineSavePointEnd(
+                                            info.getTaskGroupLocation().getPipelineLocation());
             RunArchiveEntryProcessor.Outcome authOutcome =
                     archiveCoordinator.authorizePipelineDispatch(
                             info.getJobRunId(),
@@ -452,83 +468,119 @@ public class PhysicalVertex {
                             pipelineId,
                             1L,
                             expectedGroups,
-                            false);
-            if (authOutcome == RunArchiveEntryProcessor.Outcome.APPLIED
-                    || authOutcome == RunArchiveEntryProcessor.Outcome.ALREADY_APPLIED) {
-                boolean prepared;
-                if (previousAttemptSeq > 0
-                        && previousExecutionId != null
-                        && info.getAttemptSeq() > previousAttemptSeq) {
-                    prepared =
-                            archiveCoordinator.replaceGroupExecutionWithHandover(
-                                    info.getJobRunId(),
-                                    pipelineId,
-                                    info.getTaskGroupLocation(),
-                                    info.getAttemptSeq(),
-                                    previousAttemptSeq,
-                                    previousExecutionId,
-                                    info.getAttemptSeq(),
-                                    info.getExecutionId(),
-                                    info.getTargetMemberUuid(),
-                                    info.getInitDeadlineMs(),
-                                    nowMs);
-                } else {
-                    prepared =
-                            archiveCoordinator.authorizeAndPrepareAttempt(
-                                    info.getJobRunId(),
-                                    pipelineId,
-                                    info.getTaskGroupLocation(),
-                                    info.getAttemptSeq(),
-                                    info.getAttemptSeq(),
-                                    info.getExecutionId(),
-                                    info.getTargetMemberUuid(),
-                                    info.getInitDeadlineMs(),
-                                    nowMs,
-                                    true);
-                }
-                if (prepared) {
-                    return null;
-                }
-                String msg =
-                        String.format(
-                                "Failed to authorize/prepare archive attempt for %s (runId=%s, attemptSeq=%d, executionId=%d)",
-                                info.getTaskGroupLocation(),
+                            savepointRequired);
+            if (authOutcome == RunArchiveEntryProcessor.Outcome.ABSENT && jobMaster != null) {
+                jobMaster.ensureRunArchiveManifestRegistered();
+                authOutcome =
+                        archiveCoordinator.authorizePipelineDispatch(
                                 info.getJobRunId(),
-                                info.getAttemptSeq(),
-                                info.getExecutionId());
-                log.error(msg);
-                return TaskDeployState.failed(new TaskGroupDeployException(msg));
+                                info.getJobId(),
+                                pipelineId,
+                                1L,
+                                expectedGroups,
+                                savepointRequired);
             }
-            if (authOutcome == RunArchiveEntryProcessor.Outcome.DISPATCH_CLOSED
-                    || authOutcome == RunArchiveEntryProcessor.Outcome.EXPIRED) {
+            if (authOutcome != RunArchiveEntryProcessor.Outcome.APPLIED
+                    && authOutcome != RunArchiveEntryProcessor.Outcome.ALREADY_APPLIED) {
                 String msg =
                         String.format(
-                                "Rejecting dispatch for %s because run %s is closed/expired (%s)",
+                                "Rejecting dispatch for %s because run %s authorization returned %s",
                                 info.getTaskGroupLocation(), info.getJobRunId(), authOutcome);
                 log.warn(msg);
                 return TaskDeployState.failed(new TaskGroupDeployException(msg));
             }
-            // When Run manifest was not registered (e.g. isolated unit test without submitJob),
-            // fall through to standalone receipt pre-creation below.
+            boolean prepared;
+            if (previousAttemptSeq > 0
+                    && previousExecutionId != null
+                    && info.getAttemptSeq() > previousAttemptSeq) {
+                prepared =
+                        archiveCoordinator.replaceGroupExecutionWithHandover(
+                                info.getJobRunId(),
+                                pipelineId,
+                                info.getTaskGroupLocation(),
+                                info.getAttemptSeq(),
+                                previousAttemptSeq,
+                                previousExecutionId,
+                                info.getAttemptSeq(),
+                                info.getExecutionId(),
+                                info.getTargetMemberUuid(),
+                                info.getInitDeadlineMs(),
+                                0L);
+            } else {
+                PipelineWorkRecord existingWork =
+                        archiveCoordinator.getPipelineWork(info.getJobRunId(), pipelineId);
+                GroupStateRecord existingGroup =
+                        archiveCoordinator.getGroupState(
+                                info.getJobRunId(), info.getTaskGroupLocation());
+                if (existingGroup == null
+                        && existingWork != null
+                        && existingWork.getMaxAttemptSeq(info.getTaskGroupLocation()) > 0
+                        && !archiveCoordinator.canReauthorizeEmptyGroupAfterInitTimeout(
+                                info.getJobRunId(),
+                                pipelineId,
+                                info.getTaskGroupLocation(),
+                                System.currentTimeMillis(),
+                                true,
+                                false,
+                                true)) {
+                    String msg =
+                            String.format(
+                                    "Empty-group re-authorization guard rejected %s (runId=%s, attemptSeq=%d)",
+                                    info.getTaskGroupLocation(),
+                                    info.getJobRunId(),
+                                    info.getAttemptSeq());
+                    log.warn(msg);
+                    return TaskDeployState.failed(new TaskGroupDeployException(msg));
+                }
+                prepared =
+                        archiveCoordinator.authorizeAndPrepareAttempt(
+                                info.getJobRunId(),
+                                pipelineId,
+                                info.getTaskGroupLocation(),
+                                info.getAttemptSeq(),
+                                info.getAttemptSeq(),
+                                info.getExecutionId(),
+                                info.getTargetMemberUuid(),
+                                info.getInitDeadlineMs(),
+                                0L,
+                                true);
+            }
+            if (prepared) {
+                this.currentAttemptActivated = true;
+                this.identityRestored = true;
+                return null;
+            }
+            String msg =
+                    String.format(
+                            "Failed to authorize/prepare archive attempt for %s (runId=%s, attemptSeq=%d, executionId=%d)",
+                            info.getTaskGroupLocation(),
+                            info.getJobRunId(),
+                            info.getAttemptSeq(),
+                            info.getExecutionId());
+            log.error(msg);
+            return TaskDeployState.failed(new TaskGroupDeployException(msg));
         }
         IMap<Object, Object> groupStateMap =
                 nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_METRICS_GROUP_STATE);
         if (groupStateMap == null) {
             return null;
         }
-        ExecutionReceiptKey receiptKey =
-                new ExecutionReceiptKey(
+        ExecutionReceiptRecord.Key receiptKey =
+                new ExecutionReceiptRecord.Key(
                         info.getJobRunId(), info.getTaskGroupLocation(), info.getAttemptSeq());
-        InitExecutionReceiptEntryProcessor.Result result =
-                groupStateMap.executeOnKey(
-                        receiptKey,
-                        new InitExecutionReceiptEntryProcessor(
-                                info.getExecutionId(),
-                                info.getTargetMemberUuid(),
-                                info.getInitDeadlineMs(),
-                                nowMs));
-        if (result == InitExecutionReceiptEntryProcessor.Result.CREATED
-                || result == InitExecutionReceiptEntryProcessor.Result.ALREADY_EXISTS) {
+        ExecutionReceiptEntryProcessor.InitResult result =
+                (ExecutionReceiptEntryProcessor.InitResult)
+                        groupStateMap.executeOnKey(
+                                receiptKey,
+                                ExecutionReceiptEntryProcessor.init(
+                                        info.getExecutionId(),
+                                        info.getTargetMemberUuid(),
+                                        info.getInitDeadlineMs(),
+                                        0L));
+        if (result == ExecutionReceiptEntryProcessor.InitResult.CREATED
+                || result == ExecutionReceiptEntryProcessor.InitResult.ALREADY_EXISTS) {
+            this.currentAttemptActivated = true;
+            this.identityRestored = true;
             return null;
         }
         String message =
@@ -605,6 +657,14 @@ public class PhysicalVertex {
     }
 
     public synchronized void updateTaskState(@NonNull ExecutionState targetState) {
+        tryUpdateTaskState(targetState);
+    }
+
+    /**
+     * Attempts to persist and apply a state transition, returning {@code true} only when the state
+     * actually transitioned in {@code runningJobStateIMap}.
+     */
+    synchronized boolean tryUpdateTaskState(@NonNull ExecutionState targetState) {
         try {
             ExecutionState current = (ExecutionState) runningJobStateIMap.get(taskGroupLocation);
             if (current == null) {
@@ -613,7 +673,7 @@ public class PhysicalVertex {
                         taskFullName,
                         targetState,
                         taskGroupLocation);
-                return;
+                return false;
             }
             log.debug(
                     String.format(
@@ -625,40 +685,47 @@ public class PhysicalVertex {
                         "{} current state equals target state: {}, skip",
                         taskFullName,
                         targetState);
-                return;
+                return false;
             }
 
             // consistency check
             if (current.isEndState()) {
                 String message = "Task is trying to leave terminal state " + current;
                 log.error(message);
-                return;
+                return false;
             }
 
             // now do the actual state transition
-            RetryUtils.retryWithException(
-                    () -> {
-                        updateStateTimestamps(targetState);
-                        if (runningJobStateIMap.get(taskGroupLocation) != null) {
-                            runningJobStateIMap.set(taskGroupLocation, targetState);
-                        }
-                        return null;
-                    },
-                    new RetryUtils.RetryMaterial(
-                            Constant.OPERATION_RETRY_TIME,
-                            true,
-                            ExceptionUtil::isOperationNeedRetryException,
-                            Constant.OPERATION_RETRY_SLEEP));
+            boolean persisted =
+                    RetryUtils.retryWithException(
+                            () -> {
+                                updateStateTimestamps(targetState);
+                                if (runningJobStateIMap.get(taskGroupLocation) != null) {
+                                    runningJobStateIMap.set(taskGroupLocation, targetState);
+                                    return Boolean.TRUE;
+                                }
+                                return Boolean.FALSE;
+                            },
+                            new RetryUtils.RetryMaterial(
+                                    Constant.OPERATION_RETRY_TIME,
+                                    true,
+                                    ExceptionUtil::isOperationNeedRetryException,
+                                    Constant.OPERATION_RETRY_SLEEP));
+            if (!persisted) {
+                return false;
+            }
             this.currExecutionState = targetState;
             log.info(
                     String.format(
                             "%s turned from state %s to %s.", taskFullName, current, targetState));
             stateProcess();
+            return true;
         } catch (Exception e) {
             log.error(ExceptionUtils.getMessage(e));
             if (!targetState.equals(ExecutionState.FAILING)) {
                 makeTaskGroupFailing(e);
             }
+            return false;
         }
     }
 
@@ -783,13 +850,91 @@ public class PhysicalVertex {
             }
             this.currExecutionState = ExecutionState.CREATED;
             if (this.currentAttemptSeq > 0 && this.currentExecutionId != null) {
-                this.previousAttemptSeq = this.currentAttemptSeq;
-                this.previousExecutionId = this.currentExecutionId;
+                if (this.currentAttemptActivated) {
+                    this.previousAttemptSeq = this.currentAttemptSeq;
+                    this.previousExecutionId = this.currentExecutionId;
+                }
+                if (this.currentAttemptSeq >= this.lastRevokedAttemptSeq) {
+                    this.lastRevokedAttemptSeq = this.currentAttemptSeq;
+                    this.lastRevokedExecutionId = this.currentExecutionId;
+                }
             }
             this.currentExecutionId = null;
             this.currentMemberUuid = null;
             this.currentInitDeadlineMs = 0L;
+            this.currentAttemptActivated = false;
+            this.identityRestored = true;
             log.info(String.format("%s turn to state %s.", taskFullName, ExecutionState.CREATED));
+        }
+    }
+
+    /**
+     * Rebuilds durable execution identity and monotonic attempt sequence from {@code Group} and
+     * {@code Work} after active-master failover so stale notifications cannot corrupt the running
+     * attempt or release its slot, and subsequent redeployments advance strictly past prior seqs.
+     */
+    public synchronized boolean restoreExecutionIdentityFromArchive() {
+        String effectiveRunId = getEffectiveJobRunId();
+        if (effectiveRunId == null) {
+            return false;
+        }
+        MetricsArchiveCoordinator archiveCoordinator = resolveMetricsArchiveCoordinator();
+        if (archiveCoordinator == null) {
+            return false;
+        }
+        try {
+            GroupStateRecord group =
+                    archiveCoordinator.getGroupState(effectiveRunId, taskGroupLocation);
+            PipelineWorkRecord work =
+                    archiveCoordinator.getPipelineWork(
+                            effectiveRunId, taskGroupLocation.getPipelineId());
+            int maxKnownSeq = 0;
+            if (work != null) {
+                maxKnownSeq = Math.max(maxKnownSeq, work.getMaxAttemptSeq(taskGroupLocation));
+            }
+            if (group != null) {
+                maxKnownSeq = Math.max(maxKnownSeq, group.getCurrentAttemptSeq());
+                if (group.getPhase() == GroupStateRecord.Phase.REPLACING) {
+                    maxKnownSeq = Math.max(maxKnownSeq, group.getPendingReplaceToAttemptSeq());
+                    this.previousAttemptSeq = group.getCurrentAttemptSeq();
+                    this.previousExecutionId = group.getCurrentExecutionId();
+                    this.currentAttemptSeq = group.getPendingReplaceToAttemptSeq();
+                    this.currentExecutionId = group.getPendingReplaceToExecutionId();
+                    this.currentMemberUuid = group.getPendingReplaceTargetMemberUuid();
+                    this.currentInitDeadlineMs = group.getPendingReplaceDeadlineMs();
+                    this.currentAttemptActivated = true;
+                    this.lastRevokedAttemptSeq =
+                            Math.max(this.lastRevokedAttemptSeq, group.getCurrentAttemptSeq());
+                    this.lastRevokedExecutionId = group.getCurrentExecutionId();
+                } else if (group.getPhase() == GroupStateRecord.Phase.ACTIVE) {
+                    this.currentAttemptSeq = group.getCurrentAttemptSeq();
+                    this.currentExecutionId = group.getCurrentExecutionId();
+                    this.currentMemberUuid = group.getTargetMemberUuid();
+                    this.currentInitDeadlineMs = group.getCreateDeadlineMs();
+                    this.currentAttemptActivated = true;
+                    if (group.getLastHandedOverAttemptSeq() > 0) {
+                        this.lastRevokedAttemptSeq =
+                                Math.max(
+                                        this.lastRevokedAttemptSeq,
+                                        group.getLastHandedOverAttemptSeq());
+                    }
+                } else if (group.getPhase() == GroupStateRecord.Phase.CLOSED_TOMBSTONE) {
+                    this.lastRevokedAttemptSeq = Math.max(this.lastRevokedAttemptSeq, maxKnownSeq);
+                }
+            }
+            if (maxKnownSeq > 0) {
+                int targetSeq = maxKnownSeq;
+                this.attemptSeqGenerator.accumulateAndGet(targetSeq, Math::max);
+            }
+            this.identityRestored = true;
+            return true;
+        } catch (Exception e) {
+            log.warn(
+                    "Failed to restore execution identity from archive for {} (runId={}): {}",
+                    taskFullName,
+                    effectiveRunId,
+                    ExceptionUtils.getMessage(e));
+            return false;
         }
     }
 
@@ -807,12 +952,12 @@ public class PhysicalVertex {
 
     /**
      * Applies a terminal execution state reported by a worker only when its run and execution
-     * identity matches the active attempt, returning an explicit state-channel acknowledgement.
+     * identity matches the active attempt and the state transition actually commits.
      *
      * @param taskExecutionState terminal state notification from worker or coordinator failover
      * @return state-channel acknowledgement
      */
-    public synchronized TaskStatusStateAck applyTerminalStateFromExecutionService(
+    public synchronized TaskStatusAckResponse.StateAck applyTerminalStateFromExecutionService(
             TaskExecutionState taskExecutionState) {
         if (!taskExecutionState.getExecutionState().isEndState()) {
             throw new SeaTunnelEngineException(
@@ -829,7 +974,48 @@ public class PhysicalVertex {
                     taskFullName,
                     taskExecutionState.getJobRunId(),
                     effectiveRunId);
-            return TaskStatusStateAck.STALE_EXECUTION;
+            return TaskStatusAckResponse.StateAck.STALE_EXECUTION;
+        }
+        if (this.lastRevokedExecutionId != null
+                && taskExecutionState.getExecutionId() != null
+                && this.lastRevokedExecutionId.equals(taskExecutionState.getExecutionId())) {
+            log.info(
+                    "Ignore revoked executionId {} for {}",
+                    taskExecutionState.getExecutionId(),
+                    taskFullName);
+            return TaskStatusAckResponse.StateAck.STALE_EXECUTION;
+        }
+        if (this.lastRevokedAttemptSeq > 0
+                && taskExecutionState.getAttemptSeq() > 0
+                && taskExecutionState.getAttemptSeq() <= this.lastRevokedAttemptSeq) {
+            log.info(
+                    "Ignore revoked attemptSeq {} (revoked<={}) for {}",
+                    taskExecutionState.getAttemptSeq(),
+                    this.lastRevokedAttemptSeq,
+                    taskFullName);
+            return TaskStatusAckResponse.StateAck.STALE_EXECUTION;
+        }
+        if (effectiveRunId != null
+                && !this.identityRestored
+                && this.currentExecutionId == null
+                && this.attemptSeqGenerator.get() == 0
+                && (taskExecutionState.getExecutionId() != null
+                        || taskExecutionState.getAttemptSeq() > 0)) {
+            restoreExecutionIdentityFromArchive();
+            if (!this.identityRestored && this.currentExecutionId == null) {
+                return TaskStatusAckResponse.StateAck.RETRY_LATER;
+            }
+        }
+        if (this.currentExecutionId == null
+                && ExecutionState.CREATED.equals(this.currExecutionState)
+                && (taskExecutionState.getExecutionId() != null
+                        || taskExecutionState.getAttemptSeq() > 0)) {
+            log.info(
+                    "Ignore terminal state for {} while vertex is reset awaiting next deploy (attemptSeq={}, executionId={})",
+                    taskFullName,
+                    taskExecutionState.getAttemptSeq(),
+                    taskExecutionState.getExecutionId());
+            return TaskStatusAckResponse.StateAck.STALE_EXECUTION;
         }
         Long activeExecutionId = this.currentExecutionId;
         if (activeExecutionId != null
@@ -840,7 +1026,7 @@ public class PhysicalVertex {
                     taskFullName,
                     taskExecutionState.getExecutionId(),
                     activeExecutionId);
-            return TaskStatusStateAck.STALE_EXECUTION;
+            return TaskStatusAckResponse.StateAck.STALE_EXECUTION;
         }
         int activeAttemptSeq = this.currentAttemptSeq;
         if (activeAttemptSeq > 0
@@ -851,14 +1037,20 @@ public class PhysicalVertex {
                     taskFullName,
                     taskExecutionState.getAttemptSeq(),
                     activeAttemptSeq);
-            return TaskStatusStateAck.STALE_EXECUTION;
+            return TaskStatusAckResponse.StateAck.STALE_EXECUTION;
         }
         if (currExecutionState != null && currExecutionState.isEndState()) {
-            return TaskStatusStateAck.ALREADY_APPLIED;
+            return TaskStatusAckResponse.StateAck.ALREADY_APPLIED;
         }
         errorByPhysicalVertex.compareAndSet(null, taskExecutionState.getThrowableMsg());
-        updateTaskState(taskExecutionState.getExecutionState());
-        return TaskStatusStateAck.APPLIED;
+        boolean transitioned = tryUpdateTaskState(taskExecutionState.getExecutionState());
+        if (transitioned) {
+            return TaskStatusAckResponse.StateAck.APPLIED;
+        }
+        if (currExecutionState != null && currExecutionState.isEndState()) {
+            return TaskStatusAckResponse.StateAck.ALREADY_APPLIED;
+        }
+        return TaskStatusAckResponse.StateAck.RETRY_LATER;
     }
 
     /**

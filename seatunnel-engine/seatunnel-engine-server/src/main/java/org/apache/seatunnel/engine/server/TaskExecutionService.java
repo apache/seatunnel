@@ -26,6 +26,7 @@ import org.apache.seatunnel.api.tracing.MDCScheduledExecutorService;
 import org.apache.seatunnel.api.tracing.MDCTracer;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.StringFormatUtils;
+import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
@@ -49,6 +50,8 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupUtils;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TaskTracker;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
+import org.apache.seatunnel.engine.server.metrics.archive.GroupStateEntryProcessor;
+import org.apache.seatunnel.engine.server.metrics.archive.GroupStateRecord;
 import org.apache.seatunnel.engine.server.metrics.archive.TaskStatusAckResponse;
 import org.apache.seatunnel.engine.server.metrics.archive.TerminalMetricsSnapshotBuilder;
 import org.apache.seatunnel.engine.server.metrics.archive.TerminalMetricsSummary;
@@ -71,6 +74,7 @@ import com.hazelcast.internal.metrics.MetricsRegistry;
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.jet.impl.execution.init.CustomClassLoadedObject;
 import com.hazelcast.logging.ILogger;
+import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 import lombok.NonNull;
@@ -83,6 +87,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
@@ -1031,6 +1036,43 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         finishedExecutionContexts.remove(taskGroupLocation);
     }
 
+    /**
+     * Retires a specific finished execution context and closes/frees its worker deployment claim.
+     *
+     * @param taskGroupLocation task group location
+     * @param jobRunId owning job run ID
+     * @param attemptSeq monotonic deployment attempt sequence
+     * @param executionId unique execution ID
+     * @param canFreeClaim whether {@code D + clockSkewMargin} has elapsed so claim memory can be
+     *     removed completely
+     * @return {@code true} when this execution is no longer active and cleanup settled; {@code
+     *     false} if the same execution is still running locally
+     */
+    public boolean notifyCleanTaskGroupExecution(
+            TaskGroupLocation taskGroupLocation,
+            String jobRunId,
+            int attemptSeq,
+            long executionId,
+            boolean canFreeClaim) {
+        TaskGroupContext active = executionContexts.get(taskGroupLocation);
+        if (active != null
+                && Objects.equals(active.getJobRunId(), jobRunId)
+                && active.getAttemptSeq() == attemptSeq
+                && active.getExecutionId() == executionId) {
+            return false;
+        }
+        TaskGroupContext finished = finishedExecutionContexts.get(taskGroupLocation);
+        if (finished != null
+                && Objects.equals(finished.getJobRunId(), jobRunId)
+                && finished.getAttemptSeq() == attemptSeq
+                && finished.getExecutionId() == executionId) {
+            finishedExecutionContexts.remove(taskGroupLocation, finished);
+        }
+        deploymentClaimRegistry.closeClaim(
+                jobRunId, taskGroupLocation, attemptSeq, executionId, canFreeClaim);
+        return true;
+    }
+
     @Override
     public void provideDynamicMetrics(
             MetricDescriptor descriptor, MetricsCollectionContext context) {
@@ -1120,7 +1162,64 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                             payloadTaskCount, elapsedMillis),
                     e);
         }
+        publishPeriodicArchiveBackups();
         this.printTaskExecutionRuntimeInfo();
+    }
+
+    private void publishPeriodicArchiveBackups() {
+        if (nodeEngine == null || nodeEngine.getHazelcastInstance() == null) {
+            return;
+        }
+        IMap<Object, Object> groupStateMap;
+        try {
+            groupStateMap =
+                    nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_METRICS_GROUP_STATE);
+        } catch (Exception e) {
+            return;
+        }
+        if (groupStateMap == null) {
+            return;
+        }
+        long nowMs = System.currentTimeMillis();
+        for (Map.Entry<TaskGroupLocation, TaskGroupContext> entry : executionContexts.entrySet()) {
+            TaskGroupContext ctx = entry.getValue();
+            if (ctx == null
+                    || ctx.getJobRunId() == null
+                    || ctx.getAttemptSeq() <= 0
+                    || ctx.getMetricsFrozen().get()) {
+                continue;
+            }
+            try {
+                long seq = terminalPublishSeq.incrementAndGet();
+                TerminalMetricsSummary backupSummary;
+                synchronized (metricsLifecycleLock) {
+                    if (ctx.getMetricsFrozen().get()) {
+                        continue;
+                    }
+                    backupSummary =
+                            TerminalMetricsSnapshotBuilder.buildBackup(
+                                    ctx.getJobRunId(),
+                                    ctx.getAttemptSeq(),
+                                    ctx.getExecutionId(),
+                                    ctx.getTaskGroup(),
+                                    nodeEngine.getLocalMember(),
+                                    seq,
+                                    nowMs,
+                                    TerminalMetricsSummary.DEFAULT_MAX_SUMMARY_BYTES);
+                }
+                if (backupSummary != null) {
+                    groupStateMap.executeOnKey(
+                            new GroupStateRecord.Key(ctx.getJobRunId(), entry.getKey()),
+                            GroupStateEntryProcessor.updateBackup(
+                                    ctx.getAttemptSeq(), ctx.getExecutionId(), seq, backupSummary));
+                }
+            } catch (Exception e) {
+                logger.fine(
+                        String.format(
+                                "Skip periodic archive backup for %s: %s",
+                                entry.getKey(), ExceptionUtils.getMessage(e)));
+            }
+        }
     }
 
     private void recordReportMetricsOperationSuccess(int payloadTaskCount, long elapsedMillis) {
@@ -1772,7 +1871,8 @@ public class TaskExecutionService implements DynamicMetricsProvider {
          */
         void completeTask(Task task, boolean alreadyClosedInCall) {
             long taskId = task.getTaskID();
-            if (alreadyClosedInCall) {
+            boolean enteredInsideCall = alreadyClosedInCall || task.hasEnteredClose();
+            if (enteredInsideCall) {
                 closedTaskIds.add(taskId);
             } else if (closedTaskIds.add(taskId)) {
                 try {
@@ -1787,6 +1887,12 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                                     + closeErr.getClass().getSimpleName());
                     logger.severe("Close task error for task " + taskId, closeErr);
                 }
+            }
+            String internalCloseFailure = task.getCloseFailureDetail();
+            if (internalCloseFailure != null) {
+                closeFailed.set(true);
+                closeFailureDetail.compareAndSet(
+                        null, "task_close_failed:" + taskId + ":" + internalCloseFailure);
             }
             if (!completedTaskIds.add(taskId)) {
                 return;

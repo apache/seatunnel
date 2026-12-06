@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.metrics.archive;
 
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 
 import com.hazelcast.nio.ObjectDataInput;
@@ -28,29 +29,106 @@ import java.io.Serializable;
 import java.util.Objects;
 
 /**
- * Durable per-attempt receipt record stored under {@link ExecutionReceiptKey}.
+ * Durable per-attempt receipt record stored under {@link Key}.
  *
- * <p>Arbitrates terminal sample delivery ({@code OPEN}) and archival input selection ({@code
- * DECIDED}) atomically on one partition key. The {@code executionId} is immutably bound at
- * pre-creation time; any operation presenting a different {@code executionId} for the same {@code
- * attemptSeq} receives {@link TaskStatusSampleAck#CONFLICT}.
+ * <p>Arbitrates terminal sample delivery ({@code OPEN}), archival input selection ({@code
+ * DECIDED}), and post-handover payload compaction ({@code COMPACTED}) atomically on one partition
+ * key. The {@code executionId} is immutably bound at pre-creation time.
  */
 public class ExecutionReceiptRecord implements IdentifiedDataSerializable, Serializable {
 
     private static final long serialVersionUID = 1L;
 
+    /** Typed Hazelcast key {@code Receipt(jobRunId, TaskGroupLocation, attemptSeq)}. */
+    public static final class Key implements IdentifiedDataSerializable, Serializable {
+
+        private static final long serialVersionUID = 1L;
+
+        private String jobRunId;
+        private TaskGroupLocation taskGroupLocation;
+        private int attemptSeq;
+
+        public Key() {}
+
+        public Key(String jobRunId, TaskGroupLocation taskGroupLocation, int attemptSeq) {
+            this.jobRunId = jobRunId;
+            this.taskGroupLocation = taskGroupLocation;
+            this.attemptSeq = attemptSeq;
+        }
+
+        public String getJobRunId() {
+            return jobRunId;
+        }
+
+        public TaskGroupLocation getTaskGroupLocation() {
+            return taskGroupLocation;
+        }
+
+        public int getAttemptSeq() {
+            return attemptSeq;
+        }
+
+        @Override
+        public int getFactoryId() {
+            return TaskDataSerializerHook.FACTORY_ID;
+        }
+
+        @Override
+        public int getClassId() {
+            return TaskDataSerializerHook.EXECUTION_RECEIPT_KEY;
+        }
+
+        @Override
+        public void writeData(ObjectDataOutput out) throws IOException {
+            out.writeString(jobRunId);
+            out.writeObject(taskGroupLocation);
+            out.writeInt(attemptSeq);
+        }
+
+        @Override
+        public void readData(ObjectDataInput in) throws IOException {
+            this.jobRunId = in.readString();
+            this.taskGroupLocation = in.readObject();
+            this.attemptSeq = in.readInt();
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) {
+                return true;
+            }
+            if (o == null || getClass() != o.getClass()) {
+                return false;
+            }
+            Key that = (Key) o;
+            return attemptSeq == that.attemptSeq
+                    && Objects.equals(jobRunId, that.jobRunId)
+                    && Objects.equals(taskGroupLocation, that.taskGroupLocation);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(jobRunId, taskGroupLocation, attemptSeq);
+        }
+
+        @Override
+        public String toString() {
+            return "ReceiptKey{"
+                    + "jobRunId='"
+                    + jobRunId
+                    + '\''
+                    + ", loc="
+                    + taskGroupLocation
+                    + ", seq="
+                    + attemptSeq
+                    + '}';
+        }
+    }
+
     /** Lifecycle phases of an execution receipt record. */
     public enum Phase {
-        /** Pre-created before worker dispatch; open to receive the execution's terminal sample. */
         OPEN,
-
-        /** Archival input for this execution has been atomically selected and sealed. */
         DECIDED,
-
-        /**
-         * Payload body has been transferred to downstream history or successor group; only compact
-         * deduplication credentials remain until deletion is safe.
-         */
         COMPACTED
     }
 
@@ -87,13 +165,6 @@ public class ExecutionReceiptRecord implements IdentifiedDataSerializable, Seria
         this.phase = Phase.OPEN;
     }
 
-    /**
-     * Creates a copy of this receipt with an accepted terminal sample while staying {@link
-     * Phase#OPEN}.
-     *
-     * @param summary validated terminal summary
-     * @return updated receipt record
-     */
     public ExecutionReceiptRecord withAcceptedSample(TerminalMetricsSummary summary) {
         ExecutionReceiptRecord copy = copy();
         copy.acceptedSampleId = summary.getSampleId();
@@ -103,15 +174,6 @@ public class ExecutionReceiptRecord implements IdentifiedDataSerializable, Seria
         return copy;
     }
 
-    /**
-     * Transitions this receipt to {@link Phase#DECIDED} with the selected archival input.
-     *
-     * @param selectedSummary selected terminal or backup summary, or {@code null} when missing
-     * @param selectedQuality final provenance classification for this attempt
-     * @param decidedAtMs deterministic decision timestamp supplied by coordinator
-     * @param note bounded diagnostic note explaining the decision source
-     * @return sealed receipt record
-     */
     public ExecutionReceiptRecord withDecision(
             TerminalMetricsSummary selectedSummary,
             MetricsQuality selectedQuality,
@@ -128,8 +190,8 @@ public class ExecutionReceiptRecord implements IdentifiedDataSerializable, Seria
     }
 
     /**
-     * Compacts this decided receipt after its payload has been safely transferred downstream,
-     * preserving only the binding and deduplication credentials.
+     * Compacts this decided receipt after its payload has been safely transferred to a successor
+     * group or pipeline history, keeping only compact binding and deduplication credentials.
      *
      * @return compacted receipt record without large payload blobs
      */

@@ -24,6 +24,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
@@ -38,31 +39,19 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * Bounded, interrupt-isolated shared dispatcher for worker terminal notifications.
  *
- * <p>Replaces unbounded sleep loops on task execution threads: runs on dedicated daemon threads so
- * task cancellation interrupts never tear down shared Hazelcast connections, enforces item and
- * payload byte budgets, prioritizes state delivery, retries only the unacknowledged channel (state
- * or sample) with exponential backoff plus jitter, and releases sample payloads as soon as the
- * sample channel reaches a terminal acknowledgement.
+ * <p>Enforces atomic CAS byte-budget reservation for sample payloads and caps active concurrent
+ * retry slots at {@code maxPendingItems}. When active retry slots are saturated (for example during
+ * extended master disconnection), excess state-delivery obligations are held in a lightweight
+ * deduplicated overflow buffer (with sample payload released to periodic backup) and drained
+ * automatically as active slots complete.
  */
 @Slf4j
 public class TerminalStatusReporter {
 
-    /**
-     * Functional transport abstraction for sending a terminal notification to the active master.
-     */
+    /** Functional transport abstraction for sending a terminal notification to the master. */
     @FunctionalInterface
     public interface NotificationSender {
 
-        /**
-         * Sends a terminal notification carrying only the still-pending channels.
-         *
-         * @param location task group location
-         * @param state terminal execution state (with sample cleared once sample channel is done)
-         * @param stateDelivered whether state channel is already acknowledged
-         * @param sampleDelivered whether sample channel is already acknowledged
-         * @return dual-channel acknowledgement, or {@code null} for legacy master responses
-         * @throws Exception when transport fails or master is temporarily unreachable
-         */
         TaskStatusAckResponse send(
                 TaskGroupLocation location,
                 TaskExecutionState state,
@@ -74,7 +63,7 @@ public class TerminalStatusReporter {
     /** Default cap on buffered sample payload bytes per worker (16 MiB). */
     public static final long DEFAULT_MAX_PENDING_BYTES = 16L * 1024L * 1024L;
 
-    /** Default cap on concurrent pending notifications per worker. */
+    /** Default cap on concurrent active retry items per worker. */
     public static final int DEFAULT_MAX_PENDING_ITEMS = 4096;
 
     private static final long DEFAULT_INITIAL_BACKOFF_MS = 200L;
@@ -88,15 +77,12 @@ public class TerminalStatusReporter {
     private final long maxBackoffMs;
     private final AtomicBoolean running = new AtomicBoolean(true);
     private final AtomicLong pendingSampleBytes = new AtomicLong(0L);
-    private final ConcurrentMap<String, PendingNotification> pendingNotifications =
+    private final AtomicInteger activeSlotCount = new AtomicInteger(0);
+    private final ConcurrentMap<String, PendingNotification> activeNotifications =
             new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, OverflowState> overflowMap = new ConcurrentHashMap<>();
+    private final ConcurrentLinkedQueue<String> overflowQueue = new ConcurrentLinkedQueue<>();
 
-    /**
-     * Creates a terminal status reporter with default queue and memory budgets.
-     *
-     * @param workerName identifier included in daemon thread names
-     * @param sender transport delegate invoking {@code NotifyTaskStatusOperation}
-     */
     public TerminalStatusReporter(String workerName, NotificationSender sender) {
         this(
                 workerName,
@@ -107,16 +93,6 @@ public class TerminalStatusReporter {
                 DEFAULT_MAX_BACKOFF_MS);
     }
 
-    /**
-     * Creates a terminal status reporter with explicit bounds and retry backoff parameters.
-     *
-     * @param workerName identifier included in daemon thread names
-     * @param sender transport delegate
-     * @param maxPendingItems soft queue ceiling for pending entries
-     * @param maxPendingBytes byte budget for retaining sample payloads in memory
-     * @param initialBackoffMs initial retry delay in milliseconds
-     * @param maxBackoffMs maximum retry delay in milliseconds
-     */
     public TerminalStatusReporter(
             String workerName,
             NotificationSender sender,
@@ -137,42 +113,53 @@ public class TerminalStatusReporter {
     /**
      * Enqueues a terminal state (and optional metrics summary) for non-blocking delivery.
      *
-     * <p>Always preserves the state delivery obligation even when the sample byte budget is
-     * saturated. If sample payload bytes exceed the configured budget, the sample payload is
-     * dropped locally (relying on coordinator backup fallback) while state delivery proceeds
-     * immediately.
-     *
-     * @param location task group location
-     * @param state terminal execution state
-     * @param onSampleSettled optional callback run once the sample channel reaches a terminal ACK
+     * <p>Atomically reserves sample bytes via CAS and caps active scheduled retry entries at {@code
+     * maxPendingItems}. When saturated, samples are dropped locally (relying on periodic backup)
+     * while state-only obligations remain tracked in the lightweight overflow buffer until active
+     * slots drain.
      */
     public void submit(
             TaskGroupLocation location, TaskExecutionState state, Runnable onSampleSettled) {
-        if (!running.get()) {
+        if (!running.get() || location == null || state == null) {
             return;
         }
         String key = notificationKey(location, state);
+        if (activeNotifications.containsKey(key) || overflowMap.containsKey(key)) {
+            return;
+        }
+
+        if (!tryAcquireActiveSlot()) {
+            // Active retry queue is full: drop sample payload to respect memory ceiling and queue
+            // lightweight state-only obligation until active slots free up.
+            TaskExecutionState stateOnly = state.withoutTerminalMetricsSummary();
+            OverflowState overflow = new OverflowState(key, location, stateOnly);
+            if (overflowMap.putIfAbsent(key, overflow) == null) {
+                overflowQueue.offer(key);
+                if (onSampleSettled != null) {
+                    safeRun(onSampleSettled);
+                }
+            }
+            drainOverflowIfCapacityAvailable();
+            return;
+        }
+
         TaskExecutionState effectiveState = state;
-        int sampleBytes = 0;
+        int reservedBytes = 0;
         boolean sampleDelivered = state.getTerminalMetricsSummary() == null;
 
         if (!sampleDelivered) {
             int estimated = state.getTerminalMetricsSummary().estimateBytes();
-            if (pendingNotifications.size() >= maxPendingItems
-                    || pendingSampleBytes.get() + estimated > maxPendingBytes) {
+            if (tryReserveSampleBytes(estimated)) {
+                reservedBytes = estimated;
+            } else {
                 log.warn(
-                        "Worker terminal sample buffer reached budget (items={}/{}, bytes={}/{}), "
+                        "Worker terminal sample buffer reached byte budget (bytes={}/{}), "
                                 + "prioritizing state delivery for {} and delegating metrics to backup",
-                        pendingNotifications.size(),
-                        maxPendingItems,
                         pendingSampleBytes.get(),
                         maxPendingBytes,
                         location);
                 effectiveState = state.withoutTerminalMetricsSummary();
                 sampleDelivered = true;
-            } else {
-                sampleBytes = estimated;
-                pendingSampleBytes.addAndGet(sampleBytes);
             }
         }
 
@@ -181,15 +168,14 @@ public class TerminalStatusReporter {
                         key,
                         location,
                         effectiveState,
-                        sampleBytes,
+                        reservedBytes,
                         false,
                         sampleDelivered,
                         onSampleSettled);
-        PendingNotification previous = pendingNotifications.putIfAbsent(key, pending);
+        PendingNotification previous = activeNotifications.putIfAbsent(key, pending);
         if (previous != null) {
-            if (sampleBytes > 0) {
-                pendingSampleBytes.addAndGet(-sampleBytes);
-            }
+            releaseReservedBytes(reservedBytes);
+            releaseActiveSlot();
             return;
         }
         if (sampleDelivered && onSampleSettled != null) {
@@ -198,9 +184,10 @@ public class TerminalStatusReporter {
         try {
             scheduler.execute(() -> attemptDeliver(pending));
         } catch (RuntimeException rejected) {
-            pendingNotifications.remove(key, pending);
-            if (sampleBytes > 0) {
-                pendingSampleBytes.addAndGet(-sampleBytes);
+            if (activeNotifications.remove(key, pending)) {
+                releaseReservedBytes(pending.sampleBytes);
+                pending.sampleBytes = 0;
+                releaseActiveSlot();
             }
             if (running.get()) {
                 log.warn(
@@ -211,20 +198,17 @@ public class TerminalStatusReporter {
         }
     }
 
-    /**
-     * Returns the number of terminal notifications still awaiting at least one acknowledgement.
-     *
-     * @return pending notification count
-     */
+    /** Returns the number of active notifications currently scheduled for delivery/retry. */
     public int getPendingCount() {
-        return pendingNotifications.size();
+        return activeNotifications.size();
     }
 
-    /**
-     * Returns the estimated bytes of terminal sample payloads currently retained in memory.
-     *
-     * @return retained sample bytes
-     */
+    /** Returns the number of lightweight state-only obligations waiting in the overflow buffer. */
+    public int getOverflowCount() {
+        return overflowMap.size();
+    }
+
+    /** Returns the estimated bytes of terminal sample payloads currently retained in memory. */
     public long getPendingSampleBytes() {
         return pendingSampleBytes.get();
     }
@@ -233,8 +217,85 @@ public class TerminalStatusReporter {
     public void shutdown() {
         running.set(false);
         scheduler.shutdownNow();
-        pendingNotifications.clear();
+        activeNotifications.clear();
+        overflowMap.clear();
+        overflowQueue.clear();
+        activeSlotCount.set(0);
         pendingSampleBytes.set(0L);
+    }
+
+    private boolean tryReserveSampleBytes(int requested) {
+        if (requested <= 0) {
+            return true;
+        }
+        while (true) {
+            long current = pendingSampleBytes.get();
+            if (current + requested > maxPendingBytes) {
+                return false;
+            }
+            if (pendingSampleBytes.compareAndSet(current, current + requested)) {
+                return true;
+            }
+        }
+    }
+
+    private void releaseReservedBytes(int bytes) {
+        if (bytes > 0) {
+            pendingSampleBytes.addAndGet(-bytes);
+        }
+    }
+
+    private boolean tryAcquireActiveSlot() {
+        while (true) {
+            int current = activeSlotCount.get();
+            if (current >= maxPendingItems) {
+                return false;
+            }
+            if (activeSlotCount.compareAndSet(current, current + 1)) {
+                return true;
+            }
+        }
+    }
+
+    private void releaseActiveSlot() {
+        activeSlotCount.decrementAndGet();
+    }
+
+    private void drainOverflowIfCapacityAvailable() {
+        while (running.get()) {
+            String nextKey = overflowQueue.peek();
+            if (nextKey == null) {
+                return;
+            }
+            if (!tryAcquireActiveSlot()) {
+                return;
+            }
+            String polledKey = overflowQueue.poll();
+            if (polledKey == null) {
+                releaseActiveSlot();
+                return;
+            }
+            OverflowState overflow = overflowMap.remove(polledKey);
+            if (overflow == null) {
+                releaseActiveSlot();
+                continue;
+            }
+            PendingNotification pending =
+                    new PendingNotification(
+                            overflow.key, overflow.location, overflow.state, 0, false, true, null);
+            if (activeNotifications.putIfAbsent(overflow.key, pending) != null) {
+                releaseActiveSlot();
+                continue;
+            }
+            try {
+                scheduler.execute(() -> attemptDeliver(pending));
+            } catch (RuntimeException rejected) {
+                if (activeNotifications.remove(overflow.key, pending)) {
+                    releaseActiveSlot();
+                }
+                return;
+            }
+        }
     }
 
     private void attemptDeliver(PendingNotification pending) {
@@ -268,7 +329,6 @@ public class TerminalStatusReporter {
 
     private void applyAck(PendingNotification pending, TaskStatusAckResponse ack) {
         if (ack == null) {
-            // Backward compatibility when talking to a legacy responder that returns void/null.
             pending.stateDelivered = true;
             releaseSample(pending);
             complete(pending);
@@ -282,7 +342,7 @@ public class TerminalStatusReporter {
         if (!pending.sampleDelivered
                 && ack.getSampleAck() != null
                 && ack.getSampleAck().isTerminal()) {
-            if (ack.getSampleAck() == TaskStatusSampleAck.CONFLICT) {
+            if (ack.getSampleAck() == TaskStatusAckResponse.SampleAck.CONFLICT) {
                 log.error(
                         "Terminal metrics sample conflict for {} (attemptSeq={}, executionId={}): {}",
                         pending.location,
@@ -322,7 +382,7 @@ public class TerminalStatusReporter {
             int bytes = pending.sampleBytes;
             if (bytes > 0) {
                 pending.sampleBytes = 0;
-                pendingSampleBytes.addAndGet(-bytes);
+                releaseReservedBytes(bytes);
             }
             pending.state = pending.state.withoutTerminalMetricsSummary();
             if (pending.onSampleSettled != null) {
@@ -332,7 +392,10 @@ public class TerminalStatusReporter {
     }
 
     private void complete(PendingNotification pending) {
-        pendingNotifications.remove(pending.key, pending);
+        if (activeNotifications.remove(pending.key, pending)) {
+            releaseActiveSlot();
+            drainOverflowIfCapacityAvailable();
+        }
     }
 
     private void scheduleRetry(PendingNotification pending, Throwable error) {
@@ -354,37 +417,42 @@ public class TerminalStatusReporter {
         }
         try {
             scheduler.schedule(() -> attemptDeliver(pending), delayMs, TimeUnit.MILLISECONDS);
-        } catch (RuntimeException rejected) {
-            if (running.get()) {
-                log.warn("Failed to schedule terminal notification retry for {}", pending.location);
-            }
+        } catch (RuntimeException ignored) {
+            // Shutdown race.
         }
     }
 
     private long computeBackoffMs(int attempt) {
-        int shift = Math.min(attempt - 1, 10);
+        long shift = Math.min(attempt - 1, 10);
         long base = Math.min(maxBackoffMs, initialBackoffMs << shift);
-        long jitter =
-                base > 1L ? ThreadLocalRandom.current().nextLong(0L, Math.max(1L, base / 4)) : 0L;
+        long jitter = base > 4 ? ThreadLocalRandom.current().nextLong(0, base / 4) : 0L;
         return Math.min(maxBackoffMs, base + jitter);
     }
 
-    private void safeRun(Runnable runnable) {
+    private static String notificationKey(TaskGroupLocation location, TaskExecutionState state) {
+        String run = state.getJobRunId() == null ? "legacy" : state.getJobRunId();
+        Long exec = state.getExecutionId();
+        return run + ":" + location + ":" + state.getAttemptSeq() + ":" + exec;
+    }
+
+    private static void safeRun(Runnable callback) {
         try {
-            runnable.run();
+            callback.run();
         } catch (Throwable t) {
-            log.warn("Post-sample callback threw exception", t);
+            log.warn("Terminal sample settlement callback threw exception", t);
         }
     }
 
-    private static String notificationKey(TaskGroupLocation location, TaskExecutionState state) {
-        return String.valueOf(state.getJobRunId())
-                + "|"
-                + location
-                + "|"
-                + state.getAttemptSeq()
-                + "|"
-                + state.getExecutionId();
+    private static final class OverflowState {
+        private final String key;
+        private final TaskGroupLocation location;
+        private final TaskExecutionState state;
+
+        private OverflowState(String key, TaskGroupLocation location, TaskExecutionState state) {
+            this.key = key;
+            this.location = location;
+            this.state = state;
+        }
     }
 
     private static final class PendingNotification {
@@ -425,15 +493,14 @@ public class TerminalStatusReporter {
 
         @Override
         public Thread newThread(Runnable r) {
-            Thread thread =
+            Thread t =
                     new Thread(
                             r,
-                            "hz."
-                                    + workerName
-                                    + ".seaTunnel.terminal-status-reporter-"
-                                    + seq.getAndIncrement());
-            thread.setDaemon(true);
-            return thread;
+                            String.format(
+                                    "hz.%s.seaTunnel.terminal-status-reporter-%d",
+                                    workerName, seq.getAndIncrement()));
+            t.setDaemon(true);
+            return t;
         }
     }
 }

@@ -25,6 +25,7 @@ import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.Map;
 import java.util.Objects;
 
@@ -138,7 +139,11 @@ public class SavepointBaselineEntryProcessor
             case STORE_BASELINE:
                 if (existing != null) {
                     if (Objects.equals(existing.getSourceJobRunId(), sourceJobRunId)
-                            && Objects.equals(existing.getSavepointId(), savepointId)) {
+                            && Objects.equals(existing.getSavepointId(), savepointId)
+                            && Arrays.equals(
+                                    existing.getBaselineMetricsBlob(),
+                                    baselineMetricsBlob == null ? new byte[0] : baselineMetricsBlob)
+                            && existing.getQuality() == quality) {
                         return Outcome.ALREADY_APPLIED;
                     }
                     return Outcome.CONFLICT;

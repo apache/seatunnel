@@ -127,6 +127,19 @@ public class SavepointBaselineRecord implements IdentifiedDataSerializable, Seri
         return jobId + ":" + savepointId;
     }
 
+    /**
+     * Builds the canonical per-pipeline storage key for a job's savepoint baseline so
+     * multi-pipeline jobs never collide on a single slot.
+     *
+     * @param jobId SeaTunnel job ID
+     * @param savepointId concrete savepoint identifier
+     * @param pipelineId pipeline identifier
+     * @return canonical per-pipeline key
+     */
+    public static String buildKey(long jobId, String savepointId, int pipelineId) {
+        return jobId + ":" + savepointId + ":p" + pipelineId;
+    }
+
     public String getSavepointKey() {
         return savepointKey;
     }

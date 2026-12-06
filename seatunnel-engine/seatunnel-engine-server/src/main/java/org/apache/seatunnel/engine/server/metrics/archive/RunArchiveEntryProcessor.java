@@ -47,7 +47,9 @@ public class RunArchiveEntryProcessor
         AUTHORIZE_PIPELINE_DISPATCH,
         MARK_TERMINAL,
         PUBLISH_JOB_COMMIT,
-        MARK_EXPIRED
+        MARK_EXPIRED,
+        MARK_EXPIRED_CLEANUP_DONE,
+        DELETE_IF_EXPIRED
     }
 
     /** Result codes returned by run manifest transitions. */
@@ -201,6 +203,21 @@ public class RunArchiveEntryProcessor
         return p;
     }
 
+    public static RunArchiveEntryProcessor markExpiredCleanupDone(long deleteAfterMs) {
+        RunArchiveEntryProcessor p = new RunArchiveEntryProcessor();
+        p.action = Action.MARK_EXPIRED_CLEANUP_DONE;
+        p.nextActionAtMs = deleteAfterMs;
+        return p;
+    }
+
+    public static RunArchiveEntryProcessor deleteIfExpired(long expectedVersion, long nowMs) {
+        RunArchiveEntryProcessor p = new RunArchiveEntryProcessor();
+        p.action = Action.DELETE_IF_EXPIRED;
+        p.expectedVersion = expectedVersion;
+        p.nowMs = nowMs;
+        return p;
+    }
+
     @Override
     public Outcome process(Map.Entry<String, RunArchiveRecord> entry) {
         RunArchiveRecord existing = entry.getValue();
@@ -306,8 +323,40 @@ public class RunArchiveEntryProcessor
                     return Outcome.VERSION_MISMATCH;
                 }
                 RunArchiveRecord expired = existing.copy();
-                expired.markExpired(nextActionAtMs);
+                expired.markExpired(nowMs, nextActionAtMs);
                 entry.setValue(expired);
+                return Outcome.APPLIED;
+
+            case MARK_EXPIRED_CLEANUP_DONE:
+                if (existing == null) {
+                    return Outcome.ABSENT;
+                }
+                if (existing.getStatus() != RunArchiveRecord.Status.EXPIRED) {
+                    return Outcome.CONFLICT;
+                }
+                if (existing.isExpiredCleanupDone()) {
+                    return Outcome.ALREADY_APPLIED;
+                }
+                RunArchiveRecord done = existing.copy();
+                done.markExpiredCleanupDone(nextActionAtMs);
+                entry.setValue(done);
+                return Outcome.APPLIED;
+
+            case DELETE_IF_EXPIRED:
+                if (existing == null) {
+                    return Outcome.ABSENT;
+                }
+                if (existing.getStatus() != RunArchiveRecord.Status.EXPIRED
+                        || !existing.isExpiredCleanupDone()) {
+                    return Outcome.CONFLICT;
+                }
+                if (expectedVersion > 0L && existing.getVersion() != expectedVersion) {
+                    return Outcome.VERSION_MISMATCH;
+                }
+                if (existing.getNextActionAtMs() > 0L && nowMs < existing.getNextActionAtMs()) {
+                    return Outcome.VERSION_MISMATCH;
+                }
+                entry.setValue(null);
                 return Outcome.APPLIED;
 
             default:
