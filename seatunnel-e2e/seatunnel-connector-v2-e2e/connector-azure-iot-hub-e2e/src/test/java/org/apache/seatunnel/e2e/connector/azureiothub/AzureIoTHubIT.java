@@ -466,14 +466,14 @@ class AzureIoTHubIT extends TestSuiteBase {
                         });
         for (String value : Arrays.asList("room 1", "a/b", "east:1", " east ")) {
             List<String> invalid = valueArgs(hub, 8000, 3, 8, "TEXT", "label");
-            invalid.add(shellArgument("property.value=" + value));
+            invalid.add(propertyArgument(value));
             expectFailure(PROPERTIES, invalid, "invalid application property");
         }
         assertEquals(1, scenario.started.getCount());
         assertTrue(scenario.attempts().isEmpty());
         assertTrue(scenario.receipts().isEmpty());
         List<String> valid = valueArgs(hub, 8000, 3, 8, "TEXT", "label");
-        valid.add(shellArgument("property.value=" + punctuation));
+        valid.add(propertyArgument(punctuation));
         runSuccessfully(PROPERTIES, valid);
         assertEquals(1, scenario.attempts().size());
         assertEquals(1, scenario.receipts().size());
@@ -555,9 +555,10 @@ class AzureIoTHubIT extends TestSuiteBase {
                         "max.payload=" + payload));
     }
 
-    // The harness joins arguments into bash -c; preserve all property bytes as one CLI argument.
-    private static String shellArgument(String value) {
-        return "'" + value.replace("'", "'\\''") + "'";
+    // Bash preserves the outer argument. The inner quotes preserve whitespace for config parsing.
+    private static String propertyArgument(String value) {
+        String assignment = "property.value=\"" + value + "\"";
+        return "'" + assignment.replace("'", "'\\''") + "'";
     }
 
     private static String jobId() {
