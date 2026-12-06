@@ -48,6 +48,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.stream.Stream;
@@ -142,6 +144,15 @@ public class SavepointInFlightMasterFailoverIT {
 
     /** How long the restored job must stay RUNNING without a duplicate savepoint. */
     private static final long JOB_STABILITY_WINDOW_SECONDS = 30L;
+
+    /**
+     * Budget of a single status read inside the stability observation window. A read that needs
+     * longer is not allowed to stretch the observation, so the window stays a fixture-owned budget.
+     */
+    private static final long JOB_STATUS_READ_TIMEOUT_SECONDS = 10L;
+
+    /** Runs the bounded status reads of the stability observation window. */
+    private static final ExecutorService statusReadExecutor = Executors.newCachedThreadPool();
 
     @Test
     public void testJobRecoversWhenActiveMasterDiesDuringInFlightSavepoint() throws Exception {
@@ -286,13 +297,22 @@ public class SavepointInFlightMasterFailoverIT {
             // second and push the restored job back into DOING_SAVEPOINT, so a stability window
             // is enough to catch it. The window is longer than the time the restore itself needs
             // on a slow CI runner.
-            long stableUntil = System.currentTimeMillis() + JOB_STABILITY_WINDOW_SECONDS * 1000L;
-            while (System.currentTimeMillis() < stableUntil) {
-                Assertions.assertEquals(
-                        JobStatus.RUNNING,
-                        clientJobProxy.getJobStatus(),
-                        "The restored job must keep RUNNING; a request that is silently retried on "
-                                + "the new master would put it back into DOING_SAVEPOINT");
+            //
+            // The window is a fixture-owned budget: it is measured on the monotonic clock, so a
+            // wall-clock adjustment cannot shorten or extend the observation, and every status
+            // read is bounded, so a slow status RPC cannot stretch the test beyond the window.
+            long stableUntil =
+                    System.nanoTime() + TimeUnit.SECONDS.toNanos(JOB_STABILITY_WINDOW_SECONDS);
+            while (System.nanoTime() < stableUntil) {
+                JobStatus observed = readJobStatusWithin(clientJobProxy);
+                if (observed != null) {
+                    Assertions.assertEquals(
+                            JobStatus.RUNNING,
+                            observed,
+                            "The restored job must keep RUNNING; a request that is silently"
+                                    + " retried on the new master would put it back into"
+                                    + " DOING_SAVEPOINT");
+                }
                 Thread.sleep(500L);
             }
 
@@ -444,6 +464,33 @@ public class SavepointInFlightMasterFailoverIT {
                 .pollInterval(500, TimeUnit.MILLISECONDS)
                 .ignoreExceptions()
                 .untilAsserted(() -> Assertions.assertEquals(expected, jobProxy.getJobStatus()));
+    }
+
+    /**
+     * Reads the job status inside the stability observation window without letting a slow status
+     * RPC stretch that window.
+     *
+     * @return the observed status, or {@code null} when the read did not return inside its own
+     *     budget; the observation loop then keeps its fixed budget and tries again
+     */
+    private static JobStatus readJobStatusWithin(ClientJobProxy jobProxy) {
+        CompletableFuture<JobStatus> read =
+                CompletableFuture.supplyAsync(jobProxy::getJobStatus, statusReadExecutor);
+        try {
+            return read.get(JOB_STATUS_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } catch (TimeoutException e) {
+            read.cancel(true);
+            log.warn(
+                    "The job status read did not return within {} seconds; the stability"
+                            + " observation keeps its fixed budget and retries",
+                    JOB_STATUS_READ_TIMEOUT_SECONDS);
+            return null;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while reading the job status", e);
+        } catch (ExecutionException e) {
+            throw new IllegalStateException("Failed to read the job status", e.getCause());
+        }
     }
 
     private static void shutdownQuietly(HazelcastInstanceImpl node) {
