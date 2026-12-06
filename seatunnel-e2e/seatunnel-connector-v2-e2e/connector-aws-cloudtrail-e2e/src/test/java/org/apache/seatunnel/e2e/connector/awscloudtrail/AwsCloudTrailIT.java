@@ -827,7 +827,8 @@ class AwsCloudTrailIT extends TestSuiteBase {
                 "lookup.start=" + (implicit ? "" : from.toString()),
                 "lookup.end=" + (implicit ? "" : to.toString()),
                 "lookup.attribute=" + attribute,
-                "lookup.value=\"" + value + "\"",
+                // Preserve the quotes through the shell so the CLI keeps the comma in the value.
+                "lookup.value='\"" + value + "\"'",
                 "lookup.pageSize=" + pageSize,
                 "lookup.pages=" + pages,
                 "lookup.bytes=" + bytes,
