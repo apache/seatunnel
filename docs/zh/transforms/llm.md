@@ -207,16 +207,63 @@ transform {
 
 `LLMMultiCatalogTransform` 会先选择 `table_transform` 条目，再考虑转换级规则。因此，对于命中条目的表，该条目会替代外层 LLM 配置。其他表在配置了转换级规则且路径匹配 `table_match_regex` 时使用该规则，否则保持不变。
 
-下面的 Transform 块展示了按表配置时需要提供的设置；可将上文示例中的 `FakeSource` 和 `Console` 块与其组合成完整任务：
+下面的完整示例会生成 `test.xyz`、`test.abc` 和 `test.www` 三张表，并通过 `plugin_input` 和 `plugin_output` 显式连接 Source、Transform 与 Console：
 
 ```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  FakeSource {
+    plugin_output = "fake"
+    tables_configs = [
+      {
+        row.num = 1
+        schema = {
+          table = "test.xyz"
+          columns = [
+            { name = id, type = int }
+            { name = name, type = string }
+          ]
+        }
+      },
+      {
+        row.num = 1
+        schema = {
+          table = "test.abc"
+          columns = [
+            { name = id, type = int }
+            { name = name, type = string }
+          ]
+        }
+      },
+      {
+        row.num = 1
+        schema = {
+          table = "test.www"
+          columns = [
+            { name = id, type = int }
+            { name = name, type = string }
+          ]
+        }
+      }
+    ]
+  }
+}
+
 transform {
   LLM {
+    plugin_input = "fake"
+    plugin_output = "llm"
+
     model_provider = OPENAI
     model = gpt-4o-mini
     api_key = sk-xxx
     prompt = "Classify the input row"
     table_match_regex = "test.a.*"
+    inference_columns = ["name"]
 
     table_transform = [
       {
@@ -230,7 +277,15 @@ transform {
     ]
   }
 }
+
+sink {
+  Console {
+    plugin_input = "llm"
+  }
+}
 ```
+
+在这些表路径中，`test.xyz` 使用精确匹配的 `table_transform` 条目，`test.abc` 因匹配 `test.a.*` 而使用外层规则，`test.www` 不匹配任何规则并保持不变，不会新增 `llm_output` 字段。运行示例前请替换占位 API 密钥。
 
 ### common options [string]
 

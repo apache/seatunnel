@@ -217,16 +217,63 @@ Controls duplicate exact `table_path` entries. `FIRST_MATCH` uses only the first
 
 `LLMMultiCatalogTransform` selects a `table_transform` entry before the transform-level rule. An entry therefore replaces the outer LLM configuration for that table. Other tables use the transform-level rule when it is configured and their table path matches `table_match_regex`; otherwise they pass through unchanged.
 
-The following transform block shows the required per-table settings. Use the `FakeSource` and `Console` blocks from the examples above to form a complete job:
+The following complete example generates `test.xyz`, `test.abc`, and `test.www`. The source, transform, and Console are connected explicitly with `plugin_input` and `plugin_output`:
 
 ```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  FakeSource {
+    plugin_output = "fake"
+    tables_configs = [
+      {
+        row.num = 1
+        schema = {
+          table = "test.xyz"
+          columns = [
+            { name = id, type = int }
+            { name = name, type = string }
+          ]
+        }
+      },
+      {
+        row.num = 1
+        schema = {
+          table = "test.abc"
+          columns = [
+            { name = id, type = int }
+            { name = name, type = string }
+          ]
+        }
+      },
+      {
+        row.num = 1
+        schema = {
+          table = "test.www"
+          columns = [
+            { name = id, type = int }
+            { name = name, type = string }
+          ]
+        }
+      }
+    ]
+  }
+}
+
 transform {
   LLM {
+    plugin_input = "fake"
+    plugin_output = "llm"
+
     model_provider = OPENAI
     model = gpt-4o-mini
     api_key = sk-xxx
     prompt = "Classify the input row"
     table_match_regex = "test.a.*"
+    inference_columns = ["name"]
 
     table_transform = [
       {
@@ -240,7 +287,15 @@ transform {
     ]
   }
 }
+
+sink {
+  Console {
+    plugin_input = "llm"
+  }
+}
 ```
+
+With these table paths, `test.xyz` uses its exact `table_transform` entry, `test.abc` uses the outer rule because it matches `test.a.*`, and `test.www` matches no rule and passes through unchanged without an `llm_output` column. Replace the placeholder API key before running the example.
 
 ### common options [string]
 
