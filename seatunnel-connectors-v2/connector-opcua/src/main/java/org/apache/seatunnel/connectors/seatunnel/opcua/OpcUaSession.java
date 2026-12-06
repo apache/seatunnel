@@ -108,7 +108,8 @@ final class OpcUaSession implements AutoCloseable {
                     || !canUseDiscoveryPath(failure.statusCode)) {
                 throw failure;
             }
-            // Some servers expose the unsecured GetEndpoints service only on a discovery path.
+            // A server may close the bootstrap channel when only the discovery path
+            // accepts GetEndpoints without a secured session.
             String discoveryPath = (address.endsWith("/") ? address : address + "/") + "discovery";
             return discoverAt(discoveryPath, deadline);
         }
@@ -118,7 +119,8 @@ final class OpcUaSession implements AutoCloseable {
         return status == StatusCodes.Bad_SecurityChecksFailed
                 || status == StatusCodes.Bad_SecurityModeRejected
                 || status == StatusCodes.Bad_SecurityPolicyRejected
-                || status == StatusCodes.Bad_TcpEndpointUrlInvalid;
+                || status == StatusCodes.Bad_TcpEndpointUrlInvalid
+                || status == StatusCodes.Bad_ConnectionClosed;
     }
 
     private EndpointDescription[] discoverAt(String address, long deadline)
