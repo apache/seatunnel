@@ -17,8 +17,6 @@
 
 package org.apache.seatunnel.core.starter.seatunnel;
 
-import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
-
 import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
@@ -133,8 +131,21 @@ public class SeaTunnelConnectorBatchCancelTest extends TestSuiteBase implements 
     private String jobStatus(TestContainer container, String jobId)
             throws IOException, InterruptedException {
         Container.ExecResult execResult = container.executeBaseCommand(new String[] {"-j", jobId});
-        ObjectNode jsonNodes = JsonUtils.parseObject(execResult.getStdout());
-        return jsonNodes.get("jobStatus").asText();
+        Assertions.assertEquals(0, execResult.getExitCode(), execResult::getStderr);
+        String stdout = execResult.getStdout();
+        // The CLI writes diagnostic log lines alongside the job detail JSON.
+        return stdout.lines()
+                .map(String::strip)
+                .filter(line -> line.startsWith("{"))
+                .map(JsonUtils::parseObject)
+                .filter(job -> jobId.equals(job.path("jobId").asText()))
+                .filter(job -> job.path("jobStatus").isTextual())
+                .map(job -> job.get("jobStatus").textValue())
+                .findFirst()
+                .orElseThrow(
+                        () ->
+                                new AssertionError(
+                                        "No status returned for job " + jobId + ":\n" + stdout));
     }
 
     private List<String> listBatchCancelJobIds(TestContainer container)
