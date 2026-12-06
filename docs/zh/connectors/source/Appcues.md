@@ -54,7 +54,7 @@ Appcues 从 Appcues Public API 读取体验配置和账户定义。使用批处�
 | `start_date` | String | 是 | — | ISO 8601 格式且带时区的本地过滤起始时间，包含边界。 |
 | `end_date` | String | 否 | 初次扫描时间 | ISO 8601 格式且带时区的过滤截止时间，不包含边界。 |
 | `resources` | 字符串列表 | 否 | 上表所列七项及顺序 | 按读取顺序选择资源，名称不能重复。 |
-| `api_url` | String | 否 | `https://api.appcues.com` | 美国或欧洲区的 HTTPS API 源地址。欧洲区使用 https://api.eu.appcues.com。 |
+| `api_url` | String | 否 | `https://api.appcues.com` | 美国或欧洲区的 HTTPS API 源地址。欧洲区使用 `https://api.eu.appcues.com`。 |
 | `max_records` | Integer | 否 | `50000` | 每个资源过滤前的响应条数上限，范围为 1 到 100000。 |
 | `max_response_bytes` | Integer | 否 | `16777216` | 压缩和解压后的响应体各自的字节上限，范围为 1024 到 33554432。 |
 | `connect_timeout_ms` | Integer | 否 | `10000` | TCP 连接超时，范围为 1 到 300000。 |
