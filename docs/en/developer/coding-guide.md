@@ -36,7 +36,9 @@ After the build, run the checks from the same checkout. Repeat this command when
 bash tools/architecture/check_architecture.sh
 ```
 
-`MultiTableSink` implements `SeaTunnelSink` and `SupportSchemaEvolutionSink`. Before adding an interface directly or through inheritance, discuss the contract on the dev mailing list at `dev@seatunnel.apache.org`.
+The engine-facing `MultiTableSink` implements `SeaTunnelSink` and `SupportSchemaEvolutionSink`. Its `MultiTableSinkWriter` implements `SinkWriter` and `SupportSchemaEvolutionSinkWriter`. Discuss new interface contracts on either wrapper, including inherited contracts, on the dev mailing list at `dev@seatunnel.apache.org`.
+
+Connectors that implement `SupportMultiTableSink` must return a `SupportMultiTableSinkWriter` from both `createWriter` and `restoreWriter`. A connector can implement additional capabilities, such as `SupportSaveMode` on its sink or `SupportRowLevelErrorClassifier` on its writer.
 
 ## How To Submit A High Quality Pull Request
 

@@ -36,7 +36,9 @@ connectors=$(python3 tools/architecture/check_connector_registration.py --maven-
 bash tools/architecture/check_architecture.sh
 ```
 
-`MultiTableSink` 当前直接实现 `SeaTunnelSink` 和 `SupportSchemaEvolutionSink`。直接实现或通过继承引入新接口前，请先发邮件到 `dev@seatunnel.apache.org` 讨论契约。
+面向引擎的 `MultiTableSink` 实现 `SeaTunnelSink` 和 `SupportSchemaEvolutionSink`，`MultiTableSinkWriter` 实现 `SinkWriter` 和 `SupportSchemaEvolutionSinkWriter`。给这两个包装类引入新的接口契约（包括通过继承引入）前，请先发邮件到 `dev@seatunnel.apache.org` 讨论。
+
+声明支持 `SupportMultiTableSink` 的 Connector，其 `createWriter` 和 `restoreWriter` 都必须返回实现 `SupportMultiTableSinkWriter` 的 Writer。Connector 可以按需实现其他接口，例如 Sink 的 `SupportSaveMode` 或 Writer 的 `SupportRowLevelErrorClassifier`。
 
 ## 如何提交一个高质量的Pull Request
 

@@ -19,6 +19,7 @@ package org.apache.seatunnel.architecture;
 
 import org.apache.seatunnel.architecture.rules.ConnectorOptionRules;
 import org.apache.seatunnel.architecture.rules.LibraryDependencyRules;
+import org.apache.seatunnel.architecture.rules.MultiTableSinkRules;
 
 import org.junit.jupiter.api.Test;
 
@@ -94,7 +95,8 @@ class ConnectorArchitectureTest {
 
     /**
      * Requires concrete Factory classes to be registered in their module's SPI file and each
-     * provider entry to name a valid Factory in that module.
+     * provider entry to name a valid Factory in that module. Checks the writer contracts of
+     * multi-table sinks using the same compiled connector classes.
      *
      * <p>The combined bytecode import resolves shared base types. Registration and provider
      * ownership are still checked against each module's own output. Providers must be public,
@@ -109,6 +111,7 @@ class ConnectorArchitectureTest {
         classpath.add(productionOutput("seatunnel-api"));
 
         JavaClasses types = importClasses(classpath.toArray(new Path[0]));
+        MultiTableSinkRules.checkConnectorWriterContracts(types);
         List<JavaClass> factories =
                 types.stream()
                         .filter(type -> isConcrete(type) && type.isAssignableTo(FACTORY))
