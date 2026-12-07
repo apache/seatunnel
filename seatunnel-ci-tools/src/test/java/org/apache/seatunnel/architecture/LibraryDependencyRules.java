@@ -20,6 +20,7 @@ package org.apache.seatunnel.architecture;
 import com.tngtech.archunit.core.domain.Dependency;
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
+import com.tngtech.archunit.core.domain.JavaMethodCall;
 import com.tngtech.archunit.lang.ArchCondition;
 import com.tngtech.archunit.lang.ConditionEvents;
 import com.tngtech.archunit.lang.SimpleConditionEvent;
@@ -69,9 +70,7 @@ final class LibraryDependencyRules {
         return false;
     }
 
-    /**
-     * Checks bytecode for unshaded libraries and engine future calls without an explicit executor.
-     */
+    /** Checks production bytecode for unshaded libraries. */
     static void check(JavaClasses classes) {
         classes()
                 .should(
@@ -98,31 +97,40 @@ final class LibraryDependencyRules {
                         })
                 .because("SeaTunnel exposes these libraries under its shade prefix")
                 .check(classes);
+    }
+
+    /** Checks the resolved method so inherited JDK overloads are subject to the same rule. */
+    static void checkAsyncCalls(JavaClasses origins) {
         noClasses()
-                .that()
-                .resideInAPackage("org.apache.seatunnel.engine..")
-                .and()
-                .resideOutsideOfPackage("org.apache.seatunnel.engine.e2e..")
                 .should()
                 .callMethodWhere(
                         describe(
                                 "schedule asynchronous work on the JDK common pool",
-                                call ->
-                                        (call.getTargetOwner()
-                                                                .isEquivalentTo(
-                                                                        CompletableFuture.class)
-                                                        || call.getTargetOwner()
-                                                                .isEquivalentTo(
-                                                                        CompletionStage.class))
-                                                && call.getTarget().getName().endsWith("Async")
-                                                && call.getTarget().getRawParameterTypes().stream()
-                                                        .noneMatch(
-                                                                type ->
-                                                                        type.isEquivalentTo(
-                                                                                Executor.class))))
+                                LibraryDependencyRules::usesImplicitExecutor))
                 .because(
                         "engine tasks must use the engine executor or supply an executor explicitly")
-                .allowEmptyShould(true)
-                .check(classes);
+                .check(origins);
+    }
+
+    private static boolean usesImplicitExecutor(JavaMethodCall call) {
+        if (!call.getTarget().getName().endsWith("Async")
+                || call.getTarget().getRawParameterTypes().stream()
+                        .anyMatch(type -> type.isEquivalentTo(Executor.class))) {
+            return false;
+        }
+        JavaClass owner = call.getTargetOwner();
+        if (!owner.isAssignableTo(CompletableFuture.class)
+                && !owner.isAssignableTo(CompletionStage.class)) {
+            return false;
+        }
+        // JDK types can be stubs in the production import. A project override is imported
+        // together with its callers and its own calls are checked independently.
+        return call.getTarget()
+                .resolveMember()
+                .map(
+                        method ->
+                                method.getOwner().isEquivalentTo(CompletableFuture.class)
+                                        || method.getOwner().isEquivalentTo(CompletionStage.class))
+                .orElse(true);
     }
 }

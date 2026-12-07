@@ -17,48 +17,35 @@
 
 package org.apache.seatunnel.architecture;
 
-import org.objectweb.asm.ClassReader;
-import org.objectweb.asm.Opcodes;
-import org.objectweb.asm.tree.AbstractInsnNode;
-import org.objectweb.asm.tree.ClassNode;
-import org.objectweb.asm.tree.FieldInsnNode;
-import org.objectweb.asm.tree.LdcInsnNode;
-import org.objectweb.asm.tree.MethodInsnNode;
-import org.objectweb.asm.tree.MethodNode;
-
-import com.github.javaparser.StaticJavaParser;
-import com.github.javaparser.ast.body.EnumConstantDeclaration;
-import com.github.javaparser.ast.body.EnumDeclaration;
 import com.tngtech.archunit.core.domain.JavaClass;
-import com.tngtech.archunit.core.domain.JavaMethod;
-import com.tngtech.archunit.core.domain.JavaModifier;
 
 import javax.xml.xpath.XPathFactory;
 
+import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.Reader;
+import java.lang.reflect.Method;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Properties;
 import java.util.TreeMap;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Checks plugin discovery mappings against the registered factories and their Maven artifacts. */
 final class ConnectorPluginMappingRules {
-    private static final String FACTORY_IDENTIFIER = "factoryIdentifier";
-    private static final String STRING_GETTER = "()Ljava/lang/String;";
-    private static final String FILE_SYSTEM_TYPE =
-            "org/apache/seatunnel/connectors/seatunnel/file/config/FileSystemType";
+    private static final String FACTORY = "org.apache.seatunnel.api.table.factory.Factory";
 
     /** Prevents instantiation of the static mapping rules. */
     private ConnectorPluginMappingRules() {}
@@ -68,30 +55,33 @@ final class ConnectorPluginMappingRules {
      */
     static void check(Path repository, Map<Path, List<JavaClass>> factoriesByModule)
             throws Exception {
-        Map<String, String> fileSystemNames = fileSystemNames(repository);
         Map<String, String> expected = new TreeMap<>();
         for (Map.Entry<Path, List<JavaClass>> entry : factoriesByModule.entrySet()) {
-            String artifact = artifactId(entry.getKey());
-            for (JavaClass factory : entry.getValue()) {
-                List<Role> roles =
-                        Arrays.stream(Role.values())
-                                .filter(role -> factory.isAssignableTo(role.factoryType))
-                                .collect(Collectors.toList());
-                if (roles.isEmpty()) {
-                    continue;
-                }
-                String identifier = factoryIdentifier(factory, fileSystemNames);
-                for (Role role : roles) {
-                    String key = role.mappingKey(identifier);
-                    String previous = expected.putIfAbsent(key, artifact);
-                    assertTrue(
-                            previous == null,
-                            () ->
-                                    key
-                                            + " is declared by factories in "
-                                            + previous
-                                            + " and "
-                                            + artifact);
+            Path module = entry.getKey();
+            String artifact = artifactId(module);
+            try (URLClassLoader loader = connectorClassLoader(module)) {
+                Method identifier = loader.loadClass(FACTORY).getMethod("factoryIdentifier");
+                for (JavaClass factory : entry.getValue()) {
+                    List<Role> roles =
+                            Arrays.stream(Role.values())
+                                    .filter(role -> factory.isAssignableTo(role.factoryType))
+                                    .collect(Collectors.toList());
+                    if (roles.isEmpty()) {
+                        continue;
+                    }
+                    String name = factoryIdentifier(loader, identifier, factory.getName());
+                    for (Role role : roles) {
+                        String key = role.mappingKey(name);
+                        String previous = expected.putIfAbsent(key, artifact);
+                        assertTrue(
+                                previous == null,
+                                () ->
+                                        key
+                                                + " is declared by factories in "
+                                                + previous
+                                                + " and "
+                                                + artifact);
+                    }
                 }
             }
         }
@@ -145,97 +135,37 @@ final class ConnectorPluginMappingRules {
         return normalized;
     }
 
-    /** Reads the canonical file connector names from the shared enum without loading it. */
-    private static Map<String, String> fileSystemNames(Path repository) throws IOException {
-        Path source =
-                repository
-                        .resolve(
-                                "seatunnel-connectors-v2/connector-file/connector-file-base/src/main/java")
-                        .resolve(FILE_SYSTEM_TYPE + ".java");
-        EnumDeclaration type =
-                StaticJavaParser.parse(source)
-                        .getEnumByName("FileSystemType")
-                        .orElseThrow(
-                                () ->
-                                        new IllegalStateException(
-                                                "Missing FileSystemType in " + source));
-        return type.getEntries().stream()
-                .collect(
-                        Collectors.toMap(
-                                EnumConstantDeclaration::getNameAsString,
-                                entry -> entry.getArgument(0).asStringLiteralExpr().asString()));
+    /** Uses the producing module's classpath so connector dependency versions stay isolated. */
+    private static URLClassLoader connectorClassLoader(Path module) throws IOException {
+        Path target = module.resolve("target");
+        Path classpath = target.resolve("factory-classpath.txt");
+        assertTrue(
+                Files.isRegularFile(classpath),
+                () -> "Missing " + classpath + ". Package the connector modules first.");
+        String dependencies =
+                new String(Files.readAllBytes(classpath), StandardCharsets.UTF_8).trim();
+        List<URL> urls = new ArrayList<>();
+        urls.add(target.resolve("classes").toUri().toURL());
+        for (String entry : dependencies.split(Pattern.quote(File.pathSeparator))) {
+            urls.add(Paths.get(entry).toUri().toURL());
+        }
+        return new URLClassLoader(
+                urls.toArray(new URL[0]), ClassLoader.getSystemClassLoader().getParent());
     }
 
-    /** Reads a constant identifier or a shared file-system name without instantiating a factory. */
-    private static String factoryIdentifier(JavaClass factory, Map<String, String> fileSystemNames)
-            throws IOException {
-        JavaMethod method =
-                Stream.concat(
-                                factory.getClassHierarchy().stream(),
-                                factory.getAllRawInterfaces().stream())
-                        .map(type -> type.tryGetMethod(FACTORY_IDENTIFIER))
-                        .filter(Optional::isPresent)
-                        .map(Optional::get)
-                        .filter(
-                                candidate ->
-                                        !candidate.getModifiers().contains(JavaModifier.ABSTRACT))
-                        .findFirst()
-                        .orElseThrow(
-                                () ->
-                                        new IllegalStateException(
-                                                "No factoryIdentifier in " + factory.getName()));
-        ClassNode owner = new ClassNode(Opcodes.ASM9);
-        try (InputStream bytes =
-                method.getOwner()
-                        .getSource()
-                        .orElseThrow(() -> new IllegalStateException("No bytecode for " + method))
-                        .getUri()
-                        .toURL()
-                        .openStream()) {
-            new ClassReader(bytes).accept(owner, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+    /** Invokes the SPI with the connector's context class loader, as plugin discovery does. */
+    static String factoryIdentifier(ClassLoader loader, Method identifier, String provider) {
+        Thread thread = Thread.currentThread();
+        ClassLoader previous = thread.getContextClassLoader();
+        try {
+            thread.setContextClassLoader(loader);
+            Object factory = loader.loadClass(provider).getConstructor().newInstance();
+            return (String) identifier.invoke(factory);
+        } catch (ReflectiveOperationException | LinkageError e) {
+            throw new IllegalStateException("Cannot read factoryIdentifier() from " + provider, e);
+        } finally {
+            thread.setContextClassLoader(previous);
         }
-        MethodNode identifier =
-                owner.methods.stream()
-                        .filter(
-                                candidate ->
-                                        candidate.name.equals(FACTORY_IDENTIFIER)
-                                                && candidate.desc.equals(STRING_GETTER))
-                        .findFirst()
-                        .orElseThrow(() -> new IllegalStateException("No bytecode for " + method));
-        AbstractInsnNode[] code =
-                Arrays.stream(identifier.instructions.toArray())
-                        .filter(instruction -> instruction.getOpcode() >= 0)
-                        .toArray(AbstractInsnNode[]::new);
-        if (code.length == 2
-                && code[0] instanceof LdcInsnNode
-                && code[1].getOpcode() == Opcodes.ARETURN) {
-            Object literal = ((LdcInsnNode) code[0]).cst;
-            if (literal instanceof String) {
-                return (String) literal;
-            }
-        }
-        if (code.length == 3
-                && code[0] instanceof FieldInsnNode
-                && code[1] instanceof MethodInsnNode
-                && code[2].getOpcode() == Opcodes.ARETURN) {
-            FieldInsnNode field = (FieldInsnNode) code[0];
-            MethodInsnNode getter = (MethodInsnNode) code[1];
-            if (field.getOpcode() == Opcodes.GETSTATIC
-                    && field.owner.equals(FILE_SYSTEM_TYPE)
-                    && getter.getOpcode() == Opcodes.INVOKEVIRTUAL
-                    && getter.owner.equals(FILE_SYSTEM_TYPE)
-                    && getter.name.equals("getFileSystemPluginName")
-                    && getter.desc.equals(STRING_GETTER)) {
-                String name = fileSystemNames.get(field.name);
-                if (name != null) {
-                    return name;
-                }
-            }
-        }
-        throw new IllegalStateException(
-                "Cannot resolve the mapped identifier of "
-                        + factory.getName()
-                        + " from its compiled factoryIdentifier() without loading the connector");
     }
 
     /** Distinguishes the two independently discoverable roles a connector can publish. */

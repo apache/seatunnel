@@ -22,19 +22,31 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 
 import com.tngtech.archunit.core.domain.JavaClasses;
+import com.tngtech.archunit.core.importer.ClassFileImporter;
 
 import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 
+import static com.tngtech.archunit.base.DescribedPredicate.describe;
+import static com.tngtech.archunit.core.domain.JavaClass.Predicates.equivalentTo;
+import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAPackage;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static org.apache.seatunnel.architecture.ArchitectureClasses.importClasses;
 import static org.apache.seatunnel.architecture.ArchitectureClasses.productionOutput;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.DynamicTest.dynamicTest;
 
 /** Checks the production dependency boundaries in the current engine reactor. */
 class EngineArchitectureTest {
     private static final String CORE = "org.apache.seatunnel.engine.core..";
     private static final String CLIENT = "org.apache.seatunnel.engine.client..";
+    private static final String CONNECTORS = "org.apache.seatunnel.connectors..";
     private static final String SERVER = "org.apache.seatunnel.engine.server..";
     private static final String LAUNCHER = "org.apache.seatunnel.core.starter.seatunnel..";
 
@@ -50,43 +62,91 @@ class EngineArchitectureTest {
         "com.hazelcast.."
     };
 
-    /** Keeps storage and serializer modules free of engine layers and concrete backends. */
-    @TestFactory
-    Stream<DynamicTest> storageAndSerializerContracts() {
-        return Stream.of(
-                        "seatunnel-engine-serializer/serializer-api",
-                        "seatunnel-engine-serializer/serializer-protobuf",
-                        "seatunnel-engine-storage/checkpoint-storage-api",
-                        "seatunnel-engine-storage/imap-storage-api")
-                .map(module -> boundary(module, CONTRACT_FORBIDDEN));
-    }
-
-    /**
-     * Prevents lower engine layers from depending on consumers and keeps client and server apart.
-     */
+    /** Import callers and engine overrides together so inherited methods can be resolved. */
     @TestFactory
     Stream<DynamicTest> engineLayers() {
-        return Stream.of(
-                boundary("seatunnel-engine-common", CORE, CLIENT, SERVER, LAUNCHER),
-                boundary("seatunnel-engine-core", CLIENT, SERVER, LAUNCHER),
-                boundary("seatunnel-engine-client", SERVER, LAUNCHER),
-                boundary("seatunnel-engine-server", CLIENT, LAUNCHER));
+        Map<Path, String[]> boundaries = new LinkedHashMap<>();
+        boundaries.put(
+                output("seatunnel-engine-common"),
+                new String[] {CORE, CLIENT, SERVER, LAUNCHER, CONNECTORS});
+        boundaries.put(
+                output("seatunnel-engine-core"),
+                new String[] {CLIENT, SERVER, LAUNCHER, CONNECTORS});
+        boundaries.put(
+                output("seatunnel-engine-client"), new String[] {SERVER, LAUNCHER, CONNECTORS});
+        boundaries.put(
+                output("seatunnel-engine-server"), new String[] {CLIENT, LAUNCHER, CONNECTORS});
+        boundaries.put(output("seatunnel-engine-serializer/serializer-api"), CONTRACT_FORBIDDEN);
+        boundaries.put(
+                output("seatunnel-engine-serializer/serializer-protobuf"), CONTRACT_FORBIDDEN);
+        boundaries.put(
+                output("seatunnel-engine-storage/checkpoint-storage-api"), CONTRACT_FORBIDDEN);
+        boundaries.put(output("seatunnel-engine-storage/imap-storage-api"), CONTRACT_FORBIDDEN);
+
+        JavaClasses engine = importClasses(boundaries.keySet().toArray(new Path[0]));
+        return boundaries.entrySet().stream()
+                .map(entry -> boundary(engine, entry.getKey(), entry.getValue()));
     }
 
-    /**
-     * Names the module in the test report and fails when its classes reference a forbidden package.
-     */
-    private static DynamicTest boundary(String module, String... forbiddenPackages) {
+    private static Path output(String module) {
+        return productionOutput("seatunnel-engine/" + module);
+    }
+
+    private static DynamicTest boundary(JavaClasses engine, Path output, String[] forbidden) {
+        String module = output.getParent().getParent().getFileName().toString();
         return dynamicTest(
                 module,
-                () ->
-                        noClasses()
-                                .should()
-                                .dependOnClassesThat()
-                                .resideInAnyPackage(forbiddenPackages)
-                                .because(
-                                        "engine components must not depend on higher layers or implementations")
-                                .check(productionClasses(module)));
+                () -> {
+                    JavaClasses origins =
+                            engine.that(
+                                    describe(
+                                            "are compiled in " + module,
+                                            type ->
+                                                    Paths.get(type.getSource().get().getUri())
+                                                            .startsWith(output)));
+                    LibraryDependencyRules.check(origins);
+                    LibraryDependencyRules.checkAsyncCalls(
+                            origins.that(resideInAPackage("org.apache.seatunnel.engine..")));
+                    noClasses()
+                            .should()
+                            .dependOnClassesThat()
+                            .resideInAnyPackage(forbidden)
+                            .because(
+                                    "engine components must not depend on higher layers or implementations")
+                            .check(origins);
+                });
+    }
+
+    @Test
+    void inheritedAsyncOverloadsRequireAnExecutor() {
+        JavaClasses fixtures =
+                new ClassFileImporter().importClasses(AsyncCalls.class, EngineFuture.class);
+        AssertionError failure =
+                assertThrows(
+                        AssertionError.class,
+                        () ->
+                                LibraryDependencyRules.checkAsyncCalls(
+                                        fixtures.that(equivalentTo(AsyncCalls.class))));
+        assertTrue(failure.getMessage().contains("thenRunAsync"));
+        LibraryDependencyRules.checkAsyncCalls(fixtures.that(equivalentTo(EngineFuture.class)));
+    }
+
+    private static class AsyncCalls {
+        void inherited(EngineFuture future) {
+            future.thenRunAsync(() -> {});
+        }
+    }
+
+    private static class EngineFuture extends CompletableFuture<Void> {
+        @Override
+        public CompletableFuture<Void> thenAcceptAsync(Consumer<? super Void> action) {
+            return super.thenAcceptAsync(action, Runnable::run);
+        }
+
+        void allowed() {
+            thenAcceptAsync(value -> {});
+            thenRunAsync(() -> {}, Runnable::run);
+        }
     }
 
     /** Checks job-state bytecode for required serialization IDs with shared API types available. */
@@ -98,13 +158,5 @@ class EngineArchitectureTest {
                         productionOutput("seatunnel-engine/seatunnel-engine-core"),
                         productionOutput("seatunnel-api"),
                         productionOutput("seatunnel-common")));
-    }
-
-    /** Imports one engine module and applies the shared library dependency rules. */
-    private static JavaClasses productionClasses(String module) {
-        Path output = productionOutput("seatunnel-engine/" + module);
-        JavaClasses classes = importClasses(output);
-        LibraryDependencyRules.check(classes);
-        return classes;
     }
 }

@@ -20,6 +20,20 @@
 | seatunnel-transforms-v2                | SeaTunnel transform V2 模块, transform V2 处于社区重点开发中                  |
 | seatunnel-translation                  | SeaTunnel translation 模块, 用来适配Connector V2 和其他计算引擎， 例如Spark、Flink等 |
 
+## 在本地运行架构检查
+
+使用 JDK 17 和 Python 3，在仓库根目录执行与架构检查 CI 相同的命令。
+
+```bash
+connector_modules=$(python3 tools/architecture/check_connector_registration.py --maven-projects)
+./mvnw -B -T 1C -Pci -pl ":seatunnel-engine-client,$connector_modules" -am \
+  -Dmaven.test.skip=true -DskipUT=true \
+  -Dskip.ui=true -Dlicense.skipAddThirdParty=true package
+bash tools/architecture/check_architecture.sh
+```
+
+Maven 会编译引擎和连接器，并生成每个连接器加载 Factory 所需的类路径。修改生产代码或依赖后，或遇到缺少编译产物或 `factory-classpath.txt` 的提示时，请重新执行构建步骤。只修改架构测试或注册信息时，可以单独执行最后一条命令。
+
 ## 如何提交一个高质量的Pull Request
 
 1. 创建实体类的时候使用 `lombok` 插件的注解(`@Data` `@Getter` `@Setter` `@NonNull` 等)来减少代码量。在编码过程中优先使用 lombok 插件是一个很好的习惯。

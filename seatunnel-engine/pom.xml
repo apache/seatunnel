@@ -38,6 +38,7 @@
     <properties>
         <!-- Only protected modules bind these executions to validate. -->
         <engine.layer.check.phase>none</engine.layer.check.phase>
+        <engine.connector.check.phase>${engine.layer.check.phase}</engine.connector.check.phase>
         <engine.contract.check.phase>none</engine.contract.check.phase>
 
         <!--  SeaTunnel Engine use     -->
@@ -96,6 +97,27 @@
                                             <include>*:*:*:*:test</include>
                                         </includes>
                                         <message>Common, core and client code must not depend on server or launcher assemblies.</message>
+                                    </bannedDependencies>
+                                </rules>
+                            </configuration>
+                        </execution>
+                        <execution>
+                            <id>enforce-engine-connector-dependencies</id>
+                            <goals>
+                                <goal>enforce</goal>
+                            </goals>
+                            <phase>${engine.connector.check.phase}</phase>
+                            <configuration>
+                                <rules>
+                                    <bannedDependencies>
+                                        <searchTransitive>true</searchTransitive>
+                                        <excludes>
+                                            <exclude>org.apache.seatunnel:connector-*</exclude>
+                                        </excludes>
+                                        <includes>
+                                            <include>*:*:*:*:test</include>
+                                        </includes>
+                                        <message>Engine runtime modules must use the connector API. Connector artifacts belong on the test classpath only.</message>
                                     </bannedDependencies>
                                 </rules>
                             </configuration>

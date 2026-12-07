@@ -172,6 +172,27 @@ class ConnectorArchitectureTest {
                                         + " (first declared on line 2)"));
     }
 
+    @Test
+    void readsDelegatedFactoryIdentifier() throws ReflectiveOperationException {
+        Class<DelegatingFactory> provider = DelegatingFactory.class;
+        assertEquals(
+                "example",
+                ConnectorPluginMappingRules.factoryIdentifier(
+                        provider.getClassLoader(),
+                        provider.getMethod("factoryIdentifier"),
+                        provider.getName()));
+    }
+
+    public static class DelegatingFactory {
+        public String factoryIdentifier() {
+            return identifier();
+        }
+
+        private static String identifier() {
+            return "example";
+        }
+    }
+
     /** Removing a sink mapping must fail even if the same artifact still has a source mapping. */
     @Test
     void requiresBothRolesOfTheSameArtifact() {

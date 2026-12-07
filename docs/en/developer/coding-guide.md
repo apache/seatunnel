@@ -20,6 +20,20 @@ This guide documents an overview of the current Apache SeaTunnel modules and bes
 | seatunnel-transforms-v2                | SeaTunnel transform V2 module, currently transform V2 is under development and the community will focus on it                                      |
 | seatunnel-translation                  | SeaTunnel translation module, used to adapt Connector V2 and other computing engines such as Spark, Flink etc...                                   |
 
+## Run the architecture checks locally
+
+Use JDK 17 and Python 3. From the repository root, run the same commands as the architecture CI job.
+
+```bash
+connector_modules=$(python3 tools/architecture/check_connector_registration.py --maven-projects)
+./mvnw -B -T 1C -Pci -pl ":seatunnel-engine-client,$connector_modules" -am \
+  -Dmaven.test.skip=true -DskipUT=true \
+  -Dskip.ui=true -Dlicense.skipAddThirdParty=true package
+bash tools/architecture/check_architecture.sh
+```
+
+The Maven step builds the engine and connector classes and writes each connector’s factory classpath. Run it again after changing production code or dependencies, or if the check reports missing classes or a missing `factory-classpath.txt`. While editing only architecture tests or registration metadata, you can rerun the final command on its own.
+
 ## How To Submit A High Quality Pull Request
 
 1. Create entity classes using annotations in the `lombok` plugin (`@Data` `@Getter` `@Setter` `@NonNull` etc...) to reduce the amount of code. It's a good practice to prioritize the use of lombok plugins in your coding process.
