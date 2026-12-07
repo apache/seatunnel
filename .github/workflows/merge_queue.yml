@@ -49,7 +49,7 @@ jobs:
             -D"license.skipAddThirdParty"=true -D"skip.ui"=true \
             --no-snapshot-updates
       # The reactor build above has already produced the classes and run Maven Enforcer.
-      - name: Check Java architecture and connector registration
+      - name: Run architecture checks
         run: bash tools/architecture/check_architecture.sh
       # Build the opt-in seatunnel-benchmarks module with its dedicated profile.
       - name: Compile benchmark main and test sources
