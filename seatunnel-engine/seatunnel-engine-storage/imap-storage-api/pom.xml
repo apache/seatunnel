@@ -30,22 +30,11 @@
     <artifactId>imap-storage-api</artifactId>
     <name>SeaTunnel : Engine : Storage : IMap Storage Api</name>
 
+    <properties>
+        <engine.contract.check.phase>validate</engine.contract.check.phase>
+    </properties>
+
     <dependencies>
 
     </dependencies>
-
-    <build>
-        <plugins>
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-enforcer-plugin</artifactId>
-                <executions>
-                    <execution>
-                        <id>enforce-engine-contract-dependencies</id>
-                        <phase>validate</phase>
-                    </execution>
-                </executions>
-            </plugin>
-        </plugins>
-    </build>
 </project>

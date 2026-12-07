@@ -36,6 +36,10 @@
     </modules>
 
     <properties>
+        <!-- Only protected modules bind these executions to validate. -->
+        <engine.layer.check.phase>none</engine.layer.check.phase>
+        <engine.contract.check.phase>none</engine.contract.check.phase>
+
         <!--  SeaTunnel Engine use     -->
         <disruptor.version>3.4.4</disruptor.version>
         <oshi.version>6.6.5</oshi.version>
@@ -73,14 +77,13 @@
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-enforcer-plugin</artifactId>
                     <version>3.4.1</version>
-                    <!-- Child modules opt in by binding an execution to validate. -->
                     <executions>
                         <execution>
                             <id>enforce-engine-layer-direction</id>
                             <goals>
                                 <goal>enforce</goal>
                             </goals>
-                            <phase>none</phase>
+                            <phase>${engine.layer.check.phase}</phase>
                             <configuration>
                                 <rules>
                                     <bannedDependencies>
@@ -102,7 +105,7 @@
                             <goals>
                                 <goal>enforce</goal>
                             </goals>
-                            <phase>none</phase>
+                            <phase>${engine.contract.check.phase}</phase>
                             <configuration>
                                 <rules>
                                     <bannedDependencies>

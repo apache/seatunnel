@@ -23,9 +23,9 @@ Run the same architecture check as pull-request CI from the repository root.
 bash tools/github/check_engine_architecture.sh --build
 ```
 
-Without `--build`, the script checks existing production output. The merge queue uses
-`--all-connectors` after its regular Maven build. Missing or empty output in the selected
-engine modules or any required connector fails the check.
+Without `--build`, the script checks existing production output. After a complete connector
+build, pass `--all-connectors` to require output for every connector. Missing or empty output
+in the selected engine modules or any required connector fails the check.
 
 ArchUnit checks that common, core and client code do not reference higher engine layers and that
 server code does not reference the client or CLI. Serializer and storage contracts cannot
@@ -36,10 +36,15 @@ classes declare a valid `serialVersionUID` now reads compiled classes.
 
 The connector options rule checks that concrete sources and sinks have matching `*Options`
 classes. It reads the connector artifacts already built in the engine job and checks all
-connector modules in the merge queue. The existing source check keeps repository-wide
-coverage on pull requests without building every connector again.
+connector modules when requested with `--all-connectors`. The existing source check keeps
+repository-wide coverage on pull requests without building every connector again.
 
 Maven Enforcer checks the selected modules' direct and transitive dependencies during
 `validate`, including dependencies that production code never imports. Test-only dependencies
-are allowed. These rules support the current engine layout and do not remove Hazelcast from
-the existing server, core, common or client implementations.
+are allowed. The rules are defined in the engine parent POM. A protected module sets
+`engine.layer.check.phase` or `engine.contract.check.phase` to `validate` for its boundary.
+These rules support the current engine layout and do not remove Hazelcast from the existing
+server, core, common or client implementations.
+
+Pull requests run the ArchUnit gate. The merge queue runs Enforcer as part of its existing Maven
+build, without rerunning ArchUnit.

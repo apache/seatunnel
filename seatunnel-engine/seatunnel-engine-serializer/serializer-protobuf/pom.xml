@@ -30,6 +30,10 @@
     <artifactId>serializer-protobuf</artifactId>
     <name>SeaTunnel : Engine : Serializer : Protobuf</name>
 
+    <properties>
+        <engine.contract.check.phase>validate</engine.contract.check.phase>
+    </properties>
+
     <dependencies>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
@@ -45,19 +49,4 @@
             <artifactId>protostuff-runtime</artifactId>
         </dependency>
     </dependencies>
-
-    <build>
-        <plugins>
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-enforcer-plugin</artifactId>
-                <executions>
-                    <execution>
-                        <id>enforce-engine-contract-dependencies</id>
-                        <phase>validate</phase>
-                    </execution>
-                </executions>
-            </plugin>
-        </plugins>
-    </build>
 </project>

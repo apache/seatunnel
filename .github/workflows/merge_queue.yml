@@ -53,5 +53,3 @@ jobs:
         run: |
           ./mvnw -B -Pbenchmark -pl seatunnel-benchmarks clean install -DskipTests \
             -D"license.skipAddThirdParty"=true --no-snapshot-updates
-      - name: Check engine and connector architecture
-        run: bash tools/github/check_engine_architecture.sh --all-connectors

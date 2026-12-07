@@ -25,6 +25,10 @@
     <artifactId>seatunnel-engine-client</artifactId>
     <name>SeaTunnel : Engine : Client</name>
 
+    <properties>
+        <engine.layer.check.phase>validate</engine.layer.check.phase>
+    </properties>
+
     <dependencies>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
@@ -102,19 +106,4 @@
             <scope>test</scope>
         </dependency>
     </dependencies>
-
-    <build>
-        <plugins>
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-enforcer-plugin</artifactId>
-                <executions>
-                    <execution>
-                        <id>enforce-engine-layer-direction</id>
-                        <phase>validate</phase>
-                    </execution>
-                </executions>
-            </plugin>
-        </plugins>
-    </build>
 </project>

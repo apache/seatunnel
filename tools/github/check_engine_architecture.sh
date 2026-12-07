@@ -29,7 +29,7 @@ case "$*" in
             -Dskip.ui=true -Dlicense.skipAddThirdParty=true package
         ;;
     --all-connectors)
-        # The merge queue already built the complete connector reactor and ran Maven validate.
+        # A complete connector build is required for this optional local check.
         all_connectors=true
         ;;
     '')
