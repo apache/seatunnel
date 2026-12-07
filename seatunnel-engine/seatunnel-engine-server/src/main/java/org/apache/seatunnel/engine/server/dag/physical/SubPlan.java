@@ -51,6 +51,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 @Data
@@ -137,6 +138,23 @@ public class SubPlan {
     private AtomicInteger pipelineRestoreNum;
 
     private final Object restoreLock = new Object();
+
+    /**
+     * Monotonic timestamp of the moment the pipeline entered its current restore backoff, or 0 when
+     * no backoff has run yet.
+     *
+     * <p>Recorded by the engine itself at the start of {@link #awaitRestoreBackoff()}, so an
+     * observer does not have to sample its own clock after it noticed the restore counter. Such a
+     * sample is late by an unbounded observation latency, which would let a cancel issued after the
+     * backoff had already expired satisfy an assertion that is supposed to prove the cancel
+     * interrupted the backoff.
+     */
+    private final AtomicLong restoreBackoffEntryNanos = new AtomicLong();
+
+    /** @return the monotonic timestamp of the last restore backoff entry, 0 when no backoff ran */
+    public long getRestoreBackoffEntryNanos() {
+        return restoreBackoffEntryNanos.get();
+    }
 
     private volatile PipelineStatus currPipelineStatus;
 
@@ -676,8 +694,9 @@ public class SubPlan {
      * what to do with {@link #isRestoreRevoked()}.
      */
     private void awaitRestoreBackoff() {
-        long deadlineNanos =
-                System.nanoTime() + TimeUnit.SECONDS.toNanos(pipelineRestoreIntervalSeconds);
+        long entryNanos = System.nanoTime();
+        restoreBackoffEntryNanos.set(entryNanos);
+        long deadlineNanos = entryNanos + TimeUnit.SECONDS.toNanos(pipelineRestoreIntervalSeconds);
         while (!isRestoreRevoked()) {
             long remainingNanos = deadlineNanos - System.nanoTime();
             if (remainingNanos <= 0) {

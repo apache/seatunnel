@@ -233,12 +233,24 @@ public class CancelDuringPipelineRetryBackoffIT {
                 // transient pipeline status (such as CREATED during the wait) is required, so a
                 // delayed observer cannot miss the window and time out.
                 SubPlan pipeline = awaitRestoreAuthorized(nodes, jobId);
-                // The restore counter is incremented right before the engine enters the backoff
-                // wait, so this observation is the fixture's signal that the authorized backoff
-                // started. Anchoring the assertions below to it keeps callback dispatch and
-                // observation latency that happen before the wait out of the measured interval,
-                // so a busy runner cannot fail a correct engine.
-                long backoffAuthorizedNanos = System.nanoTime();
+                // The engine records the moment it entered the authorized backoff, so the
+                // assertions below are anchored to the engine's own transition and not to this
+                // observer's clock: a delayed observation can no longer make a cancel that was
+                // issued after the backoff had already expired look like it interrupted the
+                // backoff, and a correct engine cannot fail because of observation latency.
+                long backoffAuthorizedNanos = pipeline.getRestoreBackoffEntryNanos();
+                Assertions.assertTrue(
+                        backoffAuthorizedNanos > jobSubmittedNanos,
+                        "The engine must have recorded the backoff entry of this job's own"
+                                + " restore, but the recorded entry ("
+                                + backoffAuthorizedNanos
+                                + ") does not postdate the job submission ("
+                                + jobSubmittedNanos
+                                + ")");
+                Assertions.assertTrue(
+                        backoffAuthorizedNanos <= System.nanoTime(),
+                        "The recorded backoff entry must not lie in the future, but it is "
+                                + backoffAuthorizedNanos);
                 long firstFailureNanos =
                         RetryBackoffFailingSinkWriter.attemptFirstFailedWriteNanos(1);
                 Assertions.assertTrue(
