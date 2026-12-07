@@ -25,7 +25,7 @@ Registration points checked (all are ERRORS):
   1. seatunnel-connectors-v2/pom.xml              -- Maven module (required for compile/build)
   2. seatunnel-dist/pom.xml  <scope>provided>     -- Dist packaging (connectors/ directory)
   3. plugin-mapping.properties                    -- Runtime connector-name -> jar resolution
-  4. config/plugin_config                         -- install-plugin.sh downloadable list
+  4. config/plugin_config                         -- download list for connectors not in the release
 
 Modes of operation:
   --base-ref <ref>   CI diff mode: check only connectors newly added against <ref>.
@@ -51,6 +51,7 @@ import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 # ---------------------------------------------------------------------------
@@ -67,17 +68,6 @@ EXCLUDED_FROM_ALL = {
     "connector-cdc-base",
     "connector-cdc-pg-base",
 }
-
-# Connectors bundled into the seatunnel-dist core jar (always available,
-# no separate install-plugin.sh download needed).
-# These appear in seatunnel-dist/pom.xml but not in config/plugin_config.
-BUNDLED_IN_DIST = {
-    "connector-console",
-    "connector-fake",
-    "connector-assert",
-    "connector-socket",
-}
-
 
 # ---------------------------------------------------------------------------
 # Parsing helpers
@@ -209,25 +199,21 @@ def is_module_declared_in_parent_pom(connector_abs_dir):
     )
 
 
-def build_dist_registered(dist_pom_path, *, include_release=True):
+def build_dist_registered(dist_pom_path, *, profiles=("seatunnel", "release")):
     """Return the unclassified, provided connector JARs declared for distribution.
 
     The seatunnel profile feeds the CI assembly. Release-only dependencies can still
     register a connector, but do not have to appear in the CI assembly.
     """
     project = read_pom(dist_pom_path)
-    sections = [
-        ("project", project),
-        ("seatunnel", project.find("profiles/profile[id='seatunnel']")),
+    sections = [("project", project)] + [
+        (name, project.find(f"profiles/profile[id='{name}']")) for name in profiles
     ]
-    if include_release:
-        sections.append(("release", project.find("profiles/profile[id='release']")))
-
-    registered = set()
+    declarations = {}
     for section_name, section in sections:
+        scopes = declarations[section_name] = {}
         if section is None:
             continue
-        seen = set()
         for dependency in section.findall("dependencies/dependency"):
             identifier = dependency.findtext("artifactId", "").strip()
             group = dependency.findtext("groupId", "").strip()
@@ -239,17 +225,66 @@ def build_dist_registered(dist_pom_path, *, include_release=True):
             artifact_type = dependency.findtext("type", "").strip() or "jar"
             classifier = dependency.findtext("classifier", "").strip()
             coordinate = (identifier, artifact_type, classifier)
-            if coordinate in seen:
+            if coordinate in scopes:
                 dependency_id = ":".join(part for part in (SEATUNNEL_GROUP, *coordinate) if part)
                 raise ValueError(
                     f"{dist_pom_path} ({section_name}): duplicate connector dependency {dependency_id}"
                 )
-            seen.add(coordinate)
+            scopes[coordinate] = dependency.findtext("scope", "").strip()
 
-            scope = dependency.findtext("scope", "").strip()
-            if scope == "provided" and artifact_type == "jar" and not classifier:
-                registered.add(identifier)
-    return registered
+    # The release and CI profiles are alternatives. Each overrides the root dependencies.
+    return {
+        identifier
+        for name in profiles
+        for (identifier, artifact_type, classifier), scope in {
+            **declarations["project"], **declarations[name]
+        }.items()
+        if scope == "provided" and artifact_type == "jar" and not classifier
+    }
+
+
+def assembly_connector_jars(assembly, candidates):
+    """Return declared connectors routed as JARs to the binary's connectors directory."""
+    namespace = {"": assembly.tag[1:].split("}", 1)[0]} if assembly.tag.startswith("{") else {}
+    connector_sets = [
+        item for item in assembly.findall("dependencySets/dependencySet", namespace)
+        if item.findtext("outputDirectory", "", namespace).strip().strip("/") == "connectors"
+        and item.findtext("scope", "runtime", namespace).strip() == "provided"
+        and item.findtext("unpack", "false", namespace).strip() == "false"
+    ]
+
+    def selects_jar(dependency_set, identifier):
+        group_artifact = f"{SEATUNNEL_GROUP}:{identifier}"
+        coordinates = (group_artifact, f"{group_artifact}:jar")
+
+        def matches(path):
+            return any(
+                fnmatchcase(coordinate, pattern.text.strip())
+                for pattern in dependency_set.findall(path, namespace)
+                for coordinate in coordinates
+            )
+
+        includes = dependency_set.findall("includes/include", namespace)
+        return (not includes or matches("includes/include")) and not matches("excludes/exclude")
+
+    return {
+        identifier for identifier in candidates
+        if any(selects_jar(item, identifier) for item in connector_sets)
+    }
+
+
+def release_bundled_connectors(dist_pom_path):
+    """Identify preinstalled connectors from the release profile's binary assembly, not CI."""
+    descriptor = read_pom(dist_pom_path).findtext(
+        "profiles/profile[id='release']/build/plugins/plugin[artifactId='maven-assembly-plugin']"
+        "/executions/execution[id='bin']/configuration/descriptors/descriptor",
+        "",
+    ).strip()
+    if not descriptor:
+        return set()
+    assembly = ET.parse(Path(dist_pom_path).parent / descriptor).getroot()
+    release_jars = build_dist_registered(dist_pom_path, profiles=("release",))
+    return assembly_connector_jars(assembly, release_jars)
 
 
 def build_plugin_mapping_jars(plugin_mapping_path):
@@ -379,9 +414,10 @@ def main():
     # --- Load registration data from all files ---
     try:
         dist_registered = build_dist_registered(dist_pom)
+        release_bundled = release_bundled_connectors(dist_pom)
         pm_jars = build_plugin_mapping_jars(plugin_mapping)
         pc_names = build_plugin_config_set(plugin_config)
-    except (ValueError, ET.ParseError) as e:
+    except (OSError, ValueError, ET.ParseError) as e:
         sys.exit(f"ERROR: {e}")
 
     # --- Check each connector ---
@@ -428,13 +464,10 @@ def main():
                 "users cannot reference this connector by name in job configs)"
             )
 
-        # Check 4: config/plugin_config install list
-        # Required for install-plugin.sh to download the connector.
-        # Skip connectors that are bundled into the dist core (always available).
-        if artifact_id not in BUNDLED_IN_DIST and artifact_id not in pc_names:
+        # Check 4: The release must either ship the connector or list it for download.
+        if artifact_id not in release_bundled and artifact_id not in pc_names:
             connector_errors.append(
-                "config/plugin_config (missing entry; "
-                "install-plugin.sh cannot download this connector)"
+                "config/plugin_config (missing entry for a connector not bundled in the release)"
             )
 
         if connector_errors:
@@ -478,7 +511,7 @@ def main():
         "     and/or 'seatunnel.sink.NAME = CONNECTOR_NAME'"
     )
     print(
-        "  4. config/plugin_config: add a line with CONNECTOR_NAME under --connectors-v2--"
+        "  4. config/plugin_config: list CONNECTOR_NAME under --connectors-v2-- if not preinstalled"
     )
     sys.exit(1)
 

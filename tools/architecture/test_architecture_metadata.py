@@ -27,6 +27,7 @@ from check_connector_registration import (
     EXCLUDED_FROM_ALL,
     POM_NAMESPACE,
     SEATUNNEL_GROUP,
+    assembly_connector_jars,
     build_dist_registered,
 )
 
@@ -186,6 +187,61 @@ class ConnectorRegistrationTest(unittest.TestCase):
         ))
         self.assertEqual(0, self.check_registration().returncode)
 
+    def configure_release_binary(self, *, release="", ci="", common="", excludes=""):
+        descriptor = "src/main/assembly/fixture-bin.xml"
+        self.write("seatunnel-dist/pom.xml", self.pom(f"""
+            <dependencies>{common}</dependencies>
+            <profiles>
+                <profile><id>seatunnel</id><dependencies>{ci}</dependencies></profile>
+                <profile>
+                    <id>release</id>
+                    <dependencies>{release}</dependencies>
+                    <build><plugins><plugin>
+                        <artifactId>maven-assembly-plugin</artifactId>
+                        <executions><execution>
+                            <id>bin</id>
+                            <configuration><descriptors>
+                                <descriptor>{descriptor}</descriptor>
+                            </descriptors></configuration>
+                        </execution></executions>
+                    </plugin></plugins></build>
+                </profile>
+            </profiles>
+        """))
+        self.write(f"seatunnel-dist/{descriptor}", f"""
+            <assembly xmlns="http://maven.apache.org/plugins/maven-assembly-plugin/assembly/1.1.0">
+                <dependencySets><dependencySet>
+                    <outputDirectory>/connectors</outputDirectory>
+                    <scope>provided</scope>
+                    <includes><include>{SEATUNNEL_GROUP}:connector-*:jar</include></includes>
+                    <excludes>{excludes}</excludes>
+                </dependencySet></dependencySets>
+            </assembly>
+        """)
+        self.write("config/plugin_config", "--connectors-v2--\n")
+
+    def test_connector_shipped_in_release_does_not_need_installer_entry(self):
+        self.configure_release_binary(release=self.dependency)
+        result = self.check_registration()
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
+    def test_connector_declared_only_for_ci_needs_installer_entry(self):
+        self.configure_release_binary(ci=self.dependency)
+        self.expect_failure("config/plugin_config (missing")
+
+    def test_connector_excluded_from_release_assembly_needs_installer_entry(self):
+        self.configure_release_binary(
+            release=self.dependency, excludes=f"<exclude>{SEATUNNEL_GROUP}:{CONNECTOR}</exclude>"
+        )
+        self.expect_failure("config/plugin_config (missing")
+
+    def test_release_scope_override_is_not_a_preinstalled_connector(self):
+        self.configure_release_binary(
+            common=self.dependency,
+            release=self.dependency.replace("<scope>provided</scope>", "<scope>test</scope>"),
+        )
+        self.expect_failure("config/plugin_config (missing")
+
     def test_case_insensitive_duplicate_mapping_is_rejected(self):
         self.write("plugin-mapping.properties", (
             f"seatunnel.source.Example = {CONNECTOR}\n"
@@ -237,12 +293,12 @@ class DistributionMetadataTest(unittest.TestCase):
     def test_ci_assembly_routes_registered_connector_jars(self):
         descriptor = ASSEMBLY_ROOT / "assembly-seatunnel-bin-ci.xml"
         default_jars = build_dist_registered(
-            REPO_ROOT / "seatunnel-dist/pom.xml", include_release=False
+            REPO_ROOT / "seatunnel-dist/pom.xml", profiles=("seatunnel",)
         )
         expected_jars = default_jars - EXCLUDED_FROM_ALL
         self.assertTrue(expected_jars, "Expected connector dependencies in the CI distribution POM")
-        root, namespace = self.read_descriptor(descriptor)
-        missing = self.missing_connector_jars(root, {"": namespace["a"]}, expected_jars)
+        root, _ = self.read_descriptor(descriptor)
+        missing = expected_jars - assembly_connector_jars(root, expected_jars)
         self.assertFalse(
             missing, f"{descriptor.name} would omit connector JARs: {', '.join(sorted(missing))}"
         )
@@ -261,40 +317,7 @@ class DistributionMetadataTest(unittest.TestCase):
                 </dependencySets>
             </assembly>
         """)
-        self.assertEqual(
-            {"connector-http-base"},
-            self.missing_connector_jars(root, {}, {"connector-http-base", CONNECTOR}),
-        )
-
-    @staticmethod
-    def missing_connector_jars(root, namespace, expected_jars):
-        sets = root.findall("dependencySets/dependencySet", namespace)
-        connector_sets = [
-            item for item in sets
-            if item.findtext("outputDirectory", "", namespace).strip("/") == "connectors"
-            and item.findtext("scope", "runtime", namespace).strip() == "provided"
-            and item.findtext("unpack", "false", namespace).strip() == "false"
-        ]
-
-        def selects_jar(dependency_set, identifier):
-            # These assembly filters use group:artifact and group:artifact:type patterns.
-            group_artifact = f"{SEATUNNEL_GROUP}:{identifier}"
-            coordinates = (group_artifact, f"{group_artifact}:jar")
-
-            def matches(path):
-                return any(
-                    fnmatchcase(coordinate, pattern.text.strip())
-                    for pattern in dependency_set.findall(path, namespace)
-                    for coordinate in coordinates
-                )
-
-            includes = dependency_set.findall("includes/include", namespace)
-            return (not includes or matches("includes/include")) and not matches("excludes/exclude")
-
-        return {
-            identifier for identifier in expected_jars
-            if not any(selects_jar(item, identifier) for item in connector_sets)
-        }
+        self.assertEqual({CONNECTOR}, assembly_connector_jars(root, {"connector-http-base", CONNECTOR}))
 
     @staticmethod
     def selects_file(file_set, path, namespace):
