@@ -29,7 +29,6 @@
             <scope>${zeta.runtime.library.scope}</scope>
             <includes>
                 <include>org.apache.seatunnel:seatunnel-engine-cluster-hazelcast:jar</include>
-                <include>org.apache.seatunnel:seatunnel-engine-store-hazelcast:jar</include>
                 <include>org.apache.seatunnel:seatunnel-engine-hazelcast-compat:jar</include>
                 <include>org.apache.seatunnel:imap-storage-file:jar</include>
                 <include>org.apache.seatunnel:checkpoint-storage-local-file:jar</include>

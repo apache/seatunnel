@@ -25,7 +25,6 @@
     <packaging>pom</packaging>
     <name>SeaTunnel : Engine : Store Backends</name>
     <modules>
-        <module>seatunnel-engine-store-hazelcast</module>
         <module>checkpoint-storage-api</module>
         <module>checkpoint-storage-plugins</module>
         <module>imap-storage-api</module>

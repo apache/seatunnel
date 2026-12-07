@@ -156,7 +156,6 @@
                             -->
                             <!-- The distribution installs these as separate lib/ artifacts. -->
                             <exclude>org.apache.seatunnel:seatunnel-engine-cluster-hazelcast</exclude>
-                            <exclude>org.apache.seatunnel:seatunnel-engine-store-hazelcast</exclude>
                             <exclude>org.apache.seatunnel:imap-storage-file</exclude>
                             <exclude>org.apache.seatunnel:checkpoint-storage-local-file</exclude>
                             <exclude>org.apache.seatunnel:checkpoint-storage-hdfs</exclude>

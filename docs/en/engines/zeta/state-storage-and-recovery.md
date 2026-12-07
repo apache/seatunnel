@@ -36,7 +36,7 @@ The distribution installs these providers in `lib/`. Maven users can update the 
 |---|---|
 | `seatunnel-engine-base` | Control state contracts used by Zeta and member store providers |
 | `imap-storage-api` and `checkpoint-storage-api` | The existing `IMapStorageFactory` and `CheckpointStorageFactory` SPIs |
-| `seatunnel-engine-store-hazelcast` | Distributed recovery metadata and the Hazelcast `MapStore` adapter |
+| `seatunnel-engine-hazelcast-compat` | Distributed recovery metadata and the Hazelcast `MapStore` adapter |
 | `imap-storage-file` | File persistence and WAL replay for Hazelcast IMap. The released `IMapStorageFactory` identifier is `hdfs`. |
 | `checkpoint-storage-local-file` and `checkpoint-storage-hdfs` | Checkpoint and savepoint files selected by `localfile` or `hdfs` |
 

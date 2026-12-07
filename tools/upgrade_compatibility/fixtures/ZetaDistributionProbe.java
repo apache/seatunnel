@@ -43,7 +43,6 @@ public final class ZetaDistributionProbe {
 
     public static void main(String[] args) throws Exception {
         Path home = Paths.get(args[0]).toRealPath();
-        checkEngineClasspath(home);
         Path lib = home.resolve("lib");
         String compatibility = "seatunnel-engine-hazelcast-compat";
         String cluster = "seatunnel-engine-cluster-hazelcast";
@@ -69,7 +68,8 @@ public final class ZetaDistributionProbe {
         check(
                 lib,
                 "org.apache.seatunnel.engine.server.common.statestore.checkpoint.hazelcast.HazelcastCheckpointOverviewStateStore",
-                "seatunnel-engine-store-hazelcast");
+                compatibility);
+        check(lib, "org.apache.seatunnel.engine.server.persistence.FileMapStore", compatibility);
         check(
                 lib,
                 "org.apache.seatunnel.engine.imap.storage.file.IMapFileStorageFactory",
@@ -92,6 +92,7 @@ public final class ZetaDistributionProbe {
         check(lib, "com.hazelcast.client.config.ClientConfigRecognizer", cluster);
         Class.forName("com.hazelcast.cluster.impl.MemberImpl")
                 .getMethod("updateAttribute", java.util.Map.class);
+        checkEngineClasspath(home);
     }
 
     private static void checkEngineClasspath(Path home) throws Exception {
