@@ -62,6 +62,10 @@ A checkpoint saves port ownership, terminal flags and any unfinished packet's ex
 
 This is the new connector's unreleased state shape, not a migration path for earlier development snapshots. A packet absent from the selected checkpoint cannot be recovered from its sender. Rows accepted after that checkpoint may repeat on recovery, and upstream/network duplicates are still possible. Checkpoint cooperation does not add reliable UDP delivery or a source-only exactly-once guarantee.
 
+## Named outputs
+
+Each UDP source block produces one logical table. All ports in that block use the same format and output schema. Set `plugin_output` to name the dataset, then set `plugin_input` on a transform or sink to consume it. To route traffic with different formats or schemas, define separate UDP source blocks with disjoint ports and distinct output names.
+
 ## Example
 
 ```hocon
@@ -72,6 +76,7 @@ env {
 
 source {
   UDP {
+    plugin_output = "udp_syslog"
     bind_host = "0.0.0.0"
     ports = [5514]
     format = "SYSLOG"
@@ -79,7 +84,9 @@ source {
 }
 
 sink {
-  Console {}
+  Console {
+    plugin_input = "udp_syslog"
+  }
 }
 ```
 

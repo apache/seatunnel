@@ -134,6 +134,47 @@ class UdpSourceIT extends TestSuiteBase {
     }
 
     @Test
+    void routesNamedUdpOutputsWithDifferentSchemasToTheirOwnSinks() throws Exception {
+        String jobId = id();
+        int logOffset = engine.getServerLogs().length();
+        List<String> variables =
+                Arrays.asList(
+                        "output.path=" + jobId, "port.text=" + FIRST, "port.syslog=" + SECOND);
+        Future<Container.ExecResult> result =
+                jobs.submit(
+                        () ->
+                                engine.executeJob(
+                                        "/udp_named_outputs_to_localfile.conf",
+                                        jobId,
+                                        variables.toArray(new String[0])));
+        Job job = new Job(jobId, jobId + "-text", logOffset, variables, result);
+        try {
+            awaitListener(job, FIRST);
+            awaitListener(job, SECOND);
+            send(SENDER_A, FIRST, utf8("text-branch"));
+            send(SENDER_B, SECOND, utf8("<13>1 - sender app - - - syslog-branch"));
+
+            List<JsonNode> textRows = finish(job);
+            List<JsonNode> syslogRows = receipts(jobId + "-syslog");
+            assertEquals(1, textRows.size());
+            assertEquals(1, syslogRows.size());
+            JsonNode text = textRows.get(0);
+            JsonNode syslog = syslogRows.get(0);
+            assertEquals("text-branch", text.path("payload").textValue());
+            assertFalse(text.has("message"));
+            assertMetadata(text, SENDER_A, FIRST, 0);
+            assertEquals("syslog-branch", syslog.path("message").textValue());
+            assertEquals("sender", syslog.path("hostname").textValue());
+            assertFalse(syslog.has("payload"));
+            assertMetadata(syslog, SENDER_B, SECOND, 0);
+        } finally {
+            if (!job.result.isDone()) {
+                cancel(job);
+            }
+        }
+    }
+
+    @Test
     void preservesBinaryBytesAndZeroLength() throws Exception {
         Job job = start("BINARY", "", 4, 8, 3500, false, "BATCH", 1, FIRST);
         awaitListener(job, FIRST);

@@ -62,6 +62,10 @@ UDP 尽力交付且没有应答。网络可能重排、复制或丢弃报文。�
 
 这是新连接器尚未发布的状态结构，不提供早期开发快照的迁移分支。所选检查点未保存的报文无法从发送端重新读取；检查点之后已接收的记录在恢复时可能重复，发送端或网络产生的重复报文仍然存在。支持检查点协作并不提供可靠 UDP 交付或仅靠源端实现的精确一次保证。
 
+## 命名输出
+
+每个 UDP Source 配置块产出一张逻辑表。同一配置块中的端口使用相同的格式和输出 schema。使用 `plugin_output` 为数据集命名，下游 Transform 或 Sink 通过 `plugin_input` 引用。不同格式或 schema 的流量应配置为独立的 UDP Source，分别使用互不重叠的端口和不同的输出名称。
+
 ## 示例
 
 ```hocon
@@ -72,6 +76,7 @@ env {
 
 source {
   UDP {
+    plugin_output = "udp_syslog"
     bind_host = "0.0.0.0"
     ports = [5514]
     format = "SYSLOG"
@@ -79,7 +84,9 @@ source {
 }
 
 sink {
-  Console {}
+  Console {
+    plugin_input = "udp_syslog"
+  }
 }
 ```
 
