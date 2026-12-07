@@ -132,6 +132,12 @@ A contribution is much easier to review when it includes:
 
 For code contributions, avoid mixing unrelated cleanup with the real fix.
 
+### Approval requirements on `dev`
+
+Most pull requests require one committer approval and a passing `Build` check. For changes to protected paths, the required `Review Policy` check verifies that two SeaTunnel committers have approved the current PR head. Protected paths cover production code and runtime configuration for Zeta, the Flink and Spark adapters and launchers, and shared engine APIs and launch code.
+
+The same two-approval requirement applies to protected read, write, recovery, and commit paths for JDBC, Kafka, MySQL CDC, PostgreSQL CDC, and the shared CDC and file modules. Changes confined to ordinary connector paths, documentation, tests, or the Zeta Web UI use the one-approval baseline. If an existing PR is waiting for `Review Policy`, a committer can run the **SeaTunnel review policy** workflow with that PR number.
+
 ## Understand Backend CI Coverage
 
 The required Backend `Build` on a pull request mirrors the `push` workflow run in the PR head repository, which is usually the contributor's fork. It is not a separate full-matrix run in the base repository.

@@ -132,6 +132,12 @@ title: 贡献路径
 
 对代码贡献来说，不要把无关清理和真实修复混在一起。
 
+### `dev` 分支的审批要求
+
+大多数 PR 需要 1 位 Committer 批准并通过 `Build` 检查。改到受保护的路径时，必过的 `Review Policy` 检查会核对当前提交是否已获得 2 位 SeaTunnel Committer 批准。范围包括 Zeta、Flink 和 Spark 的运行代码与配置，以及引擎共用的 API、适配和启动代码。
+
+JDBC、Kafka、MySQL CDC、PostgreSQL CDC，以及共享 CDC 和文件模块中受保护的读写、恢复和提交路径，同样需要 2 人批准。仅修改普通连接器路径、文档、测试或 Zeta Web UI 的 PR 按 1 人审批。如果已打开的 PR 在等待 `Review Policy`，Committer 可以手动运行 **SeaTunnel review policy** 工作流并填入 PR 编号。
+
 ## 理解 Backend CI 的覆盖范围
 
 Pull Request 上要求通过的 Backend `Build`，映射自 PR head 仓库（通常是贡献者的 fork）中的 `push` workflow；它不是 base 仓库另外执行的一次完整矩阵。
