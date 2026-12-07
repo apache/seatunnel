@@ -202,8 +202,13 @@ def is_module_declared_in_parent_pom(connector_abs_dir):
 def build_dist_registered(dist_pom_path, *, profiles=("seatunnel", "release")):
     """Return the unclassified, provided connector JARs declared for distribution.
 
-    The seatunnel profile feeds the CI assembly. Release-only dependencies can still
-    register a connector, but do not have to appear in the CI assembly.
+    Apply each requested profile over the root dependencies independently:
+
+        root POM + seatunnel profile --> CI candidates
+        root POM + release profile   --> release candidates
+
+    The result is the union of the requested profiles. A declaration makes a JAR
+    eligible for assembly, but does not guarantee that it will be shipped.
     """
     project = read_pom(dist_pom_path)
     sections = [("project", project)] + [
@@ -244,7 +249,12 @@ def build_dist_registered(dist_pom_path, *, profiles=("seatunnel", "release")):
 
 
 def assembly_connector_jars(assembly, candidates):
-    """Return declared connectors routed as JARs to the binary's connectors directory."""
+    """Return the candidates shipped as JARs under connectors/ by this assembly.
+
+    Only dependency sets that accept provided JARs without unpacking qualify.
+    Includes and excludes decide which of the supplied artifact IDs actually
+    land there. This check does not resolve any additional dependencies.
+    """
     namespace = {"": assembly.tag[1:].split("}", 1)[0]} if assembly.tag.startswith("{") else {}
     connector_sets = [
         item for item in assembly.findall("dependencySets/dependencySet", namespace)
@@ -274,7 +284,19 @@ def assembly_connector_jars(assembly, candidates):
 
 
 def release_bundled_connectors(dist_pom_path):
-    """Identify preinstalled connectors from the release profile's binary assembly, not CI."""
+    """Identify connectors preinstalled in the release without building an archive.
+
+        Release POM                  Release binary assembly
+      (provided connector JARs)     (JAR placement under connectors/)
+                  |                                |
+                  +------------ both -------------+
+                                 |
+                                 v
+                          Preinstalled JARs
+
+    Only the binary descriptor selected by the release profile counts. A
+    connector that ships only in the CI binary still needs a plugin_config entry.
+    """
     descriptor = read_pom(dist_pom_path).findtext(
         "profiles/profile[id='release']/build/plugins/plugin[artifactId='maven-assembly-plugin']"
         "/executions/execution[id='bin']/configuration/descriptors/descriptor",
@@ -349,6 +371,12 @@ def parse_args():
 
 
 def main():
+    """Validate the selected connectors, or print the reactor selection for CI.
+
+    The availability check accepts either a preinstalled release JAR or an
+    installer entry. The Maven module, dist declaration and runtime name
+    mapping are required regardless of which route makes the JAR available.
+    """
     args = parse_args()
     repo_root = Path(__file__).resolve().parents[2]
     connectors_dir = os.path.join(repo_root, "seatunnel-connectors-v2")

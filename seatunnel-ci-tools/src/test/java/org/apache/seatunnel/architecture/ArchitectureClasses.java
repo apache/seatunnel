@@ -36,12 +36,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 final class ArchitectureClasses {
     private ArchitectureClasses() {}
 
+    /** Resolves module paths independently of Surefire's working directory. */
     static Path repositoryRoot() {
         String repository = System.getProperty("architecture.repoRoot");
         assertNotNull(repository, "Set architecture.repoRoot to the repository root");
         return Paths.get(repository).toAbsolutePath().normalize();
     }
 
+    /** Rejects missing or empty production outputs so an unbuilt module cannot pass a rule. */
     static Path productionOutput(String module) {
         Path output = repositoryRoot().resolve(module).resolve("target/classes");
         assertTrue(Files.isDirectory(output), () -> "Missing compiled classes: " + output);
@@ -63,6 +65,9 @@ final class ArchitectureClasses {
                 && !name.equals("module-info.class");
     }
 
+    /**
+     * Imports the supplied outputs together without looking up dependencies on the test classpath.
+     */
     static JavaClasses importClasses(Path... paths) {
         JavaClasses classes =
                 ArchConfiguration.withThreadLocalScope(

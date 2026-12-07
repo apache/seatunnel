@@ -63,6 +63,7 @@ class ConnectorArchitectureTest {
     private static final String SOURCE = "org.apache.seatunnel.api.source.SeaTunnelSource";
     private static final String SINK = "org.apache.seatunnel.api.sink.SeaTunnelSink";
 
+    /** Checks the compiled Options and library conventions on the source and sink samples. */
     @Test
     void concreteSourcesAndSinksHaveOptions() {
         JavaClasses connectors =
@@ -79,6 +80,21 @@ class ConnectorArchitectureTest {
         LibraryDependencyRules.check(connectors);
     }
 
+    /**
+     * Checks the Factory SPI contract in both directions for every compiled connector module.
+     *
+     * <pre>{@code
+     * [Concrete Factory class] -- must be listed in --> [Module's SPI file]
+     * [Valid local Factory]    <-- must point to ------- [Provider entry]
+     * }</pre>
+     *
+     * <p>The combined bytecode import resolves shared base types. Registration and provider
+     * ownership are still checked against each module's own output. Providers must be public,
+     * concrete Factories with a public no-argument constructor. The legacy HighGo exemption applies
+     * only to a missing registration, not to invalid service entries.
+     *
+     * @throws IOException if the connector directories or service files cannot be read
+     */
     @Test
     void compiledConnectorFactoriesHaveServiceEntries() throws IOException {
         Path repository = repositoryRoot();
@@ -86,7 +102,6 @@ class ConnectorArchitectureTest {
         List<Path> classpath = new ArrayList<>(outputs);
         classpath.add(productionOutput("seatunnel-api"));
 
-        // Import the reactor together so inherited SPI implementations resolve across modules.
         JavaClasses types = importClasses(classpath.toArray(new Path[0]));
         List<JavaClass> factories =
                 types.stream()
@@ -119,6 +134,9 @@ class ConnectorArchitectureTest {
         assertTrue(violations.isEmpty(), () -> String.join("\n", violations));
     }
 
+    /**
+     * Discovers all Java connector modules, including nested modules, and requires built output.
+     */
     private static List<Path> connectorOutputs(Path repository) throws IOException {
         List<Path> outputs = new ArrayList<>();
         Files.walkFileTree(
@@ -144,6 +162,7 @@ class ConnectorArchitectureTest {
         return outputs;
     }
 
+    /** Reads ServiceLoader entries, treating an absent descriptor as an empty registration. */
     private static Set<String> readProviders(Path services) throws IOException {
         if (Files.notExists(services)) {
             return Collections.emptySet();
@@ -155,10 +174,12 @@ class ConnectorArchitectureTest {
         }
     }
 
+    /** Checks local ownership rather than mere visibility in the combined bytecode import. */
     private static boolean hasCompiledClass(Path output, String className) {
         return Files.isRegularFile(output.resolve(className.replace('.', '/') + ".class"));
     }
 
+    /** Checks type, visibility and constructor requirements without instantiating the provider. */
     private static boolean isServiceProvider(JavaClass type) {
         return isConcrete(type)
                 && type.isAssignableTo(FACTORY)
@@ -170,6 +191,7 @@ class ConnectorArchitectureTest {
                                                 && constructor.getRawParameterTypes().isEmpty());
     }
 
+    /** Reports a missing Options companion using the source file's name, including nested types. */
     private static void requireOptionsFor(
             JavaClasses connectors, Set<String> classNames, String connectorType) {
         classes()

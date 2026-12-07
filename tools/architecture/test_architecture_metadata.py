@@ -188,6 +188,11 @@ class ConnectorRegistrationTest(unittest.TestCase):
         self.assertEqual(0, self.check_registration().returncode)
 
     def configure_release_binary(self, *, release="", ci="", common="", excludes=""):
+        """Write independent profile fixtures without an installer fallback.
+
+        The check passes only if the release both declares the connector and
+        routes its JAR to the binary, not if it is declared for CI alone.
+        """
         descriptor = "src/main/assembly/fixture-bin.xml"
         self.write("seatunnel-dist/pom.xml", self.pom(f"""
             <dependencies>{common}</dependencies>
