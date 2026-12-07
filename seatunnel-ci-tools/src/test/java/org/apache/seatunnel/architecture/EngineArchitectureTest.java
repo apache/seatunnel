@@ -18,20 +18,17 @@
 package org.apache.seatunnel.architecture;
 
 import org.junit.jupiter.api.DynamicTest;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 
-import com.tngtech.archunit.ArchConfiguration;
 import com.tngtech.archunit.core.domain.JavaClasses;
-import com.tngtech.archunit.core.importer.ClassFileImporter;
 
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.stream.Stream;
 
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.apache.seatunnel.architecture.ArchitectureClasses.importClasses;
+import static org.apache.seatunnel.architecture.ArchitectureClasses.productionOutput;
 import static org.junit.jupiter.api.DynamicTest.dynamicTest;
 
 /** Checks the production dependency boundaries in the current engine reactor. */
@@ -85,24 +82,20 @@ class EngineArchitectureTest {
                                 .check(productionClasses(module)));
     }
 
+    @Test
+    void serializableJobStateDeclaresUid() {
+        EngineJobSerializationRules.check(
+                importClasses(
+                        productionOutput("seatunnel-engine/seatunnel-engine-common"),
+                        productionOutput("seatunnel-engine/seatunnel-engine-core"),
+                        productionOutput("seatunnel-api"),
+                        productionOutput("seatunnel-common")));
+    }
+
     private static JavaClasses productionClasses(String module) {
-        String repository = System.getProperty("architecture.repoRoot");
-        assertNotNull(repository, "Set architecture.repoRoot to the repository root");
-        Path output = Paths.get(repository, "seatunnel-engine", module, "target", "classes");
-        assertTrue(Files.isDirectory(output), () -> "Missing compiled classes: " + output);
-        JavaClasses classes =
-                ArchConfiguration.withThreadLocalScope(
-                        configuration -> {
-                            configuration.setResolveMissingDependenciesFromClassPath(false);
-                            return new ClassFileImporter().importPath(output);
-                        });
-        assertTrue(
-                classes.stream()
-                        .anyMatch(
-                                type ->
-                                        !type.getSimpleName().equals("package-info")
-                                                && !type.getSimpleName().equals("module-info")),
-                () -> "No compiled production classes in " + output);
+        Path output = productionOutput("seatunnel-engine/" + module);
+        JavaClasses classes = importClasses(output);
+        LibraryDependencyRules.check(classes);
         return classes;
     }
 }

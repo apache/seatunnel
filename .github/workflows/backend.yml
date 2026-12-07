@@ -63,8 +63,8 @@ jobs:
       - name: Check license header
         uses: apache/skywalking-eyes@v0.5.0
 
-  engine-architecture:
-    name: Engine architecture
+  architecture-check:
+    name: Architecture check
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -74,8 +74,8 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
           cache: maven
-      - name: Check engine architecture
-        run: bash tools/github/check_engine_architecture.sh --build
+      - name: Check Java architecture and connector registration
+        run: bash tools/github/check_architecture.sh --build
 
   code-style:
     name: Code style
@@ -92,7 +92,9 @@ jobs:
       - name: Check code style
         run: ./mvnw --batch-mode --quiet --no-snapshot-updates clean spotless:check
       - name: Check code specification
-        run: ./mvnw -B -T 1 clean test -D"license.skipAddThirdParty"=true -pl seatunnel-ci-tools -am --no-snapshot-updates
+        run: >-
+          ./mvnw -B -T 1 clean test -Dlicense.skipAddThirdParty=true -pl seatunnel-ci-tools -am
+          --no-snapshot-updates '-Dtest=Test*,*Test,*Tests,*TestCase,!**/architecture/**'
         env:
           MAVEN_OPTS: -Xmx512m
       - name: Check CI scope rules
@@ -118,8 +120,6 @@ jobs:
           else
             echo "No .class files found in git repository."
           fi
-      - name: Check connector registration completeness
-        run: python3 tools/check_connector_registration.py
 
   helm-chart-check:
     name: Check Helm Chart
@@ -214,7 +214,7 @@ jobs:
 
   sanity-check:
     name: Sanity check results
-    needs: [ license-header, code-style, engine-architecture ]
+    needs: [ license-header, code-style, architecture-check ]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -223,7 +223,7 @@ jobs:
         run: |
           [[ ${{ needs.license-header.result }} == 'success' ]] || exit 1;
           [[ ${{ needs.code-style.result }} == 'success' ]] || exit 1;
-          [[ ${{ needs.engine-architecture.result }} == 'success' ]] || exit 1;
+          [[ ${{ needs.architecture-check.result }} == 'success' ]] || exit 1;
 
   changes:
     runs-on: ubuntu-latest

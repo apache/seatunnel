@@ -26,6 +26,7 @@
     <name>SeaTunnel : Tools : CI : Java</name>
 
     <properties>
+        <asm.version>9.6</asm.version>
         <archunit.version>1.4.1</archunit.version>
         <javaparser.version>3.26.1</javaparser.version>
     </properties>
@@ -35,6 +36,12 @@
             <groupId>com.tngtech.archunit</groupId>
             <artifactId>archunit</artifactId>
             <version>${archunit.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.ow2.asm</groupId>
+            <artifactId>asm</artifactId>
+            <version>${asm.version}</version>
             <scope>test</scope>
         </dependency>
         <dependency>
@@ -58,7 +65,7 @@
                 <artifactId>maven-surefire-plugin</artifactId>
                 <configuration>
                     <excludes combine.children="append">
-                        <exclude>**/EngineArchitectureTest.java</exclude>
+                        <exclude>**/*ArchitectureTest.java</exclude>
                     </excludes>
                 </configuration>
             </plugin>

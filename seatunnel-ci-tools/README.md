@@ -15,22 +15,42 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# Engine architecture checks
+# Architecture checks
 
-Run the pull-request architecture check from the repository root.
+Run the pull-request checks from the repository root.
 
 ```bash
-bash tools/github/check_engine_architecture.sh --build
+bash tools/github/check_architecture.sh --build
 ```
 
-Omit `--build` to use existing production class directories. Missing or empty output in a
-protected module fails the check.
+With `--build`, the command packages the selected engine and connector modules and runs the
+existing API configuration and multi-table tests in `seatunnel-api`. Without it, the command
+uses existing production outputs and runs only the architecture and metadata checks. Missing or
+empty production output in a selected module fails the check.
 
-ArchUnit verifies dependency direction in the engine and keeps concrete backends and runtime
-types out of the storage and serialization contracts. Maven Enforcer checks direct and
-transitive dependencies during Maven `validate`, including dependencies that code never imports.
-Test-only dependencies are allowed. The rules are defined in the engine parent POM. A protected
-module sets `engine.layer.check.phase` or `engine.contract.check.phase` to `validate`.
+| Check | Scope |
+| --- | --- |
+| Engine dependencies | ArchUnit checks layer direction and isolates store and serializer contracts from current implementations. Maven Enforcer also checks direct and transitive production dependencies during `validate`, including unused dependencies. |
+| Public API and options | ArchUnit checks that the shared API does not use engine, connector, or Hazelcast implementation types. Shared options are public static and multi-table options are final. Existing API behavior tests still check validation, defaults, option combinations, and multi-table behavior. |
+| Connector options | ArchUnit checks a built source and sink, including inheritance, and verifies their generated Factory SPI entries. The original source rule still scans **all** connectors, including modules this job does not compile. |
+| Imports, test naming, and serialization | ArchUnit checks shaded library use, explicit JDK async executors in engine code, and serialized job class IDs in compiled modules. The original source checks retain their full scope, including unused imports, test file names, and connector state and configuration classes. |
+| Connector registration | Every connector must be in the Maven reactor, distribution POM, runtime mapping, and installer list, except for documented internal or bundled artifacts. The full scan also rejects stale artifacts and case-insensitive mapping collisions. |
+| Distribution metadata | The binary descriptors must ship the installer configuration and runtime mapping. The source descriptor must keep ZIP test fixtures and exclude build products. |
 
-The existing engine implementation and the repository's source checks are unchanged. The merge
-queue runs Enforcer as part of its existing Maven build, without rerunning ArchUnit.
+The registration check catches the missing entries fixed in [#12249]. The source distribution
+check protects the archive rule fixed in [#13098]. The source import check still excludes generated
+sources to avoid the regression fixed in [#11623]. Configuration and multi-table behavior assertions
+remain in the API module, including the timer-flush coverage in [#13201].
+
+When adding a check, prefer ArchUnit for compiled type relationships, Enforcer for Maven
+dependencies, and source or metadata checks when compilation would discard the evidence. Retain
+the source checks for modules not built by this job. Leave Markdown, encoding and formatting in
+code style, and runtime integration cases in their existing test suites.
+
+The architecture job gates the PR sanity check. The merge queue runs Enforcer through its
+existing Maven build without a second ArchUnit step.
+
+[#12249]: https://github.com/apache/seatunnel/pull/12249
+[#13098]: https://github.com/apache/seatunnel/pull/13098
+[#11623]: https://github.com/apache/seatunnel/pull/11623
+[#13201]: https://github.com/apache/seatunnel/pull/13201

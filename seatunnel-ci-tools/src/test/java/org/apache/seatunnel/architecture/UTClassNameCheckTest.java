@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.api;
+package org.apache.seatunnel.architecture;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -37,7 +37,7 @@ import java.util.Objects;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-import static org.apache.seatunnel.api.ImportClassCheckTest.isWindows;
+import static org.apache.seatunnel.architecture.ImportClassCheckTest.isWindows;
 
 @Slf4j
 public class UTClassNameCheckTest {

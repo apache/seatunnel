@@ -49,6 +49,7 @@ import os
 import re
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 
 # ---------------------------------------------------------------------------
 # Exclusion sets: modules that are intentionally NOT standalone connectors
@@ -81,17 +82,26 @@ BUNDLED_IN_DIST = {
 # ---------------------------------------------------------------------------
 
 
+POM_NAMESPACE = "http://maven.apache.org/POM/4.0.0"
+CONNECTOR_ARTIFACT = r"connector-[A-Za-z0-9_.-]+"
+MAPPING_LINE = re.compile(
+    rf"(seatunnel\.(?:source|sink)\.[^=:\s]+)\s*=\s*({CONNECTOR_ARTIFACT})"
+)
+
+
+def read_pom(pom_path):
+    """Use the same element paths for POMs with or without the Maven namespace."""
+    project = ET.parse(pom_path).getroot()
+    prefix = "{" + POM_NAMESPACE + "}"
+    for element in project.iter():
+        if element.tag.startswith(prefix):
+            element.tag = element.tag[len(prefix):]
+    return project
+
+
 def get_artifact_id(pom_path):
-    """
-    Extract the project-level artifactId from a pom.xml file.
-    Strips the <parent> block first to avoid matching the parent artifactId.
-    """
-    with open(pom_path, "r", encoding="utf-8") as f:
-        content = f.read()
-    # Remove <parent> block so we only match the project-level artifactId
-    content_no_parent = re.sub(r"<parent>.*?</parent>", "", content, flags=re.DOTALL)
-    m = re.search(r"<artifactId>\s*([^\s<]+)\s*</artifactId>", content_no_parent)
-    return m.group(1).strip() if m else None
+    """Read the project coordinate, not the parent or a dependency coordinate."""
+    return read_pom(pom_path).findtext("artifactId", "").strip()
 
 
 def find_all_connector_modules(connectors_dir):
@@ -183,54 +193,69 @@ def is_module_declared_in_parent_pom(connector_abs_dir):
     if not os.path.isfile(parent_pom):
         return False
     connector_dir_name = os.path.basename(connector_abs_dir)
-    with open(parent_pom, "r", encoding="utf-8") as f:
-        content = f.read()
-    # Match <module>connector-dir-name</module> (exact name, may have whitespace)
-    return bool(
-        re.search(
-            r"<module>\s*" + re.escape(connector_dir_name) + r"\s*</module>",
-            content,
-        )
+    project = read_pom(parent_pom)
+    # Modules can also be registered in a Maven profile.
+    return any(
+        (module.text or "").strip() == connector_dir_name
+        for path in ("modules/module", "profiles/profile/modules/module")
+        for module in project.findall(path)
     )
 
 
 def build_dist_registered(dist_pom_path):
-    """
-    Return set of artifactIds with scope=provided in seatunnel-dist/pom.xml.
-    The assembly-bin-ci.xml collects all scope=provided connector-* dependencies
-    from this pom into the connectors/ directory of the dist package.
-    """
-    with open(dist_pom_path, "r", encoding="utf-8") as f:
-        content = f.read()
-    # Find all <dependency> blocks that contain scope=provided and a connector- artifactId
+    """Find actual provided dependencies, ignoring comments and dependency management."""
+    project = read_pom(dist_pom_path)
+    dependency_paths = (
+        "dependencies/dependency",
+        "profiles/profile[id='seatunnel']/dependencies/dependency",
+        "profiles/profile[id='release']/dependencies/dependency",
+    )
     registered = set()
-    for dep_block in re.findall(r"<dependency>.*?</dependency>", content, re.DOTALL):
-        if "<scope>provided</scope>" not in dep_block:
-            continue
-        m = re.search(r"<artifactId>\s*(connector-[^\s<]+)\s*</artifactId>", dep_block)
-        if m:
-            registered.add(m.group(1).strip())
+    for path in dependency_paths:
+        for dependency in project.findall(path):
+            identifier = dependency.findtext("artifactId", "").strip()
+            scope = dependency.findtext("scope", "").strip()
+            group = dependency.findtext("groupId", "").strip()
+            if (
+                scope == "provided"
+                and group in ("org.apache.seatunnel", "${project.groupId}")
+                and re.fullmatch(CONNECTOR_ARTIFACT, identifier)
+            ):
+                registered.add(identifier)
     return registered
 
 
 def build_plugin_mapping_jars(plugin_mapping_path):
-    """
-    Return set of jar names (connector-*) that appear as VALUES in plugin-mapping.properties.
-    e.g. 'seatunnel.source.Kafka = connector-kafka'  → 'connector-kafka'
-    """
+    """Read the active source/sink entries and reject ambiguous discovery names."""
+    mappings = {}
     with open(plugin_mapping_path, "r", encoding="utf-8") as f:
-        content = f.read()
-    return set(re.findall(r"=\s*(connector-[^\s#\n]+)", content))
+        for number, line in enumerate(f, 1):
+            entry = line.strip()
+            if not entry or entry.startswith(("#", "!")):
+                continue
+            match = MAPPING_LINE.fullmatch(entry)
+            if not match:
+                raise ValueError(f"{plugin_mapping_path}:{number}: invalid source/sink mapping")
+            name, artifact = match.groups()
+            # Discovery compares plugin names without regard to case.
+            key = name.lower()
+            if key in mappings:
+                raise ValueError(f"{plugin_mapping_path}:{number}: duplicate plugin mapping {name}")
+            mappings[key] = artifact
+    return set(mappings.values())
 
 
 def build_plugin_config_set(plugin_config_path):
-    """Return set of connector names listed in config/plugin_config."""
+    """Read installable artifact IDs as install-plugin.sh reads them, without trimming."""
     names = set()
-    with open(plugin_config_path, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if line.startswith("connector-"):
-                names.add(line)
+    with open(plugin_config_path, "r", encoding="utf-8", newline="") as f:
+        for number, line in enumerate(f, 1):
+            artifact = line.rstrip("\n")
+            if not artifact or artifact.startswith(("#", "-")):
+                continue
+            if not re.fullmatch(CONNECTOR_ARTIFACT, artifact):
+                raise ValueError(f"{plugin_config_path}:{number}: invalid connector artifact ID")
+            names.add(artifact)
     return names
 
 
@@ -265,11 +290,11 @@ def main():
     plugin_config = os.path.join(repo_root, "config", "plugin_config")
 
     # --- Validate required files exist ---
-    for path, label in [
-        (connectors_dir, "seatunnel-connectors-v2/"),
-        (dist_pom, "seatunnel-dist/pom.xml"),
-        (plugin_mapping, "plugin-mapping.properties"),
-        (plugin_config, "config/plugin_config"),
+    for path in [
+        connectors_dir,
+        dist_pom,
+        plugin_mapping,
+        plugin_config,
     ]:
         if not os.path.exists(path):
             print(f"ERROR: Required file not found: {path}")
@@ -309,12 +334,27 @@ def main():
     print()
 
     # --- Load registration data from all files ---
-    dist_registered = build_dist_registered(dist_pom)
-    pm_jars = build_plugin_mapping_jars(plugin_mapping)
-    pc_names = build_plugin_config_set(plugin_config)
+    try:
+        dist_registered = build_dist_registered(dist_pom)
+        pm_jars = build_plugin_mapping_jars(plugin_mapping)
+        pc_names = build_plugin_config_set(plugin_config)
+    except (ValueError, ET.ParseError) as e:
+        sys.exit(f"ERROR: {e}")
 
     # --- Check each connector ---
-    errors = {}   # {connector: [missing_locations]}
+    errors = {}  # {connector: [missing or stale registrations]}
+    if not diff_mode:
+        # Catch misspelled artifact IDs and entries left behind after a connector is removed.
+        known_modules = connectors_to_check.keys() | EXCLUDED_FROM_ALL
+        for location, registered in (
+            ("seatunnel-dist/pom.xml", dist_registered),
+            ("plugin-mapping.properties", pm_jars),
+            ("config/plugin_config", pc_names),
+        ):
+            for artifact_id in registered - known_modules:
+                errors.setdefault(artifact_id, []).append(
+                    f"{location} (references an unknown connector artifact)"
+                )
 
     for artifact_id, connector_dir in sorted(connectors_to_check.items()):
         connector_errors = []
@@ -355,18 +395,18 @@ def main():
             )
 
         if connector_errors:
-            errors[artifact_id] = connector_errors
+            errors.setdefault(artifact_id, []).extend(connector_errors)
 
     # --- Print results ---
     if not errors:
-        mode_desc = "newly added" if diff_mode else "all"
+        scope = " newly added" if diff_mode else ""
         print(
-            f"OK: All {len(connectors_to_check)} {mode_desc} connector module(s) "
+            f"OK: All {len(connectors_to_check)}{scope} connector module(s) "
             "pass all critical registration checks."
         )
         sys.exit(0)
 
-    print("ERRORS: The following connectors are missing critical registrations.")
+    print("ERRORS: The following connectors are missing or invalid registrations.")
     print(
         "Each missing registration silently breaks a specific aspect of the connector."
     )
@@ -375,7 +415,7 @@ def main():
     for connector, locs in sorted(errors.items()):
         print(f"  {connector}:")
         for loc in locs:
-            print(f"    ERROR: missing from {loc}")
+            print(f"    ERROR: {loc}")
         print()
 
     print("-" * 70)
