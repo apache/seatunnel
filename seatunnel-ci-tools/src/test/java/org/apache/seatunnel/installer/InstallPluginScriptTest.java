@@ -42,6 +42,8 @@ import java.util.stream.Stream;
 @EnabledOnOs({OS.LINUX, OS.MAC})
 public class InstallPluginScriptTest {
 
+    private static final String RELEASE_VERSION = "3.1.0";
+    private static final String INSTALLED_JAR_NAME = "connector-fake-" + RELEASE_VERSION + ".jar";
     private static final byte[] JAR_CONTENT =
             new byte[] {0x50, 0x4B, 0x03, 0x04, 'f', 'i', 'x', 't', 'u', 'r', 'e'};
 
@@ -55,10 +57,10 @@ public class InstallPluginScriptTest {
         Path distribution = createDistribution("connector-fake");
         Path fakeBinaryDirectory = createFakeCurl(sha1Hex(JAR_CONTENT), false, 404);
 
-        int exitCode = runInstaller(distribution, fakeBinaryDirectory, "2.3.13", null);
+        int exitCode = runInstaller(distribution, fakeBinaryDirectory, RELEASE_VERSION, null);
 
         Assertions.assertEquals(0, exitCode);
-        Path installedJar = distribution.resolve("connectors").resolve("connector-fake-2.3.13.jar");
+        Path installedJar = distribution.resolve("connectors").resolve(INSTALLED_JAR_NAME);
         Assertions.assertArrayEquals(JAR_CONTENT, Files.readAllBytes(installedJar));
         Assertions.assertEquals(
                 EnumSet.of(
@@ -80,10 +82,10 @@ public class InstallPluginScriptTest {
         Path fakeBinaryDirectory = createFakeCurl(sha1Hex(JAR_CONTENT), true, 200);
         createIsolatedSha1Tools(fakeBinaryDirectory, sha1Hex(JAR_CONTENT));
 
-        int exitCode = runInstaller(distribution, fakeBinaryDirectory, "2.3.13", null, true);
+        int exitCode = runInstaller(distribution, fakeBinaryDirectory, RELEASE_VERSION, null, true);
 
         Assertions.assertEquals(0, exitCode);
-        Path installedJar = distribution.resolve("connectors").resolve("connector-fake-2.3.13.jar");
+        Path installedJar = distribution.resolve("connectors").resolve(INSTALLED_JAR_NAME);
         Assertions.assertArrayEquals(JAR_CONTENT, Files.readAllBytes(installedJar));
         assertNoTemporaryFiles(distribution.resolve("connectors"));
     }
@@ -97,10 +99,10 @@ public class InstallPluginScriptTest {
         Path distribution = createDistribution("connector-fake");
         Path fakeBinaryDirectory = createFakeCurl(sha512Hex(JAR_CONTENT), true, 200);
 
-        int exitCode = runInstaller(distribution, fakeBinaryDirectory, "2.3.13", null);
+        int exitCode = runInstaller(distribution, fakeBinaryDirectory, RELEASE_VERSION, null);
 
         Assertions.assertEquals(0, exitCode);
-        Path installedJar = distribution.resolve("connectors").resolve("connector-fake-2.3.13.jar");
+        Path installedJar = distribution.resolve("connectors").resolve(INSTALLED_JAR_NAME);
         Assertions.assertArrayEquals(JAR_CONTENT, Files.readAllBytes(installedJar));
         assertNoTemporaryFiles(distribution.resolve("connectors"));
     }
@@ -114,12 +116,12 @@ public class InstallPluginScriptTest {
         Path distribution = createDistribution("connector-fake");
         Path connectorsDirectory = distribution.resolve("connectors");
         Files.createDirectories(connectorsDirectory);
-        Path installedJar = connectorsDirectory.resolve("connector-fake-2.3.13.jar");
+        Path installedJar = connectorsDirectory.resolve(INSTALLED_JAR_NAME);
         byte[] existingContent = "existing-connector".getBytes(StandardCharsets.UTF_8);
         Files.write(installedJar, existingContent);
         Path fakeBinaryDirectory = createFakeCurl(repeat("0", 40), false, 404);
 
-        int exitCode = runInstaller(distribution, fakeBinaryDirectory, "2.3.13", null);
+        int exitCode = runInstaller(distribution, fakeBinaryDirectory, RELEASE_VERSION, null);
 
         Assertions.assertNotEquals(0, exitCode);
         Assertions.assertArrayEquals(existingContent, Files.readAllBytes(installedJar));
@@ -134,12 +136,11 @@ public class InstallPluginScriptTest {
         Path distribution = createDistribution("connector-fake");
         Path fakeBinaryDirectory = createFakeCurl(sha1Hex(JAR_CONTENT), false, 500);
 
-        int exitCode = runInstaller(distribution, fakeBinaryDirectory, "2.3.13", null);
+        int exitCode = runInstaller(distribution, fakeBinaryDirectory, RELEASE_VERSION, null);
 
         Assertions.assertNotEquals(0, exitCode);
         Assertions.assertFalse(
-                Files.exists(
-                        distribution.resolve("connectors").resolve("connector-fake-2.3.13.jar")));
+                Files.exists(distribution.resolve("connectors").resolve(INSTALLED_JAR_NAME)));
         assertNoTemporaryFiles(distribution.resolve("connectors"));
     }
 
@@ -152,12 +153,12 @@ public class InstallPluginScriptTest {
         Path distribution = createDistribution("connector-fake");
         Path connectorsDirectory = distribution.resolve("connectors");
         Files.createDirectories(connectorsDirectory);
-        Path installedJar = connectorsDirectory.resolve("connector-fake-2.3.13.jar");
+        Path installedJar = connectorsDirectory.resolve(INSTALLED_JAR_NAME);
         byte[] existingContent = "existing-connector".getBytes(StandardCharsets.UTF_8);
         Files.write(installedJar, existingContent);
         Path fakeBinaryDirectory = createFailingCurl();
 
-        int exitCode = runInstaller(distribution, fakeBinaryDirectory, "2.3.13", null);
+        int exitCode = runInstaller(distribution, fakeBinaryDirectory, RELEASE_VERSION, null);
 
         Assertions.assertNotEquals(0, exitCode);
         Assertions.assertArrayEquals(existingContent, Files.readAllBytes(installedJar));
@@ -175,12 +176,11 @@ public class InstallPluginScriptTest {
         Path fakeBinaryDirectory =
                 createFakeCurl(sha1Hex(nonJarContent), false, 404, "printf 'not-a-jar'");
 
-        int exitCode = runInstaller(distribution, fakeBinaryDirectory, "2.3.13", null);
+        int exitCode = runInstaller(distribution, fakeBinaryDirectory, RELEASE_VERSION, null);
 
         Assertions.assertNotEquals(0, exitCode);
         Assertions.assertFalse(
-                Files.exists(
-                        distribution.resolve("connectors").resolve("connector-fake-2.3.13.jar")));
+                Files.exists(distribution.resolve("connectors").resolve(INSTALLED_JAR_NAME)));
         assertNoTemporaryFiles(distribution.resolve("connectors"));
     }
 
@@ -221,7 +221,7 @@ public class InstallPluginScriptTest {
                 runInstaller(
                         distribution,
                         fakeBinaryDirectory,
-                        "2.3.13",
+                        RELEASE_VERSION,
                         capturedArguments,
                         false,
                         "maven",
@@ -230,7 +230,7 @@ public class InstallPluginScriptTest {
         Assertions.assertEquals(0, exitCode);
         String arguments =
                 new String(Files.readAllBytes(capturedArguments), StandardCharsets.UTF_8);
-        Assertions.assertTrue(arguments.contains("-Dversion=2.3.13"));
+        Assertions.assertTrue(arguments.contains("-Dversion=" + RELEASE_VERSION));
         Assertions.assertTrue(arguments.contains("-DartifactId=connector-fake"));
     }
 
@@ -243,7 +243,8 @@ public class InstallPluginScriptTest {
         Path distribution = createDistribution("connector-fake");
         Path fakeBinaryDirectory = createFakeCurl(sha1Hex(JAR_CONTENT), false, 404);
 
-        int exitCode = runInstaller(distribution, fakeBinaryDirectory, "../2.3.13", null);
+        int exitCode =
+                runInstaller(distribution, fakeBinaryDirectory, "../" + RELEASE_VERSION, null);
 
         Assertions.assertNotEquals(0, exitCode);
         Assertions.assertFalse(Files.exists(distribution.resolve("connectors")));
@@ -258,7 +259,7 @@ public class InstallPluginScriptTest {
         Path distribution = createDistribution("../connector-fake");
         Path fakeBinaryDirectory = createFakeCurl(sha1Hex(JAR_CONTENT), false, 404);
 
-        int exitCode = runInstaller(distribution, fakeBinaryDirectory, "2.3.13", null);
+        int exitCode = runInstaller(distribution, fakeBinaryDirectory, RELEASE_VERSION, null);
 
         Assertions.assertNotEquals(0, exitCode);
         assertNoTemporaryFiles(distribution.resolve("connectors"));
@@ -276,7 +277,7 @@ public class InstallPluginScriptTest {
                 runInstaller(
                         distribution,
                         fakeBinaryDirectory,
-                        "2.3.13",
+                        RELEASE_VERSION,
                         null,
                         false,
                         null,

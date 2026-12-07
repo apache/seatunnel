@@ -103,7 +103,8 @@ jobs:
 
   installer-check:
     name: Installer check
-    needs: sanity-check
+    needs: [ changes, sanity-check ]
+    if: needs.changes.outputs.run-unit-tests == 'true' || needs.changes.outputs.installer == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -169,7 +170,11 @@ jobs:
       benchmark_tools: ${{ steps.filter.outputs.benchmark_tools }}
       docs: ${{ steps.filter.outputs.docs }}
       helm: ${{ steps.filter.outputs.helm }}
+      installer: ${{ steps.filter.outputs.installer }}
       ut-modules: ${{ steps.ut-modules.outputs.modules || '[]' }}
+      run-unit-tests: >-
+        ${{ steps.filter.outputs.api == 'true'
+            || (steps.filter.outputs.api == 'false' && (steps.ut-modules.outputs.modules || '[]') != '[]') }}
       # Run the checks once on a runner that already builds the reactor, when available.
       architecture-build: >-
         ${{ (steps.filter.outputs.api == 'true' || steps.filter.outputs.engine == 'true') && 'dependency-license'
@@ -274,6 +279,10 @@ jobs:
           file_list=${dist_files#*$'\n'}
           echo "dist=$true_or_false" >> $GITHUB_OUTPUT
           echo "dist_files=$file_list" >> $GITHUB_OUTPUT
+
+          installer_files=$(python tools/update_modules_check/check_file_updates.py ua "$workspace" apache/dev "origin/$current_branch" \
+            "bin/install-plugin.sh" "seatunnel-ci-tools/src/test/java/org/apache/seatunnel/installer/**")
+          echo "installer=${installer_files%%$'\n'*}" >> "$GITHUB_OUTPUT"
 
           # Modules outside every other route whose tests only run in the unit-test job.
           standalone_files=`python tools/update_modules_check/check_file_updates.py ua $workspace apache/dev origin/$current_branch "seatunnel-trace/**" "seatunnel-e2e/seatunnel-core-e2e/**"`
@@ -657,7 +666,7 @@ jobs:
 
   unit-test:
     needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'true' || (needs.changes.outputs.api == 'false' && needs.changes.outputs.ut-modules != '[]')
+    if: needs.changes.outputs.run-unit-tests == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
