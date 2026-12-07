@@ -17,9 +17,12 @@
 
 package org.apache.seatunnel.engine.server.master;
 
+import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
@@ -55,8 +58,17 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * Fixed-slot declarative matching: a pipeline that cannot be satisfied registers into the {@link
@@ -340,12 +352,208 @@ public class JobMasterFixedSlotMatcherTest
         }
     }
 
+    /**
+     * A coordinator step-down interrupts the matcher thread while the aggregate request is on the
+     * wire. The workers may answer after the interrupt, so that late grant must be released just
+     * like the timeout path releases it — otherwise the fixed slots stay assigned to the job with
+     * no owner left to hand them back.
+     */
+    @Test
+    void interruptedGrantAttemptReleasesLateGrant() throws Exception {
+        long jobId = instance.getFlakeIdGenerator("fixed-slot-interrupt-grant").newId();
+        CompletableFuture<List<SlotProfile>> pendingGrant = new CompletableFuture<>();
+        ResourceManager mockedResourceManager = mock(ResourceManager.class);
+        when(mockedResourceManager.applyResources(eq(jobId), anyList(), any()))
+                .thenReturn(pendingGrant);
+        when(mockedResourceManager.releaseResources(eq(jobId), anyList()))
+                .thenReturn(CompletableFuture.completedFuture(null));
+
+        JobMaster jobMaster =
+                newJobMaster(
+                        jobId,
+                        mockedResourceManager,
+                        "stream_fake_to_inmemory_with_sleep.conf",
+                        loadSeaTunnelConfig().getEngineConfig());
+        jobMaster.init(System.currentTimeMillis(), false);
+        SubPlan subPlan = jobMaster.getPhysicalPlan().getPipelineList().get(0);
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        AtomicReference<Thread> caller = new AtomicReference<>();
+        try {
+            Future<Boolean> attempt =
+                    executor.submit(
+                            () -> {
+                                caller.set(Thread.currentThread());
+                                return jobMaster.tryAllocateWaitingPipeline(subPlan);
+                            });
+            verify(mockedResourceManager, timeout(10_000))
+                    .applyResources(eq(jobId), anyList(), any());
+            long deadline = System.currentTimeMillis() + 10_000;
+            while ((caller.get() == null || caller.get().getState() != Thread.State.TIMED_WAITING)
+                    && System.currentTimeMillis() < deadline) {
+                Thread.sleep(20);
+            }
+            assertTrue(attempt.cancel(true), "the caller must still be parked in the grant wait");
+
+            // The worker answers only after the interruption: this is the grant that used to leak.
+            SlotProfile lateGrant =
+                    new SlotProfile(
+                            new Address("127.0.0.1", 5701),
+                            1,
+                            new ResourceProfile(),
+                            "late-grant-sequence");
+            lateGrant.assign(jobId, "late-grant-sequence");
+            pendingGrant.complete(Collections.singletonList(lateGrant));
+
+            verify(mockedResourceManager, timeout(10_000))
+                    .releaseResources(eq(jobId), eq(Collections.singletonList(lateGrant)));
+            Assertions.assertTrue(
+                    jobMaster.getPhysicalPlan().getPreApplyResourceFutures().isEmpty(),
+                    "a late grant must never be published");
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    /**
+     * A trigger that won the coalescing CAS just before {@code reset()} can have its queued round
+     * dropped (shutdownNow) or rejected (executor swap), and then its finally block never runs. The
+     * matcher instance survives the epoch change, so the flag must be cleared by reset itself.
+     */
+    @Test
+    void matcherSchedulesAgainAfterReset() throws Exception {
+        long jobId = instance.getFlakeIdGenerator("fixed-slot-matcher-reset").newId();
+        JobMaster jobMaster = newJobMaster(jobId);
+        jobMaster.init(System.currentTimeMillis(), false);
+        SubPlan subPlan = jobMaster.getPhysicalPlan().getPipelineList().get(0);
+
+        ResourceMatcher matcher = server.getCoordinatorService().getResourceMatcher();
+        java.lang.reflect.Field scheduledField =
+                ResourceMatcher.class.getDeclaredField("scheduled");
+        scheduledField.setAccessible(true);
+        AtomicBoolean scheduled = (AtomicBoolean) scheduledField.get(matcher);
+        // Simulate the race: the flag is set and the round it guarded was dropped by reset().
+        scheduled.set(true);
+
+        matcher.reset();
+        Assertions.assertFalse(scheduled.get(), "reset must clear the scheduling flag");
+
+        try {
+            // production flow: CREATED -> SCHEDULED registers the waiter and triggers the round
+            subPlan.startSubPlanStateProcess();
+            long deadline = System.currentTimeMillis() + 10_000;
+            while (!jobMaster.isPipelinePreApplied(subPlan)
+                    && System.currentTimeMillis() < deadline) {
+                Thread.sleep(100);
+            }
+            assertTrue(
+                    jobMaster.isPipelinePreApplied(subPlan),
+                    "a truth trigger after reset must be able to schedule a round again");
+        } finally {
+            matcher.unregisterAll(jobMaster);
+            releasePreAppliedSlots(
+                    server.getCoordinatorService().getResourceManager(), jobMaster, jobId);
+        }
+    }
+
+    /**
+     * Under REJECT a partial admission is undone, but only the grants this attempt made: slots
+     * reused from the previous master are owned since before the failover and must survive the
+     * undo, exactly as the legacy path's reused-slot filter guaranteed.
+     */
+    @Test
+    void rejectUndoKeepsFailoverReusedSlots() throws Exception {
+        long jobId = instance.getFlakeIdGenerator("fixed-slot-reject-undo").newId();
+        ResourceManager resourceManager = server.getCoordinatorService().getResourceManager();
+        EngineConfig engineConfig = loadSeaTunnelConfig().getEngineConfig();
+        ScheduleStrategy originalStrategy = engineConfig.getScheduleStrategy();
+        engineConfig.setScheduleStrategy(ScheduleStrategy.REJECT);
+
+        // The restored job already owns one slot of pipeline A (failover takeover).
+        SlotProfile reusedSlot =
+                resourceManager.applyResource(jobId, new ResourceProfile(), null).get();
+        // Leave two free slots: enough for A's missing task group, not for a whole sibling
+        // pipeline.
+        List<SlotProfile> blockerSlots = occupySlots(resourceManager, jobId + 1, SLOT_NUM - 3);
+
+        JobMaster jobMaster =
+                newJobMaster(
+                        jobId,
+                        resourceManager,
+                        "stream_two_pipelines_savepoint_partial_failure.conf",
+                        engineConfig);
+        jobMaster.init(System.currentTimeMillis(), true);
+        List<SubPlan> pipelines = jobMaster.getPhysicalPlan().getPipelineList();
+        try {
+            Assertions.assertEquals(2, pipelines.size(), "fixture must produce two pipelines");
+            SubPlan pipeline = pipelines.get(0);
+            List<TaskGroupLocation> locations = new ArrayList<>();
+            pipeline.getCoordinatorVertexList()
+                    .forEach(vertex -> locations.add(vertex.getTaskGroupLocation()));
+            pipeline.getPhysicalVertexList()
+                    .forEach(vertex -> locations.add(vertex.getTaskGroupLocation()));
+            Assertions.assertTrue(
+                    locations.size() >= 2,
+                    "pipeline A needs one reused and one freshly granted task group");
+            TaskGroupLocation reusedLocation = locations.get(0);
+            TaskGroupLocation freshLocation = locations.get(1);
+            Map<TaskGroupLocation, SlotProfile> owned = new HashMap<>();
+            owned.put(reusedLocation, reusedSlot);
+            jobMaster.setOwnedSlotProfiles(pipeline.getPipelineLocation(), owned);
+
+            Assertions.assertFalse(
+                    jobMaster.preApplyResources(),
+                    "REJECT must fail the job when a sibling pipeline cannot be placed");
+
+            Assertions.assertTrue(
+                    resourceManager.slotActiveCheck(reusedSlot),
+                    "the REJECT undo must not release a slot reused from the previous master");
+            Assertions.assertFalse(
+                    jobMaster
+                            .getPhysicalPlan()
+                            .getPreApplyResourceFutures()
+                            .containsKey(freshLocation),
+                    "the fresh grant of the failed admission must be released and unpublished");
+        } finally {
+            engineConfig.setScheduleStrategy(originalStrategy);
+            releasePreAppliedSlots(resourceManager, jobMaster, jobId);
+            resourceManager.releaseResources(jobId + 1, blockerSlots).join();
+        }
+    }
+
+    /**
+     * The matcher round gates on the same view that triggered it: when that view cannot cover the
+     * pipeline's missing slots, no request is sent at all (each ungated attempt walks the request
+     * handler's retry levels and logs for nothing).
+     */
+    @Test
+    void matcherViewGateSkipsWhenFreeSlotsCannotCoverDemand() throws Exception {
+        long jobId = instance.getFlakeIdGenerator("fixed-slot-view-gate").newId();
+        ResourceManager resourceManager = server.getCoordinatorService().getResourceManager();
+        List<SlotProfile> blockerSlots = occupySlots(resourceManager, jobId + 1, SLOT_NUM);
+
+        JobMaster jobMaster = newJobMaster(jobId);
+        jobMaster.init(System.currentTimeMillis(), false);
+        SubPlan subPlan = jobMaster.getPhysicalPlan().getPipelineList().get(0);
+        try {
+            Assertions.assertFalse(jobMaster.preApplyResources());
+            Assertions.assertFalse(
+                    jobMaster.canFitInMasterView(subPlan),
+                    "a fully occupied view must skip the waiter without sending a request");
+        } finally {
+            resourceManager.releaseResources(jobId + 1, blockerSlots).join();
+            releasePreAppliedSlots(resourceManager, jobMaster, jobId);
+        }
+    }
+
     private Data createJobImmutableInformationData(long jobId) {
+        return createJobImmutableInformationData(jobId, "stream_fake_to_inmemory_with_sleep.conf");
+    }
+
+    private Data createJobImmutableInformationData(long jobId, String jobConfigFile) {
         LogicalDag logicalDag =
                 TestUtils.createTestLogicalPlan(
-                        "stream_fake_to_inmemory_with_sleep.conf",
-                        "fixed_slot_matcher_deployment",
-                        jobId);
+                        jobConfigFile, "fixed_slot_matcher_deployment", jobId);
         JobImmutableInformation jobImmutableInformation =
                 new JobImmutableInformation(
                         jobId,
@@ -358,6 +566,18 @@ public class JobMasterFixedSlotMatcherTest
     }
 
     private JobMaster newJobMaster(long jobId) {
+        return newJobMaster(
+                jobId,
+                server.getCoordinatorService().getResourceManager(),
+                "stream_fake_to_inmemory_with_sleep.conf",
+                loadSeaTunnelConfig().getEngineConfig());
+    }
+
+    private JobMaster newJobMaster(
+            long jobId,
+            ResourceManager resourceManager,
+            String jobConfigFile,
+            EngineConfig engineConfig) {
         IMap<Object, Object> runningJobStateIMap =
                 nodeEngine.getHazelcastInstance().getMap("runningJobState");
         IMap<Object, Long[]> runningJobStateTimestampsIMap =
@@ -368,16 +588,16 @@ public class JobMasterFixedSlotMatcherTest
 
         return new JobMaster(
                 jobId,
-                createJobImmutableInformationData(jobId),
+                createJobImmutableInformationData(jobId, jobConfigFile),
                 nodeEngine,
                 ForkJoinPool.commonPool(),
-                server.getCoordinatorService().getResourceManager(),
+                resourceManager,
                 server.getCoordinatorService().getJobHistoryService(),
                 runningJobStateIMap,
                 runningJobStateTimestampsIMap,
                 ownedSlotProfilesIMap,
                 nodeEngine.getHazelcastInstance().getMap("runningJobInfo"),
-                loadSeaTunnelConfig().getEngineConfig(),
+                engineConfig,
                 server);
     }
 

@@ -17,7 +17,11 @@
 
 package org.apache.seatunnel.engine.server.resourcemanager;
 
+import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
+
+import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
+import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.RandomStrategy;
@@ -36,6 +40,7 @@ import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 import com.hazelcast.cluster.Address;
 import com.hazelcast.cluster.Member;
 import com.hazelcast.internal.services.MembershipServiceEvent;
+import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngine;
 import com.hazelcast.spi.impl.operationservice.Operation;
 import lombok.Getter;
@@ -44,9 +49,11 @@ import lombok.extern.slf4j.Slf4j;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -190,14 +197,43 @@ public abstract class AbstractResourceManager implements ResourceManager {
     public CompletableFuture<List<SlotProfile>> applyResources(
             long jobId, List<ResourceProfile> resourceProfile, Map<String, String> tagFilter)
             throws NoEnoughResourceException {
+        return applyResources(jobId, resourceProfile, tagFilter, false);
+    }
+
+    /**
+     * Aggregate request variant for the declarative wait loop. The matcher re-evaluates a waiter on
+     * every worker-truth update, so "still does not fit" is an expected outcome there rather than
+     * an error; the request handler keeps its diagnostics at FINE level.
+     */
+    public CompletableFuture<List<SlotProfile>> applyResourcesQuietly(
+            long jobId, List<ResourceProfile> resourceProfile, Map<String, String> tagFilter)
+            throws NoEnoughResourceException {
+        return applyResources(jobId, resourceProfile, tagFilter, true);
+    }
+
+    private CompletableFuture<List<SlotProfile>> applyResources(
+            long jobId,
+            List<ResourceProfile> resourceProfile,
+            Map<String, String> tagFilter,
+            boolean quietFailures)
+            throws NoEnoughResourceException {
         waitingWorkerRegister();
         ConcurrentMap<Address, WorkerProfile> matchedWorker = filterWorkerByTag(tagFilter);
         if (matchedWorker.isEmpty()) {
-            log.error("No matched worker with tag filter {}.", tagFilter);
+            if (quietFailures) {
+                log.debug("No matched worker with tag filter {}.", tagFilter);
+            } else {
+                log.error("No matched worker with tag filter {}.", tagFilter);
+            }
             throw new NoEnoughResourceException();
         }
         return new ResourceRequestHandler(
-                        jobId, resourceProfile, matchedWorker, this, slotAllocationStrategy)
+                        jobId,
+                        resourceProfile,
+                        matchedWorker,
+                        this,
+                        slotAllocationStrategy,
+                        quietFailures)
                 .request(tagFilter);
     }
 
@@ -327,7 +363,13 @@ public abstract class AbstractResourceManager implements ResourceManager {
     public void heartbeat(WorkerProfile workerProfile) {
         if (!registerWorker.containsKey(workerProfile.getAddress())) {
             log.info("received new worker register: " + workerProfile.getAddress());
-            sendToMember(new ResetResourceOperation(), workerProfile.getAddress()).join();
+            // A worker this master has not seen (typically after a master failover) gets one
+            // reset. It carries the ownership view so the worker reclaims only assignments the
+            // master no longer records, instead of wiping slots that running jobs still use.
+            sendToMember(
+                            new ResetResourceOperation(collectLiveAssignments()),
+                            workerProfile.getAddress())
+                    .join();
         } else {
             log.debug("received worker heartbeat from: " + workerProfile.getAddress());
         }
@@ -360,6 +402,67 @@ public abstract class AbstractResourceManager implements ResourceManager {
             listener.run();
         } catch (Throwable e) {
             log.warn("resource truth listener failed: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * Collects the allocations the master still records as owned for live jobs.
+     *
+     * <p>Both IMaps persist across a master failover, so this view is available as soon as the new
+     * master starts handling worker heartbeats, before any {@code JobMaster} is restored. An
+     * assignment is included only when its owner job is non-terminal in {@code runningJobStateIMap}
+     * and it has an entry in {@code ownedSlotProfilesIMap}; the worker matches by allocation
+     * identity (worker, slot id, sequence). A grant that only ever lived in the old master's memory
+     * has no durable entry and is therefore reclaimed, which is exactly the capacity the old
+     * wipe-everything reset used to recover.
+     *
+     * <p>If the view cannot be read, {@code null} is returned and the worker keeps every
+     * assignment: a missed reclamation is recoverable on a later reset, while an incorrect
+     * reclamation kills a running job.
+     *
+     * @return live owned assignments, or {@code null} when the view is unavailable
+     */
+    @VisibleForTesting
+    Set<SlotProfile> collectLiveAssignments() {
+        try {
+            IMap<Object, Object> runningJobStateIMap =
+                    nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_STATE);
+            Set<Long> liveJobIds = new HashSet<>();
+            for (Map.Entry<Object, Object> entry : runningJobStateIMap.entrySet()) {
+                Object key = entry.getKey();
+                if (!(key instanceof Long)) {
+                    continue;
+                }
+                Object state = entry.getValue();
+                if (state instanceof JobStatus && !((JobStatus) state).isEndState()) {
+                    liveJobIds.add((Long) key);
+                }
+            }
+
+            IMap<Object, Object> ownedSlotProfilesIMap =
+                    nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
+            Set<SlotProfile> liveAssignments = new HashSet<>();
+            for (Object pipelineAssignments : ownedSlotProfilesIMap.values()) {
+                if (!(pipelineAssignments instanceof Map)) {
+                    continue;
+                }
+                for (Object value : ((Map<?, ?>) pipelineAssignments).values()) {
+                    if (!(value instanceof SlotProfile)) {
+                        continue;
+                    }
+                    SlotProfile assignment = (SlotProfile) value;
+                    if (assignment.getSequence() != null
+                            && liveJobIds.contains(assignment.getOwnerJobID())) {
+                        liveAssignments.add(assignment);
+                    }
+                }
+            }
+            return liveAssignments;
+        } catch (Exception e) {
+            log.warn(
+                    "failed to collect live slot assignments for worker reset, keeping all assignments: {}",
+                    e.getMessage());
+            return null;
         }
     }
 

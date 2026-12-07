@@ -5,6 +5,13 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Zeta fixed slots: `WAIT` admits a job pipeline by pipeline
+
+- **Affected component**: Zeta engine, fixed-slot mode (`dynamic-slot: false`).
+- **Description**: With `job-schedule-strategy: WAIT`, a fixed-slot job whose pipelines cannot all be placed at once is now admitted as soon as at least one pipeline can be placed; the remaining pipelines wait in `SCHEDULED` and are granted their whole slot set once enough fixed slots are free. Previously the job stayed `PENDING` and the whole job was retried every 3 seconds until every pipeline fit. `REJECT` is unchanged: a job is admitted only when every pipeline fits, and a partial admission is rolled back.
+- **Impact**: Monitoring that assumed a fixed-slot `WAIT` job stays `PENDING` until it is fully placeable now sees the job running while some of its pipelines still wait for slots. A job whose total demand exceeds the cluster's fixed-slot capacity no longer stays `PENDING` forever, and a large job makes progress pipeline by pipeline.
+- **Migration Guide**: No configuration change is required. If the previous all-or-nothing pending behavior is required, use `job-schedule-strategy: REJECT` or size the cluster so the whole job fits. (#13838)
+
 ### File connectors: ORC ZSTD output requires compatible readers
 
 - **Affected component**: `connector-file-base` and file connectors using its ORC reader/writer.

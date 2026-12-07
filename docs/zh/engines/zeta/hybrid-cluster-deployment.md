@@ -182,7 +182,7 @@ seatunnel:
     job-schedule-strategy: WAIT
 ```
 
-`job-schedule-strategy` 的行为不受 `dynamic-slot` 影响。当资源不足时，`WAIT` 会将作业保持在等待队列中并每隔 3 秒重试调度，`REJECT` 则直接使作业失败。
+`job-schedule-strategy` 在两种 slot 模式下都生效，但固定 slot（`dynamic-slot: false`）下 `WAIT` 的行为不同。动态 slot 模式下，资源不足时 `WAIT` 会将作业保持在等待队列中并每隔 3 秒重试调度，`REJECT` 则直接使作业失败。固定 slot 模式下，`WAIT` 在至少一个 pipeline 能够分配时即启动作业，其余 pipeline 停留在 `SCHEDULED` 等待空闲 slot；`REJECT` 仍要求所有 pipeline 都能分配后才启动作业。
 
 ### 4.7 Coordinator Service
 

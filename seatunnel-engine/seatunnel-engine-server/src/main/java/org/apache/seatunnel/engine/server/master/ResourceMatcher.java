@@ -27,6 +27,8 @@ import com.hazelcast.logging.Logger;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -36,7 +38,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * watches the master-side worker truth — every heartbeat (periodic, slot request response, slot
  * release acknowledgment) and therefore every slot state change flows into {@link
  * #onResourceTruthChanged()} — and grants a waiting pipeline its whole slot set as soon as the
- * truth can satisfy it, first-registered first-served.
+ * truth can satisfy it.
+ *
+ * <p>Ordering is registration-order first-fit, not strict first-registered first-served: a waiter
+ * the worker cannot satisfy is skipped and a later waiter that fits is granted first, because
+ * strict head-of-line ordering would deadlock admission forever behind any waiter larger than the
+ * whole cluster. A skipped waiter is re-evaluated on the next truth update, and the round also
+ * gates each waiter on a free-slot count from the same view that triggered it, so a waiter that
+ * cannot fit yet does not even send a request.
  *
  * <p>The registry is a derived cache, never the source of truth: the durable fact "pipeline is in
  * SCHEDULED without pre-applied slots" lives in the Hazelcast IMaps and is re-registered through
@@ -66,7 +75,7 @@ public class ResourceMatcher {
 
     private final AtomicBoolean scheduled = new AtomicBoolean(false);
 
-    private ExecutorService matcherExecutor;
+    private volatile ExecutorService matcherExecutor;
 
     public ResourceMatcher() {
         this.matcherExecutor = newMatcherExecutor();
@@ -115,6 +124,11 @@ public class ResourceMatcher {
         waitingPipelines.clear();
         matcherExecutor.shutdownNow();
         matcherExecutor = newMatcherExecutor();
+        // A trigger that won the CAS just before reset() may have its queued runnable dropped by
+        // shutdownNow() (or its execute rejected below), so its finally block never runs. This
+        // instance survives the epoch change as a final field of CoordinatorService: leave the
+        // flag set and the next activation — heartbeats included — would never schedule a round.
+        scheduled.set(false);
     }
 
     /**
@@ -124,20 +138,30 @@ public class ResourceMatcher {
      */
     public void onResourceTruthChanged() {
         if (scheduled.compareAndSet(false, true)) {
-            matcherExecutor.execute(
-                    () -> {
-                        try {
-                            runMatchRound();
-                        } catch (Throwable e) {
-                            LOGGER.warning("resource match round failed: " + e.getMessage());
-                        } finally {
-                            scheduled.set(false);
-                        }
-                    });
+            ExecutorService executor = matcherExecutor;
+            try {
+                executor.execute(
+                        () -> {
+                            try {
+                                runMatchRound();
+                            } catch (Throwable e) {
+                                LOGGER.warning("resource match round failed: " + e.getMessage());
+                            } finally {
+                                scheduled.set(false);
+                            }
+                        });
+            } catch (RejectedExecutionException e) {
+                // reset() swapped the executor between the CAS and this call: the trigger belongs
+                // to the previous epoch. Clear the flag so the new epoch (or shutdown()) can
+                // schedule again instead of silently disabling the matcher for good.
+                scheduled.set(false);
+            }
         }
     }
 
     private void runMatchRound() {
+        long roundBudgetNanos =
+                TimeUnit.SECONDS.toNanos(JobMaster.GRANT_COMPLETION_TIMEOUT_SECONDS);
         for (WaitingPipeline entry : waitingPipelines) {
             SubPlan subPlan = entry.subPlan;
             JobStatus jobStatus = entry.jobMaster.getPhysicalPlan().getJobStatus();
@@ -152,19 +176,39 @@ public class ResourceMatcher {
                 waitingPipelines.remove(entry);
                 continue;
             }
+            if (!entry.jobMaster.canFitInMasterView(subPlan)) {
+                // The trigger that started this round just refreshed the same view, so a request
+                // now could not fit either: it would only walk the request handler's retry levels
+                // and log for nothing. The next truth update re-evaluates the waiter.
+                continue;
+            }
             if (!entry.allocating.compareAndSet(false, true)) {
                 continue;
             }
             boolean granted;
+            long attemptStart = System.nanoTime();
             try {
-                granted = entry.jobMaster.tryAllocateWaitingPipeline(subPlan);
+                granted = entry.jobMaster.tryAllocateWaitingPipeline(subPlan, true);
             } finally {
                 entry.allocating.set(false);
             }
             if (granted) {
                 waitingPipelines.remove(entry);
-                // the pipeline is fully pre-applied now; restart its state process so it deploys
-                subPlan.startSubPlanStateProcess();
+                // Deployment is not allocation: run the SCHEDULED -> DEPLOYING state process on
+                // the job's executor so a slow transition cannot stall the coordinator-wide
+                // matcher thread (and with it every other waiter).
+                try {
+                    entry.jobMaster.getExecutorService().execute(subPlan::startSubPlanStateProcess);
+                } catch (RejectedExecutionException e) {
+                    // the job is tearing down; no deployment is needed any more
+                }
+            } else if (System.nanoTime() - attemptStart >= roundBudgetNanos) {
+                // One stalled worker consumed the whole attempt budget. Stop the round instead of
+                // paying the timeout once per waiter; the next heartbeat starts a fresh round.
+                LOGGER.warning(
+                        "resource match round stopped after a slot grant attempt timed out;"
+                                + " the remaining waiters are re-evaluated on the next truth update");
+                break;
             }
         }
     }

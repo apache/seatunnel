@@ -43,6 +43,7 @@ import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryMXBean;
 import java.lang.management.MemoryUsage;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -69,7 +70,6 @@ public class DefaultSlotService implements SlotService {
     private ConcurrentMap<Integer, SlotProfile> unassignedSlots;
     private ScheduledExecutorService scheduledExecutorService;
     private final SlotServiceConfig config;
-    private volatile boolean initStatus;
     private final IdGenerator idGenerator;
     private final TaskExecutionService taskExecutionService;
     private ConcurrentMap<Integer, SlotContext> contexts;
@@ -90,7 +90,6 @@ public class DefaultSlotService implements SlotService {
 
     @Override
     public void init() {
-        initStatus = true;
         slotServiceSequence = UUID.randomUUID().toString();
         contexts = new ConcurrentHashMap<>();
         assignedSlots = new ConcurrentHashMap<>();
@@ -157,22 +156,67 @@ public class DefaultSlotService implements SlotService {
 
     @Override
     public void reset() {
-        if (!initStatus) {
-            synchronized (this) {
-                if (!initStatus) {
-                    this.close();
-                    init();
-                }
+        // The legacy reset carried no ownership view, so it keeps every assignment. Recycling
+        // without a master view could drop slots of a job that is still running.
+        reset(null);
+    }
+
+    @Override
+    public synchronized void reset(Set<SlotProfile> liveAssignments) {
+        if (liveAssignments == null) {
+            // No master view: every assignment is kept. Recycling without a view could drop the
+            // slots of a job that is still running.
+            LOGGER.info("reset received without an ownership view, keeping every assignment");
+            return;
+        }
+        for (SlotProfile assignedSlot : assignedSlots.values()) {
+            long ownerJobId = assignedSlot.getOwnerJobID();
+            if (liveAssignments.contains(assignedSlot)) {
+                // The master still records this exact allocation (job, slot id, sequence) as
+                // owned, so the restored job can keep using it.
+                continue;
             }
+            if (taskExecutionService.hasActiveJob(ownerJobId)) {
+                // The master's view lags behind this worker: the job still has running task
+                // groups here, so its slots stay. The next heartbeat repairs the master view.
+                continue;
+            }
+            recycleOrphan(assignedSlot);
+            LOGGER.info(
+                    String.format(
+                            "recycled unowned slot at reset boundary, jobID: %d, slotID: %d",
+                            ownerJobId, assignedSlot.getSlotID()));
+        }
+    }
+
+    /**
+     * Returns an assignment whose owner job is gone to the pool.
+     *
+     * <p>Mirrors {@link #releaseSlot(long, SlotProfile)} accounting but keeps the service, its
+     * heartbeat scheduler and {@code slotServiceSequence} untouched: the restored master restores
+     * persisted slot profiles and validates them by sequence, so a new sequence would fail every
+     * {@code slotActiveCheck}.
+     */
+    private void recycleOrphan(SlotProfile assignedSlot) {
+        int slotId = assignedSlot.getSlotID();
+        if (!assignedSlots.remove(slotId, assignedSlot)) {
+            // A concurrent request/release already took care of this slot.
+            return;
+        }
+        contexts.remove(slotId);
+        assignedResource.accumulateAndGet(
+                assignedSlot.getResourceProfile(), ResourceProfile::subtract);
+        unassignedResource.accumulateAndGet(
+                assignedSlot.getResourceProfile(), ResourceProfile::merge);
+        assignedSlot.unassigned();
+        if (!config.isDynamicSlot()) {
+            unassignedSlots.put(slotId, assignedSlot);
         }
     }
 
     @Override
     public synchronized SlotAndWorkerProfile requestSlot(
             long jobId, ResourceProfile resourceProfile) {
-        // No initStatus mutation here: marking the service uninitialized on any slot request
-        // would let a later master-failover ResetResourceOperation close() and init() the
-        // service, wiping the assigned-slot table while running tasks still own those slots.
         SlotProfile profile = selectBestMatchSlot(resourceProfile);
         if (profile != null) {
             // A fixed slot can return to the same job after release, so every assignment needs a
