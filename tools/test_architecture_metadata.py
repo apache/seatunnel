@@ -23,7 +23,12 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 
-from check_connector_registration import POM_NAMESPACE
+from check_connector_registration import (
+    EXCLUDED_FROM_ALL,
+    POM_NAMESPACE,
+    SEATUNNEL_GROUP,
+    build_dist_registered,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ASSEMBLY_ROOT = REPO_ROOT / "seatunnel-dist/src/main/assembly"
@@ -104,6 +109,53 @@ class ConnectorRegistrationTest(unittest.TestCase):
                          "plugin-mapping.properties (missing", "config/plugin_config (missing"):
             self.assertIn(expected, result.stdout)
 
+    def test_nested_connector_missing_only_dist_declaration_is_rejected(self):
+        family = self.root / "seatunnel-connectors-v2/connector-family"
+        family.mkdir()
+        connector = self.root / "seatunnel-connectors-v2" / CONNECTOR
+        connector.rename(family / CONNECTOR)
+        self.write("seatunnel-connectors-v2/pom.xml", self.pom(
+            "<modules><module>connector-family</module></modules>"
+        ))
+        self.write("seatunnel-connectors-v2/connector-family/pom.xml", self.pom(
+            f"<artifactId>connector-family</artifactId><modules><module>{CONNECTOR}</module></modules>"
+        ))
+        self.write("seatunnel-dist/pom.xml", self.pom(""))
+
+        result = self.check_registration()
+        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+        errors = [
+            line.strip() for line in result.stdout.splitlines() if line.startswith("    ERROR:")
+        ]
+        self.assertEqual(1, len(errors), result.stdout)
+        self.assertIn(f"  {CONNECTOR}:", result.stdout)
+        self.assertIn("seatunnel-dist/pom.xml (missing", errors[0])
+
+    def test_wrong_scope_type_or_classifier_cannot_register_the_connector(self):
+        wrong_dependencies = (
+            self.dependency.replace("<scope>provided</scope>", "<scope>compile</scope>"),
+            self.dependency.replace("</dependency>", "<type>pom</type></dependency>"),
+            self.dependency.replace("</dependency>", "<classifier>tests</classifier></dependency>"),
+        )
+        for dependency in wrong_dependencies:
+            with self.subTest(dependency=dependency):
+                self.write(
+                    "seatunnel-dist/pom.xml", self.pom(f"<dependencies>{dependency}</dependencies>")
+                )
+                self.expect_failure("seatunnel-dist/pom.xml (missing")
+
+    def test_duplicate_connector_dependency_in_one_profile_is_rejected(self):
+        # PR #9458 removed a duplicate connector in the seatunnel profile.
+        explicit_jar = self.dependency.replace("</dependency>", "<type>jar</type></dependency>")
+        self.write("seatunnel-dist/pom.xml", self.pom(
+            "<profiles><profile><id>seatunnel</id><dependencies>"
+            f"{self.dependency}{explicit_jar}"
+            "</dependencies></profile></profiles>"
+        ))
+        self.expect_failure(
+            f"(seatunnel): duplicate connector dependency {SEATUNNEL_GROUP}:{CONNECTOR}:jar"
+        )
+
     def test_dependency_management_does_not_package_a_connector(self):
         self.write("seatunnel-dist/pom.xml", self.pom(
             f"<dependencyManagement><dependencies>{self.dependency}</dependencies>"
@@ -165,6 +217,68 @@ class DistributionMetadataTest(unittest.TestCase):
                     and self.selects_file(file_set, "config/plugin_config", namespace)
                     for file_set in file_sets
                 ), f"{descriptor.name} must ship config/plugin_config")
+
+    def test_ci_assembly_routes_registered_connector_jars(self):
+        descriptor = ASSEMBLY_ROOT / "assembly-seatunnel-bin-ci.xml"
+        default_jars = build_dist_registered(
+            REPO_ROOT / "seatunnel-dist/pom.xml", include_release=False
+        )
+        expected_jars = default_jars - EXCLUDED_FROM_ALL
+        self.assertTrue(expected_jars, "Expected connector dependencies in the CI distribution POM")
+        root, namespace = self.read_descriptor(descriptor)
+        missing = self.missing_connector_jars(root, {"": namespace["a"]}, expected_jars)
+        self.assertFalse(
+            missing, f"{descriptor.name} would omit connector JARs: {', '.join(sorted(missing))}"
+        )
+
+    def test_base_wildcard_exclusion_would_omit_http_spi(self):
+        # PR #2818 removed this exclusion because connector-http-base is not just a utility JAR.
+        root = ET.fromstring(f"""
+            <assembly>
+                <dependencySets>
+                    <dependencySet>
+                        <outputDirectory>/connectors</outputDirectory>
+                        <scope>provided</scope>
+                        <includes><include>{SEATUNNEL_GROUP}:connector-*:jar</include></includes>
+                        <excludes><exclude>{SEATUNNEL_GROUP}:connector-*-base</exclude></excludes>
+                    </dependencySet>
+                </dependencySets>
+            </assembly>
+        """)
+        self.assertEqual(
+            {"connector-http-base"},
+            self.missing_connector_jars(root, {}, {"connector-http-base", CONNECTOR}),
+        )
+
+    @staticmethod
+    def missing_connector_jars(root, namespace, expected_jars):
+        sets = root.findall("dependencySets/dependencySet", namespace)
+        connector_sets = [
+            item for item in sets
+            if item.findtext("outputDirectory", "", namespace).strip("/") == "connectors"
+            and item.findtext("scope", "runtime", namespace).strip() == "provided"
+            and item.findtext("unpack", "false", namespace).strip() == "false"
+        ]
+
+        def selects_jar(dependency_set, identifier):
+            # These assembly filters use group:artifact and group:artifact:type patterns.
+            group_artifact = f"{SEATUNNEL_GROUP}:{identifier}"
+            coordinates = (group_artifact, f"{group_artifact}:jar")
+
+            def matches(path):
+                return any(
+                    fnmatchcase(coordinate, pattern.text.strip())
+                    for pattern in dependency_set.findall(path, namespace)
+                    for coordinate in coordinates
+                )
+
+            includes = dependency_set.findall("includes/include", namespace)
+            return (not includes or matches("includes/include")) and not matches("excludes/exclude")
+
+        return {
+            identifier for identifier in expected_jars
+            if not any(selects_jar(item, identifier) for item in connector_sets)
+        }
 
     @staticmethod
     def selects_file(file_set, path, namespace):

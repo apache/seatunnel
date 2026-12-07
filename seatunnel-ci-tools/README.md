@@ -36,11 +36,15 @@ module fails the check.
 | Public API and options | ArchUnit checks that the shared API does not use engine, connector, or Hazelcast implementation types. Shared options are public static and multi-table options are final. Existing API behavior tests still check validation, defaults, option combinations, and multi-table behavior. |
 | Connector options | ArchUnit checks a built source and sink, including inheritance, and verifies their generated Factory SPI entries. The original source rule still scans **all** connectors, including modules this job does not compile. |
 | Imports, test naming, and serialization | ArchUnit checks shaded library use, explicit JDK async executors in engine code, and serialized job class IDs in compiled modules. The original source checks retain their full scope, including unused imports, test file names, and connector state and configuration classes. |
-| Connector registration | Every connector must be in the Maven reactor, distribution POM, runtime mapping, and installer list, except for documented internal or bundled artifacts. The full scan also rejects stale artifacts and case-insensitive mapping collisions. |
-| Distribution metadata | The binary descriptors must ship the installer configuration and runtime mapping. The source descriptor must keep ZIP test fixtures and exclude build products. |
+| Connector registration | Every standalone connector, including nested modules, must be in the Maven reactor, distribution POM, runtime mapping, and installer list, except for documented internal or bundled artifacts. The distribution dependency must be the main JAR with `provided` scope. The full scan rejects duplicate connector dependencies, stale artifacts, and case-insensitive mapping collisions. |
+| Distribution metadata | The binary descriptors must ship the installer configuration and runtime mapping. The CI binary descriptor must route the standard profile's provided standalone connector JARs to `connectors/`. The source descriptor must keep ZIP test fixtures and exclude build products. |
 
-The registration check catches the missing entries fixed in [#12249]. The source distribution
-check protects the archive rule fixed in [#13098]. The source import check still excludes generated
+The registration check catches missing entries such as Oracle CDC in [#6818], Typesense in
+[#10894], and the installer and mapping omissions in [#12249]. It also rejects duplicate
+connector dependencies such as [#9458]. The CI assembly filter check catches the HTTP SPI JAR
+exclusion in [#2818], without requiring a distribution build. It does not require download-only
+connectors to be bundled in the release archive. The source distribution check protects the
+archive rule fixed in [#13098]. The source import check still excludes generated
 sources to avoid the regression fixed in [#11623]. Configuration and multi-table behavior assertions
 remain in the API module, including the timer-flush coverage in [#13201].
 
@@ -57,3 +61,8 @@ Enforcer runs during the existing reactor build.
 [#13098]: https://github.com/apache/seatunnel/pull/13098
 [#11623]: https://github.com/apache/seatunnel/pull/11623
 [#13201]: https://github.com/apache/seatunnel/pull/13201
+
+[#2818]: https://github.com/apache/seatunnel/pull/2818
+[#6818]: https://github.com/apache/seatunnel/pull/6818
+[#9458]: https://github.com/apache/seatunnel/pull/9458
+[#10894]: https://github.com/apache/seatunnel/pull/10894

@@ -83,6 +83,7 @@ BUNDLED_IN_DIST = {
 
 
 POM_NAMESPACE = "http://maven.apache.org/POM/4.0.0"
+SEATUNNEL_GROUP = "org.apache.seatunnel"
 CONNECTOR_ARTIFACT = r"connector-[A-Za-z0-9_.-]+"
 MAPPING_LINE = re.compile(
     rf"(seatunnel\.(?:source|sink)\.[^=:\s]+)\s*=\s*({CONNECTOR_ARTIFACT})"
@@ -202,25 +203,45 @@ def is_module_declared_in_parent_pom(connector_abs_dir):
     )
 
 
-def build_dist_registered(dist_pom_path):
-    """Find actual provided dependencies, ignoring comments and dependency management."""
+def build_dist_registered(dist_pom_path, *, include_release=True):
+    """Return the unclassified, provided connector JARs declared for distribution.
+
+    The seatunnel profile feeds the CI assembly. Release-only dependencies can still
+    register a connector, but do not have to appear in the CI assembly.
+    """
     project = read_pom(dist_pom_path)
-    dependency_paths = (
-        "dependencies/dependency",
-        "profiles/profile[id='seatunnel']/dependencies/dependency",
-        "profiles/profile[id='release']/dependencies/dependency",
-    )
+    sections = [
+        ("project", project),
+        ("seatunnel", project.find("profiles/profile[id='seatunnel']")),
+    ]
+    if include_release:
+        sections.append(("release", project.find("profiles/profile[id='release']")))
+
     registered = set()
-    for path in dependency_paths:
-        for dependency in project.findall(path):
+    for section_name, section in sections:
+        if section is None:
+            continue
+        seen = set()
+        for dependency in section.findall("dependencies/dependency"):
             identifier = dependency.findtext("artifactId", "").strip()
-            scope = dependency.findtext("scope", "").strip()
             group = dependency.findtext("groupId", "").strip()
-            if (
-                scope == "provided"
-                and group in ("org.apache.seatunnel", "${project.groupId}")
-                and re.fullmatch(CONNECTOR_ARTIFACT, identifier)
+            if group not in (SEATUNNEL_GROUP, "${project.groupId}") or not re.fullmatch(
+                CONNECTOR_ARTIFACT, identifier
             ):
+                continue
+
+            artifact_type = dependency.findtext("type", "").strip() or "jar"
+            classifier = dependency.findtext("classifier", "").strip()
+            coordinate = (identifier, artifact_type, classifier)
+            if coordinate in seen:
+                dependency_id = ":".join(part for part in (SEATUNNEL_GROUP, *coordinate) if part)
+                raise ValueError(
+                    f"{dist_pom_path} ({section_name}): duplicate connector dependency {dependency_id}"
+                )
+            seen.add(coordinate)
+
+            scope = dependency.findtext("scope", "").strip()
+            if scope == "provided" and artifact_type == "jar" and not classifier:
                 registered.add(identifier)
     return registered
 
@@ -373,8 +394,8 @@ def main():
         # This controls whether the connector jar ends up in the dist connectors/ dir.
         if artifact_id not in dist_registered:
             connector_errors.append(
-                "seatunnel-dist/pom.xml (missing <scope>provided</scope> dependency; "
-                "connector jar will NOT be included in the distribution package)"
+                "seatunnel-dist/pom.xml (missing <scope>provided</scope> dependency on the main "
+                "connector JAR in project, seatunnel or release dependencies)"
             )
 
         # Check 3: plugin-mapping.properties name->jar mapping
