@@ -25,4 +25,11 @@ import java.io.Serializable;
 public class TelemetryMetricConfig implements Serializable {
 
     private boolean enabled = ServerConfigOptions.TELEMETRY_METRIC_ENABLED.defaultValue();
+
+    /**
+     * Disabled by default because per-submission labels add cardinality and history query work.
+     * Enable this consistently on every master candidate to preserve visibility after failover.
+     */
+    private boolean jobStatusEnabled =
+            ServerConfigOptions.TELEMETRY_JOB_STATUS_ENABLED.defaultValue();
 }

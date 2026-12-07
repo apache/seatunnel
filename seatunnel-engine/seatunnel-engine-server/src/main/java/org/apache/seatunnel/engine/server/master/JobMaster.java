@@ -1594,6 +1594,11 @@ public class JobMaster {
         }
     }
 
+    /** Whether this pipeline already published its allocations to the cluster. */
+    public boolean hasOwnedSlotProfiles(@NonNull PipelineLocation pipelineLocation) {
+        return ownedSlotProfilesIMap.containsKey(pipelineLocation);
+    }
+
     public SlotProfile getOwnedSlotProfiles(@NonNull TaskGroupLocation taskGroupLocation) {
         Map<TaskGroupLocation, SlotProfile> taskGroupLocationSlotProfileMap =
                 ownedSlotProfilesIMap.get(
