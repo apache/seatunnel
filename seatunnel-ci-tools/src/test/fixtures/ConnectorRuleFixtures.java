@@ -35,6 +35,7 @@ import org.apache.seatunnel.api.table.schema.SchemaChangeType;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 public final class ConnectorRuleFixtures {
     private ConnectorRuleFixtures() {}
@@ -87,6 +88,29 @@ public final class ConnectorRuleFixtures {
         @Override
         public SinkWriter<Object, Object, Object> restoreWriter(SinkWriter.Context context, List<Object> states) {
             return new PlainWriter();
+        }
+    }
+
+    private static final class SupplierRestoreSink extends DeclaredWriterSink {
+        @Override
+        public SinkWriter<Object, Object, Object> restoreWriter(
+                SinkWriter.Context context, List<Object> states) {
+            if (states.isEmpty()) {
+                Supplier<FixtureWriter> maker = FixtureWriter::new;
+                return maker.get();
+            }
+            Supplier<SinkWriter<Object, Object, Object>> maker =
+                    states.size() == 1 ? FixtureWriter::new : () -> new FixtureWriter();
+            return maker.get();
+        }
+    }
+
+    private static final class InvalidSupplierRestoreSink extends DeclaredWriterSink {
+        @Override
+        public SinkWriter<Object, Object, Object> restoreWriter(
+                SinkWriter.Context context, List<Object> states) {
+            Supplier<SinkWriter<Object, Object, Object>> maker = () -> new PlainWriter();
+            return maker.get();
         }
     }
 

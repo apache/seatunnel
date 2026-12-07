@@ -133,6 +133,7 @@
                                     <bannedDependencies>
                                         <searchTransitive>true</searchTransitive>
                                         <excludes>
+                                            <exclude>org.apache.seatunnel:connector-*</exclude>
                                             <exclude>org.apache.seatunnel:seatunnel-engine-common</exclude>
                                             <exclude>org.apache.seatunnel:seatunnel-engine-core</exclude>
                                             <exclude>org.apache.seatunnel:seatunnel-engine-client</exclude>
@@ -149,7 +150,7 @@
                                         <includes>
                                             <include>*:*:*:*:test</include>
                                         </includes>
-                                        <message>Storage and serializer contracts must not bring in concrete backends or the engine runtime.</message>
+                                        <message>Storage and serializer contracts must not depend on connector artifacts, concrete backends or the engine runtime.</message>
                                     </bannedDependencies>
                                 </rules>
                             </configuration>

@@ -22,31 +22,43 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
 
-import lombok.extern.slf4j.Slf4j;
-
-import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitOption;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Stream;
 
-@Slf4j
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
 @DisabledOnOs(OS.WINDOWS)
 @Tag("architecture")
 public class AllFileSpecificationCheckTest {
 
+    private static final List<String> SKIPPED_DIRECTORIES =
+            Arrays.asList("target", "node_modules", "node", "tmp");
+
     private static Map<String, List<String>> fileContents;
 
+    /** Reads the repository files needed by the specification checks. */
     @BeforeAll
     public static void beforeAll() throws IOException {
+        fileContents = readFileContents(Paths.get(".."));
+    }
+
+    /** Reads candidate text files while pruning generated and temporary directories. */
+    private static Map<String, List<String>> readFileContents(Path root) throws IOException {
         List<String> fileTypesCanNotRead =
                 Arrays.asList(
                         "parquet", "orc", "xlsx", "xls", "png", "jar", "lzo", "zip", "ico", "jks",
@@ -60,47 +72,64 @@ public class AllFileSpecificationCheckTest {
                         "seatunnel-e2e/seatunnel-connector-v2-e2e/connector-file-local-e2e/src/test/resources/json/e2e_gbk.json",
                         "seatunnel-e2e/seatunnel-connector-v2-e2e/connector-file-local-e2e/src/test/resources/text/e2e_gbk.txt");
 
-        fileContents = new LinkedHashMap<>();
-        try (Stream<Path> paths = Files.walk(Paths.get(".."), FileVisitOption.FOLLOW_LINKS)) {
-            paths.filter(path -> path.toFile().isFile())
-                    .filter(path -> !path.toFile().getName().startsWith("."))
-                    .filter(
-                            path ->
-                                    !fileTypesCanNotRead.contains(
-                                            path.toFile()
-                                                    .getName()
-                                                    .substring(
-                                                            path.toFile().getName().lastIndexOf(".")
-                                                                    + 1)))
-                    .filter(path -> !fileCanNotRead.contains(path.toString().substring(3)))
-                    .filter(
-                            path ->
-                                    !path.toString()
-                                            .contains(File.separator + "target" + File.separator))
-                    .filter(
-                            path ->
-                                    !path.toString()
-                                            .contains(
-                                                    File.separator
-                                                            + "node_modules"
-                                                            + File.separator))
-                    .filter(
-                            path ->
-                                    !path.toString()
-                                            .contains(File.separator + "node" + File.separator))
-                    .filter(path -> !path.toString().contains(File.separator + "."))
-                    .forEach(
-                            path -> {
-                                try {
-                                    fileContents.put(
-                                            path.toString().substring(3),
-                                            Files.readAllLines(path, StandardCharsets.UTF_8));
-                                } catch (IOException e) {
-                                    log.error("Failed to read file: {}", path, e);
-                                    throw new RuntimeException(e);
-                                }
-                            });
-        }
+        Map<String, List<String>> contents = new LinkedHashMap<>();
+        Files.walkFileTree(
+                root,
+                EnumSet.of(FileVisitOption.FOLLOW_LINKS),
+                Integer.MAX_VALUE,
+                new SimpleFileVisitor<Path>() {
+                    /** Skips hidden directories and generated output below the scan root. */
+                    @Override
+                    public FileVisitResult preVisitDirectory(
+                            Path directory, BasicFileAttributes attributes) {
+                        if (!directory.equals(root)) {
+                            String name = directory.getFileName().toString();
+                            if (name.startsWith(".") || SKIPPED_DIRECTORIES.contains(name)) {
+                                return FileVisitResult.SKIP_SUBTREE;
+                            }
+                        }
+                        return FileVisitResult.CONTINUE;
+                    }
+
+                    /** Reads each candidate using its repository-relative path as the key. */
+                    @Override
+                    public FileVisitResult visitFile(Path file, BasicFileAttributes attributes)
+                            throws IOException {
+                        String name = file.getFileName().toString();
+                        String extension = name.substring(name.lastIndexOf('.') + 1);
+                        String relative = root.relativize(file).toString();
+                        if (attributes.isRegularFile()
+                                && !name.startsWith(".")
+                                && !fileTypesCanNotRead.contains(extension)
+                                && !fileCanNotRead.contains(relative)) {
+                            try {
+                                contents.put(
+                                        relative, Files.readAllLines(file, StandardCharsets.UTF_8));
+                            } catch (IOException e) {
+                                throw new IOException("Failed to read file " + file, e);
+                            }
+                        }
+                        return FileVisitResult.CONTINUE;
+                    }
+                });
+        return contents;
+    }
+
+    /**
+     * Skips local binary data below a nested temporary directory and still scans repository text.
+     *
+     * @param root temporary repository root
+     * @throws IOException if the fixture cannot be written or scanned
+     */
+    @Test
+    void skipsLocalBinaryDataInTemporaryDirectories(@TempDir Path root) throws IOException {
+        Path localData = root.resolve("examples/tmp/edge-agent-data");
+        Files.createDirectories(localData);
+        Files.write(localData.resolve("wal.db"), new byte[] {(byte) 0xff});
+        List<String> lines = Collections.singletonList("env {}");
+        Files.write(root.resolve("tmp-example.conf"), lines, StandardCharsets.UTF_8);
+
+        assertEquals(Collections.singletonMap("tmp-example.conf", lines), readFileContents(root));
     }
 
     /**

@@ -18,10 +18,12 @@
 package org.apache.seatunnel.architecture.rules;
 
 import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.Handle;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.InvokeDynamicInsnNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
 import org.objectweb.asm.tree.analysis.Analyzer;
@@ -175,6 +177,9 @@ public final class ConnectorMultiTableWriterRules {
     private static final class WriterFactories {
         private static final BasicValue CAPABLE =
                 new BasicValue(Type.getObjectType(MULTI_TABLE_WRITER.replace('.', '/')));
+        private static final Type SUPPLIER = Type.getObjectType("java/util/function/Supplier");
+        private static final BasicValue WRITER_SUPPLIER =
+                new BasicValue(Type.getObjectType("<multi-table-writer-supplier>"));
         private static final BasicValue THIS = new BasicValue(Type.getObjectType("<this>"));
 
         private final JavaClasses classes;
@@ -231,8 +236,8 @@ public final class ConnectorMultiTableWriterRules {
             return implementation;
         }
 
-        private MethodNode methodBody(JavaMethod method) throws IOException {
-            JavaClass owner = method.getOwner();
+        private Optional<MethodNode> methodBody(JavaClass owner, String name, String descriptor)
+                throws IOException {
             ClassNode node = bytecode.get(owner);
             if (node == null) {
                 node = new ClassNode();
@@ -243,31 +248,45 @@ public final class ConnectorMultiTableWriterRules {
                 bytecode.put(owner, node);
             }
             return node.methods.stream()
-                    .filter(
-                            m ->
-                                    m.name.equals(method.getName())
-                                            && m.desc.equals(method.getDescriptor()))
-                    .findFirst()
-                    .get();
+                    .filter(method -> method.name.equals(name) && method.desc.equals(descriptor))
+                    .findFirst();
         }
 
         private boolean returnsMultiTableWriter(
                 JavaClass sink,
                 JavaMethod method,
                 Map<Integer, BasicValue> parameters,
-                Set<JavaMethod> visiting)
+                Set<MethodNode> visiting)
                 throws IOException, AnalyzerException {
             if (method.getRawReturnType().isAssignableTo(MULTI_TABLE_WRITER)) {
                 return true;
             }
-            if (method.getModifiers().contains(JavaModifier.NATIVE) || !visiting.add(method)) {
+            JavaClass owner = method.getOwner();
+            MethodNode body =
+                    methodBody(owner, method.getName(), method.getDescriptor())
+                            .orElseThrow(
+                                    () ->
+                                            new IllegalStateException(
+                                                    "No bytecode for " + method.getFullName()));
+            return analyzesWriterReturn(sink, owner, body, parameters, visiting);
+        }
+
+        /** Analyzes a method body, including synthetic lambda bodies omitted by ArchUnit. */
+        private boolean analyzesWriterReturn(
+                JavaClass sink,
+                JavaClass owner,
+                MethodNode body,
+                Map<Integer, BasicValue> parameters,
+                Set<MethodNode> visiting)
+                throws AnalyzerException {
+            if ((body.access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE)) != 0
+                    || !visiting.add(body)) {
                 return false;
             }
             try {
-                MethodNode body = methodBody(method);
                 Frame<BasicValue>[] frames =
                         new Analyzer<>(new WriterTypes(sink, parameters, visiting))
-                                .analyze(method.getOwner().getName().replace('.', '/'), body);
+                                .analyze(owner.getName().replace('.', '/'), body);
                 for (int i = 0; i < frames.length; i++) {
                     Frame<BasicValue> frame = frames[i];
                     if (frame != null
@@ -278,7 +297,7 @@ public final class ConnectorMultiTableWriterRules {
                 }
                 return true;
             } finally {
-                visiting.remove(method);
+                visiting.remove(body);
             }
         }
 
@@ -287,10 +306,10 @@ public final class ConnectorMultiTableWriterRules {
         private final class WriterTypes extends BasicInterpreter {
             private final JavaClass sink;
             private final Map<Integer, BasicValue> parameters;
-            private final Set<JavaMethod> visiting;
+            private final Set<MethodNode> visiting;
 
             private WriterTypes(
-                    JavaClass sink, Map<Integer, BasicValue> parameters, Set<JavaMethod> visiting) {
+                    JavaClass sink, Map<Integer, BasicValue> parameters, Set<MethodNode> visiting) {
                 super(Opcodes.ASM9);
                 this.sink = sink;
                 this.parameters = parameters;
@@ -317,7 +336,9 @@ public final class ConnectorMultiTableWriterRules {
             public BasicValue unaryOperation(AbstractInsnNode insn, BasicValue value)
                     throws AnalyzerException {
                 if (insn.getOpcode() == Opcodes.CHECKCAST
-                        && (CAPABLE.equals(value) || THIS.equals(value))) {
+                        && (CAPABLE.equals(value)
+                                || WRITER_SUPPLIER.equals(value)
+                                || THIS.equals(value))) {
                     return value;
                 }
                 return super.unaryOperation(insn, value);
@@ -327,11 +348,24 @@ public final class ConnectorMultiTableWriterRules {
             public BasicValue naryOperation(AbstractInsnNode insn, List<? extends BasicValue> args)
                     throws AnalyzerException {
                 BasicValue declared = super.naryOperation(insn, args);
-                if (!(insn instanceof MethodInsnNode)
-                        || !BasicValue.REFERENCE_VALUE.equals(declared)) {
+                if (!BasicValue.REFERENCE_VALUE.equals(declared)) {
+                    return declared;
+                }
+                if (insn instanceof InvokeDynamicInsnNode) {
+                    return producesWriterSupplier((InvokeDynamicInsnNode) insn, args)
+                            ? WRITER_SUPPLIER
+                            : declared;
+                }
+                if (!(insn instanceof MethodInsnNode)) {
                     return declared;
                 }
                 MethodInsnNode call = (MethodInsnNode) insn;
+                if (call.getOpcode() == Opcodes.INVOKEINTERFACE
+                        && SUPPLIER.getInternalName().equals(call.owner)
+                        && "get".equals(call.name)
+                        && WRITER_SUPPLIER.equals(args.get(0))) {
+                    return CAPABLE;
+                }
                 if (call.owner.equals("java/util/Objects") && call.name.equals("requireNonNull")) {
                     return args.get(0);
                 }
@@ -352,26 +386,86 @@ public final class ConnectorMultiTableWriterRules {
                                 || !target.getModifiers().contains(JavaModifier.PRIVATE))) {
                     target = resolve(sink, call.name, call.desc);
                 }
+                return followsWriterReturn(target, args, insn) ? CAPABLE : declared;
+            }
+
+            /** Checks a delegate's return while preserving values supplied by its caller. */
+            private boolean followsWriterReturn(
+                    JavaMethod target, List<? extends BasicValue> args, AbstractInsnNode insn)
+                    throws AnalyzerException {
                 if (target == null
                         || !target.getRawReturnType().isAssignableTo(SINK_WRITER)
                                 && !target.getRawReturnType()
                                         .getName()
                                         .equals("java.lang.Object")) {
-                    return declared;
-                }
-                Map<Integer, BasicValue> locals = new HashMap<>();
-                int slot = 0;
-                for (BasicValue arg : args) {
-                    locals.put(slot, arg);
-                    slot += arg.getSize();
+                    return false;
                 }
                 try {
-                    return returnsMultiTableWriter(sink, target, locals, visiting)
-                            ? CAPABLE
-                            : declared;
+                    return returnsMultiTableWriter(sink, target, argumentLocals(args), visiting);
                 } catch (IOException e) {
                     throw new AnalyzerException(insn, "Cannot read " + target.getFullName(), e);
                 }
+            }
+
+            /** Recognizes suppliers with a compatible signature or a provable delegate return. */
+            private boolean producesWriterSupplier(
+                    InvokeDynamicInsnNode call, List<? extends BasicValue> captures)
+                    throws AnalyzerException {
+                if (!"get".equals(call.name)
+                        || !SUPPLIER.equals(Type.getReturnType(call.desc))
+                        || !"java/lang/invoke/LambdaMetafactory".equals(call.bsm.getOwner())
+                        || call.bsmArgs.length < 3
+                        || !(call.bsmArgs[1] instanceof Handle)
+                        || !(call.bsmArgs[2] instanceof Type)) {
+                    return false;
+                }
+
+                Type instantiatedMethod = (Type) call.bsmArgs[2];
+                if (instantiatedMethod.getSort() == Type.METHOD
+                        && CAPABLE.equals(newValue(instantiatedMethod.getReturnType()))) {
+                    return true;
+                }
+
+                // A constructor reference can produce a narrower type than the supplier declares.
+                Handle implementation = (Handle) call.bsmArgs[1];
+                Type result =
+                        implementation.getTag() == Opcodes.H_NEWINVOKESPECIAL
+                                ? Type.getObjectType(implementation.getOwner())
+                                : Type.getReturnType(implementation.getDesc());
+                if (CAPABLE.equals(newValue(result))) {
+                    return true;
+                }
+
+                // javac can wrap a constructor reference in a static method with an erased return.
+                if (implementation.getTag() != Opcodes.H_INVOKESTATIC) {
+                    return false;
+                }
+                String ownerName = implementation.getOwner().replace('/', '.');
+                if (!classes.contain(ownerName)) {
+                    return false;
+                }
+                JavaClass owner = classes.get(ownerName);
+                try {
+                    Optional<MethodNode> target =
+                            methodBody(owner, implementation.getName(), implementation.getDesc());
+                    return target.isPresent()
+                            && analyzesWriterReturn(
+                                    sink, owner, target.get(), argumentLocals(captures), visiting);
+                } catch (IOException e) {
+                    throw new AnalyzerException(
+                            call, "Cannot read " + ownerName + "." + implementation.getName(), e);
+                }
+            }
+
+            /** Maps argument values to JVM local variable slots, including wide primitives. */
+            private Map<Integer, BasicValue> argumentLocals(List<? extends BasicValue> arguments) {
+                Map<Integer, BasicValue> locals = new HashMap<>();
+                int slot = 0;
+                for (BasicValue argument : arguments) {
+                    locals.put(slot, argument);
+                    slot += argument.getSize();
+                }
+                return locals;
             }
         }
     }

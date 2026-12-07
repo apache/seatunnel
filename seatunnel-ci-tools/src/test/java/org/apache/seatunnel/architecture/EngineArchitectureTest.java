@@ -24,10 +24,15 @@ import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
+import org.junit.jupiter.api.io.TempDir;
+import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.Opcodes;
 
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.LinkedHashMap;
@@ -60,6 +65,7 @@ class EngineArchitectureTest {
         CLIENT,
         SERVER,
         LAUNCHER,
+        CONNECTORS,
         "org.apache.seatunnel.engine.common..",
         "org.apache.seatunnel.engine.checkpoint.storage.localfile..",
         "org.apache.seatunnel.engine.checkpoint.storage.hdfs..",
@@ -120,6 +126,32 @@ class EngineArchitectureTest {
                                     "engine components must not depend on higher layers or implementations")
                             .check(origins);
                 });
+    }
+
+    /**
+     * Rejects a concrete Connector field in the bytecode of a storage contract.
+     *
+     * @param fixtureRoot directory for the synthetic contract module
+     * @throws IOException if the fixture class file cannot be written
+     */
+    @Test
+    void storageContractRejectsAConnectorField(@TempDir Path fixtureRoot) throws IOException {
+        Path output = fixtureRoot.resolve("checkpoint-storage-api/target/classes");
+        String contract = "org/apache/seatunnel/engine/checkpoint/storage/FixtureContract";
+        String connector = "org/apache/seatunnel/connectors/seatunnel/fake/source/FakeSource";
+        ClassWriter fixture = new ClassWriter(0);
+        fixture.visit(Opcodes.V1_8, Opcodes.ACC_PUBLIC, contract, null, "java/lang/Object", null);
+        fixture.visitField(Opcodes.ACC_PRIVATE, "source", "L" + connector + ";", null, null)
+                .visitEnd();
+        fixture.visitEnd();
+        Path classFile = output.resolve(contract + ".class");
+        Files.createDirectories(classFile.getParent());
+        Files.write(classFile, fixture.toByteArray());
+
+        DynamicTest contractCheck = boundary(importClasses(output), output, CONTRACT_FORBIDDEN);
+        AssertionError failure = assertThrows(AssertionError.class, contractCheck.getExecutable());
+        assertTrue(
+                failure.getMessage().contains(connector.replace('/', '.')), failure.getMessage());
     }
 
     /**

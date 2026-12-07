@@ -243,28 +243,42 @@ class ConnectorArchitectureTest {
     }
 
     /**
-     * Reports a plain Writer returned by {@code restoreWriter()} when {@code createWriter()}
+     * Reports a plain Writer returned directly or through a supplier when {@code createWriter()}
      * declares a compatible Writer.
      *
      * @throws Exception if the fixture bytecode cannot be loaded or analyzed
      */
     @Test
     void restoreStillRequiresAMultiTableWriterWithACovariantCreateWriter() throws Exception {
-        JavaClasses fixtures = connectorFixtures("InvalidRestoreSink");
-        AssertionError error =
-                assertThrows(
-                        AssertionError.class,
-                        () ->
-                                ConnectorMultiTableWriterRules.check(
-                                        fixtures, Collections.emptySet()));
-        String message = error.getMessage();
-        assertTrue(message.contains(FIXTURE + "InvalidRestoreSink.restoreWriter()"), message);
-        assertTrue(
-                message.contains(
-                        "Return a Writer implementing"
-                                + " org.apache.seatunnel.api.sink.SupportMultiTableSinkWriter"
-                                + " on every path."),
-                message);
+        for (String sink : Arrays.asList("InvalidRestoreSink", "InvalidSupplierRestoreSink")) {
+            JavaClasses fixtures = connectorFixtures(sink);
+            AssertionError error =
+                    assertThrows(
+                            AssertionError.class,
+                            () ->
+                                    ConnectorMultiTableWriterRules.check(
+                                            fixtures, Collections.emptySet()));
+            String message = error.getMessage();
+            assertTrue(message.contains(FIXTURE + sink + ".restoreWriter()"), message);
+            assertTrue(
+                    message.contains(
+                            "Return a Writer implementing"
+                                    + " org.apache.seatunnel.api.sink.SupportMultiTableSinkWriter"
+                                    + " on every path."),
+                    message);
+        }
+    }
+
+    /**
+     * Accepts supplier constructor references and lambdas that restore multi-table Writers,
+     * including when the supplier is declared with the generic Writer interface.
+     *
+     * @throws Exception if the fixture bytecode cannot be loaded or analyzed
+     */
+    @Test
+    void restoreAcceptsSuppliersOfMultiTableWriters() throws Exception {
+        ConnectorMultiTableWriterRules.check(
+                connectorFixtures("SupplierRestoreSink"), Collections.emptySet());
     }
 
     /**
