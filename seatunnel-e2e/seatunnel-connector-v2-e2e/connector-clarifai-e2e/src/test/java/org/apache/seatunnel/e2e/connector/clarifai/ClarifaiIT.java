@@ -640,7 +640,20 @@ class ClarifaiIT extends TestSuiteBase {
         try {
             Awaitility.await()
                     .atMost(35, TimeUnit.SECONDS)
-                    .untilAsserted(() -> assertRows(config.name, expected));
+                    .untilAsserted(
+                            () -> {
+                                if (running.isDone()) {
+                                    Container.ExecResult exited = running.get();
+                                    throw new IllegalStateException(
+                                            "Clarifai terminal job exited before the savepoint (code "
+                                                    + exited.getExitCode()
+                                                    + ")\n"
+                                                    + exited.getStdout()
+                                                    + "\n"
+                                                    + exited.getStderr());
+                                }
+                                assertRows(config.name, expected);
+                            });
             success(engine.savepointJob(job));
             running.get(30, TimeUnit.SECONDS);
         } finally {
