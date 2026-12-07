@@ -404,52 +404,86 @@ public class DualFormatCheckpointReaderTest {
 
     /**
      * Typed restore: the type of a corrupt candidate is unknown, so it may be the requested
-     * savepoint. A savepoint restore must not silently start from scratch or from an older one.
+     * savepoint, and an older candidate may belong to a superseded run. A typed restore must not
+     * silently start from scratch or from an older checkpoint.
      */
     @ParameterizedTest
     @EnumSource(Backend.class)
     public void testTypedRestoreWithCorruptCandidatesFailsClosed(Backend backend) throws Exception {
         use(backend);
+        storeV1Typed(2, SAVEPOINT);
         storeV1Typed(3, CHECKPOINT);
         storeV1Typed(4, CHECKPOINT);
         storeV1Typed(5, CHECKPOINT);
         storeV1Typed(6, SAVEPOINT);
         corruptV1(6);
 
-        // nothing matches but a candidate is corrupt: fail instead of starting from scratch
-        CheckpointStorageException noSavepoint =
-                Assertions.assertThrows(
-                        CheckpointStorageException.class,
-                        () ->
-                                DualFormatCheckpointReader.getLatestCheckpointOfType(
-                                        storage, JOB_ID, PIPELINE_ID, RestoreMode.SAVEPOINT));
-        Assertions.assertTrue(noSavepoint.getMessage().contains("v1 checkpoint 6"));
-        // a checkpoint restore does not fall back past the corrupt candidate either
-        CheckpointStorageException olderCheckpoint =
-                Assertions.assertThrows(
-                        CheckpointStorageException.class,
-                        () ->
-                                DualFormatCheckpointReader.getLatestCheckpointOfType(
-                                        storage, JOB_ID, PIPELINE_ID, RestoreMode.CHECKPOINT));
-        Assertions.assertTrue(olderCheckpoint.getMessage().contains("checkpoint 5"));
-
         // an older valid savepoint is not used while a newer candidate is corrupt
-        storeV1Typed(2, SAVEPOINT);
-        CheckpointStorageException olderSavepoint =
-                Assertions.assertThrows(
-                        CheckpointStorageException.class,
-                        () ->
-                                DualFormatCheckpointReader.getLatestCheckpointOfType(
-                                        storage, JOB_ID, PIPELINE_ID, RestoreMode.SAVEPOINT));
-        Assertions.assertTrue(olderSavepoint.getMessage().contains("savepoint 2"));
+        assertTypedFailsClosed(RestoreMode.SAVEPOINT, "v1 checkpoint 6");
+        // a checkpoint restore does not fall back past the corrupt candidate either
+        assertTypedFailsClosed(RestoreMode.CHECKPOINT, "v1 checkpoint 6");
 
-        // a valid savepoint newer than every corrupt candidate is used
+        // a valid savepoint written after the corrupt candidate is used
         storeV1Typed(7, SAVEPOINT);
         Assertions.assertEquals(
                 7,
                 DualFormatCheckpointReader.getLatestCheckpointOfType(
                                 storage, JOB_ID, PIPELINE_ID, RestoreMode.SAVEPOINT)
                         .getCheckpointId());
+    }
+
+    /** Only corrupt candidates: a typed restore fails instead of starting from scratch. */
+    @ParameterizedTest
+    @EnumSource(Backend.class)
+    public void testTypedRestoreWithOnlyCorruptCandidatesFailsClosed(Backend backend)
+            throws Exception {
+        use(backend);
+        storeV1Typed(6, SAVEPOINT);
+        corruptV1(6);
+
+        assertTypedFailsClosed(RestoreMode.SAVEPOINT, "v1 checkpoint 6");
+    }
+
+    /**
+     * Typed restore follows the v1 write order, not the checkpoint id: a newer run restored from an
+     * older checkpoint reuses lower ids. A corrupt checkpoint written after a valid requested one
+     * fails the restore even when its id is lower or equal, and the newest-written match is
+     * selected over a superseded run's higher id.
+     */
+    @ParameterizedTest
+    @EnumSource(Backend.class)
+    public void testTypedRestoreUsesWriteOrderAcrossRuns(Backend backend) throws Exception {
+        use(backend);
+        // superseded run: savepoint 3, then checkpoints up to 7, then savepoint 8
+        storeV1Typed(3, SAVEPOINT);
+        for (long id = 4; id <= 7; id++) {
+            storeV1(id);
+        }
+        storeV1Typed(8, SAVEPOINT);
+        // the current run restored savepoint 3; its newer savepoint 4 is selected over 8
+        storeV1Typed(4, SAVEPOINT);
+        Assertions.assertEquals(
+                "v1-4",
+                text(
+                        DualFormatCheckpointReader.getLatestCheckpointOfType(
+                                storage, JOB_ID, PIPELINE_ID, RestoreMode.SAVEPOINT)));
+
+        // the current run then writes a corrupt checkpoint 5, lower than the superseded 7 and 8
+        storeV1Raw(5, "not a checkpoint".getBytes(StandardCharsets.UTF_8));
+        assertTypedFailsClosed(RestoreMode.SAVEPOINT, "v1 checkpoint 5");
+        assertTypedFailsClosed(RestoreMode.CHECKPOINT, "v1 checkpoint 5");
+    }
+
+    /** A newer corrupt file reusing the id of a valid older one fails a typed restore. */
+    @ParameterizedTest
+    @EnumSource(Backend.class)
+    public void testTypedRestoreWithCorruptReusedIdFailsClosed(Backend backend) throws Exception {
+        use(backend);
+        storeV1Typed(7, SAVEPOINT);
+        storeV1Raw(7, "not a checkpoint".getBytes(StandardCharsets.UTF_8));
+
+        assertTypedFailsClosed(RestoreMode.SAVEPOINT, "v1 checkpoint 7");
+        assertTypedFailsClosed(RestoreMode.CHECKPOINT, "v1 checkpoint 7");
     }
 
     /**
@@ -676,15 +710,7 @@ public class DualFormatCheckpointReaderTest {
         storeV1Typed(2, SAVEPOINT);
         storeV1Raw(3, "not a checkpoint".getBytes(StandardCharsets.UTF_8));
 
-        CheckpointStorageException failure =
-                Assertions.assertThrows(
-                        CheckpointStorageException.class,
-                        () ->
-                                DualFormatCheckpointReader.getLatestCheckpointOfType(
-                                        storage, JOB_ID, PIPELINE_ID, RestoreMode.SAVEPOINT));
-        Assertions.assertTrue(failure.getMessage().contains("savepoint 2"), failure.getMessage());
-        Assertions.assertTrue(
-                failure.getMessage().contains("v1 checkpoint 3"), failure.getMessage());
+        assertTypedFailsClosed(RestoreMode.SAVEPOINT, "v1 checkpoint 3");
 
         // a valid savepoint newer than the corrupt candidate is used
         storeV1Typed(4, SAVEPOINT);
@@ -768,6 +794,22 @@ public class DualFormatCheckpointReaderTest {
                 failure.getMessage());
         Assertions.assertTrue(failure.getMessage().contains("Job " + JOB_ID), failure.getMessage());
         Assertions.assertTrue(failure.getMessage().contains(newestCandidate), failure.getMessage());
+    }
+
+    /** Asserts that a typed restore fails closed on the named corrupt candidate. */
+    private void assertTypedFailsClosed(RestoreMode restoreMode, String corruptCandidate) {
+        CheckpointStorageException failure =
+                Assertions.assertThrows(
+                        CheckpointStorageException.class,
+                        () ->
+                                DualFormatCheckpointReader.getLatestCheckpointOfType(
+                                        storage, JOB_ID, PIPELINE_ID, restoreMode));
+        Assertions.assertFalse(failure instanceof CorruptCheckpointException, failure.toString());
+        Assertions.assertTrue(
+                failure.getMessage().contains("refusing to restore an older one"),
+                failure.getMessage());
+        Assertions.assertTrue(
+                failure.getMessage().contains(corruptCandidate), failure.getMessage());
     }
 
     /** Asserts a read failure: not a corrupt-content failure, and no fallback was returned. */

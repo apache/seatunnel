@@ -81,10 +81,7 @@ final class DualFormatCheckpointReader {
      * Returns the newest checkpoint across both formats, or {@code null} if the pipeline has no
      * completed checkpoint at all.
      *
-     * <p>The newest v1 candidate is the one with the newest write timestamp, as {@link
-     * CheckpointStorage#getLatestCheckpointByJobIdAndPipelineId} selects it; the newest v2
-     * candidate is the one with the highest checkpoint id; between the two, the higher checkpoint
-     * id wins, v2 on a tie.
+     * <p>The newest candidate is the first one in the order of {@link #newestFirst}.
      *
      * @throws CheckpointStorageException if the newest candidate cannot be read or is corrupt; an
      *     older candidate is not restored instead, as it may belong to a superseded run
@@ -96,19 +93,12 @@ final class DualFormatCheckpointReader {
             return storage.getLatestCheckpointByJobIdAndPipelineId(jobId, pipelineId);
         }
         ChunkSupportStorage chunkStorage = (ChunkSupportStorage) storage;
-        List<V1CheckpointFile> v1 = chunkStorage.listV1Checkpoints(jobId, pipelineId);
-        List<Long> v2 = chunkStorage.listCompletedCheckpointIds(jobId, pipelineId);
-        if (v1.isEmpty() && v2.isEmpty()) {
+        List<Candidate> newestFirst = newestFirst(chunkStorage, jobId, pipelineId);
+        if (newestFirst.isEmpty()) {
             return null;
         }
-        boolean takeV2 =
-                !v2.isEmpty()
-                        && (v1.isEmpty() || v2.get(v2.size() - 1) >= v1.get(0).getCheckpointId());
         Candidates candidates = new Candidates();
-        PipelineState state =
-                takeV2
-                        ? readV2(chunkStorage, jobId, pipelineId, v2.get(v2.size() - 1), candidates)
-                        : readV1(chunkStorage, v1.get(0), candidates);
+        PipelineState state = newestFirst.get(0).read(chunkStorage, jobId, pipelineId, candidates);
         if (state == null) {
             // An older candidate may have been written by a superseded run of this job (v1 keeps
             // every attempt in the same directory and reuses its ids), and no stored information
@@ -143,67 +133,101 @@ final class DualFormatCheckpointReader {
     /**
      * Returns the newest valid checkpoint whose type matches the restore mode (see {@link
      * CheckpointRestoreUtils#matchesRestoreCheckpointType}), or {@code null} if the pipeline has
-     * none and no candidate was skipped.
+     * none and no candidate is corrupt.
      *
-     * <p>The type of a corrupt candidate is unknown, so it may have been the requested checkpoint.
-     * Therefore this fails when nothing matches but a candidate was corrupt, and also when a
-     * corrupt candidate is newer than the matching checkpoint: the requested checkpoint is never
-     * silently replaced by an older one, which may also belong to a superseded run.
+     * <p>Candidates are visited in the same order as {@link #getLatestCheckpoint} uses ({@link
+     * #newestFirst}): for v1 that is the write order, not the checkpoint id, because a run restored
+     * from an older checkpoint reuses the ids of the run it supersedes. The first matching
+     * candidate is returned. The type of a corrupt candidate is unknown, so it may be the requested
+     * checkpoint, and nothing proves that an older candidate belongs to the same run; therefore
+     * this fails as soon as it meets a corrupt candidate before a match.
      *
-     * @throws CheckpointStorageException in the cases above, or if a candidate cannot be read
+     * <p>Storages that do not implement {@link ChunkSupportStorage} keep their selection: the
+     * matching checkpoint with the highest id.
+     *
+     * @throws CheckpointStorageException in the case above, or if a candidate cannot be read
      */
     static PipelineState getLatestCheckpointOfType(
             CheckpointStorage storage, String jobId, String pipelineId, RestoreMode restoreMode)
             throws CheckpointStorageException {
-        Candidates candidates = readAll(storage, jobId, pipelineId);
-        ProtoStuffSerializer serializer = new ProtoStuffSerializer();
-        PipelineState matched = null;
-        for (PipelineState state : candidates.states) {
-            CompletedCheckpoint checkpoint;
-            try {
-                checkpoint = serializer.deserialize(state.getStates(), CompletedCheckpoint.class);
-            } catch (Exception e) {
-                throw new CheckpointStorageException(
-                        String.format(
-                                "Failed to deserialize checkpoint %d of job %s, pipeline %s",
-                                state.getCheckpointId(), jobId, pipelineId),
-                        e);
+        if (!(storage instanceof ChunkSupportStorage)) {
+            PipelineState matched = null;
+            for (PipelineState state :
+                    storage.getCheckpointsByJobIdAndPipelineId(jobId, pipelineId)) {
+                if (matchesType(state, jobId, pipelineId, restoreMode)
+                        && (matched == null
+                                || state.getCheckpointId() > matched.getCheckpointId())) {
+                    matched = state;
+                }
             }
-            if (CheckpointRestoreUtils.matchesRestoreCheckpointType(
-                            checkpoint.getCheckpointType(), restoreMode)
-                    && (matched == null || state.getCheckpointId() > matched.getCheckpointId())) {
-                matched = state;
-            }
-        }
-        if (candidates.failures.isEmpty()) {
             return matched;
         }
-        if (matched == null) {
+        ChunkSupportStorage chunkStorage = (ChunkSupportStorage) storage;
+        Candidates candidates = new Candidates();
+        for (Candidate candidate : newestFirst(chunkStorage, jobId, pipelineId)) {
+            PipelineState state = candidate.read(chunkStorage, jobId, pipelineId, candidates);
+            if (state == null) {
+                throw new CheckpointStorageException(
+                        String.format(
+                                "Job %s, pipeline %s: a checkpoint newer than any %s matching "
+                                        + "restore mode %s is corrupt; it may be the requested "
+                                        + "one or belong to the current run, refusing to restore "
+                                        + "an older one: %s",
+                                jobId,
+                                pipelineId,
+                                restoreMode == RestoreMode.SAVEPOINT ? "savepoint" : "checkpoint",
+                                restoreMode,
+                                candidates.failures));
+            }
+            if (matchesType(state, jobId, pipelineId, restoreMode)) {
+                return state;
+            }
+        }
+        return null;
+    }
+
+    private static boolean matchesType(
+            PipelineState state, String jobId, String pipelineId, RestoreMode restoreMode)
+            throws CheckpointStorageException {
+        CompletedCheckpoint checkpoint;
+        try {
+            checkpoint =
+                    new ProtoStuffSerializer()
+                            .deserialize(state.getStates(), CompletedCheckpoint.class);
+        } catch (Exception e) {
             throw new CheckpointStorageException(
                     String.format(
-                            "Job %s, pipeline %s has no valid checkpoint for restore mode %s, but "
-                                    + "%d checkpoint(s) are corrupt and may include the requested "
-                                    + "one, refusing to restore from scratch: %s",
-                            jobId,
-                            pipelineId,
-                            restoreMode,
-                            candidates.failures.size(),
-                            candidates.failures));
+                            "Failed to deserialize checkpoint %d of job %s, pipeline %s",
+                            state.getCheckpointId(), jobId, pipelineId),
+                    e);
         }
-        if (candidates.highestCorruptCheckpointId > matched.getCheckpointId()) {
-            throw new CheckpointStorageException(
-                    String.format(
-                            "Job %s, pipeline %s: checkpoint %d is corrupt and newer than "
-                                    + "%s %d, it may be the requested one, refusing to restore an "
-                                    + "older one: %s",
-                            jobId,
-                            pipelineId,
-                            candidates.highestCorruptCheckpointId,
-                            restoreMode == RestoreMode.SAVEPOINT ? "savepoint" : "checkpoint",
-                            matched.getCheckpointId(),
-                            candidates.failures));
+        return CheckpointRestoreUtils.matchesRestoreCheckpointType(
+                checkpoint.getCheckpointType(), restoreMode);
+    }
+
+    /**
+     * Lists the restore candidates of a pipeline, newest first: v1 files keep the order of {@link
+     * ChunkSupportStorage#listV1Checkpoints} (newest write first, as {@link
+     * CheckpointStorage#getLatestCheckpointByJobIdAndPipelineId} selects them), committed v2
+     * checkpoints are ordered by descending id, and the two lists are merged by checkpoint id, v2
+     * first on a tie. Both restore selectors use this one order.
+     */
+    private static List<Candidate> newestFirst(
+            ChunkSupportStorage storage, String jobId, String pipelineId)
+            throws CheckpointStorageException {
+        List<V1CheckpointFile> v1 = storage.listV1Checkpoints(jobId, pipelineId);
+        List<Long> v2 = storage.listCompletedCheckpointIds(jobId, pipelineId);
+        List<Candidate> ordered = new ArrayList<>(v1.size() + v2.size());
+        int nextV1 = 0;
+        int nextV2 = v2.size() - 1;
+        while (nextV1 < v1.size() || nextV2 >= 0) {
+            boolean takeV2 =
+                    nextV2 >= 0
+                            && (nextV1 >= v1.size()
+                                    || v2.get(nextV2) >= v1.get(nextV1).getCheckpointId());
+            ordered.add(takeV2 ? Candidate.v2(v2.get(nextV2--)) : Candidate.v1(v1.get(nextV1++)));
         }
-        return matched;
+        return ordered;
     }
 
     /**
@@ -373,6 +397,36 @@ final class DualFormatCheckpointReader {
         }
     }
 
+    /** One restore candidate: a v1 file or a committed v2 checkpoint id. */
+    private static final class Candidate {
+
+        private final V1CheckpointFile v1File;
+
+        private final long v2CheckpointId;
+
+        private Candidate(V1CheckpointFile v1File, long v2CheckpointId) {
+            this.v1File = v1File;
+            this.v2CheckpointId = v2CheckpointId;
+        }
+
+        private static Candidate v1(V1CheckpointFile file) {
+            return new Candidate(file, -1);
+        }
+
+        private static Candidate v2(long checkpointId) {
+            return new Candidate(null, checkpointId);
+        }
+
+        /** Reads the candidate; returns {@code null} if it is corrupt, throws if unreadable. */
+        private PipelineState read(
+                ChunkSupportStorage storage, String jobId, String pipelineId, Candidates candidates)
+                throws CheckpointStorageException {
+            return v1File != null
+                    ? readV1(storage, v1File, candidates)
+                    : readV2(storage, jobId, pipelineId, v2CheckpointId, candidates);
+        }
+    }
+
     /** The valid and corrupt candidates of one read. */
     private static final class Candidates {
 
@@ -380,11 +434,8 @@ final class DualFormatCheckpointReader {
 
         private final List<String> failures = new ArrayList<>();
 
-        private long highestCorruptCheckpointId = -1;
-
         private void corrupt(long checkpointId, String format, CorruptCheckpointException e) {
             failures.add(format + " checkpoint " + checkpointId + ": " + e.getMessage());
-            highestCorruptCheckpointId = Math.max(highestCorruptCheckpointId, checkpointId);
         }
 
         private void failIfNothingValid(String jobId, String pipelineId)
