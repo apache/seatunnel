@@ -17,11 +17,12 @@
 
 package org.apache.seatunnel.architecture;
 
+import org.apache.seatunnel.architecture.rules.ConnectorMultiTableWriterRules;
 import org.apache.seatunnel.architecture.rules.ConnectorOptionRules;
 import org.apache.seatunnel.architecture.rules.LibraryDependencyRules;
-import org.apache.seatunnel.architecture.rules.MultiTableSinkRules;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
 
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
@@ -58,7 +59,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** Checks connector Options, library dependencies, and plugin registration. */
+/** Checks connector Options, library dependencies, plugin registration, and writer contracts. */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class ConnectorArchitectureTest {
     private static final String CONNECTOR_PACKAGES = "org.apache.seatunnel.connectors..";
     private static final String CONNECTOR_MODULES = "seatunnel-connectors-v2";
@@ -69,6 +71,9 @@ class ConnectorArchitectureTest {
             "org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.highgo.HighGoCatalogFactory";
     private static final String SOURCE = "org.apache.seatunnel.api.source.SeaTunnelSource";
     private static final String SINK = "org.apache.seatunnel.api.sink.SeaTunnelSink";
+
+    private List<Path> connectorOutputs;
+    private JavaClasses compiledConnectors;
 
     /** Checks Options companions across connector sources without requiring compiled classes. */
     @Test
@@ -95,8 +100,7 @@ class ConnectorArchitectureTest {
 
     /**
      * Requires concrete Factory classes to be registered in their module's SPI file and each
-     * provider entry to name a valid Factory in that module. Checks the writer contracts of
-     * multi-table sinks using the same compiled connector classes.
+     * provider entry to name a valid Factory in that module.
      *
      * <p>The combined bytecode import resolves shared base types. Registration and provider
      * ownership are still checked against each module's own output. Providers must be public,
@@ -106,12 +110,8 @@ class ConnectorArchitectureTest {
     @Test
     void compiledConnectorFactoriesMatchRegistration() throws Exception {
         Path repository = repositoryRoot();
-        List<Path> outputs = connectorOutputs(repository);
-        List<Path> classpath = new ArrayList<>(outputs);
-        classpath.add(productionOutput("seatunnel-api"));
-
-        JavaClasses types = importClasses(classpath.toArray(new Path[0]));
-        MultiTableSinkRules.checkConnectorWriterContracts(types);
+        List<Path> outputs = connectorOutputs();
+        JavaClasses types = compiledConnectors();
         List<JavaClass> factories =
                 types.stream()
                         .filter(type -> isConcrete(type) && type.isAssignableTo(FACTORY))
@@ -141,6 +141,21 @@ class ConnectorArchitectureTest {
             }
         }
         assertTrue(violations.isEmpty(), () -> String.join("\n", violations));
+    }
+
+    @Test
+    void multiTableConnectorsCreateAndRestoreSupportedWriters() throws Exception {
+        ConnectorMultiTableWriterRules.check(compiledConnectors());
+    }
+
+    /** Imports the production bytecode once for the factory and writer checks. */
+    private JavaClasses compiledConnectors() throws IOException {
+        if (compiledConnectors == null) {
+            List<Path> classpath = new ArrayList<>(connectorOutputs());
+            classpath.add(productionOutput("seatunnel-api"));
+            compiledConnectors = importClasses(classpath.toArray(new Path[0]));
+        }
+        return compiledConnectors;
     }
 
     /** Prevents the installer from processing the same artifact twice. */
@@ -232,7 +247,11 @@ class ConnectorArchitectureTest {
     /**
      * Discovers all Java connector modules, including nested modules, and requires built output.
      */
-    private static List<Path> connectorOutputs(Path repository) throws IOException {
+    private List<Path> connectorOutputs() throws IOException {
+        if (connectorOutputs != null) {
+            return connectorOutputs;
+        }
+        Path repository = repositoryRoot();
         List<Path> outputs = new ArrayList<>();
         Files.walkFileTree(
                 repository.resolve(CONNECTOR_MODULES),
@@ -258,7 +277,8 @@ class ConnectorArchitectureTest {
                 });
         assertTrue(!outputs.isEmpty(), "No connector Maven modules found");
         Collections.sort(outputs);
-        return outputs;
+        connectorOutputs = outputs;
+        return connectorOutputs;
     }
 
     /** Reads ServiceLoader entries, treating an absent descriptor as an empty registration. */
