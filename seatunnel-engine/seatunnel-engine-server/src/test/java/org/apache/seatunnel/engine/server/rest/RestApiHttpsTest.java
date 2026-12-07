@@ -257,6 +257,25 @@ public class RestApiHttpsTest extends AbstractSeaTunnelServerTest {
                     Assertions.assertTrue(resultJson != null);
                     Assertions.assertTrue(resultJson.size() == jobNum);
                 });
+        // summary view: the lightweight endpoint must decode the real job name and creation time
+        // from the serialized prefix instead of returning raw serialized content (#13273)
+        awaitRestApiRequestHttp(
+                "http://localhost:" + httpPort2 + "/running-jobs/summary",
+                (code, content) -> {
+                    Assertions.assertEquals(200, code);
+                    JsonArray resultJson = (JsonArray) Json.parse(content);
+                    Assertions.assertEquals(jobNum, resultJson.size());
+                    for (int i = 0; i < resultJson.size(); i++) {
+                        JsonObject job = (JsonObject) resultJson.get(i);
+                        Assertions.assertEquals(
+                                "Test",
+                                job.getString(RestConstant.JOB_NAME, ""),
+                                "summary must decode the job name from the serialized prefix");
+                        Assertions.assertNotNull(
+                                job.getString(RestConstant.CREATE_TIME, null),
+                                "summary must decode the creation time from the serialized prefix");
+                    }
+                });
         shutdown(jobInformation);
     }
 

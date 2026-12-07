@@ -19,16 +19,18 @@ package org.apache.seatunnel.engine.server.rest.service;
 
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
+import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.TestUtils;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.internal.serialization.InternalSerializationService;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 
-import java.lang.reflect.Method;
+import java.io.IOException;
 import java.util.Collections;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -38,17 +40,55 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * stay field-aligned with {@code JobImmutableInformation#writeData}: a misaligned read turns the
  * readString length prefix into mid-payload bytes, and for large jobs (multi-pipeline, multi-table
  * payloads of several MB) megabytes of raw serialized content come back as the job name.
+ *
+ * <p>The tests call {@link JobInfoService#readJobBasicInfoPrefix} directly, so no full
+ * deserialization fallback can hide a misaligned read.
  */
 public class JobInfoServiceDecodeJobBasicInfoTest
         extends AbstractSeaTunnelServerTest<JobInfoServiceDecodeJobBasicInfoTest> {
 
     @Test
-    void fastPathDecodesJobNameFromLargePayload() throws Exception {
-        InternalSerializationService serializationService =
-                (InternalSerializationService) nodeEngine.getSerializationService();
-        // jobId low 32 bits = 0x00100000: with the historical misaligned fast path the
-        // readString length prefix landed exactly on these bytes — a positive in-bounds
-        // length (1 MB) that made the decode return megabytes of raw serialized content.
+    void prefixReaderDecodesNameAndCreateTimeFromLargePayload() throws Exception {
+        Fixture fixture = largeJobInfoFixture();
+
+        // No fallback path here: a misaligned prefix read throws or returns garbage, so this test
+        // fails against the old reader instead of being rescued by full deserialization.
+        JobInfoService.JobBasicInfo basicInfo =
+                JobInfoService.readJobBasicInfoPrefix(serializationService(), fixture.data);
+
+        assertEquals(fixture.jobName, basicInfo.getJobName());
+        assertEquals(fixture.createTime, basicInfo.getCreateTime());
+    }
+
+    @Test
+    void decodeJobBasicInfoReadsTheLargePayloadPrefix() throws Exception {
+        Fixture fixture = largeJobInfoFixture();
+        JobInfo jobInfo = new JobInfo(0L, fixture.data);
+
+        JobInfoService service = new JobInfoService((NodeEngineImpl) nodeEngine);
+        JobInfoService.JobBasicInfo basicInfo = service.decodeJobBasicInfo(jobInfo);
+
+        Assertions.assertNotNull(basicInfo);
+        assertEquals(fixture.jobName, basicInfo.getJobName());
+        assertEquals(fixture.createTime, basicInfo.getCreateTime());
+    }
+
+    /** The prefix reader only supports the current identified JobImmutableInformation header. */
+    @Test
+    void prefixReaderRejectsAForeignSerializationHeader() {
+        Data foreign = serializationService().toData("not-a-job-immutable-information");
+        Assertions.assertThrows(
+                IOException.class,
+                () -> JobInfoService.readJobBasicInfoPrefix(serializationService(), foreign));
+    }
+
+    /**
+     * Builds the payload before serialization: the vertex and JAR lists stay consistent, so the
+     * stored Data really is multi-MB. The crafted job id keeps the historical one-byte misread
+     * in-bounds, which is what turned the job name into megabytes of serialized content (#13273).
+     */
+    private Fixture largeJobInfoFixture() {
+        InternalSerializationService serializationService = serializationService();
         long jobId = 0x12340000100000L;
         String jobName = "U8-视图-large-payload-" + jobId;
         LogicalDag logicalDag =
@@ -64,33 +104,32 @@ public class JobInfoServiceDecodeJobBasicInfoTest
                         Collections.emptyList(),
                         Collections.emptyList());
 
-        // Pad the payload to multi-MB scale like a few-hundred-pipeline job: with the historical
-        // misaligned fast path, readString consumed mid-payload bytes as its length prefix and
-        // returned megabytes of raw serialized content instead of the job name.
-        org.apache.seatunnel.engine.core.job.JobInfo jobInfo =
-                new org.apache.seatunnel.engine.core.job.JobInfo();
-        java.lang.reflect.Field dataField =
-                org.apache.seatunnel.engine.core.job.JobInfo.class.getDeclaredField(
-                        "jobImmutableInformation");
-        dataField.setAccessible(true);
-        dataField.set(jobInfo, serializationService.toData(information));
-        java.lang.reflect.Field vertexDataField =
-                JobImmutableInformation.class.getDeclaredField("logicalVertexDataList");
-        vertexDataField.setAccessible(true);
-        java.util.List<Object> vertexDataList =
-                (java.util.List<Object>) vertexDataField.get(information);
-        vertexDataList.add(serializationService.toData(new byte[8 * 1024 * 1024]));
+        // Pad before serialization, like a few-hundred-pipeline job. writeData iterates both lists
+        // in lockstep, so the JAR metadata has to grow with the vertex data.
+        Data padding = serializationService.toData(new byte[8 * 1024 * 1024]);
+        information.getLogicalVertexDataList().add(padding);
+        information.getLogicalVertexJarsList().add(Collections.emptySet());
 
-        JobInfoService service = new JobInfoService((NodeEngineImpl) nodeEngine);
-        Method method =
-                JobInfoService.class.getDeclaredMethod(
-                        "decodeJobBasicInfo", org.apache.seatunnel.engine.core.job.JobInfo.class);
-        method.setAccessible(true);
-        Object basicInfo = method.invoke(service, jobInfo);
+        Data data = serializationService.toData(information);
+        Assertions.assertTrue(
+                data.dataSize() >= 8 * 1024 * 1024,
+                "fixture must serialize as a multi-MB payload, was " + data.dataSize() + " bytes");
+        return new Fixture(data, jobName, information.getCreateTime());
+    }
 
-        Assertions.assertNotNull(basicInfo);
-        java.lang.reflect.Field nameField = basicInfo.getClass().getDeclaredField("jobName");
-        nameField.setAccessible(true);
-        assertEquals(jobName, nameField.get(basicInfo));
+    private InternalSerializationService serializationService() {
+        return (InternalSerializationService) nodeEngine.getSerializationService();
+    }
+
+    private static final class Fixture {
+        private final Data data;
+        private final String jobName;
+        private final long createTime;
+
+        private Fixture(Data data, String jobName, long createTime) {
+            this.data = data;
+            this.jobName = jobName;
+            this.createTime = createTime;
+        }
     }
 }
