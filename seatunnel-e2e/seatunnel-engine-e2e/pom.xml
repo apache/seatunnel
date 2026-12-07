@@ -102,7 +102,7 @@
         </dependency>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>seatunnel-engine-hazelcast-compat</artifactId>
+            <artifactId>seatunnel-engine-client</artifactId>
             <version>${project.version}</version>
         </dependency>
         <!-- Container suites copy the packaged starter from the reactor. Embedded members use module JARs. -->

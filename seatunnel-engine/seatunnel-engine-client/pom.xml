@@ -20,15 +20,22 @@
         <groupId>org.apache.seatunnel</groupId>
         <artifactId>seatunnel-engine</artifactId>
         <version>${revision}</version>
-        <relativePath>../../pom.xml</relativePath>
     </parent>
-    <artifactId>seatunnel-engine-common</artifactId>
-    <packaging>pom</packaging>
-    <name>SeaTunnel : Maven relocation : seatunnel-engine-common</name>
-    <distributionManagement>
-        <relocation>
+
+    <artifactId>seatunnel-engine-client</artifactId>
+    <name>SeaTunnel : Engine : Client</name>
+
+    <dependencies>
+        <dependency>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>seatunnel-engine-hazelcast-compat</artifactId>
-        </relocation>
-    </distributionManagement>
+            <artifactId>seatunnel-engine-planner</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <!-- The released SDK also exposes the shared configuration API. -->
+        <dependency>
+            <groupId>org.apache.seatunnel</groupId>
+            <artifactId>seatunnel-engine-common</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+    </dependencies>
 </project>

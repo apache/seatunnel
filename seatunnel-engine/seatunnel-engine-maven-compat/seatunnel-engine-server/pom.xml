@@ -28,7 +28,7 @@
     <distributionManagement>
         <relocation>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>seatunnel-engine-hazelcast-compat</artifactId>
+            <artifactId>seatunnel-engine-common</artifactId>
         </relocation>
     </distributionManagement>
 </project>

@@ -26,7 +26,7 @@ During a rolling upgrade with 3.1.0, old and new Hazelcast members can take eith
 
 The distribution includes the Hazelcast member backend. An extension can register a cluster configuration provider with `BackendOptions` and supply its own member services. For a cluster with independent services, `rpc.transport` selects its member transport and `store.backend` selects the store for all control state. An omitted setting uses the default declared by the cluster provider. If the provider declares no default, configure the service explicitly. The selected providers interpret `rpc.options` and `store.options`.
 
-Applications that depend on the 3.1.0 Maven artifacts `seatunnel-engine-common`, `seatunnel-engine-core`, `seatunnel-engine-client` or `seatunnel-engine-server` can update the version in place. Maven resolves the released Java entry points and default embedded Hazelcast provider through `seatunnel-engine-hazelcast-compat`. For backend-independent planning, depend on `seatunnel-engine-planner`.
+Applications can update the version of `seatunnel-engine-common` and `seatunnel-engine-client` in place. These modules publish the shared configuration entry points and Application submission APIs, respectively. The default Hazelcast SDK and embedded member implementation remain available through a Maven dependency on `seatunnel-engine-hazelcast-compat`. Maven also resolves the 3.1.0 `seatunnel-engine-core` and `seatunnel-engine-server` coordinates to the compatible entry points. For backend-independent planning, depend on `seatunnel-engine-planner`.
 
 On upgrade, Maven resolves the 3.1.0 coordinates `serializer-api` and `serializer-protobuf` to `seatunnel-engine-serializer-api` and `seatunnel-engine-serializer-protobuf`, respectively.
 

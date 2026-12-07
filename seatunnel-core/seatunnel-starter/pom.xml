@@ -70,6 +70,18 @@
             <version>${project.version}</version>
         </dependency>
 
+        <dependency>
+            <groupId>org.apache.seatunnel</groupId>
+            <artifactId>seatunnel-engine-client</artifactId>
+            <version>${project.version}</version>
+            <exclusions>
+                <exclusion>
+                    <groupId>org.apache.seatunnel</groupId>
+                    <artifactId>seatunnel-engine-hazelcast-compat</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+
         <!-- The default launcher distribution includes the released adapters at runtime. -->
 
         <dependency>

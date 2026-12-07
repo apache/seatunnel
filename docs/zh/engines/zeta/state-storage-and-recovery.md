@@ -27,7 +27,7 @@ SeaTunnel 3.1.0 配置继续启动 Hazelcast 后端。该后端负责成员管�
 
 升级后仍可通过原有 3.1.0 Maven 坐标加载 SDK、嵌入式服务和存储 SPI。Checkpoint 和 Savepoint 使用 `checkpoint.storage.type` 选定的插件。
 
-依赖 3.1.0 Maven 坐标 `seatunnel-engine-common`、`seatunnel-engine-core`、`seatunnel-engine-client` 或 `seatunnel-engine-server` 的应用可以直接更新版本。Maven 通过 `seatunnel-engine-hazelcast-compat` 解析原有 Java 入口和默认的内嵌 Hazelcast 实现。独立规划作业可以依赖 `seatunnel-engine-planner`。
+应用可以直接更新 `seatunnel-engine-common` 和 `seatunnel-engine-client` 的版本。这两个模块分别发布共享配置入口和 Application 提交 API。默认 Hazelcast SDK 和内嵌成员实现继续通过 `seatunnel-engine-hazelcast-compat` 提供。Maven 也会将 3.1.0 的 `seatunnel-engine-core` 和 `seatunnel-engine-server` 坐标解析到兼容入口。独立规划作业可以依赖 `seatunnel-engine-planner`。
 
 升级时，Maven 会将 3.1.0 的 `serializer-api` 和 `serializer-protobuf` 分别解析到 `seatunnel-engine-serializer-api` 和 `seatunnel-engine-serializer-protobuf`。
 
