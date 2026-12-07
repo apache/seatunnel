@@ -103,6 +103,10 @@ public class AllFileSpecificationCheckTest {
         }
     }
 
+    /**
+     * Rejects the deprecated {@code source_table_name} and {@code result_table_name} keys in
+     * scanned repository files outside changelogs and the compatibility allowlist.
+     */
     @Test
     public void testFileNotContainsSourceTableNameAndResultTableName() {
         List<String> whiteList =

@@ -133,6 +133,15 @@ class ConnectorArchitectureTest {
                 Collections.singleton(HIGHGO_CATALOG_FACTORY));
     }
 
+    /**
+     * Checks the Writer contract on both creation and checkpoint restoration for multi-table
+     * connectors.
+     *
+     * <p>Applicable registered Sink factories must also declare a multi-table Writer return type on
+     * {@code createWriter()}.
+     *
+     * @throws Exception if connector bytecode or Factory registrations cannot be read or analyzed
+     */
     @Test
     void multiTableConnectorsCreateAndRestoreSupportedWriters() throws Exception {
         Set<String> registered =
@@ -145,12 +154,27 @@ class ConnectorArchitectureTest {
         ConnectorMultiTableWriterRules.check(compiledConnectors(), registered);
     }
 
+    /**
+     * Rejects public API capabilities on multi-table Connector Sinks when the wrapping contract has
+     * no defined handling for them.
+     *
+     * @throws Exception if the compiled connector or API classes cannot be inspected
+     */
     @Test
     void multiTableConnectorsUseKnownPublicSinkCapabilities() throws Exception {
         ConnectorMultiTableSinkCapabilityRules.check(
                 compiledConnectors(), productionOutput("seatunnel-api"));
     }
 
+    /**
+     * Rejects a generic {@code SinkWriter} declaration on {@code createWriter()} when the Sink
+     * belongs to a registered Factory.
+     *
+     * <p>The fixture returns a compatible Writer, as confirmed by the bytecode check before the
+     * Factory is registered.
+     *
+     * @throws Exception if the fixture bytecode cannot be loaded or analyzed
+     */
     @Test
     void factoryBackedSinkMustDeclareItsMultiTableWriter() throws Exception {
         JavaClasses fixtures = connectorFixtures("GenericWriterSink", "GenericWriterSinkFactory");
@@ -168,6 +192,12 @@ class ConnectorArchitectureTest {
                         .contains("createWriter() must declare a return type implementing"));
     }
 
+    /**
+     * Reports a plain Writer returned by {@code restoreWriter()} when {@code createWriter()}
+     * declares a compatible Writer.
+     *
+     * @throws Exception if the fixture bytecode cannot be loaded or analyzed
+     */
     @Test
     void restoreStillRequiresAMultiTableWriterWithACovariantCreateWriter() throws Exception {
         JavaClasses fixtures = connectorFixtures("InvalidRestoreSink");
@@ -180,6 +210,15 @@ class ConnectorArchitectureTest {
         assertTrue(error.getMessage().contains(FIXTURE + "InvalidRestoreSink.restoreWriter"));
     }
 
+    /**
+     * Reports directly implemented and inherited public capabilities that the multi-table wrapper
+     * has no defined handling for.
+     *
+     * <p>The diagnostic identifies both Sinks and the developer mailing list. Fixtures with known
+     * capabilities, Connector-local interfaces, and ordinary Sinks are accepted.
+     *
+     * @throws Exception if the fixture or API classes cannot be inspected
+     */
     @Test
     void newPublicCapabilitiesAreReportedEvenWhenInherited() throws Exception {
         JavaClasses fixtures =
@@ -285,6 +324,7 @@ class ConnectorArchitectureTest {
                                         + " (first declared on line 2)"));
     }
 
+    /** Detects a missing Sink mapping for a Factory that still has its Source mapping. */
     @Test
     void removingOnlyTheSinkMappingFailsForADualRoleFactory() {
         Properties mappings = new Properties();
@@ -300,6 +340,7 @@ class ConnectorArchitectureTest {
         assertTrue(error.getMessage().contains("missing mappings [seatunnel.sink.example]"));
     }
 
+    /** Reports missing and stale mappings for both Sinks when their artifacts are exchanged. */
     @Test
     void swappingTwoValidSinkArtifactsFailsForBothConnectors() {
         Properties mappings = new Properties();

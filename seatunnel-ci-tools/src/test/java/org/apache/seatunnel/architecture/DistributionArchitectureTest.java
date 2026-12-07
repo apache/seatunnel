@@ -51,6 +51,12 @@ class DistributionArchitectureTest {
         xpath = XPathFactory.newInstance().newXPath();
     }
 
+    /**
+     * Requires the distribution to declare the openGauss CDC connector and exclude its unrelocated
+     * JDBC driver from each declaration.
+     *
+     * @throws Exception if the distribution POM cannot be queried
+     */
     @Test
     void cdcOpenGaussExcludesTheUnrelocatedDriver() throws Exception {
         NodeList dependencies =
@@ -71,6 +77,12 @@ class DistributionArchitectureTest {
         }
     }
 
+    /**
+     * Requires each openGauss driver declaration to resolve to a relocated {@code -og} version,
+     * including versions supplied by Maven properties.
+     *
+     * @throws Exception if the distribution POM cannot be queried
+     */
     @Test
     void distributionDeclaresOnlyTheRelocatedOpenGaussDriver() throws Exception {
         NodeList dependencies = dependencies(OPENGAUSS_DRIVER);

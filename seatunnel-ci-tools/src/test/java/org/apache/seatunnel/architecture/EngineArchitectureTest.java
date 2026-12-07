@@ -122,6 +122,10 @@ class EngineArchitectureTest {
                 });
     }
 
+    /**
+     * Detects an inherited asynchronous {@code CompletableFuture} call that omits an executor and
+     * accepts direct executor arguments and overrides that supply an executor.
+     */
     @Test
     void inheritedAsyncOverloadsRequireAnExecutor() {
         JavaClasses fixtures =

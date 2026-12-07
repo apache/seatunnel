@@ -53,6 +53,14 @@ class PluginFactorySpecificationTest {
     private static final String TRANSFORM_OPTIONS =
             "org.apache.seatunnel.transform.common.TransformCommonOptions";
 
+    /**
+     * Validates registered Factory providers on their owning module's test classpath.
+     *
+     * <p>API and Connector modules write inventories for the cross-module SPI check. The Transform
+     * module verifies the options of its registered factories.
+     *
+     * @throws Exception if service registrations, providers or inventory files cannot be processed
+     */
     @Test
     void registeredFactoriesFollowTheirSpecifications() throws Exception {
         Path repository = Paths.get(System.getProperty("architecture.repoRoot")).toRealPath();

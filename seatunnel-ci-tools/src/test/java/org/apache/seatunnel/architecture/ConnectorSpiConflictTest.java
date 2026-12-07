@@ -46,6 +46,13 @@ class ConnectorSpiConflictTest {
     private static final String FACTORY_PREFIX = "factory.";
     private static final String LEGACY_PREFIX = "legacy.";
 
+    /**
+     * Reports a legacy provider and a Factory sharing the same identifier and role across separate
+     * modules. The same identifier may appear in distinct roles.
+     *
+     * @param reports temporary directory holding the synthetic module inventories
+     * @throws IOException if an inventory cannot be written or read
+     */
     @Test
     void legacySpiConflictsAreCheckedAcrossModulesByRole(@TempDir Path reports) throws IOException {
         Properties modern = new Properties();
@@ -66,6 +73,12 @@ class ConnectorSpiConflictTest {
                                 "LegacySink still registers legacy SPI sink.Shared for Factory ModernFactory"));
     }
 
+    /**
+     * Checks the module inventories selected by {@code architecture.spiReports} for legacy SPI
+     * conflicts across the reactor.
+     *
+     * @throws IOException if the configured inventory directory or a report cannot be read
+     */
     @Test
     @EnabledIfSystemProperty(named = "architecture.spiReports", matches = ".+")
     void registeredConnectorSpisDoNotConflictAcrossModules() throws IOException {

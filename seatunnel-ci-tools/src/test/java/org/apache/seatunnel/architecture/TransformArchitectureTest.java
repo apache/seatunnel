@@ -37,6 +37,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @Tag("architecture")
 class TransformArchitectureTest {
 
+    /**
+     * Matches compiled Transform factories and Factory SPI entries in both directions and rejects
+     * legacy Transform service entries.
+     *
+     * @throws IOException if a Transform service descriptor cannot be read
+     */
     @Test
     void compiledTransformFactoriesMatchRegistration() throws IOException {
         Path output = productionOutput("seatunnel-transforms-v2");
