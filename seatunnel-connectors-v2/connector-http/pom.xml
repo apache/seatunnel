@@ -38,6 +38,7 @@
         <module>connector-http-klaviyo</module>
         <module>connector-http-onesignal</module>
         <module>connector-http-jira</module>
+        <module>connector-http-solr</module>
         <module>connector-http-gitlab</module>
         <module>connector-http-github</module>
         <module>connector-http-notion</module>
@@ -53,10 +54,14 @@
         <module>connector-http-linear</module>
         <module>connector-http-splunk</module>
         <module>connector-http-asana</module>
+        <module>connector-http-datadog</module>
+        <module>connector-http-aws-cloudtrail</module>
         <module>connector-http-intercom</module>
         <module>connector-http-typeform</module>
+        <module>connector-http-matomo</module>
         <module>connector-http-mailchimp</module>
         <module>connector-http-amplitude</module>
+        <module>connector-http-aha</module>
         <module>connector-mem0</module>
     </modules>
 
