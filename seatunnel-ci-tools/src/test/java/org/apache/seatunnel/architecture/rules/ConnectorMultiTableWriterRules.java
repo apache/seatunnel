@@ -428,16 +428,23 @@ public final class ConnectorMultiTableWriterRules {
 
                 // A constructor reference can produce a narrower type than the supplier declares.
                 Handle implementation = (Handle) call.bsmArgs[1];
+                int kind = implementation.getTag();
                 Type result =
-                        implementation.getTag() == Opcodes.H_NEWINVOKESPECIAL
+                        kind == Opcodes.H_NEWINVOKESPECIAL
                                 ? Type.getObjectType(implementation.getOwner())
                                 : Type.getReturnType(implementation.getDesc());
                 if (CAPABLE.equals(newValue(result))) {
                     return true;
                 }
 
-                // javac can wrap a constructor reference in a static method with an erased return.
-                if (implementation.getTag() != Opcodes.H_INVOKESTATIC) {
+                boolean virtual =
+                        kind == Opcodes.H_INVOKEVIRTUAL || kind == Opcodes.H_INVOKEINTERFACE;
+                // For a bound instance delegate the first capture is its receiver.
+                if (result.getSort() != Type.OBJECT
+                        || (kind != Opcodes.H_INVOKESTATIC
+                                && ((!virtual && kind != Opcodes.H_INVOKESPECIAL)
+                                        || captures.isEmpty()
+                                        || !THIS.equals(captures.get(0))))) {
                     return false;
                 }
                 String ownerName = implementation.getOwner().replace('/', '.');
@@ -448,9 +455,23 @@ public final class ConnectorMultiTableWriterRules {
                 try {
                     Optional<MethodNode> target =
                             methodBody(owner, implementation.getName(), implementation.getDesc());
-                    return target.isPresent()
-                            && analyzesWriterReturn(
-                                    sink, owner, target.get(), argumentLocals(captures), visiting);
+                    if (target.isPresent()) {
+                        MethodNode body = target.get();
+                        // Private synthetic methods bind to their owner even with a virtual handle.
+                        if (!virtual
+                                || owner.equals(sink)
+                                || (body.access & (Opcodes.ACC_PRIVATE | Opcodes.ACC_FINAL)) != 0) {
+                            return analyzesWriterReturn(
+                                    sink, owner, body, argumentLocals(captures), visiting);
+                        }
+                    }
+                    return followsWriterReturn(
+                            resolve(
+                                    virtual ? sink : owner,
+                                    implementation.getName(),
+                                    implementation.getDesc()),
+                            captures,
+                            call);
                 } catch (IOException e) {
                     throw new AnalyzerException(
                             call, "Cannot read " + ownerName + "." + implementation.getName(), e);

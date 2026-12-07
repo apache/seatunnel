@@ -250,7 +250,11 @@ class ConnectorArchitectureTest {
      */
     @Test
     void restoreStillRequiresAMultiTableWriterWithACovariantCreateWriter() throws Exception {
-        for (String sink : Arrays.asList("InvalidRestoreSink", "InvalidSupplierRestoreSink")) {
+        for (String sink :
+                Arrays.asList(
+                        "InvalidRestoreSink",
+                        "InvalidSupplierRestoreSink",
+                        "InvalidInstanceSupplierRestoreSink")) {
             JavaClasses fixtures = connectorFixtures(sink);
             AssertionError error =
                     assertThrows(
@@ -270,15 +274,39 @@ class ConnectorArchitectureTest {
     }
 
     /**
-     * Accepts supplier constructor references and lambdas that restore multi-table Writers,
-     * including when the supplier is declared with the generic Writer interface.
+     * Accepts suppliers that restore multi-table Writers through constructors, lambdas, and methods
+     * on the current Sink.
      *
      * @throws Exception if the fixture bytecode cannot be loaded or analyzed
      */
     @Test
     void restoreAcceptsSuppliersOfMultiTableWriters() throws Exception {
         ConnectorMultiTableWriterRules.check(
-                connectorFixtures("SupplierRestoreSink"), Collections.emptySet());
+                connectorFixtures("SupplierRestoreSink", "InstanceSupplierRestoreSink"),
+                Collections.emptySet());
+    }
+
+    /**
+     * Resolves an inherited supplier's method reference on the concrete Sink and rejects an
+     * override that returns a plain Writer.
+     *
+     * @throws Exception if the fixture bytecode cannot be loaded or analyzed
+     */
+    @Test
+    void restoreRejectsAnIncompatibleSupplierOverride() throws Exception {
+        JavaClasses fixtures =
+                connectorFixtures(
+                        "InstanceSupplierRestoreSink", "InvalidOverriddenSupplierRestoreSink");
+        AssertionError error =
+                assertThrows(
+                        AssertionError.class,
+                        () ->
+                                ConnectorMultiTableWriterRules.check(
+                                        fixtures, Collections.emptySet()));
+        String message = error.getMessage();
+        assertTrue(
+                message.contains(FIXTURE + "InvalidOverriddenSupplierRestoreSink.restoreWriter()"),
+                message);
     }
 
     /**

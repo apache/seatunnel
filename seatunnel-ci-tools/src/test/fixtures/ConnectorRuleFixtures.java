@@ -114,6 +114,41 @@ public final class ConnectorRuleFixtures {
         }
     }
 
+    private static class InstanceSupplierRestoreSink extends DeclaredWriterSink {
+        @Override
+        public SinkWriter<Object, Object, Object> restoreWriter(
+                SinkWriter.Context context, List<Object> states) {
+            Supplier<SinkWriter<Object, Object, Object>> maker =
+                    states.isEmpty() ? () -> createWriter(context) : this::restoredWriter;
+            return maker.get();
+        }
+
+        protected SinkWriter<Object, Object, Object> restoredWriter() {
+            return new FixtureWriter();
+        }
+    }
+
+    private static final class InvalidOverriddenSupplierRestoreSink
+            extends InstanceSupplierRestoreSink {
+        @Override
+        protected SinkWriter<Object, Object, Object> restoredWriter() {
+            return new PlainWriter();
+        }
+    }
+
+    private static final class InvalidInstanceSupplierRestoreSink extends DeclaredWriterSink {
+        @Override
+        public SinkWriter<Object, Object, Object> restoreWriter(
+                SinkWriter.Context context, List<Object> states) {
+            Supplier<SinkWriter<Object, Object, Object>> maker = this::plainWriter;
+            return maker.get();
+        }
+
+        private SinkWriter<Object, Object, Object> plainWriter() {
+            return new PlainWriter();
+        }
+    }
+
     private static final class UnknownCapabilitySink extends DeclaredWriterSink
             implements SupportResourceShare<Object> {}
 
