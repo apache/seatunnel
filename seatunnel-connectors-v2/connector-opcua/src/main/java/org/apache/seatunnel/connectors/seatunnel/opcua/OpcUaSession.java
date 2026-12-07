@@ -72,19 +72,25 @@ final class OpcUaSession implements AutoCloseable {
             return client;
         }
         try {
-            EndpointDescription endpoint = endpoint(discover(deadline));
             OpcUaClientConfigBuilder builder =
                     OpcUaClientConfig.builder()
-                            .setEndpoint(endpoint)
                             .setApplicationName(LocalizedText.english("Apache SeaTunnel OPC UA"))
                             .setApplicationUri(settings.applicationUri)
                             .setIdentityProvider(new AnonymousProvider())
                             .setSessionTimeout(uint(settings.sessionTimeout))
                             .setMaxPendingPublishRequests(uint(2));
-            resources.configure(builder, settings);
+            OpcUaSecurity security = null;
             if (!"None".equals(settings.policy)) {
-                new OpcUaSecurity(settings).configure(builder, endpoint);
+                security = new OpcUaSecurity(settings);
+                // Reject an invalid local identity before opening a discovery channel.
+                security.configureClientIdentity(builder);
             }
+            EndpointDescription endpoint = endpoint(discover(deadline));
+            if (security != null) {
+                security.validateEndpoint(endpoint);
+            }
+            builder.setEndpoint(endpoint);
+            resources.configure(builder, settings);
             OpcUaClient opened = OpcUaClient.create(builder.build());
             client = opened;
             if (stopped.get()) {

@@ -55,8 +55,7 @@ final class OpcUaSecurity implements ClientCertificateValidator {
         }
     }
 
-    void configure(OpcUaClientConfigBuilder builder, EndpointDescription endpoint)
-            throws OpcUaFailure {
+    void validateEndpoint(EndpointDescription endpoint) throws OpcUaFailure {
         try {
             if (endpoint.getServer() == null
                     || !settings.serverUri.equals(endpoint.getServer().getApplicationUri())
@@ -71,7 +70,9 @@ final class OpcUaSecurity implements ClientCertificateValidator {
             throw OpcUaFailure.problem(
                     "server certificate trust, hostname, validity or application URI check failed");
         }
+    }
 
+    void configureClientIdentity(OpcUaClientConfigBuilder builder) throws OpcUaFailure {
         char[] password = settings.password.toCharArray();
         try {
             Path path = Path.of(settings.keyStore);
