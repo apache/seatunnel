@@ -58,7 +58,7 @@ seatunnel:
         plugin-config:
           namespace: /seatunnel/checkpoint/    # 必须以 / 结尾
           storage.type: hdfs       # hdfs 插件的后端文件系统：
-                                   # hdfs（默认）| local | s3 | oss | cos | gcs
+                                   # hdfs | local（默认）| s3 | oss | cos | gcs
           fs.defaultFS: hdfs://localhost:9000  # storage.type 为 hdfs 时必填
           # S3 示例（storage.type: s3）：
           # fs.s3a.endpoint: https://s3.amazonaws.com

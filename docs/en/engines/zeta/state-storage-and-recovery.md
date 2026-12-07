@@ -61,7 +61,7 @@ seatunnel:
         plugin-config:
           namespace: /seatunnel/checkpoint/    # must end with /
           storage.type: hdfs       # backend filesystem of the hdfs plugin:
-                                   # hdfs (default) | local | s3 | oss | cos | gcs
+                                   # hdfs | local (default) | s3 | oss | cos | gcs
           fs.defaultFS: hdfs://localhost:9000  # required when storage.type is hdfs
           # For S3 (storage.type: s3):
           # fs.s3a.endpoint: https://s3.amazonaws.com
