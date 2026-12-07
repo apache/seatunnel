@@ -547,3 +547,8 @@ applies to its copy in this module.
 Sentry source HTTP transport:
      (Apache-2.0) httpclient (org.apache.httpcomponents:httpclient:4.5.13 - https://github.com/apache/httpcomponents-client)
      (Apache-2.0) httpcore (org.apache.httpcomponents:httpcore:4.4.16 - https://hc.apache.org/)
+Meilisearch sink HTTP transport:
+     (Apache-2.0) org.apache.httpcomponents:httpasyncclient:4.1.5 - https://hc.apache.org/
+     (Apache-2.0) org.apache.httpcomponents:httpcore:4.4.15 - https://hc.apache.org/
+     (Apache-2.0) org.apache.httpcomponents:httpcore-nio:4.4.15 - https://hc.apache.org/
+     See licenses/LICENSE-httpclient.txt.
