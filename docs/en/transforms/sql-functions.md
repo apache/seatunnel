@@ -871,7 +871,7 @@ The following are valid field names for EXTRACT:
 - `MONTH`: The number of the month within the year (1-12); for interval values, the number of months modulo 12 (0-11)
 - `QUARTER`: The quarter of the year (1-4) that the date is in
 - `SECOND`: The seconds field, including any fractional seconds
-- `WEEK`: The week-of-year using the ISO week definition (weeks start on Monday, the first week with at least 4 days is week 1); days before the first full week return 0 (0-53)
+- `WEEK`: The week-of-year using the ISO week definition (weeks start on Monday and week 1 is the first week with at least 4 days in the new year, so it can start in the previous December); the days in early January that belong to the last ISO week of the previous year return 0 (0-53)
 - `YEAR`: The year field
 
 The EXTRACT function supports all four DateTime literal types:
@@ -1084,7 +1084,7 @@ SECOND(CREATED)
 
 Returns the week-of-year (0-53) from a date/time value.
 
-The calculation uses the ISO week definition (a week starts on Monday and the first week of the year has at least 4 days), so days before the first full week return 0. The result does not depend on the system locale.
+The calculation uses the ISO week definition (a week starts on Monday and week 1 is the first week with at least 4 days in the new year, so it can start in the previous December), so the days in early January that belong to the last ISO week of the previous year return 0. For example, 2020-01-01 returns 1 because its week already has four days in 2020, while 2021-01-01 returns 0 because its week belongs to 2020. The result does not depend on the system locale.
 
 Example:
 
