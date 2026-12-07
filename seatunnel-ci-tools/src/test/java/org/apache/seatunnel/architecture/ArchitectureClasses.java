@@ -36,11 +36,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 final class ArchitectureClasses {
     private ArchitectureClasses() {}
 
-    static Path productionOutput(String module) {
+    static Path repositoryRoot() {
         String repository = System.getProperty("architecture.repoRoot");
         assertNotNull(repository, "Set architecture.repoRoot to the repository root");
-        Path output =
-                Paths.get(repository, module, "target", "classes").toAbsolutePath().normalize();
+        return Paths.get(repository).toAbsolutePath().normalize();
+    }
+
+    static Path productionOutput(String module) {
+        Path output = repositoryRoot().resolve(module).resolve("target/classes");
         assertTrue(Files.isDirectory(output), () -> "Missing compiled classes: " + output);
         try (Stream<Path> entries = Files.walk(output)) {
             assertTrue(

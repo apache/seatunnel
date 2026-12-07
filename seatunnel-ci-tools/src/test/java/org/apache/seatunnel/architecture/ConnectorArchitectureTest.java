@@ -19,8 +19,6 @@ package org.apache.seatunnel.architecture;
 
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
@@ -30,8 +28,14 @@ import com.tngtech.archunit.lang.ConditionEvents;
 import com.tngtech.archunit.lang.SimpleConditionEvent;
 
 import java.io.IOException;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -40,18 +44,22 @@ import static com.tngtech.archunit.base.DescribedPredicate.describe;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static org.apache.seatunnel.architecture.ArchitectureClasses.importClasses;
 import static org.apache.seatunnel.architecture.ArchitectureClasses.productionOutput;
+import static org.apache.seatunnel.architecture.ArchitectureClasses.repositoryRoot;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Checks the compiled source and sink examples, including implementations inherited from a base
- * class. The repository-wide source check covers connectors not built by this CI job.
+ * Checks Factory SPI across the connector reactor and Options conventions in the compiled examples.
  */
 @Tag("architecture")
 @Tag("compiled-architecture")
 class ConnectorArchitectureTest {
     private static final String CONNECTOR_PACKAGES = "org.apache.seatunnel.connectors..";
-    private static final String CONNECTOR_MODULES = "seatunnel-connectors-v2/";
+    private static final String CONNECTOR_MODULES = "seatunnel-connectors-v2";
     private static final String FACTORY = "org.apache.seatunnel.api.table.factory.Factory";
+    // HighGo uses the PostgreSQL dialect and catalog (#8282). Do not change JDBC discovery
+    // by auto-registering its unused catalog factory as part of this rule.
+    private static final String HIGHGO_CATALOG_FACTORY =
+            "org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.highgo.HighGoCatalogFactory";
     private static final String SOURCE = "org.apache.seatunnel.api.source.SeaTunnelSource";
     private static final String SINK = "org.apache.seatunnel.api.sink.SeaTunnelSink";
 
@@ -60,9 +68,9 @@ class ConnectorArchitectureTest {
         JavaClasses connectors =
                 importClasses(
                                 productionOutput("seatunnel-api"),
-                                productionOutput(CONNECTOR_MODULES + "connector-common"),
-                                productionOutput(CONNECTOR_MODULES + "connector-fake"),
-                                productionOutput(CONNECTOR_MODULES + "connector-console"))
+                                productionOutput(CONNECTOR_MODULES + "/connector-common"),
+                                productionOutput(CONNECTOR_MODULES + "/connector-fake"),
+                                productionOutput(CONNECTOR_MODULES + "/connector-console"))
                         .that(JavaClass.Predicates.resideInAPackage(CONNECTOR_PACKAGES));
         Set<String> classNames =
                 connectors.stream().map(JavaClass::getSimpleName).collect(Collectors.toSet());
@@ -71,48 +79,95 @@ class ConnectorArchitectureTest {
         LibraryDependencyRules.check(connectors);
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"connector-fake", "connector-console"})
-    void compiledConnectorFactoriesHaveServiceEntries(String module) throws IOException {
-        Path output = productionOutput(CONNECTOR_MODULES + module);
-        Path services = output.resolve("META-INF/services").resolve(FACTORY);
-        assertTrue(
-                Files.isRegularFile(services), () -> "Missing factory service file: " + services);
-        Set<String> providers;
+    @Test
+    void compiledConnectorFactoriesHaveServiceEntries() throws IOException {
+        Path repository = repositoryRoot();
+        List<Path> outputs = connectorOutputs(repository);
+        List<Path> classpath = new ArrayList<>(outputs);
+        classpath.add(productionOutput("seatunnel-api"));
+
+        // Import the reactor together so inherited SPI implementations resolve across modules.
+        JavaClasses types = importClasses(classpath.toArray(new Path[0]));
+        List<JavaClass> factories =
+                types.stream()
+                        .filter(type -> isConcrete(type) && type.isAssignableTo(FACTORY))
+                        .collect(Collectors.toList());
+        assertTrue(!factories.isEmpty(), "No connector Factory implementations found");
+
+        List<String> violations = new ArrayList<>();
+        for (Path output : outputs) {
+            Path services = output.resolve("META-INF/services").resolve(FACTORY);
+            Set<String> providers = readProviders(services);
+            Path servicePath = repository.relativize(services);
+            for (JavaClass factory : factories) {
+                String name = factory.getName();
+                if (hasCompiledClass(output, name)
+                        && !providers.contains(name)
+                        && !name.equals(HIGHGO_CATALOG_FACTORY)) {
+                    violations.add(servicePath + " is missing " + name);
+                }
+            }
+            for (String provider : providers) {
+                if (!hasCompiledClass(output, provider)
+                        || !types.contain(provider)
+                        || !isServiceProvider(types.get(provider))) {
+                    violations.add(
+                            servicePath + " registers a missing or invalid factory " + provider);
+                }
+            }
+        }
+        assertTrue(violations.isEmpty(), () -> String.join("\n", violations));
+    }
+
+    private static List<Path> connectorOutputs(Path repository) throws IOException {
+        List<Path> outputs = new ArrayList<>();
+        Files.walkFileTree(
+                repository.resolve(CONNECTOR_MODULES),
+                new SimpleFileVisitor<Path>() {
+                    @Override
+                    public FileVisitResult preVisitDirectory(
+                            Path directory, BasicFileAttributes attrs) {
+                        String name = directory.getFileName().toString();
+                        if (name.equals("target") || name.equals("src")) {
+                            return FileVisitResult.SKIP_SUBTREE;
+                        }
+                        if (Files.isRegularFile(directory.resolve("pom.xml"))
+                                && Files.isDirectory(directory.resolve("src/main/java"))) {
+                            outputs.add(
+                                    productionOutput(repository.relativize(directory).toString()));
+                        }
+                        return FileVisitResult.CONTINUE;
+                    }
+                });
+        assertTrue(!outputs.isEmpty(), "No connector Maven modules found");
+        Collections.sort(outputs);
+        return outputs;
+    }
+
+    private static Set<String> readProviders(Path services) throws IOException {
+        if (Files.notExists(services)) {
+            return Collections.emptySet();
+        }
         try (Stream<String> lines = Files.lines(services)) {
-            providers =
-                    lines.map(line -> line.split("#", 2)[0].trim())
-                            .filter(name -> !name.isEmpty())
-                            .collect(Collectors.toSet());
+            return lines.map(line -> line.split("#", 2)[0].trim())
+                    .filter(name -> !name.isEmpty())
+                    .collect(Collectors.toSet());
         }
-        JavaClasses connector =
-                importClasses(output, productionOutput("seatunnel-api"))
-                        .that(JavaClass.Predicates.resideInAPackage(CONNECTOR_PACKAGES));
-        classes()
-                .that(
-                        describe(
-                                "are concrete connector factories",
-                                type -> isConcrete(type) && type.isAssignableTo(FACTORY)))
-                .should(
-                        new ArchCondition<JavaClass>("be registered in " + services) {
-                            @Override
-                            public void check(JavaClass type, ConditionEvents events) {
-                                if (!providers.contains(type.getName())) {
-                                    events.add(
-                                            SimpleConditionEvent.violated(
-                                                    type,
-                                                    type.getName()
-                                                            + " is not registered in "
-                                                            + services));
-                                }
-                            }
-                        })
-                .check(connector);
-        for (String provider : providers) {
-            assertTrue(
-                    connector.contain(provider) && connector.get(provider).isAssignableTo(FACTORY),
-                    () -> services + " registers a missing or invalid factory " + provider);
-        }
+    }
+
+    private static boolean hasCompiledClass(Path output, String className) {
+        return Files.isRegularFile(output.resolve(className.replace('.', '/') + ".class"));
+    }
+
+    private static boolean isServiceProvider(JavaClass type) {
+        return isConcrete(type)
+                && type.isAssignableTo(FACTORY)
+                && type.getModifiers().contains(JavaModifier.PUBLIC)
+                && type.getConstructors().stream()
+                        .anyMatch(
+                                constructor ->
+                                        constructor.getModifiers().contains(JavaModifier.PUBLIC)
+                                                && constructor.getRawParameterTypes().isEmpty());
     }
 
     private static void requireOptionsFor(

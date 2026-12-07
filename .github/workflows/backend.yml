@@ -74,9 +74,11 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
           cache: maven
-      - name: Build inputs for architecture checks
+      - name: Build engine and connector inputs for architecture checks
         run: |
-          ./mvnw -B -Pci -pl :seatunnel-engine-client -am -Dmaven.test.skip=true -DskipUT=true \
+          connector_modules=$(python3 tools/architecture/check_connector_registration.py --maven-projects)
+          ./mvnw -B -T 1C -Pci -pl ":seatunnel-engine-client,$connector_modules" -am \
+            -Dmaven.test.skip=true -DskipUT=true \
             -Dskip.ui=true -Dlicense.skipAddThirdParty=true package
       - name: Check Java architecture and connector registration
         run: bash tools/architecture/check_architecture.sh

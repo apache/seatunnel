@@ -33,6 +33,7 @@ Modes of operation:
                      pre-existing historical omissions in the repository.
   (no arg)           Static mode: check all connector modules. Some checks may report
                      pre-existing omissions that are known and intentional.
+  --maven-projects   Print the reactor selection for the compiled architecture checks.
 
 Usage:
     python tools/architecture/check_connector_registration.py
@@ -106,6 +107,14 @@ def get_artifact_id(pom_path):
     return read_pom(pom_path).findtext("artifactId", "").strip()
 
 
+def connector_projects(connectors_dir):
+    """Find Maven projects even if their parent's module declaration is missing."""
+    for root, dirs, files in os.walk(connectors_dir):
+        dirs[:] = [directory for directory in dirs if directory not in ("src", "target")]
+        if "pom.xml" in files:
+            yield Path(root)
+
+
 def find_all_connector_modules(connectors_dir):
     """
     Walk seatunnel-connectors-v2/ and return a dict of {artifactId -> abs_dir_path}
@@ -113,20 +122,16 @@ def find_all_connector_modules(connectors_dir):
     Excludes modules in EXCLUDED_FROM_ALL.
     """
     modules = {}
-    for root, dirs, files in os.walk(connectors_dir):
-        # Avoid descending into build artifacts
-        dirs[:] = [d for d in dirs if d != "target"]
-        if "pom.xml" not in files:
+    for project in connector_projects(connectors_dir):
+        if not (project / "src").is_dir():
             continue
-        if not os.path.isdir(os.path.join(root, "src")):
-            continue
-        artifact_id = get_artifact_id(os.path.join(root, "pom.xml"))
+        artifact_id = get_artifact_id(project / "pom.xml")
         if (
             artifact_id
             and artifact_id.startswith("connector-")
             and artifact_id not in EXCLUDED_FROM_ALL
         ):
-            modules[artifact_id] = root
+            modules[artifact_id] = str(project)
     return modules
 
 
@@ -300,6 +305,11 @@ def parse_args():
             "Defaults to GITHUB_BASE_REF env var."
         ),
     )
+    parser.add_argument(
+        "--maven-projects",
+        action="store_true",
+        help="Print Maven -pl paths for all connector projects with production Java sources.",
+    )
     return parser.parse_args()
 
 
@@ -310,6 +320,17 @@ def main():
     dist_pom = os.path.join(repo_root, "seatunnel-dist", "pom.xml")
     plugin_mapping = os.path.join(repo_root, "plugin-mapping.properties")
     plugin_config = os.path.join(repo_root, "config", "plugin_config")
+
+    if args.maven_projects:
+        modules = sorted(
+            project.relative_to(repo_root).as_posix()
+            for project in connector_projects(connectors_dir)
+            if (project / "src/main/java").is_dir()
+        )
+        if not modules:
+            sys.exit("ERROR: No connector projects with production Java sources found")
+        print(",".join(modules))
+        return
 
     # --- Validate required files exist ---
     for path in [

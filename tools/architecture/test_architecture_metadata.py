@@ -86,6 +86,22 @@ class ConnectorRegistrationTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertIn("All 1 connector module(s)", result.stdout)
 
+    def test_maven_projects_include_nested_and_utility_modules_but_not_build_outputs(self):
+        connectors_dir = "seatunnel-connectors-v2"
+        expected = [
+            f"{connectors_dir}/connector-common",
+            f"{connectors_dir}/connector-family/{CONNECTOR}",
+        ]
+        ignored = f"{connectors_dir}/{CONNECTOR}/target/generated"
+        for project in [*expected, ignored]:
+            self.write(f"{project}/pom.xml", self.pom(""))
+            (self.root / project / "src/main/java").mkdir(parents=True)
+        result = subprocess.run(
+            [sys.executable, self.script, "--maven-projects"], capture_output=True, text=True
+        )
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(expected, result.stdout.strip().split(","))
+
     def test_multiline_artifact_id_is_still_checked(self):
         self.write(f"seatunnel-connectors-v2/{CONNECTOR}/pom.xml", (
             f"<project><artifactId>\n  {CONNECTOR}\n</artifactId></project>"
