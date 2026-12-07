@@ -975,7 +975,7 @@ class CoapIT extends TestSuiteBase {
             "coap.format=" + format,
             "coap.method=" + method,
             "coap.type=" + type,
-            "coap.payload=" + payload,
+            "coap.payload=" + (payload.isEmpty() ? "'\"\"'" : payload),
             "coap.timeout=" + timeout,
             "coap.bytes=" + bytes
         };
@@ -1243,13 +1243,19 @@ class CoapIT extends TestSuiteBase {
 
         private void awaitListener(boolean bound) {
             String hex = String.format(java.util.Locale.ROOT, "%04X", SOURCE_PORT);
+            // A loopback bind can use a dual-stack socket listed in udp6.
+            String localPort =
+                    "'^[[:space:]]*[[:digit:]]+:[[:space:]]+[[:xdigit:]]+:" + hex + "[[:space:]]'";
+            String probe =
+                    "grep -Eq "
+                            + localPort
+                            + " /proc/net/udp"
+                            + " || ([ -r /proc/net/udp6 ] && grep -Eq "
+                            + localPort
+                            + " /proc/net/udp6)";
             Awaitility.await()
                     .atMost(45, TimeUnit.SECONDS)
-                    .until(
-                            () ->
-                                    (shell("grep -q ':" + hex + " ' /proc/net/udp").getExitCode()
-                                                    == 0)
-                                            == bound);
+                    .until(() -> (shell(probe).getExitCode() == 0) == bound);
         }
     }
 }
