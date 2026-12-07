@@ -699,9 +699,15 @@ public class JobMaster {
         boolean anySatisfied = false;
         boolean allSatisfied = true;
         int satisfiedPipelines = 0;
-        // Slot grants made by this attempt, in futures order. Only needed to undo a partial
-        // admission under REJECT; grants are published into the plan's futures map as they are
-        // made, so a failed whole-job admission must not leave them behind.
+        // Decided before the attempt: the grants this loop makes cover the very task groups the
+        // decision is about, so asking afterwards would see the demand shrink and turn an
+        // over-capacity job into an "atomic" one halfway through.
+        boolean atomicAdmission =
+                ScheduleStrategy.REJECT.equals(engineConfig.getScheduleStrategy())
+                        || canBeAdmittedAtomically();
+        // Slot grants made by this attempt, in futures order. Only needed to undo a rejected
+        // whole-job admission; grants are published into the plan's futures map as they are made,
+        // so a failed admission must not leave them behind.
         List<CompletableFuture<SlotProfile>> grantsOfThisAttempt = new ArrayList<>();
         long attemptBudgetNanos = TimeUnit.SECONDS.toNanos(GRANT_COMPLETION_TIMEOUT_SECONDS);
         for (SubPlan pipeline : pipelines) {
@@ -741,12 +747,18 @@ public class JobMaster {
                 }
             }
         }
-        if (ScheduleStrategy.REJECT.equals(engineConfig.getScheduleStrategy()) && !allSatisfied) {
+        // A job that can fit in the cluster as a whole is never started with a partially
+        // resourced plan: either every pipeline is granted or none is. That all-or-nothing
+        // admission has always been the fixed-slot contract. Only a job whose demand can never be
+        // satisfied at once — demand above the cluster's total slot capacity, the #13345 family —
+        // may be admitted pipeline by pipeline; waiting for all of it would keep it PENDING
+        // forever, which is the starvation this matcher exists to remove. REJECT keeps the
+        // all-or-nothing contract unconditionally.
+        if (atomicAdmission && !allSatisfied) {
             LOGGER.info(
                     String.format(
-                            "Fixed-slot REJECT admission of job %s keeps the legacy"
-                                    + " all-pipelines contract: %d of %d pipelines fit, releasing the"
-                                    + " fresh grants",
+                            "Fixed-slot admission of job %s keeps the all-pipelines contract:"
+                                    + " %d of %d pipelines fit, releasing the fresh grants",
                             jobImmutableInformation.getJobId(),
                             satisfiedPipelines,
                             pipelines.size()));
@@ -1036,8 +1048,59 @@ public class JobMaster {
     }
 
     /**
+     * Whether this job can still be admitted as a whole, i.e. its remaining slot demand fits in the
+     * cluster's total fixed-slot capacity.
+     *
+     * <p>Such a job must never start with a partially resourced plan: a multi-pipeline job whose
+     * pipelines cannot all be granted waits in the pending queue until one capacity release
+     * satisfies every pipeline at once. That is the long-standing admission contract of fixed-slot
+     * clusters, independent of the schedule strategy.
+     *
+     * <p>Only a job whose demand exceeds the whole cluster capacity — so no release could ever
+     * satisfy it at once — is admitted pipeline by pipeline. That is what turns an over-capacity
+     * job from PENDING forever into a running job with the pipelines the cluster can hold (the
+     * #13345 family). An empty or unreadable worker registry is not evidence of over-capacity: fall
+     * back to waiting.
+     */
+    public boolean canBeAdmittedAtomically() {
+        int capacity = totalSlotCapacity();
+        return capacity <= 0 || remainingSlotDemand() <= capacity;
+    }
+
+    /** Slots still needed by the pipelines that have not been deployed yet. */
+    private int remainingSlotDemand() {
+        return physicalPlan.getPipelineList().stream()
+                .filter(
+                        pipeline -> {
+                            PipelineStatus status = pipeline.getCurrPipelineStatus();
+                            return PipelineStatus.CREATED.equals(status)
+                                    || PipelineStatus.SCHEDULED.equals(status);
+                        })
+                .mapToInt(pipeline -> missingSlotLocations(pipeline).size())
+                .sum();
+    }
+
+    /** Total fixed slots the cluster currently reports, assigned and free together. */
+    private int totalSlotCapacity() {
+        try {
+            return resourceManager.getRegisterWorker().values().stream()
+                    .mapToInt(
+                            worker ->
+                                    worker.getUnassignedSlots().length
+                                            + worker.getAssignedSlots().length)
+                    .sum();
+        } catch (RuntimeException e) {
+            return 0;
+        }
+    }
+
+    /**
      * Cheap view-level pre-check for the matcher round only: whether the master's registered worker
-     * view currently shows at least the pipeline's missing slots for its tags.
+     * view currently shows the slots this waiter needs for its tags.
+     *
+     * <p>In whole-job admission mode the waiter needs the remaining demand of the entire job, not
+     * just its own pipeline: granting one pipeline while a sibling cannot be granted would start a
+     * job that must have waited for the full set.
      *
      * <p>The admission path deliberately does not gate on this view: its free-slot snapshot can be
      * transiently stale or reordered (release acknowledgments race each other into {@code
@@ -1048,7 +1111,10 @@ public class JobMaster {
      * while nothing is free. A view that cannot be read falls back to the ungated attempt.
      */
     public boolean canFitInMasterView(SubPlan subPlan) {
-        int need = missingSlotLocations(subPlan).size();
+        int need =
+                canBeAdmittedAtomically()
+                        ? remainingSlotDemand()
+                        : missingSlotLocations(subPlan).size();
         if (need <= 0) {
             return true;
         }

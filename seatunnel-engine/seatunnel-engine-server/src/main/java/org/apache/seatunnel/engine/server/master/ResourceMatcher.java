@@ -45,7 +45,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * strict head-of-line ordering would deadlock admission forever behind any waiter larger than the
  * whole cluster. A skipped waiter is re-evaluated on the next truth update, and the round also
  * gates each waiter on a free-slot count from the same view that triggered it, so a waiter that
- * cannot fit yet does not even send a request.
+ * cannot fit yet does not even send a request. A waiter of a job that can be admitted as a whole is
+ * gated on the remaining demand of its entire job, so one pipeline of such a job is never started
+ * while a sibling could still not be granted.
  *
  * <p>The registry is a derived cache, never the source of truth: the durable fact "pipeline is in
  * SCHEDULED without pre-applied slots" lives in the Hazelcast IMaps and is re-registered through

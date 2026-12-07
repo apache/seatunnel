@@ -429,7 +429,7 @@ seatunnel:
   engine:
     job-schedule-strategy: WAIT
 ```
-The `job-schedule-strategy` configuration applies to both slot modes, but `WAIT` behaves differently with fixed slots (`dynamic-slot: false`). In dynamic-slot mode, when resources are insufficient, `WAIT` keeps the job pending and retries the scheduling every 3 seconds, while `REJECT` fails the job immediately. In fixed-slot mode, `WAIT` admits the job as soon as at least one pipeline fits, and the remaining pipelines wait in `SCHEDULED` for free slots; `REJECT` still requires every pipeline to fit before the job is admitted.
+The `job-schedule-strategy` configuration applies to both slot modes, but `WAIT` behaves differently with fixed slots (`dynamic-slot: false`). In dynamic-slot mode, when resources are insufficient, `WAIT` keeps the job pending and retries the scheduling every 3 seconds, while `REJECT` fails the job immediately. In fixed-slot mode, `WAIT` keeps that all-or-nothing admission for any job whose whole slot demand fits in the cluster's fixed-slot capacity: the job stays pending until every pipeline can be placed at once, and the remaining pipelines wait in `SCHEDULED` for free slots. Only a job whose demand exceeds the cluster's total fixed-slot capacity — one that could never be admitted as a whole — is started pipeline by pipeline. `REJECT` still requires every pipeline to fit before the job is admitted.
 
 
 ### 4.8 Coordinator Service

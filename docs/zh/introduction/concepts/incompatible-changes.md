@@ -4,12 +4,12 @@
 
 ## dev
 
-### Zeta 固定 slot：`WAIT` 按 pipeline 逐个启动作业
+### Zeta 固定 slot：`WAIT` 按 pipeline 逐个启动超容量作业
 
 - **影响组件**：Zeta 引擎，固定 slot 模式（`dynamic-slot: false`）。
-- **变更说明**：在 `job-schedule-strategy: WAIT` 下，固定 slot 作业无法一次性放下所有 pipeline 时，现在只要至少一个 pipeline 能够分配就会启动作业；其余 pipeline 停留在 `SCHEDULED`，待空闲固定 slot 足够时整体分配。此前作业会保持 `PENDING`，每 3 秒重试整个作业，直到所有 pipeline 都能分配。`REJECT` 行为不变：只有所有 pipeline 都能分配时才启动作业，部分准入会被回滚。
-- **兼容性影响**：原先依赖"固定 slot `WAIT` 作业在完全可分配前一直 `PENDING`"的监控，现在会看到作业已运行但部分 pipeline 仍在等待 slot。总需求超过集群固定 slot 容量的作业不再永远 `PENDING`，大作业可以按 pipeline 逐个推进。
-- **迁移指南**：无需修改配置。如需保留原先的全有或全无等待行为，请使用 `job-schedule-strategy: REJECT`，或将集群容量规划到能容纳整个作业。 (#13838)
+- **变更说明**：在 `job-schedule-strategy: WAIT` 下，整体 slot 需求能放进集群固定 slot 容量的作业保持原有的全有或全无准入语义：作业保持 `PENDING` 并重试，直到所有 pipeline 都能一次性分配才启动。需求超过集群固定 slot 总容量的作业永远无法整体分配，现在只要至少一个 pipeline 能够分配就会启动，其余 pipeline 停留在 `SCHEDULED` 等待空闲固定 slot。此前这类作业会永远保持 `PENDING`。`REJECT` 行为不变：无法整体分配的作业立即失败，部分准入会被回滚。
+- **兼容性影响**：需求超过集群固定 slot 总容量的作业不再永远 `PENDING`，会按 pipeline 逐个推进，状态变为 `RUNNING` 时仍有部分 pipeline 在等待 slot。容量足够的作业保持原有的等待行为。
+- **迁移指南**：无需修改配置。在 `REJECT` 下超容量作业仍会立即失败，如需永不部分启动，请将集群容量规划到能容纳整个作业。 (#13838)
 
 ### 文件连接器：ORC ZSTD 输出需要兼容的读取器
 
