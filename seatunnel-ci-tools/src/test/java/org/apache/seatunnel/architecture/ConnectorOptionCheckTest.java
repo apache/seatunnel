@@ -99,6 +99,9 @@ public class ConnectorOptionCheckTest {
         JAVA_PARSER.getParserConfiguration().setSymbolResolver(new JavaSymbolSolver(typeSolver));
     }
 
+    /**
+     * Requires each concrete source or sink to have an Options class named after its source file.
+     */
     @Test
     public void checkConnectorOptionExist() {
         // A TreeSet keeps the failure output stable across runs.
@@ -158,6 +161,9 @@ public class ConnectorOptionCheckTest {
         }
     }
 
+    /**
+     * Strips the Java extension so source filenames can be compared with expected Options names.
+     */
     private String classNameOf(Path path) {
         String fileName = path.getFileName().toString();
         return fileName.endsWith(JAVA_FILE_EXTENSION)
@@ -165,6 +171,7 @@ public class ConnectorOptionCheckTest {
                 : fileName;
     }
 
+    /** Identifies source and sink implementations through their resolved type hierarchy. */
     private boolean isSeaTunnelConnector(ClassOrInterfaceDeclaration classDeclaration) {
         try {
             // Resolve the whole hierarchy instead of matching only the directly declared
@@ -183,6 +190,7 @@ public class ConnectorOptionCheckTest {
         }
     }
 
+    /** Uses declared interfaces and known base class names if full type resolution fails. */
     private boolean matchesConnectorByDirectTypes(ClassOrInterfaceDeclaration classDeclaration) {
         return classDeclaration.getImplementedTypes().stream()
                         .anyMatch(

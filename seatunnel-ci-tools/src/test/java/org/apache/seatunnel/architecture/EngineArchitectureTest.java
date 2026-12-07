@@ -53,6 +53,7 @@ class EngineArchitectureTest {
         "com.hazelcast.."
     };
 
+    /** Keeps storage and serializer modules free of engine layers and concrete backends. */
     @TestFactory
     Stream<DynamicTest> storageAndSerializerContracts() {
         return Stream.of(
@@ -63,6 +64,9 @@ class EngineArchitectureTest {
                 .map(module -> boundary(module, CONTRACT_FORBIDDEN));
     }
 
+    /**
+     * Prevents lower engine layers from depending on consumers and keeps client and server apart.
+     */
     @TestFactory
     Stream<DynamicTest> engineLayers() {
         return Stream.of(
@@ -72,6 +76,9 @@ class EngineArchitectureTest {
                 boundary("seatunnel-engine-server", CLIENT, LAUNCHER));
     }
 
+    /**
+     * Names the module in the test report and fails when its classes reference a forbidden package.
+     */
     private static DynamicTest boundary(String module, String... forbiddenPackages) {
         return dynamicTest(
                 module,
@@ -85,6 +92,7 @@ class EngineArchitectureTest {
                                 .check(productionClasses(module)));
     }
 
+    /** Checks job-state bytecode for required serialization IDs with shared API types available. */
     @Test
     void serializableJobStateDeclaresUid() {
         EngineJobSerializationRules.check(
@@ -95,6 +103,7 @@ class EngineArchitectureTest {
                         productionOutput("seatunnel-common")));
     }
 
+    /** Imports one engine module and applies the shared library dependency rules. */
     private static JavaClasses productionClasses(String module) {
         Path output = productionOutput("seatunnel-engine/" + module);
         JavaClasses classes = importClasses(output);

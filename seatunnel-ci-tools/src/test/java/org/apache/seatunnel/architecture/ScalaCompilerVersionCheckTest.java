@@ -32,6 +32,9 @@ import org.w3c.dom.NodeList;
 @Tag("architecture")
 public class ScalaCompilerVersionCheckTest {
 
+    /**
+     * Requires the shaded compiler to use the same Scala major and minor version as the root POM.
+     */
     @Test
     public void testScalaCompilerShadeVersionMatchesRootScalaVersion() throws Exception {
         Document pom = RootPom.read();
@@ -57,6 +60,7 @@ public class ScalaCompilerVersionCheckTest {
                         + "Update seatunnel.shade.scala-compiler.version when bumping scala.version.");
     }
 
+    /** Reads a root POM property and reports duplicates instead of picking one silently. */
     private String getPropertyValue(Document pom, String propertyName) {
         String value = null;
         NodeList properties = pom.getDocumentElement().getChildNodes();

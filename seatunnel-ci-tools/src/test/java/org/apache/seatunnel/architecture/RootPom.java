@@ -25,8 +25,10 @@ import java.io.File;
 
 /** Reads the checked-in POM without applying Maven profiles or property overrides. */
 final class RootPom {
+    /** Prevents instantiation of the static POM reader. */
     private RootPom() {}
 
+    /** Parses the checked-in root POM with external XML entities disabled. */
     static Document read() throws Exception {
         DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
         factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);

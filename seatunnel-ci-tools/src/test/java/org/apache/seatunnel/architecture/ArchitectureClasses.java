@@ -34,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Imports selected Maven outputs without resolving types against the CI tool's classpath. */
 final class ArchitectureClasses {
+    /** Prevents instantiation of the static bytecode-import helpers. */
     private ArchitectureClasses() {}
 
     /** Resolves module paths independently of Surefire's working directory. */
@@ -57,6 +58,7 @@ final class ArchitectureClasses {
         return output;
     }
 
+    /** Counts real classes without letting package or module metadata satisfy the output check. */
     private static boolean isClassFile(Path path) {
         String name = path.getFileName().toString();
         return Files.isRegularFile(path)

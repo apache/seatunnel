@@ -46,6 +46,10 @@ public class UTClassNameCheckTest {
 
     private final JavaParser JAVA_PARSER = new JavaParser();
 
+    /**
+     * Requires files importing JUnit Test outside E2E paths to follow the unit-test naming
+     * convention.
+     */
     @Test
     public void checkUTClassName() {
         String testPathFragment = isWindows ? "src\\test\\java" : "src/test/java";

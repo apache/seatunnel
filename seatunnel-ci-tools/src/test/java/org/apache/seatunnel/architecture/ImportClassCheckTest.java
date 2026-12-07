@@ -63,6 +63,7 @@ public class ImportClassCheckTest {
     private static final int GENERATED_SOURCE_SCAN_LINE_LIMIT = 200;
     private static final JavaParser JAVA_PARSER = new JavaParser();
 
+    /** Indexes Java imports and their source locations once for all import rules. */
     @BeforeAll
     public static void beforeAll() {
         try (Stream<Path> paths = Files.walk(Paths.get(".."), FileVisitOption.FOLLOW_LINKS)) {
@@ -93,6 +94,7 @@ public class ImportClassCheckTest {
         }
     }
 
+    /** Rejects unshaded Commons Lang 2 imports while leaving Lang 3 to its own rule. */
     @Test
     public void commonLang2Check() {
         // Both commons-lang2 (org.apache.commons.lang) and commons-lang3
@@ -111,6 +113,7 @@ public class ImportClassCheckTest {
         log.info("check org.apache.commons.lang successfully");
     }
 
+    /** Rejects imports of unshaded Guava types. */
     @Test
     public void guavaShadeCheck() {
         Map<String, List<String>> errorMap =
@@ -119,6 +122,7 @@ public class ImportClassCheckTest {
         log.info("check guava shade successfully");
     }
 
+    /** Rejects unshaded Jackson imports outside the listed compatibility and connector packages. */
     @Test
     public void jacksonShadeCheck() {
         Map<String, List<String>> errorMap =
@@ -133,6 +137,7 @@ public class ImportClassCheckTest {
         log.info("check jackson shade successfully");
     }
 
+    /** Rejects imports of unshaded Jetty types. */
     @Test
     public void jettyShadeCheck() {
         Map<String, List<String>> errorMap =
@@ -141,6 +146,7 @@ public class ImportClassCheckTest {
         log.info("check jetty shade successfully");
     }
 
+    /** Rejects imports of unshaded HikariCP types. */
     @Test
     public void hikariShadeCheck() {
         Map<String, List<String>> errorMap =
@@ -149,6 +155,7 @@ public class ImportClassCheckTest {
         log.info("check hikari shade successfully");
     }
 
+    /** Rejects unshaded imports from Janino and its Commons Compiler API. */
     @Test
     public void janinoShadeCheck() {
         Map<String, List<String>> errorMap =
@@ -158,6 +165,7 @@ public class ImportClassCheckTest {
         log.info("check janino shade successfully");
     }
 
+    /** Rejects imports of unshaded Commons Lang 3 types. */
     @Test
     public void commonLang3Check() {
         Map<String, List<String>> errorMap =
@@ -167,6 +175,7 @@ public class ImportClassCheckTest {
         log.info("check common lang3 shade successfully");
     }
 
+    /** Requires engine sources outside engine E2E tests to use the engine CompletableFuture. */
     @Test
     public void javaUtilCompletableFutureCheck() {
         Map<String, List<String>> errorMap =
@@ -183,26 +192,31 @@ public class ImportClassCheckTest {
         log.info("check java concurrent CompletableFuture successfully");
     }
 
+    /** Reports imports matching the forbidden prefixes across all indexed source files. */
     private Map<String, List<String>> checkImportClassPrefixWithAll(List<String> prefixList) {
         return checkImportClassPrefix(prefixList, Collections.emptyList(), Collections.emptyList());
     }
 
+    /** Reports forbidden imports outside the excluded package paths. */
     private Map<String, List<String>> checkImportClassPrefixWithExclude(
             List<String> prefixList, List<String> packageWhiteList) {
         return checkImportClassPrefix(prefixList, Collections.emptyList(), packageWhiteList);
     }
 
+    /** Reports forbidden imports only in the specified package paths. */
     private Map<String, List<String>> checkImportClassPrefixWithInclude(
             List<String> prefixList, List<String> packageCheckList) {
         return checkImportClassPrefix(prefixList, packageCheckList, Collections.emptyList());
     }
 
+    /** Applies file-level package filters without per-import exemptions. */
     private Map<String, List<String>> checkImportClassPrefix(
             List<String> prefixList, List<String> packageCheckList, List<String> packageWhiteList) {
         return checkImportClassPrefix(
                 prefixList, Collections.emptyList(), packageCheckList, packageWhiteList);
     }
 
+    /** Filters source paths and reports matching imports that are not individually exempted. */
     private Map<String, List<String>> checkImportClassPrefix(
             List<String> prefixList,
             List<String> excludePrefixList,
@@ -251,6 +265,7 @@ public class ImportClassCheckTest {
         return errorMap;
     }
 
+    /** Explains the required shade prefix before listing the offending imports. */
     private String shadeErrorMsg(String checkType, Map<String, List<String>> errorMap) {
         String msg =
                 String.format("%s shade is not up to code, need add prefix [", checkType)
@@ -259,6 +274,7 @@ public class ImportClassCheckTest {
         return errorMsg(msg, errorMap);
     }
 
+    /** Formats the rule message and groups the offending imports by source file. */
     private String errorMsg(String message, Map<String, List<String>> errorMap) {
         StringBuilder msg = new StringBuilder();
         msg.append(message).append("\n");
@@ -270,16 +286,19 @@ public class ImportClassCheckTest {
         return msg.toString();
     }
 
+    /** Formats the imported name and its source line for the failure report. */
     private String getImportClassLineNum(ImportMetadata importMetadata) {
         return String.format(
                 "%s  [%s]", importMetadata.getClassName(), importMetadata.getLineNum());
     }
 
+    /** Captures the import name and end line, or minus one if no location is available. */
     private static ImportMetadata toImportMetadata(ImportDeclaration importDeclaration) {
         int lineNum = importDeclaration.getRange().map(range -> range.end.line).orElse(-1);
         return new ImportMetadata(importDeclaration.getName().asString(), lineNum);
     }
 
+    /** Selects Java sources outside build outputs and generated Protobuf sources. */
     private static boolean shouldScanJavaFile(Path path) {
         if (!path.toString().endsWith(JAVA_FILE_EXTENSION)) {
             return false;
@@ -295,6 +314,7 @@ public class ImportClassCheckTest {
         return !isGeneratedProtobufSource(path);
     }
 
+    /** Recognizes protoc output by its insertion-point marker in the Protobuf source directory. */
     private static boolean isGeneratedProtobufSource(Path path) {
         if (!path.toString().contains(PROTO_PATH_FRAGMENT)) {
             return false;
@@ -316,6 +336,7 @@ public class ImportClassCheckTest {
         return false;
     }
 
+    /** Releases the shared import index after the checks finish. */
     @AfterAll
     public static void cleanup() {
         importsMap.clear();
@@ -325,15 +346,18 @@ public class ImportClassCheckTest {
         private final String className;
         private final int lineNum;
 
+        /** Records the name for prefix checks and the location for diagnostics. */
         private ImportMetadata(String className, int lineNum) {
             this.className = className;
             this.lineNum = lineNum;
         }
 
+        /** Returns the qualified import name used in prefix matching. */
         private String getClassName() {
             return className;
         }
 
+        /** Returns the diagnostic line number, or minus one when unavailable. */
         private int getLineNum() {
             return lineNum;
         }

@@ -59,23 +59,27 @@ public class ChineseCharacterCheckTest {
         CODE_ONLY
     }
 
+    /** Checks both comments and string literals when the full scan is enabled. */
     @Disabled("Currently only checking comments")
     @Test
     public void checkChineseCharactersInAll() {
         checkChineseCharacters(CheckScope.ALL);
     }
 
+    /** Reports Chinese characters found in Java comments without scanning string literals. */
     @Test
     public void checkChineseCharactersInCommentsOnly() {
         checkChineseCharacters(CheckScope.COMMENTS_ONLY);
     }
 
+    /** Checks string literals only when the code scan is enabled. */
     @Disabled("Currently only checking comments")
     @Test
     public void checkChineseCharactersInCodeOnly() {
         checkChineseCharacters(CheckScope.CODE_ONLY);
     }
 
+    /** Scans main and test Java files and reports all matches for the selected content scope. */
     private void checkChineseCharacters(CheckScope scope) {
         // Define path fragments for source and test Java files
         String mainPathFragment = isWindows ? "src\\main\\java" : "src/main/java";
@@ -158,11 +162,13 @@ public class ChineseCharacterCheckTest {
         private final Path filePath;
         private final List<String> filesWithChinese;
 
+        /** Associates string-literal matches with their source file in the shared error list. */
         public ChineseCharacterVisitor(Path filePath, List<String> filesWithChinese) {
             this.filePath = filePath;
             this.filesWithChinese = filesWithChinese;
         }
 
+        /** Collects string literals containing Chinese characters and records their source file. */
         @Override
         public void visit(CompilationUnit cu, Void arg) {
             // Check for Chinese characters in string literals

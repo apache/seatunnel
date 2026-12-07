@@ -43,6 +43,7 @@ public class SpotlessImportReplacementTest {
 
     private static List<UnaryOperator<String>> replacements;
 
+    /** Loads and validates the actual Spotless Java replacement patterns from the root POM. */
     @BeforeAll
     static void loadSpotlessReplacements() throws Exception {
         XPath xpath = XPathFactory.newInstance().newXPath();
@@ -68,6 +69,7 @@ public class SpotlessImportReplacementTest {
         }
     }
 
+    /** Applies configured replacements in declaration order to match Spotless processing. */
     private static String applyConfiguredReplacements(String input) {
         String result = input;
         for (UnaryOperator<String> replacement : replacements) {
@@ -76,6 +78,7 @@ public class SpotlessImportReplacementTest {
         return result;
     }
 
+    /** Verifies both regular and static Guava imports are rewritten to the shaded package. */
     @Test
     public void testGuavaImportReplacement() {
         // Test regular import
@@ -94,6 +97,7 @@ public class SpotlessImportReplacementTest {
         log.info("Guava import replacement test passed");
     }
 
+    /** Verifies both regular and static Jetty imports are rewritten to the shaded package. */
     @Test
     public void testJettyImportReplacement() {
         // Test regular import
@@ -112,6 +116,7 @@ public class SpotlessImportReplacementTest {
         log.info("Jetty import replacement test passed");
     }
 
+    /** Verifies both regular and static HikariCP imports are rewritten to the shaded package. */
     @Test
     public void testHikariImportReplacement() {
         // Test regular import
@@ -130,6 +135,9 @@ public class SpotlessImportReplacementTest {
         log.info("Hikari import replacement test passed");
     }
 
+    /**
+     * Verifies Janino and Commons Compiler imports are rewritten, including static Janino imports.
+     */
     @Test
     public void testJaninoImportReplacement() {
         // Test janino import
@@ -156,6 +164,7 @@ public class SpotlessImportReplacementTest {
         log.info("Janino import replacement test passed");
     }
 
+    /** Compares the rewrite of each fixture import with its expected shaded form. */
     @ParameterizedTest
     @CsvSource({
         "import com.google.common.collect.Lists;, import org.apache.seatunnel.shade.com.google.common.collect.Lists;",
@@ -173,6 +182,7 @@ public class SpotlessImportReplacementTest {
         Assertions.assertEquals(expected, result);
     }
 
+    /** Verifies applying the replacements to already shaded imports leaves them unchanged. */
     @Test
     public void testNoReplacementForAlreadyShadedImports() {
         // Test that already shaded imports are not modified

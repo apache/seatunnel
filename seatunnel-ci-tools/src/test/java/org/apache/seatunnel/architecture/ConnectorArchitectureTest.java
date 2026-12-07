@@ -81,12 +81,8 @@ class ConnectorArchitectureTest {
     }
 
     /**
-     * Checks the Factory SPI contract in both directions for every compiled connector module.
-     *
-     * <pre>{@code
-     * [Concrete Factory class] -- must be listed in --> [Module's SPI file]
-     * [Valid local Factory]    <-- must point to ------- [Provider entry]
-     * }</pre>
+     * Requires concrete Factory classes to be registered in their module's SPI file and each
+     * provider entry to name a valid Factory in that module.
      *
      * <p>The combined bytecode import resolves shared base types. Registration and provider
      * ownership are still checked against each module's own output. Providers must be public,
@@ -142,6 +138,10 @@ class ConnectorArchitectureTest {
         Files.walkFileTree(
                 repository.resolve(CONNECTOR_MODULES),
                 new SimpleFileVisitor<Path>() {
+                    /**
+                     * Finds Maven modules with Java sources without traversing source or build
+                     * trees.
+                     */
                     @Override
                     public FileVisitResult preVisitDirectory(
                             Path directory, BasicFileAttributes attrs) {
@@ -202,6 +202,10 @@ class ConnectorArchitectureTest {
                 .should(
                         new ArchCondition<JavaClass>(
                                 "have a corresponding compiled Options class") {
+                            /**
+                             * Reports the expected Options class if it is absent from the imported
+                             * classes.
+                             */
                             @Override
                             public void check(JavaClass type, ConditionEvents events) {
                                 String file = type.getSourceCodeLocation().getSourceFileName();
@@ -225,6 +229,7 @@ class ConnectorArchitectureTest {
                 .check(connectors);
     }
 
+    /** Selects named implementations, excluding abstract classes, interfaces and enums. */
     private static boolean isConcrete(JavaClass type) {
         return !type.isInterface()
                 && !type.isEnum()

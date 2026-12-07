@@ -33,6 +33,7 @@ import static org.apache.seatunnel.architecture.ArchitectureClasses.productionOu
 class ApiArchitectureTest {
     private static final String OPTION = "org.apache.seatunnel.api.configuration.Option";
 
+    /** Rejects API dependencies on engine, connector, starter or Hazelcast implementation types. */
     @Test
     void apiDoesNotDependOnEngineOrConnectorImplementations() {
         JavaClasses api = apiClasses();
@@ -49,6 +50,7 @@ class ApiArchitectureTest {
         LibraryDependencyRules.check(api);
     }
 
+    /** Requires shared Options to be public and static, and multi-table Options to be final. */
     @Test
     void sharedOptionsArePublicStaticAndMultiTableOptionsAreFinal() {
         JavaClasses api = apiClasses();
@@ -73,6 +75,7 @@ class ApiArchitectureTest {
                 .check(api);
     }
 
+    /** Limits the rules to compiled production classes owned by the API module. */
     private static JavaClasses apiClasses() {
         return importClasses(productionOutput("seatunnel-api"));
     }

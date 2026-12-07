@@ -159,6 +159,7 @@ public class SerialVersionUIDCheckerTest {
         JAVA_PARSER.getParserConfiguration().setSymbolResolver(symbolSolver);
     }
 
+    /** Registers production source roots so the checker can resolve cross-module ancestors. */
     private static void setupTypeSolver(CombinedTypeSolver typeSolver) {
         try (Stream<Path> paths = Files.walk(Paths.get(".."), FileVisitOption.FOLLOW_LINKS)) {
             // Only real source roots can resolve symbols. Registering nested directories or
@@ -180,6 +181,10 @@ public class SerialVersionUIDCheckerTest {
         }
     }
 
+    /**
+     * Fails when job, connector configuration or source and sink state classes violate the UID
+     * rule.
+     */
     @Test
     public void checkSerialVersionUID() {
         List<String> missingSerialVersionUID = new ArrayList<>();
@@ -206,6 +211,7 @@ public class SerialVersionUIDCheckerTest {
         LOG.info("All checked classes have correct serialVersionUID.");
     }
 
+    /** Guards against accidentally excluding JDBC configuration sources from the scan. */
     @Test
     public void checkJdbcConfigPathIsCovered() {
         List<Path> classPaths = findClassPaths();
@@ -222,6 +228,7 @@ public class SerialVersionUIDCheckerTest {
                 "JDBC config classes should be covered by serialVersionUID checker.");
     }
 
+    /** Selects production Java files from the engine and connector paths covered by this rule. */
     private List<Path> findClassPaths() {
         try (Stream<Path> paths = Files.walk(Paths.get(".."), FileVisitOption.FOLLOW_LINKS)) {
             return paths.filter(
@@ -292,6 +299,10 @@ public class SerialVersionUIDCheckerTest {
         }
     }
 
+    /**
+     * Selects resolvable concrete serializable job and connector config classes for full
+     * validation.
+     */
     private boolean shouldCheckClass(Path path, ClassOrInterfaceDeclaration classDeclaration) {
         try {
             if (classDeclaration.isInterface()) {
@@ -315,6 +326,7 @@ public class SerialVersionUIDCheckerTest {
         }
     }
 
+    /** Recognizes engine core and common job sources, whose state may cross release boundaries. */
     private boolean isEngineJobClass(Path path) {
         String pathString = path.toString();
         return pathString.contains(
@@ -355,6 +367,7 @@ public class SerialVersionUIDCheckerTest {
                                 + "job");
     }
 
+    /** Recognizes config classes and factories by name or by their CDC config base type. */
     private boolean isConnectorConfigOrFactory(ResolvedReferenceTypeDeclaration typeDeclaration) {
         String className = typeDeclaration.getClassName();
         return className.endsWith("Config")
@@ -367,6 +380,7 @@ public class SerialVersionUIDCheckerTest {
                         "org.apache.seatunnel.connectors.cdc.base.config.SourceConfig.Factory");
     }
 
+    /** Recognizes sources and sinks through ancestors, with a direct check if resolution fails. */
     private boolean implementsSeaTunnelSourceOrSink(ClassOrInterfaceDeclaration classDeclaration) {
         try {
             // Resolve the full hierarchy instead of only the directly declared types: most
@@ -385,6 +399,7 @@ public class SerialVersionUIDCheckerTest {
         }
     }
 
+    /** Recognizes directly declared source and sink interfaces without resolving their types. */
     private boolean matchesSeaTunnelSourceOrSinkDirectly(
             ClassOrInterfaceDeclaration classDeclaration) {
         return classDeclaration.getImplementedTypes().stream()
@@ -396,6 +411,10 @@ public class SerialVersionUIDCheckerTest {
                         });
     }
 
+    /**
+     * Checks generic class arguments on both the implemented interfaces and the extended base
+     * types.
+     */
     private void checkImplementedTypes(
             ClassOrInterfaceDeclaration classDeclaration, List<String> missingSerialVersionUID) {
         // The connector's state/config types can be bound on the implemented types
@@ -420,6 +439,7 @@ public class SerialVersionUIDCheckerTest {
                                                 }));
     }
 
+    /** Checks UID presence once per concrete serializable type reached as a generic argument. */
     private void checkClassType(
             ClassOrInterfaceType classType, List<String> missingSerialVersionUID) {
 
@@ -455,6 +475,7 @@ public class SerialVersionUIDCheckerTest {
         }
     }
 
+    /** Performs full UID declaration validation once per directly selected source class. */
     private void checkClassDeclaration(
             ClassOrInterfaceDeclaration classDeclaration, List<String> missingSerialVersionUID) {
         try {
@@ -540,6 +561,7 @@ public class SerialVersionUIDCheckerTest {
         }
     }
 
+    /** Checks whether a resolved generic argument is Serializable or inherits that contract. */
     private boolean isSerializable(ResolvedReferenceType resolvedType) {
         return resolvedType.getQualifiedName().equals("java.io.Serializable")
                 || resolvedType.getAllAncestors().stream()
@@ -548,23 +570,27 @@ public class SerialVersionUIDCheckerTest {
                                         ancestor.getQualifiedName().equals("java.io.Serializable"));
     }
 
+    /** Checks the Serializable contract on a resolved class declaration. */
     private boolean isSerializable(ResolvedReferenceTypeDeclaration typeDeclaration) {
         return typeDeclaration.getQualifiedName().equals("java.io.Serializable")
                 || hasAncestor(typeDeclaration, "java.io.Serializable");
     }
 
+    /** Matches a fully qualified name anywhere in the resolved type hierarchy. */
     private boolean hasAncestor(
             ResolvedReferenceTypeDeclaration typeDeclaration, String ancestorClassName) {
         return typeDeclaration.getAllAncestors().stream()
                 .anyMatch(ancestor -> ancestor.getQualifiedName().equals(ancestorClassName));
     }
 
+    /** Checks for an explicitly declared UID field and allows interfaces without a UID. */
     private boolean hasSerialVersionUID(ResolvedReferenceTypeDeclaration typeDeclaration) {
         return typeDeclaration.isInterface()
                 || typeDeclaration.getDeclaredFields().stream()
                         .anyMatch(field -> field.getName().equals("serialVersionUID"));
     }
 
+    /** Checks abstractness from source and skips classes whose source cannot be inspected. */
     private boolean isAbstractClass(ResolvedReferenceTypeDeclaration typeDeclaration) {
         // Only check classes, not interfaces
         if (!typeDeclaration.isClass()) {
@@ -593,6 +619,7 @@ public class SerialVersionUIDCheckerTest {
                 .orElse(true);
     }
 
+    /** Lists every UID failure and supplies an example of a valid declaration. */
     private String generateErrorMessage(List<String> missingSerialVersionUID) {
         StringBuilder errorMessage = new StringBuilder();
         errorMessage.append("=================================================================\n");
@@ -622,17 +649,20 @@ public class SerialVersionUIDCheckerTest {
     }
 
     public static class TestResultLogger implements TestWatcher {
+        /** Logs the name of the successful checker test. */
         @Override
         public void testSuccessful(ExtensionContext context) {
             LOG.info("Test successful: {}", context.getDisplayName());
         }
 
+        /** Logs the failing checker test and the reason reported by JUnit. */
         @Override
         public void testFailed(ExtensionContext context, Throwable cause) {
             LOG.error("Test failed: {}", context.getDisplayName(), cause);
         }
     }
 
+    /** Clears the source declarations and both caches of checked classes. */
     @AfterAll
     public static void cleanup() {
         existenceCheckedClasses.clear();

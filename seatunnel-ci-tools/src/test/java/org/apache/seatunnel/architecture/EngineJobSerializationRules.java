@@ -39,8 +39,10 @@ import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 
 /** Keeps the serialized job-state contract in the production engine bytecode checks. */
 final class EngineJobSerializationRules {
+    /** Prevents instantiation of the static serialization rules. */
     private EngineJobSerializationRules() {}
 
+    /** Requires concrete serializable job classes to declare a valid static final long UID. */
     static void check(JavaClasses types) {
         classes()
                 .that()
@@ -53,6 +55,9 @@ final class EngineJobSerializationRules {
                                 EngineJobSerializationRules::isJobState))
                 .should(
                         new ArchCondition<JavaClass>("declare a serialVersionUID for job state") {
+                            /**
+                             * Adds a violation for the job class whose UID is missing or invalid.
+                             */
                             @Override
                             public void check(JavaClass type, ConditionEvents events) {
                                 if (!hasValidUid(type)) {
@@ -67,6 +72,7 @@ final class EngineJobSerializationRules {
                 .check(types);
     }
 
+    /** Selects concrete classes assignable to Serializable for the job-state rule. */
     private static boolean isJobState(JavaClass type) {
         return !type.isInterface()
                 && !type.isEnum()
@@ -75,16 +81,20 @@ final class EngineJobSerializationRules {
                 && type.isAssignableTo(Serializable.class);
     }
 
+    /**
+     * Checks field flags, type and constant value without loading or initializing the job class.
+     */
     private static boolean hasValidUid(JavaClass type) {
-        // Inspect ConstantValue without loading or initializing the job class.
         class UidVisitor extends ClassVisitor {
             private static final int STATIC_FINAL = Opcodes.ACC_STATIC | Opcodes.ACC_FINAL;
             private boolean valid;
 
+            /** Selects the ASM API level for reading field metadata. */
             UidVisitor() {
                 super(Opcodes.ASM9);
             }
 
+            /** Recognizes a static final long UID and rejects a constant value of minus one. */
             @Override
             public FieldVisitor visitField(
                     int access, String name, String descriptor, String signature, Object value) {

@@ -50,13 +50,16 @@ final class LibraryDependencyRules {
         "org.apache.seatunnel.connectors.seatunnel.typesense.client"
     };
 
+    /** Prevents instantiation of the static library dependency rules. */
     private LibraryDependencyRules() {}
 
+    /** Rejects unshaded packages, allowing direct Jackson use only in the listed adapters. */
     private static boolean forbiddenLibrary(String origin, String target) {
         return under(target, UNSHADED)
                 || (target.startsWith(JACKSON + ".") && !under(origin, JACKSON_ADAPTERS));
     }
 
+    /** Matches package boundaries so an unrelated package with the same prefix is not flagged. */
     private static boolean under(String name, String[] packages) {
         for (String pkg : packages) {
             if (name.equals(pkg) || name.startsWith(pkg + ".")) {
@@ -66,10 +69,16 @@ final class LibraryDependencyRules {
         return false;
     }
 
+    /**
+     * Checks bytecode for unshaded libraries and engine future calls without an explicit executor.
+     */
     static void check(JavaClasses classes) {
         classes()
                 .should(
                         new ArchCondition<JavaClass>("use relocated library types") {
+                            /**
+                             * Reports direct dependencies, including the component type of arrays.
+                             */
                             @Override
                             public void check(JavaClass origin, ConditionEvents events) {
                                 for (Dependency dependency :

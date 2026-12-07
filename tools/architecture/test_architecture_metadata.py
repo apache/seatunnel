@@ -40,6 +40,7 @@ class ConnectorRegistrationTest(unittest.TestCase):
     """Exercise the full registration check without modifying production metadata."""
 
     def setUp(self):
+        """Create an isolated checkout fixture with one fully registered connector."""
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
@@ -64,30 +65,36 @@ class ConnectorRegistrationTest(unittest.TestCase):
         self.write("config/plugin_config", f"--connectors-v2--\n{CONNECTOR}\n")
 
     def write(self, path, content):
+        """Write fixture content to a path relative to the temporary checkout."""
         file = self.root / path
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(content, encoding="utf-8")
 
     @staticmethod
     def pom(content):
+        """Wrap the fixture elements in a Maven project with its normal namespace."""
         return f'<project xmlns="{POM_NAMESPACE}">{content}</project>'
 
     def check_registration(self):
+        """Run the real checker in full-scan mode against the fixture."""
         return subprocess.run(
             [sys.executable, self.script, "--base-ref", ""], capture_output=True, text=True
         )
 
     def expect_failure(self, message):
+        """Require a nonzero registration result with the expected reason."""
         result = self.check_registration()
         self.assertEqual(1, result.returncode, result.stdout + result.stderr)
         self.assertIn(message, result.stdout + result.stderr)
 
     def test_complete_registration_passes(self):
+        """Verify a connector with every required declaration passes the full scan."""
         result = self.check_registration()
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertIn("All 1 connector module(s)", result.stdout)
 
     def test_maven_projects_include_nested_and_utility_modules_but_not_build_outputs(self):
+        """Verify reactor selection keeps nested and utility projects but ignores build outputs."""
         connectors_dir = "seatunnel-connectors-v2"
         expected = [
             f"{connectors_dir}/connector-common",
@@ -104,6 +111,7 @@ class ConnectorRegistrationTest(unittest.TestCase):
         self.assertEqual(expected, result.stdout.strip().split(","))
 
     def test_multiline_artifact_id_is_still_checked(self):
+        """Verify whitespace in the POM artifact ID cannot hide a missing installer entry."""
         self.write(f"seatunnel-connectors-v2/{CONNECTOR}/pom.xml", (
             f"<project><artifactId>\n  {CONNECTOR}\n</artifactId></project>"
         ))
@@ -111,6 +119,7 @@ class ConnectorRegistrationTest(unittest.TestCase):
         self.expect_failure("config/plugin_config (missing")
 
     def test_commented_entries_do_not_register_a_connector(self):
+        """Verify commented-out entries cannot satisfy any registration requirement."""
         self.write("seatunnel-connectors-v2/pom.xml", self.pom(
             f"<modules><!-- <module>{CONNECTOR}</module> --></modules>"
         ))
@@ -126,6 +135,7 @@ class ConnectorRegistrationTest(unittest.TestCase):
             self.assertIn(expected, result.stdout)
 
     def test_nested_connector_missing_only_dist_declaration_is_rejected(self):
+        """Verify a nested connector missing only its dist dependency gets one targeted error."""
         # PR #6818 fixed the missing standalone distribution dependency for Oracle CDC.
         family = self.root / "seatunnel-connectors-v2/connector-family"
         family.mkdir()
@@ -149,6 +159,7 @@ class ConnectorRegistrationTest(unittest.TestCase):
         self.assertIn("seatunnel-dist/pom.xml (missing", errors[0])
 
     def test_wrong_scope_type_or_classifier_cannot_register_the_connector(self):
+        """Verify only a provided main connector JAR qualifies as a dist declaration."""
         wrong_dependencies = (
             self.dependency.replace("<scope>provided</scope>", "<scope>compile</scope>"),
             self.dependency.replace("</dependency>", "<type>pom</type></dependency>"),
@@ -162,6 +173,7 @@ class ConnectorRegistrationTest(unittest.TestCase):
                 self.expect_failure("seatunnel-dist/pom.xml (missing")
 
     def test_duplicate_connector_dependency_in_one_profile_is_rejected(self):
+        """Verify explicit and implicit JAR types cannot mask a duplicate declaration."""
         # PR #9458 removed a duplicate connector in the seatunnel profile.
         explicit_jar = self.dependency.replace("</dependency>", "<type>jar</type></dependency>")
         self.write("seatunnel-dist/pom.xml", self.pom(
@@ -174,6 +186,7 @@ class ConnectorRegistrationTest(unittest.TestCase):
         )
 
     def test_dependency_management_does_not_package_a_connector(self):
+        """Verify dependency management alone does not declare a connector for packaging."""
         self.write("seatunnel-dist/pom.xml", self.pom(
             f"<dependencyManagement><dependencies>{self.dependency}</dependencies>"
             "</dependencyManagement>"
@@ -181,6 +194,7 @@ class ConnectorRegistrationTest(unittest.TestCase):
         self.expect_failure("seatunnel-dist/pom.xml (missing")
 
     def test_release_profile_can_register_a_connector(self):
+        """Verify a release-only dist dependency counts if the connector can be installed."""
         self.write("seatunnel-dist/pom.xml", self.pom(
             f"<profiles><profile><id>release</id><dependencies>{self.dependency}</dependencies>"
             "</profile></profiles>"
@@ -226,21 +240,25 @@ class ConnectorRegistrationTest(unittest.TestCase):
         self.write("config/plugin_config", "--connectors-v2--\n")
 
     def test_connector_shipped_in_release_does_not_need_installer_entry(self):
+        """Verify a connector bundled by the release needs no separate installer entry."""
         self.configure_release_binary(release=self.dependency)
         result = self.check_registration()
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
 
     def test_connector_declared_only_for_ci_needs_installer_entry(self):
+        """Verify a CI-only dependency does not allow omission from the installer list."""
         self.configure_release_binary(ci=self.dependency)
         self.expect_failure("config/plugin_config (missing")
 
     def test_connector_excluded_from_release_assembly_needs_installer_entry(self):
+        """Verify the installer entry is required when the release assembly excludes the JAR."""
         self.configure_release_binary(
             release=self.dependency, excludes=f"<exclude>{SEATUNNEL_GROUP}:{CONNECTOR}</exclude>"
         )
         self.expect_failure("config/plugin_config (missing")
 
     def test_release_scope_override_is_not_a_preinstalled_connector(self):
+        """Verify a release test dependency overrides a provided root declaration."""
         self.configure_release_binary(
             common=self.dependency,
             release=self.dependency.replace("<scope>provided</scope>", "<scope>test</scope>"),
@@ -248,6 +266,7 @@ class ConnectorRegistrationTest(unittest.TestCase):
         self.expect_failure("config/plugin_config (missing")
 
     def test_case_insensitive_duplicate_mapping_is_rejected(self):
+        """Verify discovery names differing only in case are rejected as duplicates."""
         self.write("plugin-mapping.properties", (
             f"seatunnel.source.Example = {CONNECTOR}\n"
             f"seatunnel.source.example = {CONNECTOR}\n"
@@ -255,12 +274,14 @@ class ConnectorRegistrationTest(unittest.TestCase):
         self.expect_failure("duplicate plugin mapping seatunnel.source.example")
 
     def test_mapping_to_unknown_artifact_is_rejected(self):
+        """Verify the runtime mapping cannot reference an unrecognized connector artifact."""
         self.write("plugin-mapping.properties", (
             f"seatunnel.source.Example = {CONNECTOR}\nseatunnel.source.Typo = connector-typo\n"
         ))
         self.expect_failure("plugin-mapping.properties (references an unknown connector artifact)")
 
     def test_installer_entry_with_whitespace_is_rejected(self):
+        """Verify trailing whitespace is rejected instead of silently fixing an installer entry."""
         self.write("config/plugin_config", f"--connectors-v2--\n{CONNECTOR} \n")
         self.expect_failure("config/plugin_config:2: invalid connector artifact ID")
 
@@ -270,11 +291,13 @@ class DistributionMetadataTest(unittest.TestCase):
 
     @staticmethod
     def read_descriptor(descriptor):
+        """Read an assembly descriptor and return its namespace for XPath queries."""
         root = ET.parse(descriptor).getroot()
         namespace = root.tag.split("}", 1)[0].lstrip("{")
         return root, {"a": namespace}
 
     def test_binary_distributions_include_installer_config_and_runtime_mapping(self):
+        """Verify both binary assembly descriptors ship the installer list and discovery mappings."""
         for suffix in ("-ci", ""):
             descriptor = ASSEMBLY_ROOT / f"assembly-seatunnel-bin{suffix}.xml"
             with self.subTest(descriptor=descriptor.name):
@@ -296,6 +319,7 @@ class DistributionMetadataTest(unittest.TestCase):
                 ), f"{descriptor.name} must ship config/plugin_config")
 
     def test_ci_assembly_routes_registered_connector_jars(self):
+        """Verify all expected CI connector JARs are routed to the connectors directory."""
         descriptor = ASSEMBLY_ROOT / "assembly-seatunnel-bin-ci.xml"
         default_jars = build_dist_registered(
             REPO_ROOT / "seatunnel-dist/pom.xml", profiles=("seatunnel",)
@@ -309,6 +333,7 @@ class DistributionMetadataTest(unittest.TestCase):
         )
 
     def test_base_wildcard_exclusion_would_omit_http_spi(self):
+        """Verify a blanket base-pattern exclusion would drop the HTTP SPI connector."""
         # PR #2818 removed this exclusion because connector-http-base is not just a utility JAR.
         root = ET.fromstring(f"""
             <assembly>
@@ -326,6 +351,7 @@ class DistributionMetadataTest(unittest.TestCase):
 
     @staticmethod
     def selects_file(file_set, path, namespace):
+        """Check whether the file set's include and exclude patterns select the path."""
         includes = file_set.findall("a:includes/a:include", namespace)
         excludes = file_set.findall("a:excludes/a:exclude", namespace)
         return (
@@ -334,6 +360,7 @@ class DistributionMetadataTest(unittest.TestCase):
         )
 
     def test_source_distribution_keeps_zip_test_fixtures(self):
+        """Verify the source assembly allows test ZIP fixtures and excludes generated outputs."""
         # PR #13098 restored test ZIP fixtures without reopening binary archive inclusion.
         descriptor = ASSEMBLY_ROOT / "assembly-seatunnel-src.xml"
         root, namespace = self.read_descriptor(descriptor)
