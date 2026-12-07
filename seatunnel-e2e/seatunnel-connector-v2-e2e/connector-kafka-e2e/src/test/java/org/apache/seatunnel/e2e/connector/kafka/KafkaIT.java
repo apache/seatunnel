@@ -2201,19 +2201,21 @@ public class KafkaIT extends AbstractKafkaIT {
             sendTextRecordAndWait(producerTopic, i % 3, value);
         }
         // async execute
-        CompletableFuture.supplyAsync(
-                () -> {
-                    try {
-                        container.executeJob(
-                                "/kafka/kafka_to_kafka_exactly_once_streaming.conf",
-                                jobId,
-                                initialVariables.toArray(new String[0]));
-                    } catch (Exception e) {
-                        log.error("Commit task exception :" + e.getMessage());
-                        throw new RuntimeException(e);
-                    }
-                    return null;
-                });
+        CompletableFuture<Container.ExecResult> initialJobFuture =
+                CompletableFuture.supplyAsync(
+                        () -> {
+                            try {
+                                return container.executeJob(
+                                        "/kafka/kafka_to_kafka_exactly_once_streaming.conf",
+                                        jobId,
+                                        initialVariables.toArray(new String[0]));
+                            } catch (Exception e) {
+                                log.error("Commit task exception :" + e.getMessage());
+                                throw new RuntimeException(e);
+                            }
+                        });
+        awaitJobRunning(container, jobId);
+        waitForStreamingJobStartup(initialJobFuture);
         // wait for data written to kafka
         given().pollInterval(5, SECONDS)
                 .await()
@@ -2224,7 +2226,8 @@ public class KafkaIT extends AbstractKafkaIT {
                                         consumerTopic, sinkStartOffset, initialValues));
 
         // Savepoint the running job (so restore should continue from this position).
-        container.savepointJob(jobId);
+        assertCommandSucceeded("Savepoint", container.savepointJob(jobId));
+        assertCommandSucceeded("Initial job", waitForJobResult(initialJobFuture));
 
         long restoreStartOffset = endOffsetOnP0(consumerTopic);
         Set<String> restoredValues = new HashSet<>();
@@ -2234,17 +2237,20 @@ public class KafkaIT extends AbstractKafkaIT {
             sendTextRecordAndWait(producerTopic, i % 3, value);
         }
 
-        CompletableFuture.runAsync(
-                () -> {
-                    try {
-                        container.restoreJob(
-                                "/kafka/kafka_to_kafka_exactly_once_streaming.conf",
-                                jobId,
-                                restoredVariables.toArray(new String[0]));
-                    } catch (Exception e) {
-                        throw new RuntimeException(e);
-                    }
-                });
+        CompletableFuture<Container.ExecResult> restoredJobFuture =
+                CompletableFuture.supplyAsync(
+                        () -> {
+                            try {
+                                return container.restoreJob(
+                                        "/kafka/kafka_to_kafka_exactly_once_streaming.conf",
+                                        jobId,
+                                        restoredVariables.toArray(new String[0]));
+                            } catch (Exception e) {
+                                throw new RuntimeException(e);
+                            }
+                        });
+        awaitJobRunning(container, jobId);
+        waitForStreamingJobStartup(restoredJobFuture);
 
         given().pollInterval(5, SECONDS)
                 .await()
@@ -2253,6 +2259,8 @@ public class KafkaIT extends AbstractKafkaIT {
                         () ->
                                 assertCommittedValuesExactlyOnce(
                                         consumerTopic, restoreStartOffset, restoredValues));
+        assertCommandSucceeded("Restored job cancellation", container.cancelJob(jobId));
+        assertCommandSucceeded("Restored job", waitForJobResult(restoredJobFuture));
     }
 
     /** Requires each expected value exactly once, and nothing else, after the start offset. */
