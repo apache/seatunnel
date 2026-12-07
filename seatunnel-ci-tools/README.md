@@ -24,9 +24,11 @@ bash tools/github/check_architecture.sh --build
 ```
 
 With `--build`, the command packages the selected engine and connector modules and runs the
-existing API configuration and multi-table tests in `seatunnel-api`. Without it, the command
-uses existing production outputs and runs only the architecture and metadata checks. Missing or
-empty production output in a selected module fails the check.
+existing API configuration, catalog validation, and multi-table tests in `seatunnel-api`.
+With `--reuse-build`, the command runs the same checks after a reactor install that compiled
+tests without running them, as in the merge queue. With no flag, it checks existing production
+outputs and metadata without the API tests. Missing or empty production output in a selected
+module fails the check.
 
 | Check | Scope |
 | --- | --- |
@@ -47,8 +49,9 @@ dependencies, and source or metadata checks when compilation would discard the e
 the source checks for modules not built by this job. Leave Markdown, encoding and formatting in
 code style, and runtime integration cases in their existing test suites.
 
-The architecture job gates the PR sanity check. The merge queue runs Enforcer through its
-existing Maven build without a second ArchUnit step.
+The architecture job gates the PR sanity check. The merge queue also runs it against the merge
+group inside the existing required `Build` job. It reuses the reactor outputs, and Maven
+Enforcer runs during the existing reactor build.
 
 [#12249]: https://github.com/apache/seatunnel/pull/12249
 [#13098]: https://github.com/apache/seatunnel/pull/13098

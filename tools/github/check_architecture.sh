@@ -23,6 +23,8 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 python3 tools/check_connector_registration.py --base-ref ''
 python3 -B -m unittest discover -s tools -p test_architecture_metadata.py
 
+api_tests='**/api/configuration/**/*Test,EnvOptionRuleTest,CatalogTableTest,CatalogTableUtilTest,MultiTableSink*Test'
+
 case "$*" in
     --build)
         modules=:seatunnel-engine-common,:seatunnel-engine-core,:seatunnel-engine-client,:seatunnel-engine-server
@@ -34,14 +36,20 @@ case "$*" in
         # These API behavior assertions stay in seatunnel-api. The upstream reactor modules
         # do not contain the selected tests, so they may run zero tests in this invocation.
         ./mvnw -B -Pci -pl :seatunnel-api -am -Dsurefire.failIfNoSpecifiedTests=false \
-            '-Dtest=**/api/configuration/**/*Test,EnvOptionRuleTest,CatalogTableTest,MultiTableSink*Test' \
+            -Dtest="$api_tests" \
             -Dlicense.skipAddThirdParty=true package
+        ;;
+    --reuse-build)
+        # The merge queue has installed the reactor with -DskipTests. The compiled tests
+        # and their dependencies already exist, so execute them without rebuilding.
+        ./mvnw -B -Pci -pl :seatunnel-api --no-snapshot-updates \
+            -Dtest="$api_tests" -Dsurefire.failIfNoSpecifiedTests=true surefire:test
         ;;
     '')
         # Check existing production outputs.
         ;;
     *)
-        echo "Usage: $0 [--build]" >&2
+        echo "Usage: $0 [--build|--reuse-build]" >&2
         exit 2
         ;;
 esac
