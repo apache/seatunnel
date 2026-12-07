@@ -493,8 +493,9 @@ class CoapIT extends TestSuiteBase {
 
     @Test
     void sourceParsesRegexGrokCefAndLeefWithoutAdmittingInvalidRecords() throws Exception {
-        assertLog("REGEX", "answer=42", "code", "42", "coap.log_pattern=([a-z]+)=([0-9]+)");
-        assertLog("GROK", "answer=42", "key", "answer", "coap.log_pattern=%{WORD:key}=%{INT:code}");
+        assertLog("REGEX", "answer=42", "code", "42", "coap.log_pattern='([a-z]+)=([0-9]+)'");
+        assertLog(
+                "GROK", "answer=42", "key", "answer", "coap.log_pattern='%{WORD:key}=%{INT:code}'");
         assertLog(
                 "CEF",
                 "CEF:0|Example|Sensor|1|evt|Test|8|src=192.0.2.1 msg=two words",

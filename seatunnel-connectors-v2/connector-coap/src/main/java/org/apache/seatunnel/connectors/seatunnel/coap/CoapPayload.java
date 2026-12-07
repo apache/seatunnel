@@ -36,8 +36,9 @@ import org.apache.seatunnel.format.csv.CsvDeserializationSchema;
 import org.apache.seatunnel.format.csv.CsvSerializationSchema;
 import org.apache.seatunnel.format.json.JsonDeserializationSchema;
 import org.apache.seatunnel.format.json.JsonSerializationSchema;
-import org.apache.seatunnel.format.protobuf.ProtobufDeserializationSchema;
-import org.apache.seatunnel.format.protobuf.ProtobufSerializationSchema;
+import org.apache.seatunnel.format.protobuf.CompileDescriptor;
+import org.apache.seatunnel.format.protobuf.ProtobufToRowConverter;
+import org.apache.seatunnel.format.protobuf.RowToProtobufConverter;
 
 import org.apache.avro.file.DataFileWriter;
 import org.apache.avro.generic.GenericRecord;
@@ -46,6 +47,9 @@ import org.apache.commons.csv.CSVParser;
 import org.apache.commons.csv.CSVRecord;
 
 import org.eclipse.californium.core.coap.MediaTypeRegistry;
+
+import com.google.protobuf.Descriptors;
+import com.google.protobuf.DynamicMessage;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -128,18 +132,7 @@ final class CoapPayload {
                         new AvroDeserializationSchema(table, settings.avroSchema);
                 return (bytes, peer) -> singleton(avro.deserialize(bytes));
             case PROTOBUF:
-                Map<String, String> metadata = new HashMap<>();
-                metadata.put("protobuf_schema", settings.protoSchema);
-                metadata.put("protobuf_message_name", settings.protoMessage);
-                CatalogTable payload =
-                        CatalogTable.of(
-                                table.getTableId(),
-                                table.getTableSchema(),
-                                metadata,
-                                table.getPartitionKeys(),
-                                table.getComment());
-                ProtobufDeserializationSchema protobuf = new ProtobufDeserializationSchema(payload);
-                return (bytes, peer) -> singleton(protobuf.deserialize(bytes));
+                return protobufDecoder(settings, table.getSeaTunnelRowType());
             case XML:
                 return CoapXml.decoder(settings, table);
             case LOG:
@@ -184,15 +177,46 @@ final class CoapPayload {
                         ? avroContainer(rowType, settings.maxBytes)
                         : bounded(new AvroSerializationSchema(rowType), settings.maxBytes);
             case PROTOBUF:
-                return bounded(
-                        new ProtobufSerializationSchema(
-                                rowType, settings.protoMessage, settings.protoSchema),
-                        settings.maxBytes);
+                RowToProtobufConverter protobuf =
+                        new RowToProtobufConverter(rowType, protobufDescriptor(settings));
+                return bounded(protobuf::convertRowToGenericRecord, settings.maxBytes);
             case RECORD_JSON:
                 return CoapRecordJson.encoder(rowType, settings.maxBytes);
             default:
                 throw new IllegalStateException("Unsupported CoAP format");
         }
+    }
+
+    private static Decoder protobufDecoder(
+            CoapSettings.Listener settings, SeaTunnelRowType rowType) {
+        Descriptors.Descriptor descriptor = protobufDescriptor(settings);
+        ProtobufToRowConverter converter =
+                new ProtobufToRowConverter(settings.protoSchema, descriptor.getName());
+        return (bytes, peer) ->
+                singleton(
+                        converter.converter(
+                                descriptor, DynamicMessage.parseFrom(descriptor, bytes), rowType));
+    }
+
+    /** Resolves the shared compiler's top-level name and checks any supplied package qualifier. */
+    private static Descriptors.Descriptor protobufDescriptor(CoapSettings settings) {
+        String name = settings.protoMessage;
+        int qualifier = name.lastIndexOf('.');
+        String simpleName = name.substring(qualifier + 1);
+        Descriptors.Descriptor descriptor;
+        try {
+            descriptor =
+                    CompileDescriptor.compileDescriptorTempFile(settings.protoSchema, simpleName);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw CoapSettings.invalid("protobuf schema compilation was interrupted");
+        } catch (IOException | Descriptors.DescriptorValidationException e) {
+            throw CoapSettings.invalid("protobuf schema could not be compiled");
+        }
+        if (descriptor == null || (qualifier >= 0 && !name.equals(descriptor.getFullName()))) {
+            throw CoapSettings.invalid("protobuf_message_name does not match a top-level message");
+        }
+        return descriptor;
     }
 
     private static Decoder jsonReader(CoapSettings.Listener settings, CatalogTable table) {
