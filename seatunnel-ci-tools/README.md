@@ -17,34 +17,20 @@ limitations under the License.
 
 # Engine architecture checks
 
-Run the same architecture check as pull-request CI from the repository root.
+Run the pull-request architecture check from the repository root.
 
 ```bash
 bash tools/github/check_engine_architecture.sh --build
 ```
 
-Without `--build`, the script checks existing production output. After a complete connector
-build, pass `--all-connectors` to require output for every connector. Missing or empty output
-in the selected engine modules or any required connector fails the check.
+Omit `--build` to use existing production class directories. Missing or empty output in a
+protected module fails the check.
 
-ArchUnit checks that common, core and client code do not reference higher engine layers and that
-server code does not reference the client or CLI. Serializer and storage contracts cannot
-reference the engine runtime or concrete backends. ArchUnit
-also checks that asynchronous JDK future calls in engine code supply an executor, rather than
-using the common pool implicitly. The existing check that concrete serializable engine job
-classes declare a valid `serialVersionUID` now reads compiled classes.
+ArchUnit verifies dependency direction in the engine and keeps concrete backends and runtime
+types out of the storage and serialization contracts. Maven Enforcer checks direct and
+transitive dependencies during Maven `validate`, including dependencies that code never imports.
+Test-only dependencies are allowed. The rules are defined in the engine parent POM. A protected
+module sets `engine.layer.check.phase` or `engine.contract.check.phase` to `validate`.
 
-The connector options rule checks that concrete sources and sinks have matching `*Options`
-classes. It reads the connector artifacts already built in the engine job and checks all
-connector modules when requested with `--all-connectors`. The existing source check keeps
-repository-wide coverage on pull requests without building every connector again.
-
-Maven Enforcer checks the selected modules' direct and transitive dependencies during
-`validate`, including dependencies that production code never imports. Test-only dependencies
-are allowed. The rules are defined in the engine parent POM. A protected module sets
-`engine.layer.check.phase` or `engine.contract.check.phase` to `validate` for its boundary.
-These rules support the current engine layout and do not remove Hazelcast from the existing
-server, core, common or client implementations.
-
-Pull requests run the ArchUnit gate. The merge queue runs Enforcer as part of its existing Maven
-build, without rerunning ArchUnit.
+The existing engine implementation and the repository's source checks are unchanged. The merge
+queue runs Enforcer as part of its existing Maven build, without rerunning ArchUnit.

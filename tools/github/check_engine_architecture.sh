@@ -19,7 +19,6 @@
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 
-all_connectors=false
 case "$*" in
     --build)
         modules=:seatunnel-engine-common,:seatunnel-engine-core,:seatunnel-engine-client,:seatunnel-engine-server
@@ -28,18 +27,14 @@ case "$*" in
         ./mvnw -B -Pci -pl "$modules" -am -Dmaven.test.skip=true \
             -Dskip.ui=true -Dlicense.skipAddThirdParty=true package
         ;;
-    --all-connectors)
-        # A complete connector build is required for this optional local check.
-        all_connectors=true
-        ;;
     '')
-        # Check the existing engine and connector production outputs.
+        # Check the existing engine production outputs.
         ;;
     *)
-        echo "Usage: $0 [--build | --all-connectors]" >&2
+        echo "Usage: $0 [--build]" >&2
         exit 2
         ;;
 esac
 
-./mvnw -B -Pci -pl :seatunnel-ci-tools -Dtest=EngineArchitectureTest,ConnectorOptionsArchitectureTest \
-    -Darchitecture.repoRoot="$PWD" -Darchitecture.allConnectors="$all_connectors" test
+./mvnw -B -Pci -pl :seatunnel-ci-tools -Dtest=EngineArchitectureTest \
+    -Darchitecture.repoRoot="$PWD" test

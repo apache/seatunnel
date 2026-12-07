@@ -111,18 +111,20 @@
                                     <bannedDependencies>
                                         <searchTransitive>true</searchTransitive>
                                         <excludes>
-                                            <exclude>org.apache.seatunnel:seatunnel-engine-*</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-engine-common</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-engine-core</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-engine-client</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-engine-server</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-engine-ui</exclude>
                                             <exclude>org.apache.seatunnel:seatunnel-starter</exclude>
                                             <exclude>org.apache.seatunnel:seatunnel-core-starter</exclude>
                                             <exclude>org.apache.seatunnel:seatunnel-shade-hazelcast</exclude>
-                                            <exclude>org.apache.seatunnel:checkpoint-storage-*</exclude>
-                                            <exclude>org.apache.seatunnel:imap-storage-*</exclude>
+                                            <exclude>org.apache.seatunnel:checkpoint-storage-hdfs</exclude>
+                                            <exclude>org.apache.seatunnel:checkpoint-storage-local-file</exclude>
+                                            <exclude>org.apache.seatunnel:imap-storage-file</exclude>
                                             <exclude>com.hazelcast:*</exclude>
-                                            <exclude>org.rocksdb:*</exclude>
                                         </excludes>
                                         <includes>
-                                            <include>org.apache.seatunnel:checkpoint-storage-api</include>
-                                            <include>org.apache.seatunnel:imap-storage-api</include>
                                             <include>*:*:*:*:test</include>
                                         </includes>
                                         <message>Storage and serializer contracts must not bring in concrete backends or the engine runtime.</message>

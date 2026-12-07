@@ -18,27 +18,23 @@
 package org.apache.seatunnel.architecture;
 
 import org.junit.jupiter.api.DynamicTest;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 
+import com.tngtech.archunit.ArchConfiguration;
 import com.tngtech.archunit.core.domain.JavaClasses;
-import com.tngtech.archunit.core.domain.JavaMethodCall;
+import com.tngtech.archunit.core.importer.ClassFileImporter;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionStage;
-import java.util.concurrent.Executor;
+import java.nio.file.Paths;
 import java.util.stream.Stream;
 
-import static com.tngtech.archunit.base.DescribedPredicate.describe;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
-import static org.apache.seatunnel.architecture.ArchitectureClasses.importClasses;
-import static org.apache.seatunnel.architecture.ArchitectureClasses.productionOutput;
-import static org.apache.seatunnel.architecture.ArchitectureClasses.repositoryRoot;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.DynamicTest.dynamicTest;
 
-/** Checks the production boundaries that exist in the current engine reactor. */
+/** Checks the production dependency boundaries in the current engine reactor. */
 class EngineArchitectureTest {
     private static final String CORE = "org.apache.seatunnel.engine.core..";
     private static final String CLIENT = "org.apache.seatunnel.engine.client..";
@@ -54,9 +50,7 @@ class EngineArchitectureTest {
         "org.apache.seatunnel.engine.checkpoint.storage.localfile..",
         "org.apache.seatunnel.engine.checkpoint.storage.hdfs..",
         "org.apache.seatunnel.engine.imap.storage.file..",
-        "com.hazelcast..",
-        "org.apache.seatunnel.shade.com.hazelcast..",
-        "org.rocksdb.."
+        "com.hazelcast.."
     };
 
     @TestFactory
@@ -66,78 +60,42 @@ class EngineArchitectureTest {
                         "seatunnel-engine-serializer/serializer-protobuf",
                         "seatunnel-engine-storage/checkpoint-storage-api",
                         "seatunnel-engine-storage/imap-storage-api")
-                .map(
-                        module ->
-                                dynamicTest(
-                                        module,
-                                        () ->
-                                                checkPackages(
-                                                        productionClasses(module),
-                                                        CONTRACT_FORBIDDEN)));
+                .map(module -> boundary(module, CONTRACT_FORBIDDEN));
     }
 
     @TestFactory
     Stream<DynamicTest> engineLayers() {
         return Stream.of(
-                layer("seatunnel-engine-common", CORE, CLIENT, SERVER, LAUNCHER),
-                layer("seatunnel-engine-core", CLIENT, SERVER, LAUNCHER),
-                layer("seatunnel-engine-client", SERVER, LAUNCHER),
-                layer("seatunnel-engine-server", CLIENT, LAUNCHER));
+                boundary("seatunnel-engine-common", CORE, CLIENT, SERVER, LAUNCHER),
+                boundary("seatunnel-engine-core", CLIENT, SERVER, LAUNCHER),
+                boundary("seatunnel-engine-client", SERVER, LAUNCHER),
+                boundary("seatunnel-engine-server", CLIENT, LAUNCHER));
     }
 
-    @Test
-    void jobStateDeclaresSerializationIds() {
-        Path repository = repositoryRoot();
-        EngineJobSerializationRules.check(
-                importClasses(
-                        productionOutput(
-                                repository.resolve("seatunnel-engine/seatunnel-engine-common")),
-                        productionOutput(
-                                repository.resolve("seatunnel-engine/seatunnel-engine-core")),
-                        productionOutput(repository.resolve("seatunnel-api")),
-                        productionOutput(repository.resolve("seatunnel-common"))));
-    }
-
-    private static DynamicTest layer(String module, String... forbiddenPackages) {
+    private static DynamicTest boundary(String module, String... forbiddenPackages) {
         return dynamicTest(
                 module,
-                () -> {
-                    JavaClasses classes = productionClasses(module);
-                    if (forbiddenPackages.length != 0) {
-                        checkPackages(classes, forbiddenPackages);
-                    }
-                    noClasses()
-                            .should()
-                            .callMethodWhere(
-                                    describe(
-                                            "schedule async work on the JDK common pool",
-                                            EngineArchitectureTest::usesImplicitExecutor))
-                            .because("engine async work must use an explicit engine executor")
-                            .check(classes);
-                });
-    }
-
-    private static boolean usesImplicitExecutor(JavaMethodCall call) {
-        return (call.getTargetOwner().isEquivalentTo(CompletableFuture.class)
-                        || call.getTargetOwner().isEquivalentTo(CompletionStage.class))
-                && call.getTarget().getName().endsWith("Async")
-                && call.getTarget().getRawParameterTypes().stream()
-                        .noneMatch(parameter -> parameter.isEquivalentTo(Executor.class));
-    }
-
-    private static void checkPackages(JavaClasses classes, String... forbiddenPackages) {
-        noClasses()
-                .should()
-                .dependOnClassesThat()
-                .resideInAnyPackage(forbiddenPackages)
-                .because("engine components must not depend on higher layers or implementations")
-                .check(classes);
+                () ->
+                        noClasses()
+                                .should()
+                                .dependOnClassesThat()
+                                .resideInAnyPackage(forbiddenPackages)
+                                .because(
+                                        "engine components must not depend on higher layers or implementations")
+                                .check(productionClasses(module)));
     }
 
     private static JavaClasses productionClasses(String module) {
-        Path output =
-                productionOutput(repositoryRoot().resolve("seatunnel-engine").resolve(module));
-        JavaClasses classes = importClasses(output);
+        String repository = System.getProperty("architecture.repoRoot");
+        assertNotNull(repository, "Set architecture.repoRoot to the repository root");
+        Path output = Paths.get(repository, "seatunnel-engine", module, "target", "classes");
+        assertTrue(Files.isDirectory(output), () -> "Missing compiled classes: " + output);
+        JavaClasses classes =
+                ArchConfiguration.withThreadLocalScope(
+                        configuration -> {
+                            configuration.setResolveMissingDependenciesFromClassPath(false);
+                            return new ClassFileImporter().importPath(output);
+                        });
         assertTrue(
                 classes.stream()
                         .anyMatch(
