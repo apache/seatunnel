@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.api.file;
+package org.apache.seatunnel.file;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -105,7 +105,6 @@ public class AllFileSpecificationCheckTest {
     public void testFileNotContainsSourceTableNameAndResultTableName() {
         List<String> whiteList =
                 Arrays.asList(
-                        "seatunnel-dist/src/test/java/org/apache/seatunnel/api/file/AllFileSpecificationCheckTest.java",
                         "docs/zh/connectors/common-options/source-common-options.md",
                         "docs/zh/connectors/common-options/sink-common-options.md",
                         "docs/zh/transforms/common-options/common-options.md",
@@ -117,7 +116,7 @@ public class AllFileSpecificationCheckTest {
                         "seatunnel-api/src/main/java/org/apache/seatunnel/api/options/ConnectorCommonOptions.java",
                         "seatunnel-e2e/seatunnel-connector-v2-e2e/connector-fake-e2e/src/test/resources/fake_to_assert_with_compatible_source_and_result_table_name.conf",
                         "seatunnel-e2e/seatunnel-connector-v2-e2e/connector-fake-e2e/src/test/java/org/apache/seatunnel/e2e/connector/fake/FakeIT.java",
-                        "seatunnel-ci-tools/src/test/java/org/apache/seatunnel/api/file/AllFileSpecificationCheckTest.java");
+                        "seatunnel-ci-tools/src/test/java/org/apache/seatunnel/file/AllFileSpecificationCheckTest.java");
 
         fileContents.forEach(
                 (path, lines) -> {

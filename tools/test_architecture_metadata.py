@@ -110,6 +110,7 @@ class ConnectorRegistrationTest(unittest.TestCase):
             self.assertIn(expected, result.stdout)
 
     def test_nested_connector_missing_only_dist_declaration_is_rejected(self):
+        # PR #6818 fixed the missing standalone distribution dependency for Oracle CDC.
         family = self.root / "seatunnel-connectors-v2/connector-family"
         family.mkdir()
         connector = self.root / "seatunnel-connectors-v2" / CONNECTOR

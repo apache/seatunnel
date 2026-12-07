@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.api;
+package org.apache.seatunnel.file;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
