@@ -17,15 +17,36 @@
 #
 
 set -euo pipefail
-if [[ $# -ne 0 ]]; then
-    echo "Usage: $0" >&2
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
+cd "$root"
+
+# The merge queue has already installed the reactor. A clean checkout builds the same
+# inputs in the reactor that runs the verifier so Maven can resolve sibling modules.
+connectors=$(python3 tools/architecture/check_connector_registration.py --maven-projects)
+if [[ $# -eq 0 ]]; then
+    set -- -pl ":seatunnel-engine-client,$connectors" -am package
+elif [[ $# -eq 1 && $1 == --reuse-installed ]]; then
+    set -- -pl "$connectors"
+else
+    echo "Usage: $0 [--reuse-installed]" >&2
     exit 2
 fi
-cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 
-# Always check all connector registrations, also on pull requests with GITHUB_BASE_REF set.
 python3 tools/architecture/check_connector_registration.py --base-ref ''
 python3 -B -m unittest discover -s tools/architecture
 
-# Run every CI-tools test. The caller supplies the outputs needed by the bytecode rules.
+# Only this CI command adds the verifier to each module's normal test classpath.
+# Keep its compiled classes outside the checkout and out of the connector artifacts.
+verifier=$(mktemp -d)
+trap 'rm -rf -- "$verifier"' EXIT
+rules=seatunnel-ci-tools/src/test/java/org/apache/seatunnel/architecture
+javac --release 11 -d "$verifier" "$rules/ConnectorFactoryMappings.java"
+separator=:
+case "$(uname -s)" in CYGWIN*|MINGW*|MSYS*) separator=';' ;; esac
+./mvnw -B -T 1C -Pci "$@" \
+    org.codehaus.mojo:exec-maven-plugin:3.0.0:exec \
+    -Dmaven.test.skip=true -DskipUT=true -Dskip.ui=true -Dlicense.skipAddThirdParty=true \
+    -Dexec.executable=java -Dexec.classpathScope=test \
+    "-Dexec.args=-classpath \"$verifier$separator%classpath\" org.apache.seatunnel.architecture.ConnectorFactoryMappings \"$root\" \${project.artifactId}"
+
 ./mvnw -B -Pci -pl :seatunnel-ci-tools -DfailIfNoTests=true test

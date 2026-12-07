@@ -25,14 +25,10 @@ This guide documents an overview of the current Apache SeaTunnel modules and bes
 Use JDK 17 and Python 3. From the repository root, run the same commands as the architecture CI job.
 
 ```bash
-connector_modules=$(python3 tools/architecture/check_connector_registration.py --maven-projects)
-./mvnw -B -T 1C -Pci -pl ":seatunnel-engine-client,$connector_modules" -am \
-  -Dmaven.test.skip=true -DskipUT=true \
-  -Dskip.ui=true -Dlicense.skipAddThirdParty=true package
 bash tools/architecture/check_architecture.sh
 ```
 
-The Maven step builds the engine and connector classes and writes each connector’s factory classpath. Run it again after changing production code or dependencies, or if the check reports missing classes or a missing `factory-classpath.txt`. While editing only architecture tests or registration metadata, you can rerun the final command on its own.
+The script builds the engine and connector classes, checks each connector’s Factory identifiers on its own test classpath, and runs the CI-tools tests. After a full `./mvnw -Pci clean install -DskipTests`, use `--reuse-installed` to reuse that build.
 
 ## How To Submit A High Quality Pull Request
 

@@ -146,19 +146,6 @@
                     <skip>${e2e.dependency.skip}</skip>
                     <appendOutput>true</appendOutput>
                 </configuration>
-                <executions>
-                    <execution>
-                        <id>connector-factory-classpath</id>
-                        <goals>
-                            <goal>build-classpath</goal>
-                        </goals>
-                        <phase>process-test-classes</phase>
-                        <configuration>
-                            <skip>false</skip>
-                            <outputFile>${project.build.directory}/factory-classpath.txt</outputFile>
-                        </configuration>
-                    </execution>
-                </executions>
             </plugin>
 
             <plugin>

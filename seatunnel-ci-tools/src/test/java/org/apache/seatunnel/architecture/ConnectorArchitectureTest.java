@@ -37,9 +37,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -49,7 +50,6 @@ import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static org.apache.seatunnel.architecture.ArchitectureClasses.importClasses;
 import static org.apache.seatunnel.architecture.ArchitectureClasses.productionOutput;
 import static org.apache.seatunnel.architecture.ArchitectureClasses.repositoryRoot;
-import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -96,8 +96,7 @@ class ConnectorArchitectureTest {
      * <p>The combined bytecode import resolves shared base types. Registration and provider
      * ownership are still checked against each module's own output. Providers must be public,
      * concrete Factories with a public no-argument constructor. The legacy HighGo exemption applies
-     * only to a missing registration, not to invalid service entries. Registered source and sink
-     * providers must also be mapped to their own module's Maven artifact.
+     * only to a missing registration, not to invalid service entries.
      */
     @Test
     void compiledConnectorFactoriesMatchRegistration() throws Exception {
@@ -114,7 +113,6 @@ class ConnectorArchitectureTest {
         assertTrue(!factories.isEmpty(), "No connector Factory implementations found");
 
         List<String> violations = new ArrayList<>();
-        Map<Path, List<JavaClass>> factoriesByModule = new LinkedHashMap<>();
         for (Path output : outputs) {
             Path services = output.resolve("META-INF/services").resolve(FACTORY);
             Set<String> providers = readProviders(services);
@@ -133,16 +131,10 @@ class ConnectorArchitectureTest {
                         || !isServiceProvider(types.get(provider))) {
                     violations.add(
                             servicePath + " registers a missing or invalid factory " + provider);
-                } else {
-                    Path module = output.getParent().getParent();
-                    factoriesByModule
-                            .computeIfAbsent(module, unused -> new ArrayList<>())
-                            .add(types.get(provider));
                 }
             }
         }
         assertTrue(violations.isEmpty(), () -> String.join("\n", violations));
-        ConnectorPluginMappingRules.check(repository, factoriesByModule);
     }
 
     /** Prevents the installer from processing the same artifact twice. */
@@ -173,59 +165,36 @@ class ConnectorArchitectureTest {
     }
 
     @Test
-    void readsDelegatedFactoryIdentifier() throws ReflectiveOperationException {
-        Class<DelegatingFactory> provider = DelegatingFactory.class;
-        assertEquals(
-                "example",
-                ConnectorPluginMappingRules.factoryIdentifier(
-                        provider.getClassLoader(),
-                        provider.getMethod("factoryIdentifier"),
-                        provider.getName()));
+    void removingOnlyTheSinkMappingFailsForADualRoleFactory() {
+        Properties mappings = new Properties();
+        mappings.setProperty("seatunnel.source.Example", "connector-example");
+        Set<String> discovered =
+                new HashSet<>(Arrays.asList("seatunnel.source.example", "seatunnel.sink.example"));
+        IllegalStateException error =
+                assertThrows(
+                        IllegalStateException.class,
+                        () ->
+                                ConnectorFactoryMappings.checkMappings(
+                                        "connector-example", mappings, discovered));
+        assertTrue(error.getMessage().contains("missing mappings [seatunnel.sink.example]"));
     }
 
-    public static class DelegatingFactory {
-        public String factoryIdentifier() {
-            return identifier();
-        }
-
-        private static String identifier() {
-            return "example";
-        }
-    }
-
-    /** Removing a sink mapping must fail even if the same artifact still has a source mapping. */
     @Test
-    void requiresBothRolesOfTheSameArtifact() {
-        Map<String, String> expected = exampleMappings();
-        Map<String, String> actual = new HashMap<>(expected);
-        actual.remove("seatunnel.sink.example");
-
-        assertEquals(
-                Collections.singletonList(
-                        "Missing mapping seatunnel.sink.example = connector-example"),
-                ConnectorPluginMappingRules.mappingErrors(expected, actual));
-    }
-
-    /** A mapping to another registered artifact must fail even when that artifact exists. */
-    @Test
-    void rejectsMappingsToAnotherArtifact() {
-        Map<String, String> expected = exampleMappings();
-        Map<String, String> actual = new HashMap<>(expected);
-        actual.put("seatunnel.sink.example", "connector-other");
-
-        assertEquals(
-                Collections.singletonList(
-                        "seatunnel.sink.example maps to connector-other but belongs to connector-example"),
-                ConnectorPluginMappingRules.mappingErrors(expected, actual));
-    }
-
-    /** Provides a dual-role connector and another artifact that could be selected by mistake. */
-    private static Map<String, String> exampleMappings() {
-        Map<String, String> mappings = new HashMap<>();
-        mappings.put("seatunnel.source.example", "connector-example");
-        mappings.put("seatunnel.sink.example", "connector-example");
-        mappings.put("seatunnel.source.other", "connector-other");
-        return mappings;
+    void swappingTwoValidSinkArtifactsFailsForBothConnectors() {
+        Properties mappings = new Properties();
+        mappings.setProperty("seatunnel.sink.Kafka", "connector-pulsar");
+        mappings.setProperty("seatunnel.sink.Pulsar", "connector-kafka");
+        for (String id : Arrays.asList("kafka", "pulsar")) {
+            IllegalStateException error =
+                    assertThrows(
+                            IllegalStateException.class,
+                            () ->
+                                    ConnectorFactoryMappings.checkMappings(
+                                            "connector-" + id,
+                                            mappings,
+                                            Collections.singleton("seatunnel.sink." + id)));
+            assertTrue(error.getMessage().contains("missing mappings [seatunnel.sink." + id + "]"));
+        }
     }
 
     /**

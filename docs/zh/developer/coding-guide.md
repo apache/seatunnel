@@ -25,14 +25,10 @@
 使用 JDK 17 和 Python 3，在仓库根目录执行与架构检查 CI 相同的命令。
 
 ```bash
-connector_modules=$(python3 tools/architecture/check_connector_registration.py --maven-projects)
-./mvnw -B -T 1C -Pci -pl ":seatunnel-engine-client,$connector_modules" -am \
-  -Dmaven.test.skip=true -DskipUT=true \
-  -Dskip.ui=true -Dlicense.skipAddThirdParty=true package
 bash tools/architecture/check_architecture.sh
 ```
 
-Maven 会编译引擎和连接器，并生成每个连接器加载 Factory 所需的类路径。修改生产代码或依赖后，或遇到缺少编译产物或 `factory-classpath.txt` 的提示时，请重新执行构建步骤。只修改架构测试或注册信息时，可以单独执行最后一条命令。
+脚本会编译引擎和连接器，在各连接器自己的测试类路径上校验 Factory 标识，并运行 CI-tools 测试。如果已经执行过完整的 `./mvnw -Pci clean install -DskipTests`，可添加 `--reuse-installed` 来复用构建产物。
 
 ## 如何提交一个高质量的Pull Request
 
