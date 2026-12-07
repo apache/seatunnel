@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.architecture;
 
+import org.apache.seatunnel.architecture.rules.LibraryDependencyRules;
+
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;

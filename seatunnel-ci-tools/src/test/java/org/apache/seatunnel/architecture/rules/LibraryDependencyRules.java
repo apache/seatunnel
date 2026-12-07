@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.architecture;
+package org.apache.seatunnel.architecture.rules;
 
 import com.tngtech.archunit.core.domain.Dependency;
 import com.tngtech.archunit.core.domain.JavaClass;
@@ -33,7 +33,7 @@ import static com.tngtech.archunit.base.DescribedPredicate.describe;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 
-final class LibraryDependencyRules {
+public final class LibraryDependencyRules {
     private static final String[] UNSHADED = {
         "org.apache.commons.lang",
         "org.apache.commons.lang3",
@@ -71,7 +71,7 @@ final class LibraryDependencyRules {
     }
 
     /** Checks production bytecode for unshaded libraries. */
-    static void check(JavaClasses classes) {
+    public static void check(JavaClasses classes) {
         classes()
                 .should(
                         new ArchCondition<JavaClass>("use relocated library types") {
@@ -100,7 +100,7 @@ final class LibraryDependencyRules {
     }
 
     /** Checks the resolved method so inherited JDK overloads are subject to the same rule. */
-    static void checkAsyncCalls(JavaClasses origins) {
+    public static void checkAsyncCalls(JavaClasses origins) {
         noClasses()
                 .should()
                 .callMethodWhere(

@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.architecture;
+package org.apache.seatunnel.architecture.rules;
 
 import org.junit.jupiter.api.Assertions;
 
@@ -45,7 +45,7 @@ import java.util.stream.Stream;
 
 /** Checks connector Options conventions directly from source, even without compiled outputs. */
 @Slf4j
-final class ConnectorOptionRules {
+public final class ConnectorOptionRules {
 
     private static final String JAVA_SOURCE_PATH =
             "src" + File.separator + "main" + File.separator + "java";
@@ -103,7 +103,7 @@ final class ConnectorOptionRules {
     /**
      * Requires each concrete source or sink to have an Options class named after its source file.
      */
-    static void checkSourceFiles() {
+    public static void checkSourceFiles() {
         // A TreeSet keeps the failure output stable across runs.
         Set<String> connectorOptionFileNames = new TreeSet<>();
         try (Stream<Path> paths = Files.walk(Paths.get(".."), FileVisitOption.FOLLOW_LINKS)) {

@@ -22,13 +22,21 @@ This guide documents an overview of the current Apache SeaTunnel modules and bes
 
 ## Run the architecture checks locally
 
-Use JDK 17 and Python 3. From the repository root, run the same commands as the architecture CI job.
+Use JDK 17 and Python 3. From a clean checkout, prepare the engine and connector classes and install their dependencies once:
+
+```bash
+connectors=$(python3 tools/architecture/check_connector_registration.py --maven-projects)
+./mvnw -B -T 1C -Pci -pl ":seatunnel-engine-client,$connectors" -am install \
+  -Dmaven.test.skip=true -DskipUT=true -Dskip.ui=true -Dlicense.skipAddThirdParty=true
+```
+
+After the build, run the checks from the same checkout. Repeat this command when editing the architecture rules. Rebuild affected modules after changing their production code or dependencies.
 
 ```bash
 bash tools/architecture/check_architecture.sh
 ```
 
-The script builds the engine and connector classes, checks each connector’s Factory identifiers on its own test classpath, and runs the CI-tools tests. After a full `./mvnw -Pci clean install -DskipTests`, use `--reuse-installed` to reuse that build.
+`MultiTableSink` implements `SeaTunnelSink` and `SupportSchemaEvolutionSink`. Before adding an interface directly or through inheritance, discuss the contract on the dev mailing list at `dev@seatunnel.apache.org`.
 
 ## How To Submit A High Quality Pull Request
 

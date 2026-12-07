@@ -17,6 +17,9 @@
 
 package org.apache.seatunnel.architecture;
 
+import org.apache.seatunnel.architecture.rules.LibraryDependencyRules;
+import org.apache.seatunnel.architecture.rules.MultiTableSinkRules;
+
 import org.junit.jupiter.api.Test;
 
 import com.tngtech.archunit.core.domain.JavaClasses;
@@ -45,6 +48,12 @@ class ApiArchitectureTest {
                 .because("the API is shared between execution engines")
                 .check(api);
         LibraryDependencyRules.check(api);
+    }
+
+    /** Adding an interface changes the capabilities advertised by the multi-table sink wrapper. */
+    @Test
+    void newMultiTableSinkInterfacesRequireDevListDiscussion() {
+        MultiTableSinkRules.check(apiClasses());
     }
 
     /** Requires shared Options to be public and static, and multi-table Options to be final. */

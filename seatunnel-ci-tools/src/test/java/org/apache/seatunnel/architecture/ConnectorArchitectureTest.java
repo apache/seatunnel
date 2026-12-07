@@ -17,6 +17,9 @@
 
 package org.apache.seatunnel.architecture;
 
+import org.apache.seatunnel.architecture.rules.ConnectorOptionRules;
+import org.apache.seatunnel.architecture.rules.LibraryDependencyRules;
+
 import org.junit.jupiter.api.Test;
 
 import com.tngtech.archunit.core.domain.JavaClass;

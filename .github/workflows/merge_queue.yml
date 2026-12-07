@@ -50,7 +50,7 @@ jobs:
             --no-snapshot-updates
       # The reactor build above has already produced the classes and run Maven Enforcer.
       - name: Run architecture checks
-        run: bash tools/architecture/check_architecture.sh --reuse-installed
+        run: bash tools/architecture/check_architecture.sh
       # Build the opt-in seatunnel-benchmarks module with its dedicated profile.
       - name: Compile benchmark main and test sources
         run: |

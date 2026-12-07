@@ -22,13 +22,21 @@
 
 ## 在本地运行架构检查
 
-使用 JDK 17 和 Python 3，在仓库根目录执行与架构检查 CI 相同的命令。
+使用 JDK 17 和 Python 3。首次检出仓库时，先构建引擎和连接器，并将依赖安装到本地 Maven 仓库：
+
+```bash
+connectors=$(python3 tools/architecture/check_connector_registration.py --maven-projects)
+./mvnw -B -T 1C -Pci -pl ":seatunnel-engine-client,$connectors" -am install \
+  -Dmaven.test.skip=true -DskipUT=true -Dskip.ui=true -Dlicense.skipAddThirdParty=true
+```
+
+构建完成后，在同一工作目录执行检查。只修改架构规则时可以直接重复执行该命令。修改生产代码或依赖后，先重新构建受影响的模块。
 
 ```bash
 bash tools/architecture/check_architecture.sh
 ```
 
-脚本会编译引擎和连接器，在各连接器自己的测试类路径上校验 Factory 标识，并运行 CI-tools 测试。如果已经执行过完整的 `./mvnw -Pci clean install -DskipTests`，可添加 `--reuse-installed` 来复用构建产物。
+`MultiTableSink` 当前直接实现 `SeaTunnelSink` 和 `SupportSchemaEvolutionSink`。直接实现或通过继承引入新接口前，请先发邮件到 `dev@seatunnel.apache.org` 讨论契约。
 
 ## 如何提交一个高质量的Pull Request
 
