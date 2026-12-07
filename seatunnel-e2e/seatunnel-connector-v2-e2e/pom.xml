@@ -52,6 +52,7 @@
         <module>connector-cassandra-e2e</module>
         <module>connector-neo4j-e2e</module>
         <module>connector-asana-e2e</module>
+        <module>connector-datadog-e2e</module>
         <module>connector-intercom-e2e</module>
         <module>connector-typeform-e2e</module>
         <module>connector-mailchimp-e2e</module>
@@ -78,6 +79,7 @@
         <module>connector-iceberg-s3-e2e</module>
         <module>connector-tdengine-e2e</module>
         <module>connector-datahub-e2e</module>
+        <module>connector-aws-cloudtrail-e2e</module>
         <module>connector-mongodb-e2e</module>
         <module>connector-mqtt-e2e</module>
         <module>connector-hbase-e2e</module>
