@@ -124,7 +124,7 @@ jobs:
 
   helm-chart-check:
     name: Check Helm Chart
-    needs: [ changes, sanity-check ]
+    needs: [ license-header, code-style, changes, architecture-check ]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -161,7 +161,6 @@ jobs:
 
   dead-link:
     name: Dead links
-    needs: [ sanity-check ]
     runs-on: ubuntu-latest
     timeout-minutes: 150
     # Temporarily ignore this job to avoid blocking PRs
