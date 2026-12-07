@@ -74,8 +74,12 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
           cache: maven
+      - name: Build inputs for architecture checks
+        run: |
+          ./mvnw -B -Pci -pl :seatunnel-engine-client -am -Dmaven.test.skip=true -DskipUT=true \
+            -Dskip.ui=true -Dlicense.skipAddThirdParty=true package
       - name: Check Java architecture and connector registration
-        run: bash tools/github/check_architecture.sh --build
+        run: bash tools/github/check_architecture.sh
 
   code-style:
     name: Code style
@@ -94,7 +98,7 @@ jobs:
       - name: Check code specification
         run: >-
           ./mvnw -B -T 1 clean test -Dlicense.skipAddThirdParty=true -pl seatunnel-ci-tools -am
-          --no-snapshot-updates '-Dtest=Test*,*Test,*Tests,*TestCase,!**/architecture/**'
+          --no-snapshot-updates -Dci.test.excludedTags=architecture
         env:
           MAVEN_OPTS: -Xmx512m
       - name: Check CI scope rules

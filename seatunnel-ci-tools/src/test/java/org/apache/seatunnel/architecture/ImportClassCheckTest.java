@@ -20,6 +20,7 @@ package org.apache.seatunnel.architecture;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import com.github.javaparser.JavaParser;
@@ -48,6 +49,7 @@ import java.util.stream.Stream;
 import static java.nio.file.StandardOpenOption.READ;
 
 @Slf4j
+@Tag("architecture")
 public class ImportClassCheckTest {
 
     private static Map<String, List<ImportMetadata>> importsMap = new HashMap<>();

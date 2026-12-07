@@ -18,6 +18,7 @@
 package org.apache.seatunnel.architecture;
 
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import com.github.javaparser.JavaParser;
@@ -45,6 +46,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 @Slf4j
+@Tag("architecture")
 public class ConnectorOptionCheckTest {
 
     private static final String javaPathFragment =

@@ -19,6 +19,7 @@ package org.apache.seatunnel.file;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Disabled;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import com.github.javaparser.JavaParser;
@@ -41,6 +42,7 @@ import java.util.stream.Stream;
 import static org.apache.seatunnel.architecture.ImportClassCheckTest.isWindows;
 
 @Slf4j
+@Tag("architecture")
 public class ChineseCharacterCheckTest {
 
     private final JavaParser JAVA_PARSER = new JavaParser();

@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.architecture;
 
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -45,6 +46,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Checks the compiled source and sink examples, including implementations inherited from a base
  * class. The repository-wide source check covers connectors not built by this CI job.
  */
+@Tag("architecture")
+@Tag("compiled-architecture")
 class ConnectorArchitectureTest {
     private static final String CONNECTOR_PACKAGES = "org.apache.seatunnel.connectors..";
     private static final String CONNECTOR_MODULES = "seatunnel-connectors-v2/";

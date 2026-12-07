@@ -28,6 +28,8 @@
     <properties>
         <asm.version>9.6</asm.version>
         <archunit.version>1.4.1</archunit.version>
+        <!-- The compiled rules require outputs from the selected engine and connector modules. -->
+        <ci.test.excludedTags>compiled-architecture</ci.test.excludedTags>
         <javaparser.version>3.26.1</javaparser.version>
     </properties>
 
@@ -64,9 +66,7 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
                 <configuration>
-                    <excludes combine.children="append">
-                        <exclude>**/*ArchitectureTest.java</exclude>
-                    </excludes>
+                    <excludedGroups>${ci.test.excludedTags}</excludedGroups>
                 </configuration>
             </plugin>
             <plugin>
