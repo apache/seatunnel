@@ -151,8 +151,20 @@ public class SavepointInFlightMasterFailoverIT {
      */
     private static final long JOB_STATUS_READ_TIMEOUT_SECONDS = 10L;
 
-    /** Runs the bounded status reads of the stability observation window. */
-    private static final ExecutorService statusReadExecutor = Executors.newCachedThreadPool();
+    /**
+     * Runs the bounded status reads of the stability observation window. The pool is owned by this
+     * fixture and bounded on purpose: cancelling a timed-out read does not interrupt the supplier
+     * that is already running, so an unbounded pool could keep one thread per timed-out read alive
+     * for the rest of the JVM. It is shut down with the client in the teardown.
+     */
+    private final ExecutorService statusReadExecutor =
+            Executors.newFixedThreadPool(
+                    2,
+                    runnable -> {
+                        Thread thread = new Thread(runnable, "savepoint-in-flight-status-read");
+                        thread.setDaemon(true);
+                        return thread;
+                    });
 
     @Test
     public void testJobRecoversWhenActiveMasterDiesDuringInFlightSavepoint() throws Exception {
@@ -299,13 +311,17 @@ public class SavepointInFlightMasterFailoverIT {
             // on a slow CI runner.
             //
             // The window is a fixture-owned budget: it is measured on the monotonic clock, so a
-            // wall-clock adjustment cannot shorten or extend the observation, and every status
-            // read is bounded, so a slow status RPC cannot stretch the test beyond the window.
+            // wall-clock adjustment cannot shorten or extend the observation, every status read is
+            // capped by the budget that is left, and the observation only counts when it actually
+            // observed the job - a window in which every read timed out proves nothing.
             long stableUntil =
                     System.nanoTime() + TimeUnit.SECONDS.toNanos(JOB_STABILITY_WINDOW_SECONDS);
+            int observedSamples = 0;
             while (System.nanoTime() < stableUntil) {
-                JobStatus observed = readJobStatusWithin(clientJobProxy);
+                JobStatus observed =
+                        readJobStatusWithin(clientJobProxy, stableUntil - System.nanoTime());
                 if (observed != null) {
+                    observedSamples++;
                     Assertions.assertEquals(
                             JobStatus.RUNNING,
                             observed,
@@ -315,6 +331,11 @@ public class SavepointInFlightMasterFailoverIT {
                 }
                 Thread.sleep(500L);
             }
+            Assertions.assertTrue(
+                    observedSamples > 0,
+                    "The stability observation must contain at least one successful status read;"
+                            + " every read of the window timed out, so the restored job was never"
+                            + " verified to stay RUNNING");
 
             // The job must still be controllable after the failover.
             client.cancelJob(jobId);
@@ -324,6 +345,7 @@ public class SavepointInFlightMasterFailoverIT {
             // Every teardown step has to run on its own: a client close that throws must not skip
             // the four member shutdowns, otherwise the in-JVM nodes of this test leak into the
             // tests that follow.
+            shutdownQuietly(statusReadExecutor);
             closeQuietly(engineClient);
             shutdownQuietly(masterNode1);
             shutdownQuietly(masterNode2);
@@ -470,20 +492,29 @@ public class SavepointInFlightMasterFailoverIT {
      * Reads the job status inside the stability observation window without letting a slow status
      * RPC stretch that window.
      *
-     * @return the observed status, or {@code null} when the read did not return inside its own
-     *     budget; the observation loop then keeps its fixed budget and tries again
+     * @param jobProxy the client job proxy to read
+     * @param remainingWindowNanos the observation budget that is left; a read never gets more than
+     *     that, so a read started close to the deadline cannot outlive the window by its own
+     *     timeout
+     * @return the observed status, or {@code null} when the read did not return inside its budget;
+     *     the observation loop then keeps its fixed budget and tries again, and the window only
+     *     counts when at least one read succeeded
      */
-    private static JobStatus readJobStatusWithin(ClientJobProxy jobProxy) {
+    private JobStatus readJobStatusWithin(ClientJobProxy jobProxy, long remainingWindowNanos) {
+        long readBudgetNanos =
+                Math.min(
+                        remainingWindowNanos,
+                        TimeUnit.SECONDS.toNanos(JOB_STATUS_READ_TIMEOUT_SECONDS));
         CompletableFuture<JobStatus> read =
                 CompletableFuture.supplyAsync(jobProxy::getJobStatus, statusReadExecutor);
         try {
-            return read.get(JOB_STATUS_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            return read.get(readBudgetNanos, TimeUnit.NANOSECONDS);
         } catch (TimeoutException e) {
             read.cancel(true);
             log.warn(
-                    "The job status read did not return within {} seconds; the stability"
+                    "The job status read did not return within its budget of {} ms; the stability"
                             + " observation keeps its fixed budget and retries",
-                    JOB_STATUS_READ_TIMEOUT_SECONDS);
+                    TimeUnit.NANOSECONDS.toMillis(readBudgetNanos));
             return null;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -501,6 +532,21 @@ public class SavepointInFlightMasterFailoverIT {
             node.shutdown();
         } catch (Exception e) {
             log.warn("Failed to shut down test node: {}", ExceptionUtils.getMessage(e));
+        }
+    }
+
+    private static void shutdownQuietly(ExecutorService executor) {
+        if (executor == null) {
+            return;
+        }
+        try {
+            // shutdownNow interrupts the supplier of a read that already timed out, which
+            // CompletableFuture#cancel cannot do, so no status RPC outlives this fixture.
+            executor.shutdownNow();
+        } catch (Exception e) {
+            log.warn(
+                    "Failed to shut down the status read executor: {}",
+                    ExceptionUtils.getMessage(e));
         }
     }
 
