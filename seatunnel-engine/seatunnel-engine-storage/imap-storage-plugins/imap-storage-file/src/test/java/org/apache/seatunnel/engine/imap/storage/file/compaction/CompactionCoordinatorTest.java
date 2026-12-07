@@ -159,6 +159,8 @@ class CompactionCoordinatorTest {
                     .untilAsserted(() -> Assertions.assertTrue(planner.selections.get() >= 3));
             Assertions.assertEquals(2, storage.reads.get());
             Assertions.assertNull(planner.committedSnapshot.get());
+            // An ambiguous TTL is not a capacity limit: a later mutation can still resolve it.
+            Assertions.assertNull(planner.capacityExceeded.get());
             storage.assertPaths(INPUT, SECOND);
             storage.assertContents(INPUT, mutation(1, null));
             storage.assertContents(SECOND, mutation(1, 100L));
@@ -169,6 +171,53 @@ class CompactionCoordinatorTest {
             Assertions.assertEquals(5, storage.reads.get());
             Assertions.assertEquals(SNAPSHOT, planner.committedSnapshot.get());
             storage.assertContents(SNAPSHOT, mutation(2, null));
+        }
+    }
+
+    @Test
+    void shouldPauseARegionAfterACapacityLimitWithoutRereadingIt() throws Exception {
+        RegionCompactionPlanner region = new RegionCompactionPlanner(DIRECTORY);
+        AtomicInteger selections = new AtomicInteger();
+        CompactionPlanner planner =
+                new CompactionPlanner() {
+                    @Override
+                    public Optional<CompactionPlan> plan() {
+                        selections.incrementAndGet();
+                        return region.plan();
+                    }
+
+                    @Override
+                    public void committed(CompactionPlan plan, Path snapshot) {
+                        region.committed(plan, snapshot);
+                    }
+
+                    @Override
+                    public void capacityExceeded(CompactionPlan plan) {
+                        region.capacityExceeded(plan);
+                    }
+                };
+        Storage storage = new Storage();
+        storage.put(INPUT, mutation((byte) 1, 1, null), mutation((byte) 2, 2, null));
+        region.sealed(INPUT);
+        try (Closeable ignored =
+                CompactionCoordinator.register(planner, storage, 1, MAX_BYTES, 1, 1000)) {
+            await().atMost(5, TimeUnit.SECONDS)
+                    .untilAsserted(() -> Assertions.assertFalse(region.plan().isPresent()));
+            Assertions.assertEquals(1, storage.reads.get());
+
+            // A later segment changes what the region could select, but the first segment still
+            // exceeds the key limit, so the region must not be read again.
+            storage.put(SECOND, mutation((byte) 1, 3, null));
+            region.sealed(SECOND);
+            int selectionsAtSeal = selections.get();
+            await().atMost(5, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> Assertions.assertTrue(selections.get() >= selectionsAtSeal + 2));
+            Assertions.assertEquals(1, storage.reads.get());
+            Assertions.assertFalse(region.plan().isPresent());
+            storage.assertPaths(INPUT, SECOND);
+            storage.assertContents(INPUT, mutation((byte) 1, 1, null), mutation((byte) 2, 2, null));
+            storage.assertContents(SECOND, mutation((byte) 1, 3, null));
         }
     }
 
@@ -221,8 +270,12 @@ class CompactionCoordinatorTest {
     }
 
     private static IMapFileData mutation(long timestamp, Long expirationTime) {
+        return mutation((byte) 1, timestamp, expirationTime);
+    }
+
+    private static IMapFileData mutation(byte key, long timestamp, Long expirationTime) {
         return IMapFileData.builder()
-                .key(new byte[] {1})
+                .key(new byte[] {key})
                 .keyClassName("key")
                 .value(new byte[] {(byte) timestamp})
                 .valueClassName("value")
@@ -247,6 +300,7 @@ class CompactionCoordinatorTest {
         private final AtomicReference<CompactionPlan> selected;
         private final AtomicInteger selections = new AtomicInteger();
         private final AtomicReference<Path> committedSnapshot = new AtomicReference<>();
+        private final AtomicReference<CompactionPlan> capacityExceeded = new AtomicReference<>();
 
         private Planner(CompactionPlan plan) {
             selected = new AtomicReference<>(plan);
@@ -262,6 +316,11 @@ class CompactionCoordinatorTest {
         public void committed(CompactionPlan plan, Path snapshot) {
             Assertions.assertTrue(selected.compareAndSet(plan, null), "Unexpected plan at commit");
             committedSnapshot.set(snapshot);
+        }
+
+        @Override
+        public void capacityExceeded(CompactionPlan plan) {
+            capacityExceeded.set(plan);
         }
     }
 

@@ -260,9 +260,12 @@ Compaction keeps one latest mutation per distinct key in memory. `compaction.max
 limits estimated retained mutations, including an allowance for map/object overhead; it is not an
 exact JVM heap limit. A serialized input frame exceeding this budget is rejected before its buffer
 is allocated. `compaction.max-keys` independently limits the retained key count. Exceeding either
-budget defers publication without deleting inputs. An unchanged deferred input plan is not reread
-or repeatedly logged; a changed plan can be tried again. Increase limits only with sufficient heap
-alongside the live IMaps. These initial defaults are safety budgets, not benchmark-derived optima.
+budget defers publication without deleting inputs and pauses compaction for that writer region,
+because a retry would read the same files and exceed the budget at the same record. The region's
+files remain for replay, and a restart creates a fresh region. A plan deferred for ambiguous
+expiration times is not reread or repeatedly logged while it is unchanged; a changed plan can be
+tried again. Increase limits only with sufficient heap alongside the live IMaps. These initial
+defaults are safety budgets, not benchmark-derived optima.
 
 An unresolved segment write/close failure retains that file and disables compaction for that writer
 region, so later snapshots cannot move records ahead of it. Subsequent writes open another segment;

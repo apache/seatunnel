@@ -32,4 +32,10 @@ public interface CompactionPlanner {
 
     /** Replaces exactly the selected inputs, retaining files sealed while compaction ran. */
     void committed(CompactionPlan plan, Path snapshot);
+
+    /**
+     * Reports a plan that a key, memory or record-size limit stopped. Its inputs are immutable, so
+     * a planner that would select them again may stop selecting instead of repeating the read.
+     */
+    default void capacityExceeded(CompactionPlan plan) {}
 }

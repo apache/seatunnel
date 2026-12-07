@@ -214,12 +214,20 @@ public final class CompactionCoordinator {
                 // Immutable, unchanged inputs cannot resolve a capacity limit or an ambiguous TTL.
                 // Retry only after the planner selects a changed file set, without repeated scans.
                 deferredPlan = plan;
+                boolean capacityExceeded = plan != null && e.isCapacityExceeded();
                 if (!closed) {
                     log.warn(
-                            "IMap WAL compaction deferred under {}; retained inputs will be retried "
-                                    + "when the plan changes: {}",
+                            "IMap WAL compaction deferred under {}; retained inputs {}: {}",
                             plan == null ? planner : plan.getOutputDirectory(),
+                            capacityExceeded
+                                    ? "exceed a capacity limit"
+                                    : "will be retried when the plan changes",
                             e.getMessage());
+                }
+                if (capacityExceeded) {
+                    // A changed plan keeps these inputs in the same order and stops at the same
+                    // record. Report it so that the planner can stop selecting them.
+                    planner.capacityExceeded(plan);
                 }
             } catch (Exception e) {
                 if (!closed) {

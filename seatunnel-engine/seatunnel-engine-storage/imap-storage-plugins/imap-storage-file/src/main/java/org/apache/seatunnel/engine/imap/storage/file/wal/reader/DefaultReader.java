@@ -213,7 +213,8 @@ public class DefaultReader implements IFileReader<IMapFileData> {
                             "Compaction deferred: serialized record exceeds compaction.max-memory-bytes="
                                     + maxRecordBytes
                                     + " in "
-                                    + file.getPath());
+                                    + file.getPath(),
+                            true);
                 }
 
                 byte[] serializedRecord = new byte[dataLength];

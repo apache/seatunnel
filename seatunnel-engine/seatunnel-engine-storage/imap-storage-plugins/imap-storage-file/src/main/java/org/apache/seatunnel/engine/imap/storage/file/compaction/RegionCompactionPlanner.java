@@ -33,7 +33,9 @@ public final class RegionCompactionPlanner implements CompactionPlanner {
     private final Path directory;
     private final Set<Path> sealedFiles = new LinkedHashSet<>();
     private Path snapshot;
-    private boolean failedSeal;
+    // Set by a failed seal or an exceeded capacity limit. Nothing in this region is selected
+    // again; a restarted writer opens a new region with its own planner.
+    private boolean paused;
 
     public RegionCompactionPlanner(Path directory) {
         this.directory = directory;
@@ -45,7 +47,7 @@ public final class RegionCompactionPlanner implements CompactionPlanner {
             throw new IllegalArgumentException(
                     "Sealed WAL is outside the writer's region: " + path);
         }
-        if (!failedSeal) {
+        if (!paused) {
             sealedFiles.add(path);
         }
     }
@@ -59,8 +61,8 @@ public final class RegionCompactionPlanner implements CompactionPlanner {
             throw new IllegalArgumentException(
                     "Failed WAL is outside the writer's region: " + path);
         }
-        if (!failedSeal) {
-            failedSeal = true;
+        if (!paused) {
+            paused = true;
             sealedFiles.clear();
             log.warn(
                     "Paused IMap WAL compaction for region {} after a write or seal failure in {}. "
@@ -70,9 +72,28 @@ public final class RegionCompactionPlanner implements CompactionPlanner {
         }
     }
 
+    /**
+     * Stops compacting this region. Every later plan would start with the same snapshot and
+     * segments in the same order and reach the limit at the same record, so a retry only repeats
+     * the read. The sealed paths are dropped because nothing selects them again; the files stay on
+     * disk for replay.
+     */
+    @Override
+    public synchronized void capacityExceeded(CompactionPlan plan) {
+        if (!paused) {
+            paused = true;
+            sealedFiles.clear();
+            log.warn(
+                    "Paused IMap WAL compaction for region {} after a compaction limit was "
+                            + "exceeded. Existing files are retained and replayed; a restarted "
+                            + "writer compacts its new region.",
+                    directory);
+        }
+    }
+
     @Override
     public synchronized Optional<CompactionPlan> plan() {
-        if (failedSeal || sealedFiles.isEmpty()) {
+        if (paused || sealedFiles.isEmpty()) {
             return Optional.empty();
         }
         List<Path> inputs = new ArrayList<>();
