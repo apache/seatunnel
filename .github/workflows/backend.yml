@@ -119,8 +119,7 @@ jobs:
 
   architecture-check:
     name: Architecture check
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.architecture-build == 'architecture-check'
+    needs: [ sanity-check ]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -175,11 +174,6 @@ jobs:
       run-unit-tests: >-
         ${{ steps.filter.outputs.api == 'true'
             || (steps.filter.outputs.api == 'false' && (steps.ut-modules.outputs.modules || '[]') != '[]') }}
-      # Run the checks once on a runner that already builds the reactor, when available.
-      architecture-build: >-
-        ${{ (steps.filter.outputs.api == 'true' || steps.filter.outputs.engine == 'true') && 'dependency-license'
-            || (steps.filter.outputs.api == 'false' && (steps.ut-modules.outputs.modules || '[]') != '[]') && 'unit-test'
-            || 'architecture-check' }}
       it-modules: ${{ steps.it-modules.outputs.modules || '[]' }}
       updated-it-shards: ${{ steps.updated-it-shards.outputs.shards || '[]' }}
     steps:
@@ -572,7 +566,7 @@ jobs:
         run: deploy/kubernetes/helm-tests/test-chart.sh install
 
   dependency-license:
-    if: needs.changes.outputs.architecture-build == 'dependency-license'
+    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true'
     name: Dependency licenses
     needs: [ changes, sanity-check ]
     runs-on: ubuntu-latest
@@ -594,9 +588,6 @@ jobs:
           retry_on: error
           command: |
             ./mvnw -B install -DskipTests -D"maven.test.skip"=true -D"maven.javadoc.skip"=true -D"license.skipAddThirdParty" -D"skip.ui"=true
-      # Reuse the compiled classes before the license scan runs Maven clean.
-      - name: Run architecture checks
-        run: bash tools/architecture/check_architecture.sh
       - name: Check Dependencies Licenses
         run: tools/dependencies/checkLicense.sh
 
@@ -689,12 +680,10 @@ jobs:
       # CI-tools tests run in the required architecture check.
       - name: Run unit tests
         run: >-
-          ./mvnw -B -T 1 clean "$MAVEN_PHASE" -pl '!seatunnel-ci-tools'
+          ./mvnw -B -T 1 clean verify -pl '!seatunnel-ci-tools'
           -DskipUT=false -DskipIT=true -D"license.skipAddThirdParty"=true
           -D"skip.ui"=true "-Dsurefire.jvm.args=$SUREFIRE_JVM_ARGS" --no-snapshot-updates
         env:
-          # The verifier resolves sibling snapshot dependencies from this runner's local repository.
-          MAVEN_PHASE: ${{ needs.changes.outputs.architecture-build == 'unit-test' && matrix.java == '17' && 'install' || 'verify' }}
           MAVEN_OPTS: -Xmx1536m -Dfile.encoding=UTF-8
           # This CLI -Dsurefire.jvm.args replaces surefire.jvm.args in every module. The JDK 9+
           # --add-opens/--add-exports flags (needed by JDK 17 unit tests, JEP 396) are repeated
@@ -718,9 +707,6 @@ jobs:
           # flags must be repeated here as well as in the pom.xml surefire.module.args property.
           SUREFIRE_JVM_ARGS: -Xmx3072m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8 --add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.net=ALL-UNNAMED --add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/java.util=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED --add-exports=java.security.jgss/sun.security.krb5=ALL-UNNAMED
         if: runner.os == 'Windows'
-      - name: Run architecture checks
-        if: needs.changes.outputs.architecture-build == 'unit-test' && matrix.os == 'ubuntu-latest' && matrix.java == '17'
-        run: bash tools/architecture/check_architecture.sh
       - name: Run packaged Spark 3.5 launcher tests
         run: ./mvnw -B -T 1 verify -pl seatunnel-core/seatunnel-spark-starter/seatunnel-spark-3.5-starter -am -DskipUT=true -DskipIT=false -D"it.test=TestSpark35StarterJarContentIT" -D"it.failIfNoSpecifiedTests=false" -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates
         env:
