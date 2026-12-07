@@ -107,13 +107,6 @@ public class CsvWriteStrategy extends AbstractWriteStrategy<FSDataOutputStream> 
     }
 
     @Override
-    protected boolean consumesRowSynchronously() {
-        // The serializer writes the row inside write() and never reads it again, so an identity
-        // projection does not have to copy the caller's row.
-        return true;
-    }
-
-    @Override
     public synchronized void write(@NonNull SeaTunnelRow seaTunnelRow) {
         super.write(seaTunnelRow);
         String filePath = getOrCreateFilePathBeingWritten(seaTunnelRow);
@@ -124,7 +117,8 @@ public class CsvWriteStrategy extends AbstractWriteStrategy<FSDataOutputStream> 
             } else {
                 fsDataOutputStream.write(rowDelimiter.getBytes(charset));
             }
-            fsDataOutputStream.write(serializationSchema.serialize(safeProjectedRow(seaTunnelRow)));
+            fsDataOutputStream.write(
+                    serializationSchema.serialize(borrowProjectedRow(seaTunnelRow)));
         } catch (IOException e) {
             throw CommonError.fileOperationFailed("CsvFile", "write", filePath, e);
         }

@@ -50,6 +50,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -389,16 +390,16 @@ class AbstractWriteStrategyTest {
         SeaTunnelRow row = new SeaTunnelRow(new Object[] {1, "seatunnel"});
 
         // Nothing is projected away and the built-in text serializer only reads the row inside
-        // write, so the row can be serialized as is.
-        Assertions.assertSame(row, writeStrategy.safeProjectedRow(row));
+        // write, so the write method can serialize the caller's row as is.
+        Assertions.assertSame(row, writeStrategy.borrowProjectedRow(row));
     }
 
     @Test
-    void shouldReturnAnOwnedRowToASubclassThatDoesNotOptIn() {
-        // The protected helper used to always return an owned row. A subclass that does not
-        // declare that its serializer consumes the row synchronously must keep that contract,
-        // otherwise an extension that retains a written row would silently start sharing the
-        // caller's instance.
+    void shouldReturnAnOwnedRowToASubclassThatDoesNotBorrow() {
+        // The protected helper used to always return an owned row and still does, including for a
+        // subclass of a built-in strategy. Borrowing is an explicit decision of a write method that
+        // owns its serializer, so an extension that retains a written row cannot silently start
+        // sharing the caller's instance.
         TestWriteStrategy writeStrategy =
                 new TestWriteStrategy(newTextFileSinkConfig(PROJECTION_ROW_TYPE));
         SeaTunnelRow row = new SeaTunnelRow(new Object[] {1, "seatunnel"});
@@ -413,6 +414,27 @@ class AbstractWriteStrategyTest {
                 "seatunnel",
                 projected.getField(1),
                 "mutating the caller's row must not change the projected row");
+    }
+
+    @Test
+    void shouldKeepTheOwnedRowForASubclassOfABuiltInStrategy() {
+        // A subclass of an opt-in built-in inherits the borrowing only when it also inherits the
+        // built-in write method. A subclass that writes on its own and retains the projected row
+        // keeps the historical owned-row contract of safeProjectedRow().
+        RetainingTextWriteStrategy writeStrategy =
+                new RetainingTextWriteStrategy(newTextFileSinkConfig(PROJECTION_ROW_TYPE));
+        SeaTunnelRow row = new SeaTunnelRow(new Object[] {1, "before"});
+
+        writeStrategy.write(row);
+        row.setField(1, "after");
+        writeStrategy.write(row);
+
+        Assertions.assertEquals(2, writeStrategy.retained.size());
+        Assertions.assertEquals(
+                "before",
+                writeStrategy.retained.get(0).getField(1),
+                "the retained row must not follow the caller's reused row");
+        Assertions.assertEquals("after", writeStrategy.retained.get(1).getField(1));
     }
 
     @Test
@@ -478,7 +500,8 @@ class AbstractWriteStrategyTest {
         // needed and the fast path stays.
         CanalJsonWriteStrategy plain =
                 new CanalJsonWriteStrategy(newJsonFileSinkConfig(PROJECTION_ROW_TYPE, false));
-        Assertions.assertSame(row, plain.safeProjectedRow(row));
+        Assertions.assertSame(row, plain.borrowProjectedRow(row));
+        Assertions.assertNotSame(row, plain.safeProjectedRow(row));
     }
 
     @Test
@@ -521,6 +544,41 @@ class AbstractWriteStrategyTest {
                 before.get(0).get("name"),
                 "the committed before-image must not follow the caller's reused row");
         Assertions.assertEquals("after", after.get(0).get("name"));
+    }
+
+    @Test
+    void shouldWriteTheExactColumnsOfTheTextWriterForIdentityAndReorderedProjections()
+            throws IOException {
+        // The real text writer through its committed output: the identity route borrows the
+        // caller's row and the reordered route copies it, and both must commit the exact field
+        // order and values while the caller reuses its row instance.
+        assertTextOutput(null, "1,seatunnel\n2,flink");
+        assertTextOutput(Arrays.asList("name", "id"), "seatunnel,1\nflink,2");
+    }
+
+    private void assertTextOutput(List<String> sinkColumns, String expected) throws IOException {
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        FSDataOutputStream outputStream = new FSDataOutputStream(buffer, null);
+        HadoopFileSystemProxy fs = Mockito.mock(HadoopFileSystemProxy.class);
+        Mockito.when(fs.getOutputStream(Mockito.anyString())).thenReturn(outputStream);
+
+        TestTextWriteStrategy writeStrategy =
+                new TestTextWriteStrategy(
+                        newTextFileSinkConfig(PROJECTION_ROW_TYPE, sinkColumns, ","));
+        writeStrategy.setFileSystemProxy(fs);
+        writeStrategy.setCatalogTable(
+                CatalogTableUtil.getCatalogTable("test", PROJECTION_ROW_TYPE));
+        writeStrategy.setTransactionContext(JOB_ID, UUID_PREFIX);
+        writeStrategy.beginTransaction(1L);
+
+        SeaTunnelRow row = new SeaTunnelRow(new Object[] {1, "seatunnel"});
+        writeStrategy.write(row);
+        row.setField(0, 2);
+        row.setField(1, "flink");
+        writeStrategy.write(row);
+        writeStrategy.finishAndCloseFile();
+
+        Assertions.assertEquals(expected, buffer.toString(StandardCharsets.UTF_8));
     }
 
     @Test
@@ -604,6 +662,20 @@ class AbstractWriteStrategyTest {
         writeConfig.put("path", "/tmp/seatunnel-target");
         writeConfig.put("file_format_type", FileFormat.TEXT.name());
         writeConfig.put("sink_columns", sinkColumns);
+        return new FileSinkConfig(
+                ReadonlyConfig.fromConfig(ConfigFactory.parseMap(writeConfig)), rowType);
+    }
+
+    private static FileSinkConfig newTextFileSinkConfig(
+            SeaTunnelRowType rowType, List<String> sinkColumns, String fieldDelimiter) {
+        Map<String, Object> writeConfig = new HashMap<>();
+        writeConfig.put("tmp_path", TMP_PATH);
+        writeConfig.put("path", "/tmp/seatunnel-target");
+        writeConfig.put("file_format_type", FileFormat.TEXT.name());
+        writeConfig.put("field_delimiter", fieldDelimiter);
+        if (sinkColumns != null) {
+            writeConfig.put("sink_columns", sinkColumns);
+        }
         return new FileSinkConfig(
                 ReadonlyConfig.fromConfig(ConfigFactory.parseMap(writeConfig)), rowType);
     }
@@ -723,6 +795,21 @@ class AbstractWriteStrategyTest {
         private void setTransactionContext(String jobId, String uuidPrefix) {
             this.jobId = jobId;
             this.uuidPrefix = uuidPrefix;
+        }
+    }
+
+    private static class RetainingTextWriteStrategy extends TextWriteStrategy {
+
+        private final List<SeaTunnelRow> retained = new ArrayList<>();
+
+        private RetainingTextWriteStrategy(FileSinkConfig fileSinkConfig) {
+            super(fileSinkConfig);
+        }
+
+        @Override
+        public synchronized void write(SeaTunnelRow seaTunnelRow) {
+            // An extension that writes on its own and keeps the projected row: it must own it.
+            retained.add(safeProjectedRow(seaTunnelRow));
         }
     }
 

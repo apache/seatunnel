@@ -77,20 +77,19 @@ public class CanalJsonWriteStrategy extends AbstractWriteStrategy<FSDataOutputSt
     }
 
     @Override
-    protected boolean consumesRowSynchronously() {
-        // With merge_update_event the serializer keeps the UPDATE_BEFORE row until the paired
-        // UPDATE_AFTER row, so the caller's row must not be retained by reference. Without the
-        // merge the serializer only reads the row during write, like the other built-in formats.
-        return !mergeUpdateEventFlag;
-    }
-
-    @Override
     public synchronized void write(@NonNull SeaTunnelRow seaTunnelRow) {
         super.write(seaTunnelRow);
         String filePath = getOrCreateFilePathBeingWritten(seaTunnelRow);
         FSDataOutputStream fsDataOutputStream = getOrCreateOutputStream(filePath);
         try {
-            byte[] rowBytes = serializationSchema.serialize(safeProjectedRow(seaTunnelRow));
+            // With merge_update_event the serializer keeps the UPDATE_BEFORE row until the paired
+            // UPDATE_AFTER row, so it must get an owned row. Without the merge it only reads the
+            // row during write, like the other built-in formats, and can borrow the caller's row.
+            byte[] rowBytes =
+                    serializationSchema.serialize(
+                            mergeUpdateEventFlag
+                                    ? safeProjectedRow(seaTunnelRow)
+                                    : borrowProjectedRow(seaTunnelRow));
             if (rowBytes == null) {
                 return;
             }
