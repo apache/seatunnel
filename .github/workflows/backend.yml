@@ -103,7 +103,6 @@ jobs:
 
   architecture-check:
     name: Architecture check
-    needs: [ sanity-check ]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -123,7 +122,7 @@ jobs:
 
   sanity-check:
     name: Sanity check results
-    needs: [ license-header, code-style ]
+    needs: [ license-header, code-style, architecture-check ]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -132,6 +131,7 @@ jobs:
         run: |
           [[ ${{ needs.license-header.result }} == 'success' ]] || exit 1;
           [[ ${{ needs.code-style.result }} == 'success' ]] || exit 1;
+          [[ ${{ needs.architecture-check.result }} == 'success' ]] || exit 1;
 
   changes:
     runs-on: ubuntu-latest
@@ -2370,6 +2370,7 @@ jobs:
 
   dead-link:
     name: Dead links
+    needs: [ sanity-check ]
     runs-on: ubuntu-latest
     timeout-minutes: 150
     # Temporarily ignore this job to avoid blocking PRs
