@@ -133,6 +133,47 @@ class ConnectorArchitectureTest {
                 Collections.singleton(HIGHGO_CATALOG_FACTORY));
     }
 
+    /** Identifies the descriptor and the separate fixes for missing and invalid SPI entries. */
+    @Test
+    void factoryRegistrationExplainsMissingAndInvalidProviders() {
+        JavaClasses fixtures = connectorFixtures("GenericWriterSinkFactory", "OrdinarySink");
+        String invalid = FIXTURE + "OrdinarySink";
+        String stale = FIXTURE + "MissingFactory";
+        Set<String> providers = new HashSet<>(Arrays.asList(invalid, stale));
+        AssertionError error =
+                assertThrows(
+                        AssertionError.class,
+                        () ->
+                                FactoryRegistrationRules.check(
+                                        fixtureOutput,
+                                        fixtures,
+                                        Collections.singletonMap(fixtureOutput, providers),
+                                        FactoryRegistrationRules.FACTORY,
+                                        Collections.emptySet()));
+        String message = error.getMessage();
+        Path descriptor = Paths.get("META-INF", "services", FactoryRegistrationRules.FACTORY);
+        assertTrue(
+                message.contains(
+                        descriptor
+                                + " is missing "
+                                + FIXTURE
+                                + "GenericWriterSinkFactory. Add @AutoService(Factory.class)"),
+                message);
+        assertTrue(
+                message.contains(
+                        "registers "
+                                + invalid
+                                + ". The provider must implement "
+                                + FactoryRegistrationRules.FACTORY),
+                message);
+        assertTrue(
+                message.contains(
+                        "registers "
+                                + stale
+                                + ". The provider class is missing from this module's compiled output."),
+                message);
+    }
+
     /**
      * Checks the Writer contract on both creation and checkpoint restoration for multi-table
      * connectors.
@@ -187,9 +228,18 @@ class ConnectorArchitectureTest {
                                         fixtures,
                                         Collections.singleton(
                                                 FIXTURE + "GenericWriterSinkFactory")));
+        String message = error.getMessage();
         assertTrue(
-                error.getMessage()
-                        .contains("createWriter() must declare a return type implementing"));
+                message.contains(
+                        "createWriter() must declare a return type implementing "
+                                + "org.apache.seatunnel.api.sink.SupportMultiTableSinkWriter"),
+                message);
+        assertTrue(
+                message.contains(
+                        "Found return type org.apache.seatunnel.api.sink.SinkWriter in "
+                                + FIXTURE
+                                + "FixtureSink.createWriter"),
+                message);
     }
 
     /**
@@ -207,7 +257,14 @@ class ConnectorArchitectureTest {
                         () ->
                                 ConnectorMultiTableWriterRules.check(
                                         fixtures, Collections.emptySet()));
-        assertTrue(error.getMessage().contains(FIXTURE + "InvalidRestoreSink.restoreWriter"));
+        String message = error.getMessage();
+        assertTrue(message.contains(FIXTURE + "InvalidRestoreSink.restoreWriter()"), message);
+        assertTrue(
+                message.contains(
+                        "Return a Writer implementing"
+                                + " org.apache.seatunnel.api.sink.SupportMultiTableSinkWriter"
+                                + " on every path."),
+                message);
     }
 
     /**
@@ -232,6 +289,9 @@ class ConnectorArchitectureTest {
                                 ConnectorMultiTableSinkCapabilityRules.check(
                                         fixtures, productionOutput("seatunnel-api")));
         String capability = " implements " + "org.apache.seatunnel.api.sink.SupportResourceShare";
+        assertTrue(
+                error.getMessage()
+                        .contains("Unsupported public Sink capabilities in multi-table mode."));
         assertTrue(error.getMessage().contains(FIXTURE + "UnknownCapabilitySink" + capability));
         assertTrue(error.getMessage().contains(FIXTURE + "InheritedCapabilitySink" + capability));
         assertTrue(error.getMessage().contains("dev@seatunnel.apache.org"));
@@ -337,7 +397,13 @@ class ConnectorArchitectureTest {
                         () ->
                                 PluginFactorySpecificationTest.checkMappings(
                                         "connector-example", mappings, discovered));
-        assertTrue(error.getMessage().contains("missing mappings [seatunnel.sink.example]"));
+        String message = error.getMessage();
+        assertTrue(message.contains("in plugin-mapping.properties."), message);
+        assertTrue(
+                message.contains(
+                        "Add or correct mappings for [seatunnel.sink.example] to point to connector-example."),
+                message);
+        assertFalse(message.contains("stale mappings"), message);
     }
 
     /** Reports missing and stale mappings for both Sinks when their artifacts are exchanged. */
@@ -355,7 +421,20 @@ class ConnectorArchitectureTest {
                                             "connector-" + id,
                                             mappings,
                                             Collections.singleton("seatunnel.sink." + id)));
-            assertTrue(error.getMessage().contains("missing mappings [seatunnel.sink." + id + "]"));
+            String message = error.getMessage();
+            String stale = "kafka".equals(id) ? "Pulsar" : "Kafka";
+            assertTrue(
+                    message.contains(
+                            "Add or correct mappings for [seatunnel.sink."
+                                    + id
+                                    + "] to point to connector-"
+                                    + id
+                                    + "."),
+                    message);
+            assertTrue(
+                    message.contains(
+                            "Remove or correct stale mappings [seatunnel.sink." + stale + "]."),
+                    message);
         }
     }
 

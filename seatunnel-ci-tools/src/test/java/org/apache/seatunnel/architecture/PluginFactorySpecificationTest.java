@@ -52,6 +52,7 @@ class PluginFactorySpecificationTest {
     private static final String FACTORY_PACKAGE = "org.apache.seatunnel.api.table.factory.";
     private static final String TRANSFORM_OPTIONS =
             "org.apache.seatunnel.transform.common.TransformCommonOptions";
+    private static final String PLUGIN_MAPPINGS = "plugin-mapping.properties";
 
     /**
      * Validates registered Factory providers on their owning module's test classpath.
@@ -118,8 +119,7 @@ class PluginFactorySpecificationTest {
         String artifact = System.getProperty("architecture.artifactId");
         if (connector) {
             Properties mappings = new Properties();
-            try (Reader reader =
-                    Files.newBufferedReader(repository.resolve("plugin-mapping.properties"))) {
+            try (Reader reader = Files.newBufferedReader(repository.resolve(PLUGIN_MAPPINGS))) {
                 mappings.load(reader);
             }
             checkMappings(artifact, mappings, actual);
@@ -153,10 +153,28 @@ class PluginFactorySpecificationTest {
         if (!actual.equals(expected)) {
             Set<String> missing = new TreeSet<>(actual);
             missing.removeAll(expected);
-            Set<String> stale = new TreeSet<>(expected);
-            stale.removeAll(actual);
-            throw new IllegalStateException(
-                    artifact + ": missing mappings " + missing + ", stale mappings " + stale);
+            Set<String> stale =
+                    mappings.stringPropertyNames().stream()
+                            .filter(key -> artifact.equals(mappings.getProperty(key)))
+                            .filter(key -> !actual.contains(key.toLowerCase(Locale.ROOT)))
+                            .collect(Collectors.toCollection(TreeSet::new));
+            StringBuilder message =
+                    new StringBuilder("Factory SPI mapping mismatch for ")
+                            .append(artifact)
+                            .append(" in ")
+                            .append(PLUGIN_MAPPINGS)
+                            .append(".");
+            if (!missing.isEmpty()) {
+                message.append("\nAdd or correct mappings for ")
+                        .append(missing)
+                        .append(" to point to ")
+                        .append(artifact)
+                        .append(".");
+            }
+            if (!stale.isEmpty()) {
+                message.append("\nRemove or correct stale mappings ").append(stale).append(".");
+            }
+            throw new IllegalStateException(message.toString());
         }
     }
 

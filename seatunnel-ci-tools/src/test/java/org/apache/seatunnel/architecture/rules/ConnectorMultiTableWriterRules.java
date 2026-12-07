@@ -132,7 +132,8 @@ public final class ConnectorMultiTableWriterRules {
                                 () ->
                                         new AssertionError(
                                                 sink.getName()
-                                                        + " must declare createWriter(Context)"));
+                                                        + " must declare createWriter(SinkWriter.Context)"
+                                                        + " on the Sink or a superclass."));
         if (multiTable) {
             requireReturnType(sink, method, MULTI_TABLE_WRITER);
         }
@@ -147,7 +148,12 @@ public final class ConnectorMultiTableWriterRules {
                 () ->
                         sink.getName()
                                 + ".createWriter() must declare a return type implementing "
-                                + contract);
+                                + contract
+                                + ". Found return type "
+                                + method.getRawReturnType().getName()
+                                + " in "
+                                + method.getFullName()
+                                + ".");
     }
 
     // Match the class/superclass lookup of the previous specification, ignoring javac bridges.
@@ -181,20 +187,28 @@ public final class ConnectorMultiTableWriterRules {
         private void check(JavaClass sink, String name, String descriptor)
                 throws IOException, AnalyzerException {
             JavaMethod entry = resolve(sink, name, descriptor);
-            assertNotNull(entry, () -> sink.getName() + " is missing " + name + descriptor);
+            assertNotNull(
+                    entry,
+                    () ->
+                            "Multi-table Sink "
+                                    + sink.getName()
+                                    + " must provide an implementation of SeaTunnelSink."
+                                    + name
+                                    + "().");
             assertTrue(
                     returnsMultiTableWriter(
                             sink, entry, Collections.singletonMap(0, THIS), new HashSet<>()),
                     () ->
-                            "Cannot verify that "
+                            "Cannot verify the multi-table Writer returned by "
                                     + sink.getName()
                                     + "."
                                     + name
-                                    + " returns a "
-                                    + MULTI_TABLE_WRITER
-                                    + " on every return path (implementation: "
+                                    + "(). The resolved implementation is "
                                     + entry.getFullName()
-                                    + "). Declare the multi-table writer type on the factory or its delegate.");
+                                    + ". Return a Writer implementing "
+                                    + MULTI_TABLE_WRITER
+                                    + " on every path. If the method already returns a compatible Writer,"
+                                    + " declare its type on the method or its delegate.");
         }
 
         // Start from the erased API method, including javac bridges, to follow the same override

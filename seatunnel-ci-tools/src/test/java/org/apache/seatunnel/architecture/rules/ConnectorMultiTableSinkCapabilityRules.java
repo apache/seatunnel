@@ -93,7 +93,8 @@ public final class ConnectorMultiTableSinkCapabilityRules {
         assertTrue(
                 violations.isEmpty(),
                 () ->
-                        String.join("\n", violations)
+                        "Unsupported public Sink capabilities in multi-table mode.\n"
+                                + String.join("\n", violations)
                                 + "\nDiscuss who should handle each new public Sink capability in multi-table mode"
                                 + " on dev@seatunnel.apache.org.");
     }
