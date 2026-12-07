@@ -18,8 +18,6 @@
 package org.apache.seatunnel.architecture;
 
 import org.junit.jupiter.api.Assertions;
-import org.junit.jupiter.api.Tag;
-import org.junit.jupiter.api.Test;
 
 import com.github.javaparser.JavaParser;
 import com.github.javaparser.ParseResult;
@@ -45,11 +43,11 @@ import java.util.TreeSet;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+/** Checks connector Options conventions directly from source, even without compiled outputs. */
 @Slf4j
-@Tag("architecture")
-public class ConnectorOptionCheckTest {
+final class ConnectorOptionRules {
 
-    private static final String javaPathFragment =
+    private static final String JAVA_SOURCE_PATH =
             "src" + File.separator + "main" + File.separator + "java";
     private static final String JAVA_FILE_EXTENSION = ".java";
     private static final String CONNECTOR_DIR = "seatunnel-connectors-v2";
@@ -99,11 +97,13 @@ public class ConnectorOptionCheckTest {
         JAVA_PARSER.getParserConfiguration().setSymbolResolver(new JavaSymbolSolver(typeSolver));
     }
 
+    /** Prevents instantiation of the source scanning rules. */
+    private ConnectorOptionRules() {}
+
     /**
      * Requires each concrete source or sink to have an Options class named after its source file.
      */
-    @Test
-    public void checkConnectorOptionExist() {
+    static void checkSourceFiles() {
         // A TreeSet keeps the failure output stable across runs.
         Set<String> connectorOptionFileNames = new TreeSet<>();
         try (Stream<Path> paths = Files.walk(Paths.get(".."), FileVisitOption.FOLLOW_LINKS)) {
@@ -113,7 +113,7 @@ public class ConnectorOptionCheckTest {
                                         String pathString = path.toString();
                                         return pathString.endsWith(JAVA_FILE_EXTENSION)
                                                 && pathString.contains(CONNECTOR_DIR)
-                                                && pathString.contains(javaPathFragment);
+                                                && pathString.contains(JAVA_SOURCE_PATH);
                                     })
                             .collect(Collectors.toList());
             connectorClassPaths.forEach(
@@ -164,7 +164,7 @@ public class ConnectorOptionCheckTest {
     /**
      * Strips the Java extension so source filenames can be compared with expected Options names.
      */
-    private String classNameOf(Path path) {
+    private static String classNameOf(Path path) {
         String fileName = path.getFileName().toString();
         return fileName.endsWith(JAVA_FILE_EXTENSION)
                 ? fileName.substring(0, fileName.length() - JAVA_FILE_EXTENSION.length())
@@ -172,7 +172,7 @@ public class ConnectorOptionCheckTest {
     }
 
     /** Identifies source and sink implementations through their resolved type hierarchy. */
-    private boolean isSeaTunnelConnector(ClassOrInterfaceDeclaration classDeclaration) {
+    private static boolean isSeaTunnelConnector(ClassOrInterfaceDeclaration classDeclaration) {
         try {
             // Resolve the whole hierarchy instead of matching only the directly declared
             // types: connectors that implement SeaTunnelSource/SeaTunnelSink through an
@@ -191,7 +191,8 @@ public class ConnectorOptionCheckTest {
     }
 
     /** Uses declared interfaces and known base class names if full type resolution fails. */
-    private boolean matchesConnectorByDirectTypes(ClassOrInterfaceDeclaration classDeclaration) {
+    private static boolean matchesConnectorByDirectTypes(
+            ClassOrInterfaceDeclaration classDeclaration) {
         return classDeclaration.getImplementedTypes().stream()
                         .anyMatch(
                                 type -> {
