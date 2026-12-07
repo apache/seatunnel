@@ -17,7 +17,6 @@
 
 package org.apache.seatunnel.architecture;
 
-import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import com.tngtech.archunit.core.domain.JavaClass;
@@ -56,7 +55,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Checks connector Options, library dependencies, and plugin registration. */
-@Tag("architecture")
 class ConnectorArchitectureTest {
     private static final String CONNECTOR_PACKAGES = "org.apache.seatunnel.connectors..";
     private static final String CONNECTOR_MODULES = "seatunnel-connectors-v2";
@@ -76,7 +74,6 @@ class ConnectorArchitectureTest {
 
     /** Checks the compiled Options and library conventions on the source and sink samples. */
     @Test
-    @Tag("compiled-architecture")
     void compiledSamplesFollowOptionsAndLibraryConventions() {
         JavaClasses connectors =
                 importClasses(
@@ -103,7 +100,6 @@ class ConnectorArchitectureTest {
      * providers must also be mapped to their own module's Maven artifact.
      */
     @Test
-    @Tag("compiled-architecture")
     void compiledConnectorFactoriesMatchRegistration() throws Exception {
         Path repository = repositoryRoot();
         List<Path> outputs = connectorOutputs(repository);

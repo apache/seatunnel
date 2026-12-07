@@ -17,7 +17,6 @@
 
 package org.apache.seatunnel.architecture;
 
-import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import com.tngtech.archunit.core.domain.JavaClasses;
@@ -28,8 +27,6 @@ import static org.apache.seatunnel.architecture.ArchitectureClasses.importClasse
 import static org.apache.seatunnel.architecture.ArchitectureClasses.productionOutput;
 
 /** Checks public API isolation and the declaration of shared configuration options. */
-@Tag("architecture")
-@Tag("compiled-architecture")
 class ApiArchitectureTest {
     private static final String OPTION = "org.apache.seatunnel.api.configuration.Option";
 

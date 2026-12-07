@@ -19,7 +19,6 @@ package org.apache.seatunnel.architecture;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -38,7 +37,6 @@ import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 @Slf4j
-@Tag("architecture")
 public class SpotlessImportReplacementTest {
 
     private static List<UnaryOperator<String>> replacements;

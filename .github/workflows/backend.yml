@@ -655,8 +655,12 @@ jobs:
           java-version: ${{ matrix.java }}
           distribution: 'temurin'
           cache: 'maven'
-      - name: run all modules unit test
-        run: ./mvnw -B -T 1 clean verify -DskipUT=false -DskipIT=true -D"license.skipAddThirdParty"=true -D"skip.ui"=true "-Dsurefire.jvm.args=$SUREFIRE_JVM_ARGS" --no-snapshot-updates
+      # CI-tools tests run in the required architecture check.
+      - name: Run unit tests
+        run: >-
+          ./mvnw -B -T 1 clean verify -pl '!seatunnel-ci-tools'
+          -DskipUT=false -DskipIT=true -D"license.skipAddThirdParty"=true
+          -D"skip.ui"=true "-Dsurefire.jvm.args=$SUREFIRE_JVM_ARGS" --no-snapshot-updates
         env:
           MAVEN_OPTS: -Xmx1536m -Dfile.encoding=UTF-8
           # This CLI -Dsurefire.jvm.args replaces surefire.jvm.args in every module. The JDK 9+
@@ -670,8 +674,11 @@ jobs:
           # is tracked in apache/seatunnel#12655; do not remove these flags before that is fixed.
           SUREFIRE_JVM_ARGS: -Xmx3072m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8 --add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.net=ALL-UNNAMED --add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/java.util=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED --add-exports=java.security.jgss/sun.security.krb5=ALL-UNNAMED
         if: runner.os != 'Windows'
-      - name: run all modules unit test (Windows)
-        run: ./mvnw -B -T 1 clean verify -DskipUT=false -DskipIT=true -D"license.skipAddThirdParty"=true -D"skip.ui"=true "-Dsurefire.jvm.args=$env:SUREFIRE_JVM_ARGS" --no-snapshot-updates
+      - name: Run unit tests (Windows)
+        run: >-
+          ./mvnw -B -T 1 clean verify -pl '!seatunnel-ci-tools'
+          -DskipUT=false -DskipIT=true -D"license.skipAddThirdParty"=true
+          -D"skip.ui"=true "-Dsurefire.jvm.args=$env:SUREFIRE_JVM_ARGS" --no-snapshot-updates
         env:
           MAVEN_OPTS: -Xmx1536m -Dfile.encoding=UTF-8
           # Keep in sync with the non-Windows step above; see its comment for why the module

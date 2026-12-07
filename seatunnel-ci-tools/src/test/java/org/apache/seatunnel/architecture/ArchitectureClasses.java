@@ -29,7 +29,6 @@ import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.stream.Stream;
 
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Imports selected Maven outputs without resolving types against the CI tool's classpath. */
@@ -37,11 +36,11 @@ final class ArchitectureClasses {
     /** Prevents instantiation of the static bytecode-import helpers. */
     private ArchitectureClasses() {}
 
-    /** Resolves module paths independently of Surefire's working directory. */
+    /** Defaults to the parent of the CI-tools module, where Surefire runs the tests. */
     static Path repositoryRoot() {
-        String repository = System.getProperty("architecture.repoRoot");
-        assertNotNull(repository, "Set architecture.repoRoot to the repository root");
-        return Paths.get(repository).toAbsolutePath().normalize();
+        return Paths.get(System.getProperty("architecture.repoRoot", ".."))
+                .toAbsolutePath()
+                .normalize();
     }
 
     /** Rejects missing or empty production outputs so an unbuilt module cannot pass a rule. */

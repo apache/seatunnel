@@ -18,7 +18,6 @@
 package org.apache.seatunnel.architecture;
 
 import org.junit.jupiter.api.Assertions;
-import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.w3c.dom.Document;
 import org.w3c.dom.Node;
@@ -29,7 +28,6 @@ import org.w3c.dom.NodeList;
  * scala.version} in the root pom.xml. When the root scala version is bumped, the shade
  * scala-compiler version must be updated to match, since both must use the same Scala compiler.
  */
-@Tag("architecture")
 public class ScalaCompilerVersionCheckTest {
 
     /**

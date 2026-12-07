@@ -18,7 +18,6 @@
 package org.apache.seatunnel.architecture;
 
 import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.extension.ExtensionContext;
@@ -64,7 +63,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 @ExtendWith(SerialVersionUIDCheckerTest.TestResultLogger.class)
-@Tag("architecture")
 public class SerialVersionUIDCheckerTest {
     private static final Logger LOG = LoggerFactory.getLogger(SerialVersionUIDCheckerTest.class);
     private static final String JAVA_FILE_EXTENSION = ".java";

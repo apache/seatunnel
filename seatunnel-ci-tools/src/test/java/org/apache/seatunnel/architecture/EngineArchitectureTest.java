@@ -18,7 +18,6 @@
 package org.apache.seatunnel.architecture;
 
 import org.junit.jupiter.api.DynamicTest;
-import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 
@@ -33,8 +32,6 @@ import static org.apache.seatunnel.architecture.ArchitectureClasses.productionOu
 import static org.junit.jupiter.api.DynamicTest.dynamicTest;
 
 /** Checks the production dependency boundaries in the current engine reactor. */
-@Tag("architecture")
-@Tag("compiled-architecture")
 class EngineArchitectureTest {
     private static final String CORE = "org.apache.seatunnel.engine.core..";
     private static final String CLIENT = "org.apache.seatunnel.engine.client..";

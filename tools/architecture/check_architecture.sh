@@ -28,6 +28,4 @@ python3 tools/architecture/check_connector_registration.py --base-ref ''
 python3 -B -m unittest discover -s tools/architecture
 
 # Run every CI-tools test. The caller supplies the outputs needed by the bytecode rules.
-./mvnw -B -Pci -pl :seatunnel-ci-tools \
-    -Dci.test.excludedTags= -DfailIfNoTests=true \
-    -Darchitecture.repoRoot="$PWD" test
+./mvnw -B -Pci -pl :seatunnel-ci-tools -DfailIfNoTests=true test
