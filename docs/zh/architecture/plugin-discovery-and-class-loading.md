@@ -219,7 +219,7 @@ SEATUNNEL_HOME/
 建议从这些类开始看：
 
 - `seatunnel-api/src/main/java/org/apache/seatunnel/api/table/factory/FactoryUtil.java`
-- `seatunnel-engine/seatunnel-engine-control-plane/seatunnel-engine-cluster-backends/seatunnel-engine-cluster-hazelcast/src/main/java/org/apache/seatunnel/engine/common/utils/FactoryUtil.java`
+- `seatunnel-engine/seatunnel-engine-control-plane/seatunnel-engine-cluster-hazelcast/src/main/java/org/apache/seatunnel/engine/common/utils/FactoryUtil.java`
 - `seatunnel-engine/seatunnel-engine-planner/src/main/java/org/apache/seatunnel/engine/core/classloader/ClassLoaderService.java`
 - `seatunnel-engine/seatunnel-engine-hazelcast-compat/src/main/java/org/apache/seatunnel/engine/core/classloader/DefaultClassLoaderService.java`
 - `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/rest/service/OptionRulesService.java`

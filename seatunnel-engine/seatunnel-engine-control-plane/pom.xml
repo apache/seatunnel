@@ -26,6 +26,6 @@
     <name>SeaTunnel : Engine : Zeta Control Plane</name>
     <modules>
         <module>seatunnel-engine-cluster-api</module>
-        <module>seatunnel-engine-cluster-backends/seatunnel-engine-cluster-hazelcast</module>
+        <module>seatunnel-engine-cluster-hazelcast</module>
     </modules>
 </project>

@@ -62,8 +62,7 @@ class ControlPlaneArchitectureTest {
                         rpc.resolve("seatunnel-engine-serializer-java"),
                         rpc.resolve("seatunnel-engine-serializer-protobuf"));
 
-        List<Path> implementations =
-                backendModules(control.resolve("seatunnel-engine-cluster-backends"));
+        List<Path> implementations = backendModules(control);
         implementations.addAll(backendModules(stores));
         implementations.removeAll(independentModules);
         implementations.remove(checkpointPlugins);

@@ -20,7 +20,6 @@
         <groupId>org.apache.seatunnel</groupId>
         <artifactId>seatunnel-engine-control-plane</artifactId>
         <version>${revision}</version>
-        <relativePath>../../pom.xml</relativePath>
     </parent>
     <artifactId>seatunnel-engine-cluster-hazelcast</artifactId>
     <name>SeaTunnel : Engine : Cluster : Hazelcast</name>

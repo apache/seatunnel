@@ -49,7 +49,7 @@ header:
     - 'seatunnel-engine/seatunnel-engine-hazelcast-compat/src/main/java/org/apache/seatunnel/engine/common/config/ConfigProvider.java'
     - 'seatunnel-engine/seatunnel-engine-hazelcast-compat/src/main/java/org/apache/seatunnel/engine/common/config/SeaTunnelConfigSections.java'
     - 'seatunnel-engine/seatunnel-engine-hazelcast-compat/src/main/java/org/apache/seatunnel/engine/common/config/YamlSeaTunnelConfigBuilder.java'
-    - 'seatunnel-engine/seatunnel-engine-control-plane/seatunnel-engine-cluster-backends/seatunnel-engine-cluster-hazelcast/src/main/java/org/apache/seatunnel/engine/common/utils/ExceptionUtil.java'
+    - 'seatunnel-engine/seatunnel-engine-control-plane/seatunnel-engine-cluster-hazelcast/src/main/java/org/apache/seatunnel/engine/common/utils/ExceptionUtil.java'
     - 'seatunnel-engine/seatunnel-engine-hazelcast-compat/src/main/java/org/apache/seatunnel/engine/server/operation/AsyncOperation.java'
     - 'seatunnel-engine/seatunnel-engine-hazelcast-compat/src/main/java/org/apache/seatunnel/engine/server/protocol/task/AbstractSeaTunnelMessageTask.java'
     - 'seatunnel-engine/seatunnel-engine-base/src/main/java/org/apache/seatunnel/engine/common/utils/PassiveCompletableFuture.java'
