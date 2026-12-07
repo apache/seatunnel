@@ -57,7 +57,12 @@
         </dependency>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>seatunnel-engine-store-api</artifactId>
+            <artifactId>seatunnel-engine-base</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.seatunnel</groupId>
+            <artifactId>checkpoint-storage-api</artifactId>
             <version>${project.version}</version>
         </dependency>
         <dependency>

@@ -27,13 +27,6 @@
     <modules>
         <module>seatunnel-engine-core</module>
         <module>seatunnel-engine-server</module>
-        <module>imap-storage-api</module>
-        <module>checkpoint-storage-api</module>
-        <module>imap-storage-file</module>
-        <module>checkpoint-storage-local-file</module>
-        <module>checkpoint-storage-hdfs</module>
-        <module>imap-storage-plugins</module>
-        <module>checkpoint-storage-plugins</module>
         <module>seatunnel-engine-storage</module>
         <module>seatunnel-engine-serializer</module>
         <module>serializer-api</module>

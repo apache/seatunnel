@@ -47,7 +47,8 @@ fi
 
 set +u
 CLASS_PATH=${APP_DIR}/connectors/*:${APP_JAR}:${APP_DIR}/lib/seatunnel-transforms-v2.jar
-for engine_jar in "${APP_DIR}"/lib/seatunnel-engine-*.jar; do
+for engine_jar in "${APP_DIR}"/lib/seatunnel-engine-*.jar \
+  "${APP_DIR}"/lib/imap-storage-file-*.jar "${APP_DIR}"/lib/checkpoint-storage-*.jar; do
   if [ -f "${engine_jar}" ]; then
     CLASS_PATH="${CLASS_PATH}:${engine_jar}"
   fi

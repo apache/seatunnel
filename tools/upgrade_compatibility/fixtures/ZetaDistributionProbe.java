@@ -45,40 +45,51 @@ public final class ZetaDistributionProbe {
         Path home = Paths.get(args[0]).toRealPath();
         checkEngineClasspath(home);
         Path lib = home.resolve("lib");
-        check(lib, "org.apache.seatunnel.engine.common.config.ConfigProvider", "hazelcast-compat");
-        check(lib, "org.apache.seatunnel.engine.client.SeaTunnelClient", "hazelcast-compat");
-        check(lib, "org.apache.seatunnel.engine.core.job.JobDAGInfo", "hazelcast-compat");
+        String compatibility = "seatunnel-engine-hazelcast-compat";
+        String cluster = "seatunnel-engine-cluster-hazelcast";
+        check(lib, "org.apache.seatunnel.engine.common.config.ConfigProvider", compatibility);
+        check(lib, "org.apache.seatunnel.engine.client.SeaTunnelClient", compatibility);
+        check(lib, "org.apache.seatunnel.engine.core.job.JobDAGInfo", compatibility);
         check(
                 lib,
                 "org.apache.seatunnel.engine.server.protocol.task.LegacyClientRequests",
-                "hazelcast-compat");
+                compatibility);
         check(
                 lib,
                 "org.apache.seatunnel.engine.server.HazelcastMemberProvider",
-                "hazelcast-compat");
+                compatibility);
         check(
                 lib,
                 "org.apache.seatunnel.engine.server.rest.service.LogService",
-                "hazelcast-compat");
+                compatibility);
         check(
                 lib,
                 "org.apache.seatunnel.engine.cluster.hazelcast.HazelcastClusterBackend",
-                "cluster-hazelcast");
+                cluster);
         check(
                 lib,
                 "org.apache.seatunnel.engine.server.common.statestore.checkpoint.hazelcast.HazelcastCheckpointOverviewStateStore",
-                "store-hazelcast");
-        check(lib, "org.apache.seatunnel.engine.imap.storage.file.IMapFileStorageFactory", "store-hazelcast-imap-file");
-        check(lib, "org.apache.seatunnel.engine.checkpoint.storage.localfile.LocalFileStorageFactory", "store-checkpoint-local-file");
-        check(lib, "org.apache.seatunnel.engine.checkpoint.storage.hdfs.HdfsStorageFactory", "store-checkpoint-hdfs");
-        Path vendor = check(lib, "com.hazelcast.cluster.impl.MemberImpl", "cluster-hazelcast");
+                "seatunnel-engine-store-hazelcast");
+        check(
+                lib,
+                "org.apache.seatunnel.engine.imap.storage.file.IMapFileStorageFactory",
+                "imap-storage-file");
+        check(
+                lib,
+                "org.apache.seatunnel.engine.checkpoint.storage.localfile.LocalFileStorageFactory",
+                "checkpoint-storage-local-file");
+        check(
+                lib,
+                "org.apache.seatunnel.engine.checkpoint.storage.hdfs.HdfsStorageFactory",
+                "checkpoint-storage-hdfs");
+        Path vendor = check(lib, "com.hazelcast.cluster.impl.MemberImpl", cluster);
         if (!vendor.getFileName().toString().endsWith("-vendor.jar")) {
             throw new AssertionError(
                     "Hazelcast classes must be loaded from the vendor jar: " + vendor);
         }
 
         // Upstream 5.1.7 includes this type; the minimized patched jar omits it.
-        check(lib, "com.hazelcast.client.config.ClientConfigRecognizer", "cluster-hazelcast");
+        check(lib, "com.hazelcast.client.config.ClientConfigRecognizer", cluster);
         Class.forName("com.hazelcast.cluster.impl.MemberImpl")
                 .getMethod("updateAttribute", java.util.Map.class);
     }
@@ -236,7 +247,7 @@ public final class ZetaDistributionProbe {
         JarURLConnection connection = (JarURLConnection) copies.get(0).openConnection();
         Path jar = Paths.get(connection.getJarFileURL().toURI());
         if (!jar.getParent().toRealPath().equals(lib.toRealPath())
-                || !jar.getFileName().toString().startsWith("seatunnel-engine-" + artifact + "-")) {
+                || !jar.getFileName().toString().startsWith(artifact + "-")) {
             throw new AssertionError("Unexpected provider of " + type + ": " + jar);
         }
         return jar;

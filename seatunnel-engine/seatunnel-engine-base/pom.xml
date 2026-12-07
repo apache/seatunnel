@@ -61,6 +61,12 @@
                             <goal>enforce</goal>
                         </goals>
                     </execution>
+                    <execution>
+                        <id>enforce-control-plane-api-direction</id>
+                        <goals>
+                            <goal>enforce</goal>
+                        </goals>
+                    </execution>
                 </executions>
             </plugin>
             <plugin>

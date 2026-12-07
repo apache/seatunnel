@@ -48,7 +48,7 @@ public final class LegacyStorageSpiProbe {
                         .filter(factory -> "hdfs".equals(factory.factoryIdentifier()))
                         .findFirst()
                         .orElseThrow();
-        checkProvider(maps, releasedJar, "seatunnel-engine-store-hazelcast-imap-file-");
+        checkProvider(maps, releasedJar, "imap-storage-file-");
         IMapStorage map =
                 maps.create(
                         Map.of(
@@ -67,12 +67,12 @@ public final class LegacyStorageSpiProbe {
         }
         checkCheckpoint(
                 "localfile",
-                "seatunnel-engine-store-checkpoint-local-file-",
+                "checkpoint-storage-local-file-",
                 root,
                 releasedJar,
                 write);
         checkCheckpoint(
-                "hdfs", "seatunnel-engine-store-checkpoint-hdfs-", root, releasedJar, write);
+                "hdfs", "checkpoint-storage-hdfs-", root, releasedJar, write);
     }
 
     private static void checkMap(IMapStorage map, Path root, boolean write) throws Exception {

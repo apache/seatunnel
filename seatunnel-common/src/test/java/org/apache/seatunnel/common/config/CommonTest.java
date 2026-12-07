@@ -59,6 +59,9 @@ public class CommonTest {
         Files.createFile(lib.resolve("seatunnel-engine-rocksdbjni-9.10.0.jar"));
         Files.createFile(
                 lib.resolve("seatunnel-engine-store-hazelcast-imap-file-3.1.1-SNAPSHOT.jar"));
+        Files.createFile(lib.resolve("imap-storage-file-3.1.1-SNAPSHOT.jar"));
+        Files.createFile(lib.resolve("checkpoint-storage-local-file-3.1.1-SNAPSHOT.jar"));
+        Files.createFile(lib.resolve("checkpoint-storage-hdfs-3.1.1-SNAPSHOT.jar"));
         Files.createFile(
                 lib.resolve("seatunnel-engine-cluster-hazelcast-3.1.1-SNAPSHOT-vendor.jar"));
         String original = Common.getSeaTunnelHome();

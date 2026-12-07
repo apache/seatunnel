@@ -98,7 +98,6 @@
                                         <includes>
                                             <include>org.apache.seatunnel:seatunnel-engine-rpc-core</include>
                                             <include>org.apache.seatunnel:seatunnel-engine-cluster-api</include>
-                                            <include>org.apache.seatunnel:seatunnel-engine-store-api</include>
                                             <include>*:*:*:*:test</include>
                                         </includes>
                                         <message>Bind concrete cluster, storage and RPC providers at engine startup.</message>

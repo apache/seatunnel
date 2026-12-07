@@ -25,10 +25,10 @@
     <packaging>pom</packaging>
     <name>SeaTunnel : Engine : Store Backends</name>
     <modules>
-        <module>seatunnel-engine-store-api</module>
         <module>seatunnel-engine-store-hazelcast</module>
-        <module>seatunnel-engine-store-hazelcast-imap-file</module>
-        <module>seatunnel-engine-store-checkpoint-local-file</module>
-        <module>seatunnel-engine-store-checkpoint-hdfs</module>
+        <module>checkpoint-storage-api</module>
+        <module>checkpoint-storage-plugins</module>
+        <module>imap-storage-api</module>
+        <module>imap-storage-plugins</module>
     </modules>
 </project>

@@ -35,10 +35,11 @@ SeaTunnel 3.1.0 配置继续启动 Hazelcast 后端。该后端负责成员管�
 
 | 制品 | 职责 |
 |---|---|
-| `seatunnel-engine-store-api` | 控制状态访问、`IMapStorageFactory` 和 `CheckpointStorageFactory` 契约 |
+| `seatunnel-engine-base` | Zeta 和成员存储后端共用的控制面状态接口 |
+| `imap-storage-api` 和 `checkpoint-storage-api` | 原有的 `IMapStorageFactory` 和 `CheckpointStorageFactory` SPI |
 | `seatunnel-engine-store-hazelcast` | 分布式恢复元数据和 Hazelcast `MapStore` 适配 |
-| `seatunnel-engine-store-hazelcast-imap-file` | Hazelcast IMap 的文件持久化和 WAL 重放，保留原 `IMapStorageFactory` 工厂标识 `hdfs` |
-| `seatunnel-engine-store-checkpoint-local-file` 和 `seatunnel-engine-store-checkpoint-hdfs` | 通过 `localfile` 或 `hdfs` 读写 Checkpoint 和 Savepoint |
+| `imap-storage-file` | Hazelcast IMap 的文件持久化和 WAL 重放，保留原 `IMapStorageFactory` 工厂标识 `hdfs` |
+| `checkpoint-storage-local-file` 和 `checkpoint-storage-hdfs` | 通过 `localfile` 或 `hdfs` 读写 Checkpoint 和 Savepoint |
 
 ## 1. Checkpoint 存储
 

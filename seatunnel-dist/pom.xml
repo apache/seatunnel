@@ -70,19 +70,19 @@
         </dependency>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>seatunnel-engine-store-hazelcast-imap-file</artifactId>
+            <artifactId>imap-storage-file</artifactId>
             <version>${project.version}</version>
             <scope>provided</scope>
         </dependency>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>seatunnel-engine-store-checkpoint-local-file</artifactId>
+            <artifactId>checkpoint-storage-local-file</artifactId>
             <version>${project.version}</version>
             <scope>provided</scope>
         </dependency>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>seatunnel-engine-store-checkpoint-hdfs</artifactId>
+            <artifactId>checkpoint-storage-hdfs</artifactId>
             <version>${project.version}</version>
             <scope>provided</scope>
         </dependency>

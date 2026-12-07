@@ -52,7 +52,8 @@ public class Common {
 
     private static final Pattern ENGINE_PROVIDER_JAR =
             Pattern.compile(
-                    "seatunnel-engine-(?:(?:cluster|store)-.+|hazelcast-compat|rocksdbjni)-[0-9].*\\.jar");
+                    "(?:seatunnel-engine-(?:(?:cluster|store)-.+|hazelcast-compat|rocksdbjni)"
+                            + "|imap-storage-file|checkpoint-storage-(?:hdfs|local-file))-[0-9].*\\.jar");
 
     private static final int PLUGIN_LIB_DIR_DEPTH = 3;
 

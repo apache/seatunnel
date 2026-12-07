@@ -31,9 +31,9 @@
                 <include>org.apache.seatunnel:seatunnel-engine-cluster-hazelcast:jar</include>
                 <include>org.apache.seatunnel:seatunnel-engine-store-hazelcast:jar</include>
                 <include>org.apache.seatunnel:seatunnel-engine-hazelcast-compat:jar</include>
-                <include>org.apache.seatunnel:seatunnel-engine-store-hazelcast-imap-file:jar</include>
-                <include>org.apache.seatunnel:seatunnel-engine-store-checkpoint-local-file:jar</include>
-                <include>org.apache.seatunnel:seatunnel-engine-store-checkpoint-hdfs:jar</include>
+                <include>org.apache.seatunnel:imap-storage-file:jar</include>
+                <include>org.apache.seatunnel:checkpoint-storage-local-file:jar</include>
+                <include>org.apache.seatunnel:checkpoint-storage-hdfs:jar</include>
             </includes>
         </dependencySet>
     </dependencySets>

@@ -50,11 +50,13 @@ class ControlPlaneArchitectureTest {
         Path rpc = engine.resolve("seatunnel-engine-rpc");
         Path gateways = rpc.resolve("seatunnel-engine-rpc-core");
         Path stores = engine.resolve("seatunnel-engine-store-backends");
-        Path storeApi = stores.resolve("seatunnel-engine-store-api");
+        Path checkpointPlugins = stores.resolve("checkpoint-storage-plugins");
+        Path imapPlugins = stores.resolve("imap-storage-plugins");
         List<Path> independentModules =
                 Arrays.asList(
                         control.resolve("seatunnel-engine-cluster-api"),
-                        storeApi,
+                        stores.resolve("checkpoint-storage-api"),
+                        stores.resolve("imap-storage-api"),
                         rpc.resolve("seatunnel-engine-protocol"),
                         rpc.resolve("seatunnel-engine-serializer-api"),
                         rpc.resolve("seatunnel-engine-serializer-java"),
@@ -63,7 +65,11 @@ class ControlPlaneArchitectureTest {
         List<Path> implementations =
                 backendModules(control.resolve("seatunnel-engine-cluster-backends"));
         implementations.addAll(backendModules(stores));
-        implementations.remove(storeApi);
+        implementations.removeAll(independentModules);
+        implementations.remove(checkpointPlugins);
+        implementations.remove(imapPlugins);
+        implementations.addAll(backendModules(checkpointPlugins));
+        implementations.addAll(backendModules(imapPlugins));
         implementations.add(engine.resolve("seatunnel-engine-hazelcast-compat"));
         Set<String> clusterAndStoreTypes = declaredTypes(implementations);
         List<Path> transports = backendModules(rpc);

@@ -26,7 +26,7 @@
     <dependencies>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>seatunnel-engine-store-api</artifactId>
+            <artifactId>imap-storage-api</artifactId>
             <version>${project.version}</version>
         </dependency>
         <dependency>
@@ -45,7 +45,7 @@
         </dependency>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>seatunnel-engine-store-hazelcast-imap-file</artifactId>
+            <artifactId>imap-storage-file</artifactId>
             <version>${project.version}</version>
             <scope>test</scope>
         </dependency>

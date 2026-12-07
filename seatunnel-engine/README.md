@@ -40,7 +40,7 @@ A distribution can install a different member provider. Its cluster configuratio
 
 `seatunnel-engine-client` publishes the Application submission APIs and platform service loader. `seatunnel-engine-common` publishes the shared configuration entry points used by 3.1.0 applications. Both retain their Maven coordinates, and the default Hazelcast SDK implementation is available through `seatunnel-engine-hazelcast-compat`.
 
-[seatunnel-engine-maven-compat](seatunnel-engine-maven-compat/pom.xml) publishes relocation POMs for renamed 3.1.0 artifacts. It also publishes the `imap-storage-plugins` and `checkpoint-storage-plugins` parent POMs used by external storage plugins.
+[seatunnel-engine-maven-compat](seatunnel-engine-maven-compat/pom.xml) publishes relocation POMs for renamed 3.1.0 artifacts. The [storage reactor](seatunnel-engine-store-backends/pom.xml) publishes the original Checkpoint and IMap APIs, plugins and plugin parents.
 
 ### Quick Start
 
