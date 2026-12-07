@@ -63,26 +63,6 @@ jobs:
       - name: Check license header
         uses: apache/skywalking-eyes@v0.5.0
 
-  architecture-check:
-    name: Architecture check
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '17'
-          cache: maven
-      - name: Build engine and connector inputs for architecture checks
-        run: |
-          connector_modules=$(python3 tools/architecture/check_connector_registration.py --maven-projects)
-          ./mvnw -B -T 1C -Pci -pl ":seatunnel-engine-client,$connector_modules" -am \
-            -Dmaven.test.skip=true -DskipUT=true \
-            -Dskip.ui=true -Dlicense.skipAddThirdParty=true package
-      - name: Run architecture checks
-        run: bash tools/architecture/check_architecture.sh
-
   code-style:
     name: Code style
     runs-on: ubuntu-latest
@@ -120,6 +100,27 @@ jobs:
           else
             echo "No .class files found in git repository."
           fi
+
+  architecture-check:
+    name: Architecture check
+    needs: [ code-style ]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: maven
+      - name: Build engine and connector inputs for architecture checks
+        run: |
+          connector_modules=$(python3 tools/architecture/check_connector_registration.py --maven-projects)
+          ./mvnw -B -T 1C -Pci -pl ":seatunnel-engine-client,$connector_modules" -am \
+            -Dmaven.test.skip=true -DskipUT=true \
+            -Dskip.ui=true -Dlicense.skipAddThirdParty=true package
+      - name: Run architecture checks
+        run: bash tools/architecture/check_architecture.sh
 
   helm-chart-check:
     name: Check Helm Chart
