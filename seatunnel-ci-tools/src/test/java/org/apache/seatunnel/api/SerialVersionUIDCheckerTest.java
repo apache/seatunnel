@@ -92,43 +92,7 @@ public class SerialVersionUIDCheckerTest {
                     + File.separator
                     + "config";
     private static final List<String> CHECKED_PATHS =
-            Arrays.asList(
-                    CONNECTOR_CDC_DIR,
-                    CONNECTOR_JDBC_CONFIG_DIR,
-                    "seatunnel-engine"
-                            + File.separator
-                            + "seatunnel-engine-core"
-                            + File.separator
-                            + JAVA_PATH_FRAGMENT
-                            + File.separator
-                            + "org"
-                            + File.separator
-                            + "apache"
-                            + File.separator
-                            + "seatunnel"
-                            + File.separator
-                            + "engine"
-                            + File.separator
-                            + "core"
-                            + File.separator
-                            + "job",
-                    "seatunnel-engine"
-                            + File.separator
-                            + "seatunnel-engine-common"
-                            + File.separator
-                            + JAVA_PATH_FRAGMENT
-                            + File.separator
-                            + "org"
-                            + File.separator
-                            + "apache"
-                            + File.separator
-                            + "seatunnel"
-                            + File.separator
-                            + "engine"
-                            + File.separator
-                            + "common"
-                            + File.separator
-                            + "job");
+            Arrays.asList(CONNECTOR_CDC_DIR, CONNECTOR_JDBC_CONFIG_DIR);
     private static final JavaParser JAVA_PARSER;
     // Classes visited by the type-argument path, which only asserts that a serialVersionUID
     // field exists. Tracked separately from fullyValidatedClasses so that the governed-class
@@ -260,9 +224,8 @@ public class SerialVersionUIDCheckerTest {
     }
 
     /**
-     * Check classes that are serialized in job graphs and state restore paths. Source/sink generic
-     * state remains checked, and concrete connector config/config-factory classes plus engine job
-     * graph classes are checked directly.
+     * Check connector configuration and source/sink state. Engine job classes are checked by the
+     * bytecode architecture gate.
      */
     private void checkClassPath(Path path, List<String> missingSerialVersionUID) {
         try {
@@ -299,9 +262,6 @@ public class SerialVersionUIDCheckerTest {
             if (isAbstractClass(typeDeclaration) || !isSerializable(typeDeclaration)) {
                 return false;
             }
-            if (isEngineJobClass(path)) {
-                return true;
-            }
             return isConnectorConfigOrFactory(typeDeclaration);
         } catch (Exception e) {
             LOG.warn(
@@ -311,46 +271,6 @@ public class SerialVersionUIDCheckerTest {
                     e);
             return false;
         }
-    }
-
-    private boolean isEngineJobClass(Path path) {
-        String pathString = path.toString();
-        return pathString.contains(
-                        "seatunnel-engine"
-                                + File.separator
-                                + "seatunnel-engine-core"
-                                + File.separator
-                                + JAVA_PATH_FRAGMENT
-                                + File.separator
-                                + "org"
-                                + File.separator
-                                + "apache"
-                                + File.separator
-                                + "seatunnel"
-                                + File.separator
-                                + "engine"
-                                + File.separator
-                                + "core"
-                                + File.separator
-                                + "job")
-                || pathString.contains(
-                        "seatunnel-engine"
-                                + File.separator
-                                + "seatunnel-engine-common"
-                                + File.separator
-                                + JAVA_PATH_FRAGMENT
-                                + File.separator
-                                + "org"
-                                + File.separator
-                                + "apache"
-                                + File.separator
-                                + "seatunnel"
-                                + File.separator
-                                + "engine"
-                                + File.separator
-                                + "common"
-                                + File.separator
-                                + "job");
     }
 
     private boolean isConnectorConfigOrFactory(ResolvedReferenceTypeDeclaration typeDeclaration) {
