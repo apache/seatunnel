@@ -24,8 +24,8 @@ fi
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 
 # Always check all connector registrations, also on pull requests with GITHUB_BASE_REF set.
-python3 tools/check_connector_registration.py --base-ref ''
-python3 -B -m unittest discover -s tools -p test_architecture_metadata.py
+python3 tools/architecture/check_connector_registration.py --base-ref ''
+python3 -B -m unittest discover -s tools/architecture
 
 # The caller supplies the production outputs needed by the bytecode rules.
 ./mvnw -B -Pci -pl :seatunnel-ci-tools \

@@ -30,7 +30,7 @@ from check_connector_registration import (
     build_dist_registered,
 )
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[2]
 ASSEMBLY_ROOT = REPO_ROOT / "seatunnel-dist/src/main/assembly"
 CONNECTOR = "connector-example"
 
@@ -42,10 +42,9 @@ class ConnectorRegistrationTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        self.script = self.root / "tools/check_connector_registration.py"
-        self.write("tools/check_connector_registration.py", (
-            REPO_ROOT / "tools/check_connector_registration.py"
-        ).read_text(encoding="utf-8"))
+        script = Path("tools/architecture/check_connector_registration.py")
+        self.script = self.root / script
+        self.write(script, (REPO_ROOT / script).read_text(encoding="utf-8"))
         self.write("seatunnel-connectors-v2/pom.xml", self.pom(
             f"<modules><module>{CONNECTOR}</module></modules>"
         ))

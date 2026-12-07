@@ -35,9 +35,9 @@ Modes of operation:
                      pre-existing omissions that are known and intentional.
 
 Usage:
-    python tools/check_connector_registration.py
-    python tools/check_connector_registration.py --base-ref origin/dev
-    python tools/check_connector_registration.py --base-ref upstream/dev
+    python tools/architecture/check_connector_registration.py
+    python tools/architecture/check_connector_registration.py --base-ref origin/dev
+    python tools/architecture/check_connector_registration.py --base-ref upstream/dev
 
 Exit codes:
     0 - All checked connectors pass all critical registration checks
@@ -50,6 +50,7 @@ import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 # ---------------------------------------------------------------------------
 # Exclusion sets: modules that are intentionally NOT standalone connectors
@@ -304,7 +305,7 @@ def parse_args():
 
 def main():
     args = parse_args()
-    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    repo_root = Path(__file__).resolve().parents[2]
     connectors_dir = os.path.join(repo_root, "seatunnel-connectors-v2")
     dist_pom = os.path.join(repo_root, "seatunnel-dist", "pom.xml")
     plugin_mapping = os.path.join(repo_root, "plugin-mapping.properties")

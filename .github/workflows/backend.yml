@@ -79,7 +79,7 @@ jobs:
           ./mvnw -B -Pci -pl :seatunnel-engine-client -am -Dmaven.test.skip=true -DskipUT=true \
             -Dskip.ui=true -Dlicense.skipAddThirdParty=true package
       - name: Check Java architecture and connector registration
-        run: bash tools/github/check_architecture.sh
+        run: bash tools/architecture/check_architecture.sh
 
   code-style:
     name: Code style
