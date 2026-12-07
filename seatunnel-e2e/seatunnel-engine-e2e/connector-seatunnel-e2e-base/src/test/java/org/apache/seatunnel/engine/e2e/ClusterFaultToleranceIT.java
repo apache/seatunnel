@@ -24,6 +24,7 @@ import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.FileUtils;
 import org.apache.seatunnel.e2e.sink.inmemory.InMemoryAggregatedCommitter;
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
+import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobExecutionEnvironment;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
@@ -215,14 +216,18 @@ public class ClusterFaultToleranceIT {
         return new ImmutablePair<>(targetDir, targetConfigFilePath);
     }
 
-    /** Returns the ID of the latest completed checkpoint of the job's only pipeline, or null. */
-    private static Long latestCheckpointId(HazelcastInstanceImpl node, long jobId)
-            throws Exception {
+    /** Returns the checkpoint storage of a node. It stays readable after the node shuts down. */
+    private static CheckpointStorage checkpointStorage(HazelcastInstanceImpl node) {
         SeaTunnelServer server = node.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+        return server.getCheckpointService().getCheckpointStorage();
+    }
+
+    /** Returns the ID of the latest completed checkpoint of the job's only pipeline, or null. */
+    private static Long latestCheckpointId(CheckpointStorage checkpointStorage, long jobId)
+            throws Exception {
         PipelineState state =
-                server.getCheckpointService()
-                        .getCheckpointStorage()
-                        .getLatestCheckpointByJobIdAndPipelineId(String.valueOf(jobId), "1");
+                checkpointStorage.getLatestCheckpointByJobIdAndPipelineId(
+                        String.valueOf(jobId), "1");
         return state == null ? null : state.getCheckpointId();
     }
 
@@ -1256,13 +1261,13 @@ public class ClusterFaultToleranceIT {
             Thread.sleep(5000);
             // Wait for a few completed checkpoints, so that a restore that started the checkpoint
             // IDs again from 1 would be told apart by the check after the restart.
-            long checkpointIdBeforeShutdown =
-                    Awaitility.await()
-                            .atMost(60, TimeUnit.SECONDS)
-                            .pollInterval(1, TimeUnit.SECONDS)
-                            .until(
-                                    () -> latestCheckpointId(finalNode, jobId),
-                                    checkpointId -> checkpointId != null && checkpointId >= 2);
+            CheckpointStorage checkpointStorage = checkpointStorage(finalNode);
+            Awaitility.await()
+                    .atMost(60, TimeUnit.SECONDS)
+                    .pollInterval(1, TimeUnit.SECONDS)
+                    .until(
+                            () -> latestCheckpointId(checkpointStorage, jobId),
+                            checkpointId -> checkpointId != null && checkpointId >= 2);
             // engine_checkpoint-id-map matches the engine* map-store config, but it is not written
             // to the IMap storage, next to the engine maps that are persisted.
             Assertions.assertTrue(
@@ -1277,6 +1282,9 @@ public class ClusterFaultToleranceIT {
             log.warn(
                     "==========================================All node is done========================================");
             Thread.sleep(10000);
+            // Read the baseline while no node is running: a checkpoint can still complete between
+            // an earlier read and the shutdown, and would then be taken for one of the restart.
+            long checkpointIdBeforeRestart = latestCheckpointId(checkpointStorage, jobId);
 
             node1 = SeaTunnelServerStarter.createHazelcastInstance(seaTunnelConfig);
 
@@ -1312,22 +1320,23 @@ public class ClusterFaultToleranceIT {
                             });
             // The checkpoint ID counter was not persisted, so the restore rebuilds it from the
             // latest completed checkpoint: the first checkpoint after the restart continues the
-            // IDs instead of starting again from 1.
+            // IDs instead of starting again from 1. The storage returns the checkpoint written
+            // last, so the first ID that differs from the baseline is one of the restart.
             long checkpointIdAfterRestore =
                     Awaitility.await()
                             .atMost(60, TimeUnit.SECONDS)
                             .pollInterval(1, TimeUnit.SECONDS)
                             .until(
-                                    () -> latestCheckpointId(restoreFinalNode, jobId),
+                                    () -> latestCheckpointId(checkpointStorage, jobId),
                                     checkpointId ->
                                             checkpointId != null
-                                                    && checkpointId != checkpointIdBeforeShutdown);
+                                                    && checkpointId != checkpointIdBeforeRestart);
             Assertions.assertTrue(
-                    checkpointIdAfterRestore > checkpointIdBeforeShutdown,
+                    checkpointIdAfterRestore > checkpointIdBeforeRestart,
                     "checkpoint "
                             + checkpointIdAfterRestore
                             + " after the restart does not continue from checkpoint "
-                            + checkpointIdBeforeShutdown);
+                            + checkpointIdBeforeRestart);
             // In the restore case, ensure that JabStatus is in the RUNNING state before calling
             // waitForJobComplete.
             CompletableFuture<JobStatus> waitForCompletableFuture =
