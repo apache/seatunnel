@@ -18,6 +18,7 @@
 package org.apache.seatunnel.installer;
 
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -37,6 +38,7 @@ import java.util.stream.Stream;
  * Verifies the connector installer download, integrity, cleanup, and Maven compatibility paths
  * without relying on an external artifact repository.
  */
+@Tag("installer")
 @EnabledOnOs({OS.LINUX, OS.MAC})
 public class InstallPluginScriptTest {
 
@@ -551,7 +553,7 @@ public class InstallPluginScriptTest {
     }
 
     /**
-     * Resolves a repository file when tests run from either the root project or seatunnel-dist.
+     * Resolves a repository file from the root project or a module's test working directory.
      *
      * @param relativePath repository-relative file path
      * @return resolved file path

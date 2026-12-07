@@ -17,9 +17,11 @@
 
 package org.apache.seatunnel.architecture;
 
+import org.apache.seatunnel.architecture.rules.EngineJobSerializationRules;
 import org.apache.seatunnel.architecture.rules.LibraryDependencyRules;
 
 import org.junit.jupiter.api.DynamicTest;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 
@@ -38,13 +40,14 @@ import static com.tngtech.archunit.base.DescribedPredicate.describe;
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.equivalentTo;
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAPackage;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
-import static org.apache.seatunnel.architecture.ArchitectureClasses.importClasses;
-import static org.apache.seatunnel.architecture.ArchitectureClasses.productionOutput;
+import static org.apache.seatunnel.utils.ArchitectureClasses.importClasses;
+import static org.apache.seatunnel.utils.ArchitectureClasses.productionOutput;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.DynamicTest.dynamicTest;
 
 /** Checks the production dependency boundaries in the current engine reactor. */
+@Tag("architecture")
 class EngineArchitectureTest {
     private static final String CORE = "org.apache.seatunnel.engine.core..";
     private static final String CLIENT = "org.apache.seatunnel.engine.client..";

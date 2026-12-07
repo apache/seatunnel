@@ -42,6 +42,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -54,6 +55,16 @@ public final class ConnectorMultiTableWriterRules {
             "org.apache.seatunnel.api.sink.SupportMultiTableSink";
     private static final String MULTI_TABLE_WRITER =
             "org.apache.seatunnel.api.sink.SupportMultiTableSinkWriter";
+    private static final String SCHEMA_EVOLUTION_SINK =
+            "org.apache.seatunnel.api.sink.SupportSchemaEvolutionSink";
+    private static final String SCHEMA_EVOLUTION_WRITER =
+            "org.apache.seatunnel.api.sink.SupportSchemaEvolutionSinkWriter";
+    private static final String MULTI_TABLE_WRAPPER =
+            "org.apache.seatunnel.api.sink.multitablesink.MultiTableSink";
+    private static final String SINK_FACTORY =
+            "org.apache.seatunnel.api.table.factory.TableSinkFactory";
+    private static final String SINK_FACTORY_CONTEXT =
+            "org.apache.seatunnel.api.table.factory.TableSinkFactoryContext";
     private static final String SINK_WRITER = "org.apache.seatunnel.api.sink.SinkWriter";
     private static final String WRITER = "L" + SINK_WRITER.replace('.', '/') + ";";
     private static final String CONTEXT = "Lorg/apache/seatunnel/api/sink/SinkWriter$Context;";
@@ -61,19 +72,98 @@ public final class ConnectorMultiTableWriterRules {
     private ConnectorMultiTableWriterRules() {}
 
     /**
-     * Checks both factory entry points for every concrete sink that advertises multi-table support.
+     * Enforces declared writer types for Factory-backed sinks and checks both multi-table entry
+     * points.
      */
-    public static void check(JavaClasses classes) throws IOException, AnalyzerException {
+    public static void check(JavaClasses classes, Set<String> registeredFactories)
+            throws IOException, AnalyzerException {
+        Set<String> declaredWriterSinks = factorySinks(classes, registeredFactories);
         WriterFactories factories = new WriterFactories(classes);
         for (JavaClass sink : classes) {
-            if (!sink.isAssignableTo(SINK)
-                    || !sink.isAssignableTo(MULTI_TABLE_SINK)
+            if (!sink.isAssignableTo(SINK)) {
+                continue;
+            }
+            boolean multiTable = sink.isAssignableTo(MULTI_TABLE_SINK);
+            boolean schemaEvolution =
+                    sink.isAssignableTo(SCHEMA_EVOLUTION_SINK)
+                            && !sink.getName().equals(MULTI_TABLE_WRAPPER);
+            boolean requiresDeclaration = declaredWriterSinks.contains(sink.getName());
+            if (requiresDeclaration && (multiTable || schemaEvolution)) {
+                checkDeclaredWriter(sink, multiTable, schemaEvolution);
+            }
+            if (!multiTable
+                    || sink.isInterface()
                     || sink.getModifiers().contains(JavaModifier.ABSTRACT)) {
                 continue;
             }
-            factories.check(sink, "createWriter", "(" + CONTEXT + ")" + WRITER);
+            if (!requiresDeclaration) {
+                factories.check(sink, "createWriter", "(" + CONTEXT + ")" + WRITER);
+            }
             factories.check(sink, "restoreWriter", "(" + CONTEXT + "Ljava/util/List;)" + WRITER);
         }
+    }
+
+    private static Set<String> factorySinks(JavaClasses classes, Set<String> providers) {
+        Set<String> sinks = new HashSet<>();
+        for (String provider : providers) {
+            if (!classes.contain(provider)) {
+                continue;
+            }
+            JavaClass factory = classes.get(provider);
+            String simpleName = factory.getSimpleName();
+            if (factory.isAssignableTo(SINK_FACTORY)
+                    && ConnectorSpecificationRules.isCheckedFactory(simpleName)
+                    && declaredMethod(factory, "createSink", SINK_FACTORY_CONTEXT).isPresent()) {
+                String sink = ConnectorSpecificationRules.sinkClassName(provider, simpleName);
+                assertTrue(
+                        classes.contain(sink) && classes.get(sink).isAssignableTo(SINK),
+                        () -> provider + " has no matching Sink class " + sink);
+                sinks.add(sink);
+            }
+        }
+        return sinks;
+    }
+
+    private static void checkDeclaredWriter(
+            JavaClass sink, boolean multiTable, boolean schemaEvolution) {
+        JavaMethod method =
+                declaredMethod(sink, "createWriter", SINK_WRITER + "$Context")
+                        .orElseThrow(
+                                () ->
+                                        new AssertionError(
+                                                sink.getName()
+                                                        + " must declare createWriter(Context)"));
+        if (multiTable) {
+            requireReturnType(sink, method, MULTI_TABLE_WRITER);
+        }
+        if (schemaEvolution) {
+            requireReturnType(sink, method, SCHEMA_EVOLUTION_WRITER);
+        }
+    }
+
+    private static void requireReturnType(JavaClass sink, JavaMethod method, String contract) {
+        assertTrue(
+                method.getRawReturnType().isAssignableTo(contract),
+                () ->
+                        sink.getName()
+                                + ".createWriter() must declare a return type implementing "
+                                + contract);
+    }
+
+    // Match the class/superclass lookup of the previous specification, ignoring javac bridges.
+    private static Optional<JavaMethod> declaredMethod(
+            JavaClass type, String name, String parameter) {
+        for (JavaClass owner : type.getClassHierarchy()) {
+            for (JavaMethod method : owner.getMethods()) {
+                if (method.getName().equals(name)
+                        && !method.getModifiers().contains(JavaModifier.BRIDGE)
+                        && method.getRawParameterTypes().size() == 1
+                        && method.getRawParameterTypes().get(0).getName().equals(parameter)) {
+                    return Optional.of(method);
+                }
+            }
+        }
+        return Optional.empty();
     }
 
     private static final class WriterFactories {

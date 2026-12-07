@@ -1,0 +1,188 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.seatunnel.architecture;
+
+import org.apache.seatunnel.architecture.rules.ConnectorSpecificationRules;
+import org.apache.seatunnel.architecture.rules.FactoryRegistrationRules;
+
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+
+import java.io.IOException;
+import java.io.Reader;
+import java.lang.reflect.Method;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.Locale;
+import java.util.Properties;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** Loads registered factories on the Maven test classpath of their owning module. */
+@EnabledIfSystemProperty(named = "architecture.moduleFactoryChecks", matches = "true")
+@Tag("architecture")
+class PluginFactorySpecificationTest {
+    private static final String SOURCE = "org.apache.seatunnel.api.source.SeaTunnelSource";
+    private static final String SINK = "org.apache.seatunnel.api.sink.SeaTunnelSink";
+    private static final String TRANSFORM = "org.apache.seatunnel.api.transform.SeaTunnelTransform";
+    private static final String FACTORY_PACKAGE = "org.apache.seatunnel.api.table.factory.";
+    private static final String TRANSFORM_OPTIONS =
+            "org.apache.seatunnel.transform.common.TransformCommonOptions";
+
+    @Test
+    void registeredFactoriesFollowTheirSpecifications() throws Exception {
+        Path repository = Paths.get(System.getProperty("architecture.repoRoot")).toRealPath();
+        Path module = Paths.get("").toRealPath();
+        Path services = module.resolve("target/classes/META-INF/services");
+
+        Set<String> legacyTransforms = readProviders(services.resolve(TRANSFORM));
+        assertTrue(
+                legacyTransforms.isEmpty(),
+                () -> "Transform providers must use the Factory SPI: " + legacyTransforms);
+        if (module.equals(repository.resolve("seatunnel-transforms-v2"))) {
+            checkTransforms(services);
+            return;
+        }
+
+        boolean connector = module.startsWith(repository.resolve("seatunnel-connectors-v2"));
+        assertTrue(
+                connector || module.equals(repository.resolve("seatunnel-api")),
+                () -> "Unexpected Factory check module " + module);
+        checkConnectors(repository, services, connector);
+    }
+
+    private static void checkConnectors(Path repository, Path services, boolean connector)
+            throws Exception {
+        Class<?> sourceFactory = Class.forName(FACTORY_PACKAGE + "TableSourceFactory");
+        Class<?> sinkFactory = Class.forName(FACTORY_PACKAGE + "TableSinkFactory");
+        Method identifier =
+                Class.forName(FactoryRegistrationRules.FACTORY).getMethod("factoryIdentifier");
+        Set<String> actual = new HashSet<>();
+        Properties spi = new Properties();
+        for (String name : readProviders(services.resolve(FactoryRegistrationRules.FACTORY))) {
+            Class<?> provider =
+                    Class.forName(
+                            name, false, PluginFactorySpecificationTest.class.getClassLoader());
+            boolean source = sourceFactory.isAssignableFrom(provider);
+            boolean sink = sinkFactory.isAssignableFrom(provider);
+            if (!source && !sink) {
+                continue;
+            }
+            Object factory = provider.getConstructor().newInstance();
+            String id = (String) identifier.invoke(factory);
+            if (source) {
+                addMapping(actual, "source", id, name);
+                if (ConnectorSpecificationRules.checkSource(factory, sourceFactory)) {
+                    ConnectorSpiConflictTest.recordFactory(spi, "source", id, name);
+                }
+            }
+            if (sink) {
+                addMapping(actual, "sink", id, name);
+                if (ConnectorSpecificationRules.checkSink(factory)) {
+                    ConnectorSpiConflictTest.recordFactory(spi, "sink", id, name);
+                }
+            }
+        }
+        String artifact = System.getProperty("architecture.artifactId");
+        if (connector) {
+            Properties mappings = new Properties();
+            try (Reader reader =
+                    Files.newBufferedReader(repository.resolve("plugin-mapping.properties"))) {
+                mappings.load(reader);
+            }
+            checkMappings(artifact, mappings, actual);
+        }
+        recordLegacyProviders(services, SOURCE, "source", spi);
+        recordLegacyProviders(services, SINK, "sink", spi);
+        ConnectorSpiConflictTest.write(
+                Paths.get(System.getProperty("architecture.spiReports")), artifact, spi);
+    }
+
+    private static void checkTransforms(Path services) throws Exception {
+        Class<?> transformFactory = Class.forName(FACTORY_PACKAGE + "TableTransformFactory");
+        Object option = Class.forName(TRANSFORM_OPTIONS).getField("MULTI_TABLES").get(null);
+        Set<String> providers = readProviders(services.resolve(FactoryRegistrationRules.FACTORY));
+        assertTrue(!providers.isEmpty(), "No registered Transform factories");
+        for (String name : providers) {
+            Object factory =
+                    Class.forName(name).asSubclass(transformFactory).getConstructor().newInstance();
+            ConnectorSpecificationRules.checkTransformOption(factory, option);
+        }
+    }
+
+    /** Checks both directions, so swapping names between registered artifacts fails. */
+    static void checkMappings(String artifact, Properties mappings, Set<String> actual) {
+        Set<String> expected = new HashSet<>();
+        for (String key : mappings.stringPropertyNames()) {
+            if (artifact.equals(mappings.getProperty(key))) {
+                expected.add(key.toLowerCase(Locale.ROOT));
+            }
+        }
+        if (!actual.equals(expected)) {
+            Set<String> missing = new TreeSet<>(actual);
+            missing.removeAll(expected);
+            Set<String> stale = new TreeSet<>(expected);
+            stale.removeAll(actual);
+            throw new IllegalStateException(
+                    artifact + ": missing mappings " + missing + ", stale mappings " + stale);
+        }
+    }
+
+    /** Reads owned service entries as ServiceLoader does, including comments and duplicates. */
+    static Set<String> readProviders(Path services) throws IOException {
+        if (Files.notExists(services)) {
+            return Collections.emptySet();
+        }
+        try (Stream<String> lines = Files.lines(services)) {
+            return lines.map(line -> line.split("#", 2)[0].trim())
+                    .filter(name -> !name.isEmpty())
+                    .collect(Collectors.toCollection(LinkedHashSet::new));
+        }
+    }
+
+    private static void recordLegacyProviders(
+            Path services, String service, String role, Properties entries) throws Exception {
+        Set<String> providers = readProviders(services.resolve(service));
+        if (providers.isEmpty()) {
+            return;
+        }
+        Class<?> type = Class.forName(service);
+        Method pluginName = type.getMethod("getPluginName");
+        for (String name : providers) {
+            Object provider = Class.forName(name).asSubclass(type).getConstructor().newInstance();
+            ConnectorSpiConflictTest.recordLegacy(
+                    entries, role, (String) pluginName.invoke(provider), name);
+        }
+    }
+
+    private static void addMapping(Set<String> mappings, String role, String id, String provider) {
+        String key = "seatunnel." + role + "." + id.toLowerCase(Locale.ROOT);
+        if (!mappings.add(key)) {
+            throw new IllegalStateException(provider + " duplicates factory mapping " + key);
+        }
+    }
+}

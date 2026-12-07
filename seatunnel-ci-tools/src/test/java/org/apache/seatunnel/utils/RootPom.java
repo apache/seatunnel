@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.architecture;
+package org.apache.seatunnel.utils;
 
 import org.w3c.dom.Document;
 
@@ -25,17 +25,17 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 
 /** Reads checked-in POMs without applying Maven profiles or property overrides. */
-final class RootPom {
-    /** Prevents instantiation of the static POM reader. */
+public final class RootPom {
+
     private RootPom() {}
 
     /** Reads the project root POM from the CI-tools test working directory. */
-    static Document read() throws Exception {
+    public static Document read() throws Exception {
         return read(Paths.get("..", "pom.xml"));
     }
 
     /** Parses a checked-in POM with external XML entities disabled. */
-    static Document read(Path pom) throws Exception {
+    public static Document read(Path pom) throws Exception {
         DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
         factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
         factory.setFeature("http://xml.org/sax/features/external-general-entities", false);

@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.architecture;
+package org.apache.seatunnel.utils;
 
 import com.tngtech.archunit.ArchConfiguration;
 import com.tngtech.archunit.core.domain.JavaClasses;
@@ -32,19 +32,19 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Imports selected Maven outputs without resolving types against the CI tool's classpath. */
-final class ArchitectureClasses {
-    /** Prevents instantiation of the static bytecode-import helpers. */
+public final class ArchitectureClasses {
+
     private ArchitectureClasses() {}
 
     /** Defaults to the parent of the CI-tools module, where Surefire runs the tests. */
-    static Path repositoryRoot() {
+    public static Path repositoryRoot() {
         return Paths.get(System.getProperty("architecture.repoRoot", ".."))
                 .toAbsolutePath()
                 .normalize();
     }
 
     /** Rejects missing or empty production outputs so an unbuilt module cannot pass a rule. */
-    static Path productionOutput(String module) {
+    public static Path productionOutput(String module) {
         Path output = repositoryRoot().resolve(module).resolve("target/classes");
         assertTrue(Files.isDirectory(output), () -> "Missing compiled classes: " + output);
         try (Stream<Path> entries = Files.walk(output)) {
@@ -69,7 +69,7 @@ final class ArchitectureClasses {
     /**
      * Imports the supplied outputs together without looking up dependencies on the test classpath.
      */
-    static JavaClasses importClasses(Path... paths) {
+    public static JavaClasses importClasses(Path... paths) {
         JavaClasses classes =
                 ArchConfiguration.withThreadLocalScope(
                         configuration -> {

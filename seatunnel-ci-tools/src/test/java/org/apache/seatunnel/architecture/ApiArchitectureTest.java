@@ -20,16 +20,18 @@ package org.apache.seatunnel.architecture;
 import org.apache.seatunnel.architecture.rules.LibraryDependencyRules;
 import org.apache.seatunnel.architecture.rules.MultiTableSinkRules;
 
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import com.tngtech.archunit.core.domain.JavaClasses;
 
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.fields;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
-import static org.apache.seatunnel.architecture.ArchitectureClasses.importClasses;
-import static org.apache.seatunnel.architecture.ArchitectureClasses.productionOutput;
+import static org.apache.seatunnel.utils.ArchitectureClasses.importClasses;
+import static org.apache.seatunnel.utils.ArchitectureClasses.productionOutput;
 
 /** Checks public API isolation and the declaration of shared configuration options. */
+@Tag("architecture")
 class ApiArchitectureTest {
     private static final String OPTION = "org.apache.seatunnel.api.configuration.Option";
 

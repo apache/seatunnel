@@ -17,12 +17,16 @@
 
 package org.apache.seatunnel.architecture;
 
+import org.apache.seatunnel.architecture.rules.ConnectorMultiTableSinkCapabilityRules;
 import org.apache.seatunnel.architecture.rules.ConnectorMultiTableWriterRules;
 import org.apache.seatunnel.architecture.rules.ConnectorOptionRules;
+import org.apache.seatunnel.architecture.rules.FactoryRegistrationRules;
 import org.apache.seatunnel.architecture.rules.LibraryDependencyRules;
 
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
@@ -31,6 +35,9 @@ import com.tngtech.archunit.lang.ArchCondition;
 import com.tngtech.archunit.lang.ConditionEvents;
 import com.tngtech.archunit.lang.SimpleConditionEvent;
 
+import javax.tools.ToolProvider;
+
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
@@ -43,28 +50,30 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 import static com.tngtech.archunit.base.DescribedPredicate.describe;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
-import static org.apache.seatunnel.architecture.ArchitectureClasses.importClasses;
-import static org.apache.seatunnel.architecture.ArchitectureClasses.productionOutput;
-import static org.apache.seatunnel.architecture.ArchitectureClasses.repositoryRoot;
+import static org.apache.seatunnel.utils.ArchitectureClasses.importClasses;
+import static org.apache.seatunnel.utils.ArchitectureClasses.productionOutput;
+import static org.apache.seatunnel.utils.ArchitectureClasses.repositoryRoot;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Checks connector Options, library dependencies, plugin registration, and writer contracts. */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@Tag("architecture")
 class ConnectorArchitectureTest {
     private static final String CONNECTOR_PACKAGES = "org.apache.seatunnel.connectors..";
     private static final String CONNECTOR_MODULES = "seatunnel-connectors-v2";
-    private static final String FACTORY = "org.apache.seatunnel.api.table.factory.Factory";
     // HighGo uses the PostgreSQL dialect and catalog (#8282). Do not change JDBC discovery
     // by auto-registering its unused catalog factory as part of this rule.
     private static final String HIGHGO_CATALOG_FACTORY =
@@ -72,8 +81,15 @@ class ConnectorArchitectureTest {
     private static final String SOURCE = "org.apache.seatunnel.api.source.SeaTunnelSource";
     private static final String SINK = "org.apache.seatunnel.api.sink.SeaTunnelSink";
 
+    private static final String FIXTURE =
+            "org.apache.seatunnel.architecture.fixtures.ConnectorRuleFixtures$";
+
+    @TempDir private static Path fixtureOutput;
+
+    private JavaClasses fixtureClasses;
     private List<Path> connectorOutputs;
     private JavaClasses compiledConnectors;
+    private Map<Path, Set<String>> connectorRegistrations;
 
     /** Checks Options companions across connector sources without requiring compiled classes. */
     @Test
@@ -109,46 +125,130 @@ class ConnectorArchitectureTest {
      */
     @Test
     void compiledConnectorFactoriesMatchRegistration() throws Exception {
-        Path repository = repositoryRoot();
-        List<Path> outputs = connectorOutputs();
-        JavaClasses types = compiledConnectors();
-        List<JavaClass> factories =
-                types.stream()
-                        .filter(type -> isConcrete(type) && type.isAssignableTo(FACTORY))
-                        .collect(Collectors.toList());
-        assertTrue(!factories.isEmpty(), "No connector Factory implementations found");
-
-        List<String> violations = new ArrayList<>();
-        for (Path output : outputs) {
-            Path services = output.resolve("META-INF/services").resolve(FACTORY);
-            Set<String> providers = readProviders(services);
-            Path servicePath = repository.relativize(services);
-            for (JavaClass factory : factories) {
-                String name = factory.getName();
-                if (hasCompiledClass(output, name)
-                        && !providers.contains(name)
-                        && !name.equals(HIGHGO_CATALOG_FACTORY)) {
-                    violations.add(servicePath + " is missing " + name);
-                }
-            }
-            for (String provider : providers) {
-                if (!hasCompiledClass(output, provider)
-                        || !types.contain(provider)
-                        || !isServiceProvider(types.get(provider))) {
-                    violations.add(
-                            servicePath + " registers a missing or invalid factory " + provider);
-                }
-            }
-        }
-        assertTrue(violations.isEmpty(), () -> String.join("\n", violations));
+        FactoryRegistrationRules.check(
+                repositoryRoot(),
+                compiledConnectors(),
+                connectorRegistrations(),
+                FactoryRegistrationRules.FACTORY,
+                Collections.singleton(HIGHGO_CATALOG_FACTORY));
     }
 
     @Test
     void multiTableConnectorsCreateAndRestoreSupportedWriters() throws Exception {
-        ConnectorMultiTableWriterRules.check(compiledConnectors());
+        Set<String> registered =
+                connectorRegistrations().values().stream()
+                        .flatMap(Set::stream)
+                        .collect(Collectors.toSet());
+        registered.addAll(
+                PluginFactorySpecificationTest.readProviders(
+                        FactoryRegistrationRules.serviceFile(productionOutput("seatunnel-api"))));
+        ConnectorMultiTableWriterRules.check(compiledConnectors(), registered);
     }
 
-    /** Imports the production bytecode once for the factory and writer checks. */
+    @Test
+    void multiTableConnectorsUseKnownPublicSinkCapabilities() throws Exception {
+        ConnectorMultiTableSinkCapabilityRules.check(
+                compiledConnectors(), productionOutput("seatunnel-api"));
+    }
+
+    @Test
+    void factoryBackedSinkMustDeclareItsMultiTableWriter() throws Exception {
+        JavaClasses fixtures = connectorFixtures("GenericWriterSink", "GenericWriterSinkFactory");
+        ConnectorMultiTableWriterRules.check(fixtures, Collections.emptySet());
+        AssertionError error =
+                assertThrows(
+                        AssertionError.class,
+                        () ->
+                                ConnectorMultiTableWriterRules.check(
+                                        fixtures,
+                                        Collections.singleton(
+                                                FIXTURE + "GenericWriterSinkFactory")));
+        assertTrue(
+                error.getMessage()
+                        .contains("createWriter() must declare a return type implementing"));
+    }
+
+    @Test
+    void restoreStillRequiresAMultiTableWriterWithACovariantCreateWriter() throws Exception {
+        JavaClasses fixtures = connectorFixtures("InvalidRestoreSink");
+        AssertionError error =
+                assertThrows(
+                        AssertionError.class,
+                        () ->
+                                ConnectorMultiTableWriterRules.check(
+                                        fixtures, Collections.emptySet()));
+        assertTrue(error.getMessage().contains(FIXTURE + "InvalidRestoreSink.restoreWriter"));
+    }
+
+    @Test
+    void newPublicCapabilitiesAreReportedEvenWhenInherited() throws Exception {
+        JavaClasses fixtures =
+                connectorFixtures(
+                        "UnknownCapabilitySink", "InheritedCapabilitySink",
+                        "AllowedCapabilitySink", "OrdinarySink");
+        AssertionError error =
+                assertThrows(
+                        AssertionError.class,
+                        () ->
+                                ConnectorMultiTableSinkCapabilityRules.check(
+                                        fixtures, productionOutput("seatunnel-api")));
+        String capability = " implements " + "org.apache.seatunnel.api.sink.SupportResourceShare";
+        assertTrue(error.getMessage().contains(FIXTURE + "UnknownCapabilitySink" + capability));
+        assertTrue(error.getMessage().contains(FIXTURE + "InheritedCapabilitySink" + capability));
+        assertTrue(error.getMessage().contains("dev@seatunnel.apache.org"));
+        assertFalse(error.getMessage().contains(FIXTURE + "AllowedCapabilitySink"));
+        assertFalse(error.getMessage().contains(FIXTURE + "OrdinarySink"));
+    }
+
+    private JavaClasses connectorFixtures(String... names) {
+        if (fixtureClasses == null) {
+            Path api = productionOutput("seatunnel-api");
+            Path source =
+                    repositoryRoot()
+                            .resolve(
+                                    "seatunnel-ci-tools/src/test/fixtures/ConnectorRuleFixtures.java");
+            String classpath = api + File.pathSeparator + productionOutput("seatunnel-common");
+            int exit =
+                    ToolProvider.getSystemJavaCompiler()
+                            .run(
+                                    null,
+                                    null,
+                                    null,
+                                    "-classpath",
+                                    classpath,
+                                    "-d",
+                                    fixtureOutput.toString(),
+                                    source.toString());
+            assertEquals(0, exit, "Could not compile the architecture test fixtures");
+            fixtureClasses = importClasses(api, fixtureOutput);
+        }
+        Set<String> selected =
+                Arrays.stream(names).map(name -> FIXTURE + name).collect(Collectors.toSet());
+        selected.add(FIXTURE + "FixtureWriter");
+        selected.add(FIXTURE + "PlainWriter");
+        return fixtureClasses.that(
+                describe(
+                        "API and selected fixture classes",
+                        type ->
+                                type.getPackageName().startsWith("org.apache.seatunnel.api")
+                                        || selected.contains(type.getName())));
+    }
+
+    private Map<Path, Set<String>> connectorRegistrations() throws IOException {
+        if (connectorRegistrations == null) {
+            Map<Path, Set<String>> registrations = new LinkedHashMap<>();
+            for (Path output : connectorOutputs()) {
+                registrations.put(
+                        output,
+                        PluginFactorySpecificationTest.readProviders(
+                                FactoryRegistrationRules.serviceFile(output)));
+            }
+            connectorRegistrations = registrations;
+        }
+        return connectorRegistrations;
+    }
+
+    /** Imports the production bytecode once for the connector architecture checks. */
     private JavaClasses compiledConnectors() throws IOException {
         if (compiledConnectors == null) {
             List<Path> classpath = new ArrayList<>(connectorOutputs());
@@ -195,7 +295,7 @@ class ConnectorArchitectureTest {
                 assertThrows(
                         IllegalStateException.class,
                         () ->
-                                ConnectorFactoryMappings.checkMappings(
+                                PluginFactorySpecificationTest.checkMappings(
                                         "connector-example", mappings, discovered));
         assertTrue(error.getMessage().contains("missing mappings [seatunnel.sink.example]"));
     }
@@ -210,7 +310,7 @@ class ConnectorArchitectureTest {
                     assertThrows(
                             IllegalStateException.class,
                             () ->
-                                    ConnectorFactoryMappings.checkMappings(
+                                    PluginFactorySpecificationTest.checkMappings(
                                             "connector-" + id,
                                             mappings,
                                             Collections.singleton("seatunnel.sink." + id)));
@@ -279,35 +379,6 @@ class ConnectorArchitectureTest {
         Collections.sort(outputs);
         connectorOutputs = outputs;
         return connectorOutputs;
-    }
-
-    /** Reads ServiceLoader entries, treating an absent descriptor as an empty registration. */
-    private static Set<String> readProviders(Path services) throws IOException {
-        if (Files.notExists(services)) {
-            return Collections.emptySet();
-        }
-        try (Stream<String> lines = Files.lines(services)) {
-            return lines.map(line -> line.split("#", 2)[0].trim())
-                    .filter(name -> !name.isEmpty())
-                    .collect(Collectors.toSet());
-        }
-    }
-
-    /** Checks local ownership rather than mere visibility in the combined bytecode import. */
-    private static boolean hasCompiledClass(Path output, String className) {
-        return Files.isRegularFile(output.resolve(className.replace('.', '/') + ".class"));
-    }
-
-    /** Checks type, visibility and constructor requirements without instantiating the provider. */
-    private static boolean isServiceProvider(JavaClass type) {
-        return isConcrete(type)
-                && type.isAssignableTo(FACTORY)
-                && type.getModifiers().contains(JavaModifier.PUBLIC)
-                && type.getConstructors().stream()
-                        .anyMatch(
-                                constructor ->
-                                        constructor.getModifiers().contains(JavaModifier.PUBLIC)
-                                                && constructor.getRawParameterTypes().isEmpty());
     }
 
     /** Reports a missing Options companion using the source file's name, including nested types. */

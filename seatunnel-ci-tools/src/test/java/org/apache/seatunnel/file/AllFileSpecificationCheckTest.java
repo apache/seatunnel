@@ -18,6 +18,7 @@
 package org.apache.seatunnel.file;
 
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -39,6 +40,7 @@ import java.util.stream.Stream;
 
 @Slf4j
 @DisabledOnOs(OS.WINDOWS)
+@Tag("architecture")
 public class AllFileSpecificationCheckTest {
 
     private static Map<String, List<String>> fileContents;

@@ -28,15 +28,16 @@ fi
 python3 tools/architecture/check_connector_registration.py --base-ref ''
 python3 -B -m unittest discover -s tools/architecture
 
-# The bytecode tests report the module path if its production classes are missing.
-# This also compiles the Factory verifier along with the other CI-tools tests.
-./mvnw -B -Pci -pl :seatunnel-ci-tools -DfailIfNoTests=true test
+# Compile the shared JUnit test before running it on each module's own test classpath.
+./mvnw -B -Pci -pl :seatunnel-ci-tools test-compile
 
 connectors=$(python3 tools/architecture/check_connector_registration.py --maven-projects)
-verifier="$root/seatunnel-ci-tools/target/test-classes"
-separator=:
-case "$(uname -s)" in CYGWIN*|MINGW*|MSYS*) separator=';' ;; esac
-./mvnw -B -T 1C -Pci -pl "$connectors" \
-    org.codehaus.mojo:exec-maven-plugin:3.0.0:exec \
-    -Dexec.executable=java -Dexec.classpathScope=test \
-    "-Dexec.args=-classpath \"$verifier$separator%classpath\" org.apache.seatunnel.architecture.ConnectorFactoryMappings \"$root\" \${project.artifactId}"
+spi_reports=$(mktemp -d)
+trap 'rm -rf -- "$spi_reports"' EXIT
+./mvnw -B -T 1C -Pci,architecture-factories -pl ":seatunnel-api,$connectors,:seatunnel-transforms-v2" \
+    -Dgroups=architecture -Dtest=PluginFactorySpecificationTest -Dsurefire.failIfNoSpecifiedTests=true \
+    "-Darchitecture.testClassesDirectory=$root/seatunnel-ci-tools/target/test-classes" \
+    "-Darchitecture.repoRoot=$root" "-Darchitecture.spiReports=$spi_reports" surefire:test
+
+./mvnw -B -Pci -pl :seatunnel-ci-tools -Dgroups=architecture -DfailIfNoTests=true \
+    "-Darchitecture.spiReports=$spi_reports" test

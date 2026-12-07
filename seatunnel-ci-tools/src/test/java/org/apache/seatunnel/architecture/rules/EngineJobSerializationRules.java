@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.architecture;
+package org.apache.seatunnel.architecture.rules;
 
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
@@ -38,12 +38,12 @@ import static com.tngtech.archunit.base.DescribedPredicate.describe;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 
 /** Keeps the serialized job-state contract in the production engine bytecode checks. */
-final class EngineJobSerializationRules {
+public final class EngineJobSerializationRules {
     /** Prevents instantiation of the static serialization rules. */
     private EngineJobSerializationRules() {}
 
     /** Requires concrete serializable job classes to declare a valid static final long UID. */
-    static void check(JavaClasses types) {
+    public static void check(JavaClasses types) {
         classes()
                 .that()
                 .resideInAnyPackage(
