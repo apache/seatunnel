@@ -27,7 +27,7 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 python3 tools/architecture/check_connector_registration.py --base-ref ''
 python3 -B -m unittest discover -s tools/architecture
 
-# The caller supplies the production outputs needed by the bytecode rules.
+# Run every CI-tools test. The caller supplies the outputs needed by the bytecode rules.
 ./mvnw -B -Pci -pl :seatunnel-ci-tools \
-    -Dgroups=architecture -Dci.test.excludedTags= -DfailIfNoTests=true \
+    -Dci.test.excludedTags= -DfailIfNoTests=true \
     -Darchitecture.repoRoot="$PWD" test

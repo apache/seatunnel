@@ -97,12 +97,6 @@ jobs:
           java-version: '17'
       - name: Check code style
         run: ./mvnw --batch-mode --quiet --no-snapshot-updates clean spotless:check
-      - name: Check code specification
-        run: >-
-          ./mvnw -B -T 1 clean test -Dlicense.skipAddThirdParty=true -pl seatunnel-ci-tools -am
-          --no-snapshot-updates -Dci.test.excludedTags=architecture
-        env:
-          MAVEN_OPTS: -Xmx512m
       - name: Check CI scope rules
         run: python3 -m unittest discover -s tools/update_modules_check -p 'test_*.py'
       - name: Check for .class files in git
