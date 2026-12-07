@@ -1070,8 +1070,10 @@ class ClarifaiIT extends TestSuiteBase {
         }
 
         private Container.ExecResult probe(String mode) throws Exception {
-            ContainerUtil.copyAllConnectorJarToContainer(
+            // The packaged probe uses the same connector artifacts as the Clarifai job.
+            ContainerUtil.copyConnectorJarToContainer(
                     server,
+                    "/clarifai.conf",
                     getConnectorModulePath(),
                     getConnectorNamePrefix(),
                     getConnectorType(),
