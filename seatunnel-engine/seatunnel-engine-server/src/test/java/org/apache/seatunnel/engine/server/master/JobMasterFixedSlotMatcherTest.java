@@ -51,6 +51,8 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -519,6 +521,53 @@ public class JobMasterFixedSlotMatcherTest
             releasePreAppliedSlots(resourceManager, jobMaster, jobId);
             resourceManager.releaseResources(jobId + 1, blockerSlots).join();
         }
+    }
+
+    /**
+     * Whole-job capacity has to be measured over the workers the job may actually use. A tagged job
+     * whose eligible workers can never hold its demand would otherwise be classified as placeable
+     * as a whole because the cluster-wide total is large enough, and would then wait forever
+     * instead of being admitted pipeline by pipeline.
+     */
+    @Test
+    void wholeJobCapacityCountsOnlyEligibleWorkers() throws Exception {
+        long jobId = instance.getFlakeIdGenerator("fixed-slot-eligible-capacity").newId();
+        ResourceManager resourceManager = mock(ResourceManager.class);
+
+        // The cluster as a whole reports five fixed slots, but only two are on workers this job may
+        // use. The fixture pipeline needs three task groups.
+        WorkerProfile unrelatedWorker = new WorkerProfile(new Address("localhost", 1));
+        unrelatedWorker.setAssignedSlots(new SlotProfile[0]);
+        unrelatedWorker.setUnassignedSlots(new SlotProfile[SLOT_NUM]);
+        ConcurrentMap<Address, WorkerProfile> registry = new ConcurrentHashMap<>();
+        registry.put(unrelatedWorker.getAddress(), unrelatedWorker);
+        when(resourceManager.getRegisterWorker()).thenReturn(registry);
+        when(resourceManager.getAssignedSlots(any())).thenReturn(Collections.emptyList());
+        when(resourceManager.getUnassignedSlots(any()))
+                .thenReturn(slotProfiles(2), slotProfiles(3));
+
+        JobMaster jobMaster =
+                newJobMaster(
+                        jobId,
+                        resourceManager,
+                        "stream_fake_to_inmemory_with_sleep.conf",
+                        loadSeaTunnelConfig().getEngineConfig());
+        jobMaster.init(System.currentTimeMillis(), false);
+
+        Assertions.assertFalse(
+                jobMaster.canBeAdmittedAtomically(),
+                "the job may not count slots on workers its tags exclude");
+        Assertions.assertTrue(
+                jobMaster.canBeAdmittedAtomically(),
+                "an eligible pool that can hold the whole job keeps whole-job admission");
+    }
+
+    private static List<SlotProfile> slotProfiles(int count) {
+        List<SlotProfile> profiles = new ArrayList<>();
+        for (int index = 0; index < count; index++) {
+            profiles.add(new SlotProfile(null, index, new ResourceProfile(), ""));
+        }
+        return profiles;
     }
 
     /**

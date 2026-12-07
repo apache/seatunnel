@@ -1063,8 +1063,18 @@ public class JobMaster {
      * back to waiting.
      */
     public boolean canBeAdmittedAtomically() {
-        int capacity = totalSlotCapacity();
+        int capacity = totalSlotCapacity(jobTags());
         return capacity <= 0 || remainingSlotDemand() <= capacity;
+    }
+
+    /**
+     * Tag filter every pipeline of this job is scheduled with. The physical plan generator assigns
+     * the same filter to all subplans of a job, and an untagged job's filter is empty, which
+     * matches every worker.
+     */
+    private Map<String, String> jobTags() {
+        List<SubPlan> pipelines = physicalPlan.getPipelineList();
+        return pipelines.isEmpty() ? null : pipelines.get(0).getTags();
     }
 
     /** Slots still needed by the pipelines that have not been deployed yet. */
@@ -1080,15 +1090,17 @@ public class JobMaster {
                 .sum();
     }
 
-    /** Total fixed slots the cluster currently reports, assigned and free together. */
-    private int totalSlotCapacity() {
+    /**
+     * Total fixed slots of the workers this job is allowed to use — assigned and free together.
+     * Capacity has to be measured over the same worker set the allocator picks from: counting a
+     * cluster-wide total would classify a tagged job as placeable as a whole while its own eligible
+     * workers can never hold all of it, and the job would then wait forever instead of being
+     * admitted pipeline by pipeline.
+     */
+    private int totalSlotCapacity(Map<String, String> tags) {
         try {
-            return resourceManager.getRegisterWorker().values().stream()
-                    .mapToInt(
-                            worker ->
-                                    worker.getUnassignedSlots().length
-                                            + worker.getAssignedSlots().length)
-                    .sum();
+            return resourceManager.getUnassignedSlots(tags).size()
+                    + resourceManager.getAssignedSlots(tags).size();
         } catch (RuntimeException e) {
             return 0;
         }
