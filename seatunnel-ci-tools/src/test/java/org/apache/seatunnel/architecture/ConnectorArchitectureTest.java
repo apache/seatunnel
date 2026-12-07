@@ -35,7 +35,9 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -87,12 +89,11 @@ class ConnectorArchitectureTest {
      * <p>The combined bytecode import resolves shared base types. Registration and provider
      * ownership are still checked against each module's own output. Providers must be public,
      * concrete Factories with a public no-argument constructor. The legacy HighGo exemption applies
-     * only to a missing registration, not to invalid service entries.
-     *
-     * @throws IOException if the connector directories or service files cannot be read
+     * only to a missing registration, not to invalid service entries. Registered source and sink
+     * providers must also be mapped to their own module's Maven artifact.
      */
     @Test
-    void compiledConnectorFactoriesHaveServiceEntries() throws IOException {
+    void compiledConnectorFactoriesMatchRegistration() throws Exception {
         Path repository = repositoryRoot();
         List<Path> outputs = connectorOutputs(repository);
         List<Path> classpath = new ArrayList<>(outputs);
@@ -106,6 +107,7 @@ class ConnectorArchitectureTest {
         assertTrue(!factories.isEmpty(), "No connector Factory implementations found");
 
         List<String> violations = new ArrayList<>();
+        Map<Path, List<JavaClass>> factoriesByModule = new LinkedHashMap<>();
         for (Path output : outputs) {
             Path services = output.resolve("META-INF/services").resolve(FACTORY);
             Set<String> providers = readProviders(services);
@@ -124,10 +126,16 @@ class ConnectorArchitectureTest {
                         || !isServiceProvider(types.get(provider))) {
                     violations.add(
                             servicePath + " registers a missing or invalid factory " + provider);
+                } else {
+                    Path module = output.getParent().getParent();
+                    factoriesByModule
+                            .computeIfAbsent(module, unused -> new ArrayList<>())
+                            .add(types.get(provider));
                 }
             }
         }
         assertTrue(violations.isEmpty(), () -> String.join("\n", violations));
+        ConnectorPluginMappingRules.check(repository, factoriesByModule);
     }
 
     /**

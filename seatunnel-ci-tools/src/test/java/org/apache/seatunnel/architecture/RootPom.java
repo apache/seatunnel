@@ -21,19 +21,25 @@ import org.w3c.dom.Document;
 
 import javax.xml.parsers.DocumentBuilderFactory;
 
-import java.io.File;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 
-/** Reads the checked-in POM without applying Maven profiles or property overrides. */
+/** Reads checked-in POMs without applying Maven profiles or property overrides. */
 final class RootPom {
     /** Prevents instantiation of the static POM reader. */
     private RootPom() {}
 
-    /** Parses the checked-in root POM with external XML entities disabled. */
+    /** Reads the project root POM from the CI-tools test working directory. */
     static Document read() throws Exception {
+        return read(Paths.get("..", "pom.xml"));
+    }
+
+    /** Parses a checked-in POM with external XML entities disabled. */
+    static Document read(Path pom) throws Exception {
         DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
         factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
         factory.setFeature("http://xml.org/sax/features/external-general-entities", false);
         factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
-        return factory.newDocumentBuilder().parse(new File("../pom.xml"));
+        return factory.newDocumentBuilder().parse(pom.toFile());
     }
 }
