@@ -121,7 +121,17 @@ class EngineArchitectureTest {
         LibraryDependencyRules.checkAsyncCalls(fixtures.that(equivalentTo(EngineFuture.class)));
     }
 
-    /** ArchUnit must flag this inherited JDK call because the caller omits the executor. */
+    /**
+     * The engine subtype inherits this overload from {@code CompletableFuture}.
+     *
+     * <pre>{@code
+     * call = future.thenRunAsync(task)  // future has type EngineFuture
+     * target = resolve(call)            // CompletableFuture.thenRunAsync(Runnable)
+     * if target.owner in [CompletableFuture, CompletionStage]
+     *    and target.name ends with "Async" and Executor not in target.parameterTypes:
+     *     report(call)                   // FAIL: the JDK chooses the executor
+     * }</pre>
+     */
     private static class AsyncCalls {
         void inherited(EngineFuture future) {
             future.thenRunAsync(() -> {});
@@ -129,8 +139,13 @@ class EngineArchitectureTest {
     }
 
     /**
-     * In {@code allowed()}, the override supplies the executor for {@code thenAcceptAsync} and the
-     * caller passes it directly to {@code thenRunAsync}.
+     * Both calls in {@code allowed()} route work to an explicit executor.
+     *
+     * <pre>{@code
+     * future.thenAcceptAsync(action)                     // PASS: calls EngineFuture's override
+     *   -> super.thenAcceptAsync(action, Runnable::run)  // PASS: override supplies the executor
+     * future.thenRunAsync(task, Runnable::run)           // PASS: caller supplies the executor
+     * }</pre>
      */
     private static class EngineFuture extends CompletableFuture<Void> {
         @Override
