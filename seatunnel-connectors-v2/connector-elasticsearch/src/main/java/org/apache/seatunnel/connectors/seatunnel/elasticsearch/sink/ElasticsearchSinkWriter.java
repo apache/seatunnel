@@ -64,6 +64,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.StringJoiner;
 
 /**
  * ElasticsearchSinkWriter is a sink writer that will write {@link SeaTunnelRow} to Elasticsearch.
@@ -243,20 +244,23 @@ public class ElasticsearchSinkWriter
 
     public synchronized void bulkEsWithRetry(
             EsRestClient esRestClient, List<String> requestEsList) {
+        if (requestEsList.isEmpty()) {
+            return;
+        }
         try {
+            // The terminating newline belongs to the same NDJSON buffer as the inter-row ones.
+            StringJoiner payload = new StringJoiner("\n", "", "\n");
+            requestEsList.forEach(payload::add);
+            String requestBody = payload.toString();
             RetryUtils.retryWithException(
                     () -> {
-                        if (!requestEsList.isEmpty()) {
-                            String requestBody = String.join("\n", requestEsList) + "\n";
-                            BulkResponse bulkResponse = esRestClient.bulk(requestBody);
-                            if (bulkResponse.isErrors()) {
-                                throw new ElasticsearchConnectorException(
-                                        ElasticsearchConnectorErrorCode.BULK_RESPONSE_ERROR,
-                                        "bulk es error: " + bulkResponse.getResponse());
-                            }
-                            return bulkResponse;
+                        BulkResponse bulkResponse = esRestClient.bulkForSink(requestBody);
+                        if (bulkResponse.isErrors()) {
+                            throw new ElasticsearchConnectorException(
+                                    ElasticsearchConnectorErrorCode.BULK_RESPONSE_ERROR,
+                                    "bulk es error: " + bulkResponse.getResponse());
                         }
-                        return null;
+                        return bulkResponse;
                     },
                     retryMaterial);
             requestEsList.clear();

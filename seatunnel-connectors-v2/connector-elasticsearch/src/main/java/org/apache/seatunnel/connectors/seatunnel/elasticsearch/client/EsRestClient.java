@@ -121,7 +121,23 @@ public class EsRestClient implements Closeable {
     }
 
     public BulkResponse bulk(String requestBody) {
+        return bulk(requestBody, false);
+    }
+
+    /**
+     * Executes a bulk request for the sink and omits metadata for successful operations.
+     *
+     * <p>Top-level errors and each failed operation's error object are retained for diagnostics.
+     */
+    public BulkResponse bulkForSink(String requestBody) {
+        return bulk(requestBody, true);
+    }
+
+    private BulkResponse bulk(String requestBody, boolean filterResponse) {
         Request request = new Request("POST", "/_bulk");
+        if (filterResponse) {
+            request.addParameter("filter_path", "errors,took,items.*.error,error,status");
+        }
         request.setJsonEntity(requestBody);
         try {
             Response response = restClient.performRequest(request);
