@@ -61,6 +61,10 @@ import static org.apache.seatunnel.connectors.seatunnel.datahub.config.DataHubSo
 import static org.apache.seatunnel.connectors.seatunnel.datahub.config.DataHubSourceOptions.SHARD_ID;
 import static org.apache.seatunnel.connectors.seatunnel.datahub.config.DataHubSourceOptions.START_SEQUENCE;
 
+/**
+ * Reads and validates one shard range. Durable state tracks acknowledged output by sequence. Live
+ * pagination uses the SDK cursor.
+ */
 final class DataHubSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> {
     private final SingleSplitReaderContext context;
     private final DatahubClient client;
@@ -102,7 +106,11 @@ final class DataHubSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> 
         this.fetchSize = options.get(FETCH_SIZE);
     }
 
-    /** Resolve and validate the field projection before reading any data from the shard. */
+    /**
+     * Resolve and validate the field projection before reading any data from the shard.
+     *
+     * <p>Do this before seeking so an incompatible topic or field fails even for a small range.
+     */
     @Override
     public void open() throws IOException {
         GetTopicResult topicInfo = client.getTopic(project, topic);
@@ -124,7 +132,11 @@ final class DataHubSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> 
         }
     }
 
-    /** Read one bounded page and advance the checkpoint only after each row is emitted. */
+    /**
+     * Read one bounded page and advance the checkpoint only after each row is emitted.
+     *
+     * <p>A checkpoint can observe only offsets whose records have already been collected.
+     */
     @Override
     public void pollNext(Collector<SeaTunnelRow> output) throws IOException {
         if (noMoreSplits) {
@@ -181,13 +193,23 @@ final class DataHubSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> 
         // The SDK owns its shared HTTP pool and offers no per-client close operation.
     }
 
-    /** Persist only the next unread sequence so an expired cursor is never restored. */
+    /**
+     * Persist only the next unread sequence so an expired cursor is never restored.
+     *
+     * <p>A restored reader resolves a new cursor using the durable record sequence rather than
+     * retaining the original cursor.
+     */
     @Override
     protected byte[] snapshotStateToBytes(long checkpointId) {
         return ByteBuffer.allocate(Long.BYTES).putLong(nextSequence).array();
     }
 
-    /** Restore only offsets inside the configured range, including the completed boundary. */
+    /**
+     * Restore only offsets inside the configured range, including the completed boundary.
+     *
+     * <p>A checkpoint at the exclusive end completes without issuing a request past the last
+     * record.
+     */
     @Override
     protected void restoreState(byte[] restoredState) {
         if (restoredState.length != Long.BYTES) {

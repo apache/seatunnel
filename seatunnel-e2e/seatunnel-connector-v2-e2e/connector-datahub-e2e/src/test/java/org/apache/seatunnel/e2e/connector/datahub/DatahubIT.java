@@ -43,6 +43,11 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
+/**
+ * Exercises a bounded source against the same JSON operations sent by the provider SDK.
+ *
+ * <p>The fixture runs without a cloud account and checks both complete and incomplete ranges.
+ */
 public class DatahubIT extends TestSuiteBase implements TestResource {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -95,7 +100,12 @@ public class DatahubIT extends TestSuiteBase implements TestResource {
                 "datahub.fixture.end=" + end);
     }
 
-    /** Serve the SDK's Topic, Cursor and GetRecords JSON responses. */
+    /**
+     * Serves Topic, Cursor and GetRecords responses matching the SDK JSON protocol.
+     *
+     * <p>Returning an empty final page lets the job prove that incomplete ranges fail before
+     * success.
+     */
     private void serve(HttpExchange exchange) throws IOException {
         try {
             String body;

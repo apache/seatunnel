@@ -34,6 +34,12 @@ import static org.apache.seatunnel.connectors.seatunnel.datahub.config.DataHubSo
 import static org.apache.seatunnel.connectors.seatunnel.datahub.config.DataHubSourceOptions.FETCH_SIZE;
 import static org.apache.seatunnel.connectors.seatunnel.datahub.config.DataHubSourceOptions.START_SEQUENCE;
 
+/**
+ * Exposes one bounded shard range with a schema that can be resolved before a client is opened.
+ *
+ * <p>The worker still checks the configured field names and types against the current topic before
+ * reading.
+ */
 public class DataHubSource extends AbstractSingleSplitSource<SeaTunnelRow> {
     private final ReadonlyConfig options;
     private final CatalogTable catalogTable;

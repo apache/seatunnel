@@ -60,6 +60,12 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+/**
+ * Verifies that the reader resumes at the next unread record and rejects missing sequences.
+ *
+ * <p>The fixture also exercises name-based projection and timestamp conversion across the Unix
+ * epoch.
+ */
 class DataHubSourceReaderTest {
     private final DatahubClient client = mock(DatahubClient.class);
     private final SourceReader.Context context = mock(SourceReader.Context.class);

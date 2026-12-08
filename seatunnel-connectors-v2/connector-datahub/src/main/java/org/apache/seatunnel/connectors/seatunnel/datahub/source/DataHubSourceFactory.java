@@ -42,6 +42,12 @@ import static org.apache.seatunnel.connectors.seatunnel.datahub.config.DataHubSo
 import static org.apache.seatunnel.connectors.seatunnel.datahub.config.DataHubSourceOptions.SHARD_ID;
 import static org.apache.seatunnel.connectors.seatunnel.datahub.config.DataHubSourceOptions.START_SEQUENCE;
 
+/**
+ * Registers the read direction for the existing connector identity and validates its options.
+ *
+ * <p>Using the sink's existing identity lets the plugin manager use the same packaged SDK for both
+ * directions.
+ */
 @AutoService(Factory.class)
 public class DataHubSourceFactory implements TableSourceFactory {
     @Override

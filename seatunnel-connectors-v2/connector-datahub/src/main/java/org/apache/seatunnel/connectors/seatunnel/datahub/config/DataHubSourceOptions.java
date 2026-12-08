@@ -20,6 +20,11 @@ package org.apache.seatunnel.connectors.seatunnel.datahub.config;
 import org.apache.seatunnel.api.configuration.Option;
 import org.apache.seatunnel.api.configuration.Options;
 
+/**
+ * Options for selecting one stable sequence range and bounding the size of each fetch.
+ *
+ * <p>Keep these keys source-specific because the sink does not read or track offsets.
+ */
 public final class DataHubSourceOptions {
     private DataHubSourceOptions() {}
 
