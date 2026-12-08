@@ -64,7 +64,7 @@ final class MeilisearchSinkWriter implements SinkWriter<SeaTunnelRow, Void, Void
     private boolean failed;
 
     MeilisearchSinkWriter(SeaTunnelRowType type, ReadonlyConfig options) {
-        base = URI.create(options.get(MeilisearchSinkFactory.HOST).replaceAll("/+$", "") + "/");
+        base = URI.create(options.get(MeilisearchSinkOptions.HOST).replaceAll("/+$", "") + "/");
         if (base.getHost() == null
                 || !("http".equals(base.getScheme()) || "https".equals(base.getScheme()))
                 || base.getUserInfo() != null
@@ -72,11 +72,11 @@ final class MeilisearchSinkWriter implements SinkWriter<SeaTunnelRow, Void, Void
                 || base.getFragment() != null) {
             throw new IllegalArgumentException("Invalid Meilisearch host");
         }
-        String index = options.get(MeilisearchSinkFactory.INDEX);
+        String index = options.get(MeilisearchSinkOptions.INDEX);
         if (!index.matches("[A-Za-z0-9_-]+")) {
             throw new IllegalArgumentException("Invalid Meilisearch index UID");
         }
-        String key = options.get(MeilisearchSinkFactory.PRIMARY_KEY);
+        String key = options.get(MeilisearchSinkOptions.PRIMARY_KEY);
         keyIndex = type.indexOf(key);
         documents =
                 base.resolve(
@@ -84,13 +84,13 @@ final class MeilisearchSinkWriter implements SinkWriter<SeaTunnelRow, Void, Void
                                 + index
                                 + "/documents?primaryKey="
                                 + URLEncoder.encode(key, StandardCharsets.UTF_8));
-        apiKey = options.getOptional(MeilisearchSinkFactory.API_KEY).orElse(null);
-        batchSize = options.get(MeilisearchSinkFactory.BATCH_SIZE);
-        timeoutMillis = options.get(MeilisearchSinkFactory.TIMEOUT);
+        apiKey = options.getOptional(MeilisearchSinkOptions.API_KEY).orElse(null);
+        batchSize = options.get(MeilisearchSinkOptions.BATCH_SIZE);
+        timeoutMillis = options.get(MeilisearchSinkOptions.TIMEOUT);
         if (batchSize < 1 || timeoutMillis < 1) {
             throw new IllegalArgumentException("batch_size and request_timeout must be positive");
         }
-        maxBatchBytes = options.get(MeilisearchSinkFactory.MAX_BATCH_BYTES);
+        maxBatchBytes = options.get(MeilisearchSinkOptions.MAX_BATCH_BYTES);
         if (maxBatchBytes < 4) {
             throw new IllegalArgumentException("max_batch_bytes must be at least 4");
         }
