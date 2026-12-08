@@ -109,7 +109,7 @@ class DataHubSourceReaderTest {
                 .thenReturn(page(11, 1L, "skipped", "next"));
 
         assertThrows(IOException.class, () -> reader.pollNext(output));
-        verify(output, never()).collect(any());
+        verify(output, never()).collect(any(SeaTunnelRow.class));
         verify(context, never()).signalNoMoreElement();
     }
 
