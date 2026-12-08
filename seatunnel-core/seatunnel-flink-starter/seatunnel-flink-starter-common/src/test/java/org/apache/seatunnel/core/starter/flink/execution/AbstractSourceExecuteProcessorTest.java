@@ -20,13 +20,76 @@ package org.apache.seatunnel.core.starter.flink.execution;
 import org.apache.seatunnel.shade.com.typesafe.config.Config;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
 
+import org.apache.seatunnel.api.common.JobContext;
+import org.apache.seatunnel.api.source.SeaTunnelSource;
+import org.apache.seatunnel.api.source.SupportSchemaEvolution;
+import org.apache.seatunnel.api.table.schema.SchemaChangeType;
+import org.apache.seatunnel.translation.flink.source.FlinkSourceReader;
+
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
+
+import java.util.Collections;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AbstractSourceExecuteProcessorTest {
+
+    @Test
+    void testSourceFlowControlRequiresCheckpointingEnabled() {
+        Config pluginConfig = ConfigFactory.parseString("schema-changes.enabled = true");
+        Config envConfig = ConfigFactory.parseString("job.mode = STREAMING");
+        SupportSchemaEvolutionSource source = Mockito.mock(SupportSchemaEvolutionSource.class);
+
+        TestSourceExecuteProcessor disabledCheckpointProcessor =
+                new TestSourceExecuteProcessor(envConfig, false);
+        Config disabledResult =
+                disabledCheckpointProcessor.enableSourceKeepAliveIfNeeded(
+                        source, pluginConfig, envConfig);
+        assertFalse(disabledResult.hasPath(FlinkSourceReader.SOURCE_FLOW_CONTROL_CONFIG));
+
+        TestSourceExecuteProcessor enabledCheckpointProcessor =
+                new TestSourceExecuteProcessor(envConfig, true);
+        Config enabledResult =
+                enabledCheckpointProcessor.enableSourceKeepAliveIfNeeded(
+                        source, pluginConfig, envConfig);
+        assertTrue(enabledResult.getBoolean(FlinkSourceReader.SOURCE_FLOW_CONTROL_CONFIG));
+    }
+
+    private interface SupportSchemaEvolutionSource extends SeaTunnelSource, SupportSchemaEvolution {
+        @Override
+        default List<SchemaChangeType> supports() {
+            return Collections.emptyList();
+        }
+    }
+
+    private static final class TestSourceExecuteProcessor extends AbstractSourceExecuteProcessor {
+        private final boolean checkpointingEnabled;
+
+        private TestSourceExecuteProcessor(Config envConfig, boolean checkpointingEnabled) {
+            super(
+                    Collections.emptyList(),
+                    envConfig,
+                    Collections.emptyList(),
+                    Mockito.mock(JobContext.class));
+            this.checkpointingEnabled = checkpointingEnabled;
+        }
+
+        @Override
+        protected boolean isCheckpointingEnabled() {
+            return checkpointingEnabled;
+        }
+
+        @Override
+        protected boolean supportsSinkFunctionFinish() {
+            return true;
+        }
+    }
 
     @Test
     void testSchemaEvolutionUsesSingleIncrementalReaderByDefault() {

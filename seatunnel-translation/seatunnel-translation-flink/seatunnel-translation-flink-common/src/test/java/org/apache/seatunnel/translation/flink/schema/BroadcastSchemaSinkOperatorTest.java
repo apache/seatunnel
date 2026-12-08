@@ -161,7 +161,7 @@ class BroadcastSchemaSinkOperatorTest {
     }
 
     @Test
-    void testTableRouterCopiesControlsAndPreservesData() throws Exception {
+    void testTableRouterTargetsMatchingTableAndFallsBackWhenUnmatched() throws Exception {
         SchemaEvolutionStreamUtils.SchemaTableRouter router =
                 new SchemaEvolutionStreamUtils.SchemaTableRouter(tables());
         List<SeaTunnelRow> routed = new ArrayList<>();
@@ -176,15 +176,124 @@ class BroadcastSchemaSinkOperatorTest {
                 .collect(any());
         router.flatMap(control(TABLE_A, 1), collector);
         assertEquals(
+                Collections.singletonList(path(TABLE_A)),
+                Collections.singletonList(routed.get(0).getTableId()));
+        assertEquals(1, routed.size());
+
+        TableIdentifier renamedSource = TableIdentifier.of("catalog", "db", "renamed_source");
+        router.flatMap(control(renamedSource, 2), collector);
+        assertEquals(
                 Arrays.asList(path(TABLE_A), path(TABLE_B)),
-                Arrays.asList(routed.get(0).getTableId(), routed.get(1).getTableId()));
-        routed.get(0).getOptions().clear();
-        assertTrue(SchemaEvolutionControlMessage.isSchemaBroadcast(routed.get(1)));
+                Arrays.asList(routed.get(1).getTableId(), routed.get(2).getTableId()));
+        routed.get(1).getOptions().clear();
+        assertTrue(SchemaEvolutionControlMessage.isSchemaBroadcast(routed.get(2)));
+
         SeaTunnelRow data = row(TABLE_A, 1);
         router.flatMap(data, collector);
-        assertSame(data, routed.get(2));
+        assertSame(data, routed.get(3));
         data.setTableId("unknown");
         assertThrows(IllegalArgumentException.class, () -> router.flatMap(data, collector));
+    }
+
+    @Test
+    void testFilteredCrossTableFallbackDoesNotDropTargetTableFirstDdl() throws Exception {
+        // Simulates a source reading TABLE_A and TABLE_B while a TableFilter keeps only TABLE_B.
+        List<CatalogTable> sinkTables = Collections.singletonList(table(TABLE_B, false));
+        SchemaEvolutionStreamUtils.SchemaTableRouter router =
+                new SchemaEvolutionStreamUtils.SchemaTableRouter(sinkTables);
+        Context context = new Context(sinkTables);
+
+        List<SeaTunnelRow> routed = new ArrayList<>();
+        org.apache.flink.util.Collector<SeaTunnelRow> collector =
+                mock(org.apache.flink.util.Collector.class);
+        doAnswer(
+                        call -> {
+                            routed.add(call.getArgument(0));
+                            return null;
+                        })
+                .when(collector)
+                .collect(any());
+
+        SeaTunnelRow filteredControlA =
+                SchemaEvolutionControlMessage.transformedSchemaChangeRow(
+                        tableScopedControl(TABLE_A, "producer", 1), null);
+        router.flatMap(filteredControlA, collector);
+        assertEquals(1, routed.size());
+        assertEquals(path(TABLE_B), routed.get(0).getTableId());
+        context.process(TABLE_B, routed.get(0));
+        assertTrue(context.output.isEmpty());
+
+        SeaTunnelRow controlB = tableScopedControl(TABLE_B, "producer", 1);
+        router.flatMap(controlB, collector);
+        assertEquals(2, routed.size());
+        assertEquals(path(TABLE_B), routed.get(1).getTableId());
+        context.process(TABLE_B, routed.get(1));
+
+        SeaTunnelRow rowB = tableScopedRow(TABLE_B, "producer", 1);
+        router.flatMap(rowB, collector);
+        context.process(TABLE_B, routed.get(2));
+
+        assertEquals(2, context.output.size());
+        assertSame(
+                controlB.getOptions().get(SchemaEvolutionControlMessage.SCHEMA_CHANGE_BROADCAST),
+                schema(context.output.get(0)));
+        assertSame(rowB, context.output.get(1).getValue());
+        assertNull(SchemaEvolutionControlMessage.requiredSchemaChangeId(rowB));
+    }
+
+    @Test
+    void testLegacyCheckpointUpgradeAcceptsFirstTableScopedDdl() throws Exception {
+        Context context = new Context();
+        // Pre-upgrade state from a legacy global-producer checkpoint at sequence 7.
+        BroadcastSchemaSinkOperator.TableState legacyState =
+                new BroadcastSchemaSinkOperator.TableState();
+        legacyState.getSequences().put("active-producer", 7L);
+        context.states.put(path(TABLE_A), legacyState);
+
+        // Pre-DDL data rows tagged with legacyLastEmittedSchemaChangeId pass immediately.
+        SeaTunnelRow legacyTaggedRow = new SeaTunnelRow(new Object[] {1});
+        legacyTaggedRow.setTableId(path(TABLE_A));
+        SchemaEvolutionControlMessage.requireSchemaChange(legacyTaggedRow, "active-producer#7");
+        context.process(TABLE_A, legacyTaggedRow);
+        assertEquals(1, context.output.size());
+        assertSame(legacyTaggedRow, context.output.get(0).getValue());
+
+        // First post-upgrade table-scoped DDL starts at sequence 1 and applies immediately.
+        SeaTunnelRow firstScopedControl = tableScopedControl(TABLE_A, "active-producer", 1);
+        context.process(TABLE_A, firstScopedControl);
+        SeaTunnelRow postUpgradeRow = tableScopedRow(TABLE_A, "active-producer", 1);
+        context.process(TABLE_A, postUpgradeRow);
+
+        assertEquals(3, context.output.size());
+        assertSame(
+                firstScopedControl
+                        .getOptions()
+                        .get(SchemaEvolutionControlMessage.SCHEMA_CHANGE_BROADCAST),
+                schema(context.output.get(1)));
+        assertSame(postUpgradeRow, context.output.get(2).getValue());
+    }
+
+    private static SeaTunnelRow tableScopedControl(
+            TableIdentifier id, String baseProducerId, long sequence) {
+        SeaTunnelRow row = control(id, sequence);
+        String scopedProducer =
+                SchemaEvolutionControlMessage.tableScopedProducerId(baseProducerId, path(id));
+        row.getOptions()
+                .put(
+                        SchemaEvolutionControlMessage.SCHEMA_CHANGE_ID,
+                        SchemaEvolutionControlMessage.schemaChangeId(scopedProducer, sequence));
+        return row;
+    }
+
+    private static SeaTunnelRow tableScopedRow(
+            TableIdentifier id, String baseProducerId, long sequence) {
+        SeaTunnelRow row = new SeaTunnelRow(new Object[] {1});
+        row.setTableId(path(id));
+        String scopedProducer =
+                SchemaEvolutionControlMessage.tableScopedProducerId(baseProducerId, path(id));
+        SchemaEvolutionControlMessage.requireSchemaChange(
+                row, SchemaEvolutionControlMessage.schemaChangeId(scopedProducer, sequence));
+        return row;
     }
 
     private static Object schema(StreamRecord<SeaTunnelRow> record) {
@@ -257,28 +366,33 @@ class BroadcastSchemaSinkOperatorTest {
                 mock(ValueState.class);
         private final ListState<BroadcastSchemaSinkOperator.PendingRow> pendingRows =
                 mock(ListState.class);
-        private final BroadcastSchemaSinkOperator operator =
-                new BroadcastSchemaSinkOperator(tables()) {
-                    @Override
-                    public Object getCurrentKey() {
-                        return currentKey;
-                    }
-
-                    @Override
-                    @SuppressWarnings("unchecked")
-                    protected <S extends State> S getPartitionedState(
-                            StateDescriptor<S, ?> descriptor) {
-                        if ("table-schema-progress".equals(descriptor.getName())) {
-                            return (S) tableState;
-                        }
-                        if ("table-schema-pending-rows".equals(descriptor.getName())) {
-                            return (S) pendingRows;
-                        }
-                        throw new IllegalArgumentException(descriptor.getName());
-                    }
-                };
+        private final BroadcastSchemaSinkOperator operator;
 
         Context() throws Exception {
+            this(tables());
+        }
+
+        Context(List<CatalogTable> sinkTables) throws Exception {
+            this.operator =
+                    new BroadcastSchemaSinkOperator(sinkTables) {
+                        @Override
+                        public Object getCurrentKey() {
+                            return currentKey;
+                        }
+
+                        @Override
+                        @SuppressWarnings("unchecked")
+                        protected <S extends State> S getPartitionedState(
+                                StateDescriptor<S, ?> descriptor) {
+                            if ("table-schema-progress".equals(descriptor.getName())) {
+                                return (S) tableState;
+                            }
+                            if ("table-schema-pending-rows".equals(descriptor.getName())) {
+                                return (S) pendingRows;
+                            }
+                            throw new IllegalArgumentException(descriptor.getName());
+                        }
+                    };
             when(tableState.value()).thenAnswer(call -> states.get(currentKey));
             doAnswer(
                             call -> {
