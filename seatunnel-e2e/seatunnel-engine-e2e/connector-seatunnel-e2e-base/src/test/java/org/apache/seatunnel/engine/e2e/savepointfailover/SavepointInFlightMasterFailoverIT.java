@@ -152,6 +152,18 @@ public class SavepointInFlightMasterFailoverIT {
     private static final long JOB_STATUS_READ_TIMEOUT_SECONDS = 10L;
 
     /**
+     * Longest stretch of the stability window that may stay unobserved, i.e. without a successful
+     * status read.
+     *
+     * <p>A single read may consume its whole budget ({@link #JOB_STATUS_READ_TIMEOUT_SECONDS})
+     * before it is abandoned, so one timed-out read plus the poll interval is tolerated. Anything
+     * longer means the window was effectively not observed where it matters: the duplicate
+     * savepoint request arrives about a second after the failover and a later unhealthy period can
+     * start at any time, so an early successful read must not stand in for the rest of the window.
+     */
+    private static final long MAX_UNOBSERVED_WINDOW_SECONDS = JOB_STATUS_READ_TIMEOUT_SECONDS + 2L;
+
+    /**
      * Runs the bounded status reads of the stability observation window. The pool is owned by this
      * fixture and bounded on purpose: cancelling a timed-out read does not interrupt the supplier
      * that is already running, so an unbounded pool could keep one thread per timed-out read alive
@@ -313,13 +325,19 @@ public class SavepointInFlightMasterFailoverIT {
             // The window is a fixture-owned budget: it is measured on the monotonic clock, so a
             // wall-clock adjustment cannot shorten or extend the observation, every status read is
             // capped by the budget that is left, and the observation only counts when it actually
-            // observed the job - a window in which every read timed out proves nothing.
+            // observed the job through the end of the window - a window whose later reads all
+            // timed out proves nothing, because the duplicate request and any later unhealthy
+            // period arrive after the first successful read.
+            long windowStartNanos = System.nanoTime();
             long stableUntil =
-                    System.nanoTime() + TimeUnit.SECONDS.toNanos(JOB_STABILITY_WINDOW_SECONDS);
+                    windowStartNanos + TimeUnit.SECONDS.toNanos(JOB_STABILITY_WINDOW_SECONDS);
             int observedSamples = 0;
+            long lastSuccessfulNanos = windowStartNanos;
+            long longestUnobservedNanos = 0L;
             while (System.nanoTime() < stableUntil) {
                 JobStatus observed =
                         readJobStatusWithin(clientJobProxy, stableUntil - System.nanoTime());
+                long readReturnedNanos = System.nanoTime();
                 if (observed != null) {
                     observedSamples++;
                     Assertions.assertEquals(
@@ -328,14 +346,36 @@ public class SavepointInFlightMasterFailoverIT {
                             "The restored job must keep RUNNING; a request that is silently"
                                     + " retried on the new master would put it back into"
                                     + " DOING_SAVEPOINT");
+                    lastSuccessfulNanos = readReturnedNanos;
                 }
+                longestUnobservedNanos =
+                        Math.max(longestUnobservedNanos, readReturnedNanos - lastSuccessfulNanos);
                 Thread.sleep(500L);
             }
+            long unobservedTailNanos = System.nanoTime() - lastSuccessfulNanos;
             Assertions.assertTrue(
                     observedSamples > 0,
                     "The stability observation must contain at least one successful status read;"
                             + " every read of the window timed out, so the restored job was never"
                             + " verified to stay RUNNING");
+            long maxUnobservedNanos = TimeUnit.SECONDS.toNanos(MAX_UNOBSERVED_WINDOW_SECONDS);
+            Assertions.assertTrue(
+                    longestUnobservedNanos <= maxUnobservedNanos,
+                    "The stability observation lost the job for "
+                            + TimeUnit.NANOSECONDS.toMillis(longestUnobservedNanos)
+                            + " ms between two successful status reads, so a duplicate savepoint"
+                            + " request or a later unhealthy period inside that gap would go"
+                            + " unnoticed; at most "
+                            + TimeUnit.NANOSECONDS.toMillis(maxUnobservedNanos)
+                            + " ms may stay unobserved");
+            Assertions.assertTrue(
+                    unobservedTailNanos <= maxUnobservedNanos,
+                    "The stability observation has no successful status read in its last "
+                            + TimeUnit.NANOSECONDS.toMillis(unobservedTailNanos)
+                            + " ms, so the end of the window - where a retried savepoint request"
+                            + " would show up - was never verified; at most "
+                            + TimeUnit.NANOSECONDS.toMillis(maxUnobservedNanos)
+                            + " ms may stay unobserved");
 
             // The job must still be controllable after the failover.
             client.cancelJob(jobId);
@@ -498,7 +538,8 @@ public class SavepointInFlightMasterFailoverIT {
      *     timeout
      * @return the observed status, or {@code null} when the read did not return inside its budget;
      *     the observation loop then keeps its fixed budget and tries again, and the window only
-     *     counts when at least one read succeeded
+     *     counts when it was observed through its end without a gap longer than {@link
+     *     #MAX_UNOBSERVED_WINDOW_SECONDS}
      */
     private JobStatus readJobStatusWithin(ClientJobProxy jobProxy, long remainingWindowNanos) {
         long readBudgetNanos =
