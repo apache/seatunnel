@@ -145,7 +145,9 @@ public class PostgresCDCIT extends TestSuiteBase implements TestResource {
      * PostgreSQL truncates logical replication slot identifiers above this byte length.
      */
     private static final int MAX_REPLICATION_SLOT_NAME_LENGTH = 63;
-    private static final String LOCK_NOT_AVAILABLE_SQL_STATE = "55P03";
+    private static final String SNAPSHOT_READER_ROLE = "seatunnel_snapshot_reader";
+    // Both snapshots use the same fixture table in this isolated PostgreSQL container.
+    private static final long SNAPSHOT_GATE_LOCK = 13310L;
     /*
      * Lowercase hexadecimal digits used to mirror production backfill slot hashing.
      */
@@ -228,6 +230,7 @@ public class PostgresCDCIT extends TestSuiteBase implements TestResource {
 
         log.info("Postgres Containers are started");
         initializePostgresTable(POSTGRES_CONTAINER, "inventory");
+        installSnapshotGatePolicy();
 
         LOG.info("The third stage: Starting Kafka containers...");
         createKafkaContainer();
@@ -477,20 +480,12 @@ public class PostgresCDCIT extends TestSuiteBase implements TestResource {
         Long jobId = JobIdGenerator.newJobId();
         CompletableFuture<Void> job = null;
         Connection snapshotGate = null;
-        List<CompletableFuture<Void>> sourceChanges = Collections.emptyList();
         Throwable primaryFailure = null;
-        // The blocking job future plus three gate-blocked DML futures need four workers at once.
-        // ForkJoinPool.commonPool() only has three workers on the 4-vCPU GitHub runners, so a
-        // dedicated pool is required or the third DML never starts and the lock-wait assertion
-        // below can never observe all three concurrent changes.
-        ExecutorService asyncTaskExecutor = Executors.newFixedThreadPool(4);
+        ExecutorService asyncTaskExecutor = Executors.newSingleThreadExecutor();
 
         try {
             clearTable(POSTGRESQL_SCHEMA, SOURCE_TABLE_1);
             clearTable(POSTGRESQL_SCHEMA, SINK_TABLE_1);
-            // Keep enough rows so the snapshot reader remains observable after the post-startup
-            // gate is installed. The gate is acquired only after the generated backfill slot has
-            // appeared, so it does not block Debezium startup-time schema discovery.
             executeSql(
                     "INSERT INTO "
                             + POSTGRESQL_SCHEMA
@@ -498,8 +493,10 @@ public class PostgresCDCIT extends TestSuiteBase implements TestResource {
                             + SOURCE_TABLE_1
                             + " (id, f_big, f_text) "
                             + "SELECT id, id, 'snapshot-' || id "
-                            + "FROM generate_series(1, 20000) AS id");
+                            + "FROM (VALUES (1), (5000), (6000)) AS seed(id)");
 
+            // Arm before submission so even a fast SELECT reaches the test-owned barrier.
+            snapshotGate = holdSnapshotGate();
             job =
                     CompletableFuture.runAsync(
                             () -> {
@@ -507,65 +504,31 @@ public class PostgresCDCIT extends TestSuiteBase implements TestResource {
                                     container.executeJob(
                                             "/postgrescdc_to_postgres_exactly_once.conf",
                                             String.valueOf(jobId),
-                                            slotVariable);
+                                            slotVariable,
+                                            "snapshot_reader=" + SNAPSHOT_READER_ROLE);
                                 } catch (Exception e) {
                                     throw new RuntimeException("PostgreSQL CDC job failed", e);
                                 }
                             },
                             asyncTaskExecutor);
 
-            snapshotGate = waitForBackfillSlotAndLockSourceTable(slotName, SOURCE_TABLE_1);
-            await().pollInterval(10, TimeUnit.MILLISECONDS)
-                    .atMost(POSTGRES_CDC_WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                    .untilAsserted(
-                            () ->
-                                    Assertions.assertTrue(
-                                            isSnapshotSelectWaitingForTableLock(SOURCE_TABLE_1),
-                                            "Snapshot SELECT is not waiting on the source table"));
-
-            sourceChanges =
-                    Arrays.asList(
-                            CompletableFuture.runAsync(
-                                    () ->
-                                            executeSql(
-                                                    "INSERT INTO "
-                                                            + POSTGRESQL_SCHEMA
-                                                            + "."
-                                                            + SOURCE_TABLE_1
-                                                            + " (id, f_big, f_text) VALUES (20001, 20001, 'concurrent-insert')"),
-                                    asyncTaskExecutor),
-                            CompletableFuture.runAsync(
-                                    () ->
-                                            executeSql(
-                                                    "UPDATE "
-                                                            + POSTGRESQL_SCHEMA
-                                                            + "."
-                                                            + SOURCE_TABLE_1
-                                                            + " SET f_big = 500000, f_text = 'concurrent-update' WHERE id = 5000"),
-                                    asyncTaskExecutor),
-                            CompletableFuture.runAsync(
-                                    () ->
-                                            executeSql(
-                                                    "DELETE FROM "
-                                                            + POSTGRESQL_SCHEMA
-                                                            + "."
-                                                            + SOURCE_TABLE_1
-                                                            + " WHERE id = 6000"),
-                                    asyncTaskExecutor));
-
-            await().pollInterval(10, TimeUnit.MILLISECONDS)
-                    .atMost(30, TimeUnit.SECONDS)
-                    .untilAsserted(
-                            () ->
-                                    Assertions.assertTrue(
-                                            countSourceChangesWaitingForTableLock(SOURCE_TABLE_1)
-                                                    >= 3,
-                                            "Concurrent source changes are not waiting on the source table"));
-            commitAndCloseSnapshotGate(snapshotGate);
+            awaitSnapshotSelect(slotName);
+            String sourceTable = POSTGRESQL_SCHEMA + "." + SOURCE_TABLE_1;
+            // The reader has already taken its MVCC snapshot. Each mutation commits before HIGH
+            // and is invisible to that SELECT. WAL from the other database puts the mutations
+            // strictly before HIGH so the incremental reader cannot repair the snapshot result.
+            executeSql(
+                    "INSERT INTO "
+                            + sourceTable
+                            + " (id, f_big, f_text) VALUES (20001, 20001, 'concurrent-insert')");
+            executeSql(
+                    "UPDATE "
+                            + sourceTable
+                            + " SET f_big = 500000, f_text = 'concurrent-update' WHERE id = 5000");
+            executeSql("DELETE FROM " + sourceTable + " WHERE id = 6000");
+            generateWalInOtherDatabase("seatunnel_wal_" + stableSlotHash(slotName));
+            releaseSnapshotGate(snapshotGate);
             snapshotGate = null;
-            for (CompletableFuture<Void> sourceChange : sourceChanges) {
-                waitForAsyncTask(sourceChange, "Concurrent PostgreSQL source change failed");
-            }
 
             waitForReplicationSlotActive(slotName);
             await().ignoreExceptions()
@@ -591,7 +554,6 @@ public class PostgresCDCIT extends TestSuiteBase implements TestResource {
                     jobId,
                     slotName,
                     snapshotGate,
-                    sourceChanges,
                     job,
                     asyncTaskExecutor,
                     primaryFailure);
@@ -625,8 +587,10 @@ public class PostgresCDCIT extends TestSuiteBase implements TestResource {
                             + SOURCE_TABLE_1
                             + " (id, f_big, f_text) "
                             + "SELECT id, id, 'snapshot-' || id "
-                            + "FROM generate_series(1, 20000) AS id");
+                            + "FROM (VALUES (1), (5000), (6000)) AS seed(id)");
 
+            // Arm before submission so even a fast SELECT reaches the test-owned barrier.
+            snapshotGate = holdSnapshotGate();
             job =
                     CompletableFuture.runAsync(
                             () -> {
@@ -634,24 +598,17 @@ public class PostgresCDCIT extends TestSuiteBase implements TestResource {
                                     container.executeJob(
                                             "/postgrescdc_to_postgres_exactly_once.conf",
                                             String.valueOf(jobId),
-                                            slotVariable);
+                                            slotVariable,
+                                            "snapshot_reader=" + SNAPSHOT_READER_ROLE);
                                 } catch (Exception e) {
                                     throw new RuntimeException("PostgreSQL CDC job failed", e);
                                 }
                             },
                             asyncTaskExecutor);
 
-            snapshotGate = waitForBackfillSlotAndLockSourceTable(slotName, SOURCE_TABLE_1);
-            await().pollInterval(10, TimeUnit.MILLISECONDS)
-                    .atMost(POSTGRES_CDC_WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                    .untilAsserted(
-                            () ->
-                                    Assertions.assertTrue(
-                                            isSnapshotSelectWaitingForTableLock(SOURCE_TABLE_1),
-                                            "Snapshot SELECT is not waiting on the source table"));
-
+            awaitSnapshotSelect(slotName);
             generateWalInOtherDatabase(otherDatabaseTable);
-            commitAndCloseSnapshotGate(snapshotGate);
+            releaseSnapshotGate(snapshotGate);
             snapshotGate = null;
 
             await().ignoreExceptions()
@@ -678,7 +635,6 @@ public class PostgresCDCIT extends TestSuiteBase implements TestResource {
                     jobId,
                     slotName,
                     snapshotGate,
-                    Collections.emptyList(),
                     job,
                     asyncTaskExecutor,
                     primaryFailure);
@@ -1770,109 +1726,95 @@ public class PostgresCDCIT extends TestSuiteBase implements TestResource {
     }
 
     /**
-     * Waits until the production code has created the generated bounded-backfill slot, then holds
-     * an ACCESS EXCLUSIVE table lock as a deterministic gate for the snapshot SELECT and the
-     * concurrent source changes.
-     *
-     * <p>The lock is intentionally acquired after the generated slot exists. Holding it before the
-     * job starts can block Debezium startup-time schema discovery and make the test observe startup
-     * behavior instead of the snapshot low/high watermark window.
+     * Holds the snapshot executor after PostgreSQL acquires the MVCC snapshot. The SELECT policy is
+     * scoped to the fixture's replication role, so it does not block fixture writes or other tests.
      */
-    private Connection waitForBackfillSlotAndLockSourceTable(
-            String streamingSlotName, String tableName) {
-        AtomicReference<Connection> snapshotGate = new AtomicReference<>();
-        await().pollInterval(10, TimeUnit.MILLISECONDS)
-                .atMost(POSTGRES_CDC_WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                .untilAsserted(
-                        () -> {
-                            Connection connection =
-                                    tryLockSourceTableAfterBackfillSlotExists(
-                                            streamingSlotName, tableName);
-                            Assertions.assertNotNull(
-                                    connection,
-                                    "Backfill replication slot was not created before the test "
-                                            + "could acquire the snapshot gate");
-                            snapshotGate.set(connection);
-                        });
-        return snapshotGate.get();
+    private void installSnapshotGatePolicy() {
+        String sourceTable = POSTGRESQL_SCHEMA + "." + SOURCE_TABLE_1;
+        String gateFunction = POSTGRESQL_SCHEMA + ".wait_for_snapshot_gate";
+        executeSql(
+                "CREATE ROLE "
+                        + SNAPSHOT_READER_ROLE
+                        + " LOGIN REPLICATION PASSWORD '"
+                        + PASSWORD
+                        + "'");
+        executeSql("GRANT USAGE ON SCHEMA " + POSTGRESQL_SCHEMA + " TO " + SNAPSHOT_READER_ROLE);
+        executeSql("GRANT SELECT ON " + sourceTable + " TO " + SNAPSHOT_READER_ROLE);
+        executeSql(
+                "CREATE FUNCTION "
+                        + gateFunction
+                        + "() RETURNS boolean LANGUAGE plpgsql AS $$ "
+                        + "BEGIN PERFORM pg_advisory_xact_lock("
+                        + SNAPSHOT_GATE_LOCK
+                        + "); RETURN true; END; $$");
+        // Only the row scan uses SELECT *. Metadata and chunk-bound queries must finish first.
+        executeSql(
+                "CREATE POLICY snapshot_gate ON "
+                        + sourceTable
+                        + " FOR SELECT TO "
+                        + SNAPSHOT_READER_ROLE
+                        + " USING (CASE WHEN lower(ltrim(current_query())) LIKE 'select * from %'"
+                        + " THEN (SELECT "
+                        + gateFunction
+                        + "()) ELSE true END)");
+        executeSql("ALTER TABLE " + sourceTable + " ENABLE ROW LEVEL SECURITY");
     }
 
-    /**
-     * Attempts to acquire the snapshot gate in the same polling iteration that observes the
-     * generated backfill slot.
-     */
-    private Connection tryLockSourceTableAfterBackfillSlotExists(
-            String streamingSlotName, String tableName) {
+    private Connection holdSnapshotGate() {
         Connection connection = null;
         try {
             connection = getJdbcConnection();
             connection.setAutoCommit(false);
-            if (!backfillReplicationSlotExists(connection, streamingSlotName)) {
-                rollbackAndCloseQuietly(connection);
-                return null;
-            }
-            try (Statement statement = connection.createStatement()) {
-                statement.execute("SET LOCAL lock_timeout = '250ms'");
-                statement.execute(
-                        "LOCK TABLE "
-                                + POSTGRESQL_SCHEMA
-                                + "."
-                                + tableName
-                                + " IN ACCESS EXCLUSIVE MODE");
+            try (PreparedStatement statement =
+                    connection.prepareStatement("SELECT pg_advisory_xact_lock(?)")) {
+                statement.setLong(1, SNAPSHOT_GATE_LOCK);
+                statement.execute();
             }
             return connection;
-        } catch (SQLException e) {
-            rollbackAndCloseQuietly(connection);
-            if (LOCK_NOT_AVAILABLE_SQL_STATE.equals(e.getSQLState())) {
-                return null;
+        } catch (SQLException failure) {
+            if (connection != null) {
+                Connection opened = connection;
+                attemptCleanup(failure, opened::close);
             }
-            throw new RuntimeException("Failed to lock PostgreSQL source table: " + tableName, e);
+            throw new IllegalStateException("Failed to hold the PostgreSQL snapshot gate", failure);
         }
     }
 
-    private boolean backfillReplicationSlotExists(Connection connection, String streamingSlotName)
-            throws SQLException {
-        try (Statement statement = connection.createStatement();
-                ResultSet resultSet =
-                        statement.executeQuery(
-                                "SELECT 1 FROM pg_replication_slots WHERE slot_name = '"
-                                        + createBackfillSlotName(streamingSlotName, 0)
-                                        + "'")) {
-            return resultSet.next();
+    private void awaitSnapshotSelect(String slotName) {
+        await().pollInterval(100, TimeUnit.MILLISECONDS)
+                .atMost(POSTGRES_CDC_WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            Assertions.assertTrue(
+                                    snapshotSelectWaiting(),
+                                    "Snapshot SELECT has not reached the advisory lock");
+                            Assertions.assertTrue(
+                                    backfillReplicationSlotExists(slotName),
+                                    "Snapshot SELECT must have a backfill replication slot");
+                        });
+    }
+
+    private boolean snapshotSelectWaiting() {
+        try (Connection connection = getJdbcConnection();
+                PreparedStatement statement =
+                        connection.prepareStatement(
+                                "SELECT 1 FROM pg_stat_activity WHERE usename = ?"
+                                        + " AND wait_event_type = 'Lock' AND wait_event = 'advisory'")) {
+            statement.setString(1, SNAPSHOT_READER_ROLE);
+            try (ResultSet result = statement.executeQuery()) {
+                return result.next();
+            }
+        } catch (SQLException failure) {
+            throw new IllegalStateException("Failed to observe PostgreSQL snapshot gate", failure);
         }
     }
 
-    private void commitAndCloseSnapshotGate(Connection connection) {
-        try {
-            connection.commit();
-            connection.close();
-        } catch (SQLException e) {
-            throw new RuntimeException("Failed to release PostgreSQL snapshot gate", e);
-        }
-    }
-
-    private void rollbackAndCloseSnapshotGate(Connection connection) {
-        try {
-            connection.rollback();
-            connection.close();
-        } catch (SQLException e) {
-            log.warn("Failed to rollback PostgreSQL snapshot gate", e);
-        }
-    }
-
-    private void rollbackAndCloseQuietly(Connection connection) {
-        if (connection == null) {
-            return;
-        }
-        try {
-            connection.rollback();
-        } catch (SQLException e) {
-            log.debug("Failed to rollback PostgreSQL snapshot gate attempt", e);
-        }
-        try {
-            connection.close();
-        } catch (SQLException e) {
-            log.debug("Failed to close PostgreSQL snapshot gate attempt", e);
+    private void releaseSnapshotGate(Connection connection) {
+        try (Connection gate = connection) {
+            // The fixture transaction owns only the advisory lock. Rollback releases it.
+            gate.rollback();
+        } catch (SQLException failure) {
+            throw new IllegalStateException("Failed to release PostgreSQL snapshot gate", failure);
         }
     }
 
@@ -1897,26 +1839,13 @@ public class PostgresCDCIT extends TestSuiteBase implements TestResource {
             Long jobId,
             String slotName,
             Connection snapshotGate,
-            List<CompletableFuture<Void>> sourceChanges,
             CompletableFuture<Void> job,
             ExecutorService executor,
             Throwable primaryFailure) {
         Throwable cleanupFailure = null;
         if (snapshotGate != null) {
             cleanupFailure =
-                    attemptCleanup(
-                            cleanupFailure, () -> rollbackAndCloseSnapshotGate(snapshotGate));
-        }
-        for (CompletableFuture<Void> sourceChange : sourceChanges) {
-            if (!sourceChange.isDone()) {
-                cleanupFailure =
-                        attemptCleanup(
-                                cleanupFailure,
-                                () ->
-                                        waitForAsyncTask(
-                                                sourceChange,
-                                                "Concurrent PostgreSQL source change did not finish during cleanup"));
-            }
+                    attemptCleanup(cleanupFailure, () -> releaseSnapshotGate(snapshotGate));
         }
         if (job != null) {
             cleanupFailure =
@@ -2109,65 +2038,6 @@ public class PostgresCDCIT extends TestSuiteBase implements TestResource {
             return new String(encoded);
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 is unavailable", e);
-        }
-    }
-
-    /** Returns whether the snapshot SELECT is queued behind the test-owned table lock. */
-    private boolean isSnapshotSelectWaitingForTableLock(String tableName) {
-        try (Connection connection = getJdbcConnection();
-                Statement statement = connection.createStatement();
-                ResultSet resultSet =
-                        statement.executeQuery(
-                                "SELECT 1 FROM pg_stat_activity "
-                                        + "WHERE pid <> pg_backend_pid() "
-                                        + "AND wait_event_type = 'Lock' "
-                                        + "AND query LIKE 'SELECT%FROM%"
-                                        + tableName
-                                        + "%'")) {
-            return resultSet.next();
-        } catch (SQLException e) {
-            throw new RuntimeException(
-                    "Failed to query waiting snapshot SELECT for table: " + tableName, e);
-        }
-    }
-
-    /**
-     * Returns how many concurrent INSERT/UPDATE/DELETE statements are queued behind the test-owned
-     * table lock.
-     */
-    private int countSourceChangesWaitingForTableLock(String tableName) {
-        try (Connection connection = getJdbcConnection();
-                Statement statement = connection.createStatement();
-                ResultSet resultSet =
-                        statement.executeQuery(
-                                "SELECT count(1) FROM pg_stat_activity "
-                                        + "WHERE pid <> pg_backend_pid() "
-                                        + "AND wait_event_type = 'Lock' "
-                                        + "AND (query LIKE 'INSERT%"
-                                        + tableName
-                                        + "%' "
-                                        + "OR query LIKE 'UPDATE%"
-                                        + tableName
-                                        + "%' "
-                                        + "OR query LIKE 'DELETE%"
-                                        + tableName
-                                        + "%')")) {
-            resultSet.next();
-            return resultSet.getInt(1);
-        } catch (SQLException e) {
-            throw new RuntimeException(
-                    "Failed to query waiting source changes for table: " + tableName, e);
-        }
-    }
-
-    private void waitForAsyncTask(CompletableFuture<Void> future, String message) {
-        try {
-            future.get(30, TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(message, e);
-        } catch (ExecutionException | TimeoutException e) {
-            throw new RuntimeException(message, e);
         }
     }
 
