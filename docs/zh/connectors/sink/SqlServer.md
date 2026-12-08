@@ -58,7 +58,7 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 | BIGINT                                  | LONG                                                                                                |
 | DECIMAL<br />NUMERIC<br />MONEY<br />SMALLMONEY | DECIMAL(precision, scale)（精度与小数位取自源列）                                                       |
 | REAL                                    | FLOAT                                                                                               |
-| FLOAT                                   | DOUBLE                                                                                              |
+| DOUBLE<br/>FLOAT(>24)                   | DOUBLE                                                                                              |
 | CHAR<br />NCHAR<br />VARCHAR<br />NTEXT<br />NVARCHAR<br />TEXT | STRING                                                                                              |
 | DATE                                    | LOCAL_DATE                                                                                          |
 | TIME                                    | LOCAL_TIME                                                                                          |

@@ -91,7 +91,7 @@ Sink 对这些字段使用显式 UTC 转换，包括更新和删除条件。包�
 | password                              | String  | 是   | -     | `ClickHouse` 用户密码。 |
 | clickhouse.config                     | Map     | 否   | -     | 除了上述必填参数外，还可以指定 `clickhouse-jdbc` 支持的其他[参数](https://github.com/ClickHouse/clickhouse-jdbc/tree/master/clickhouse-client#configuration)。 |
 | bulk_size                             | int     | 否   | 20000 | 每次通过 [Clickhouse-jdbc](https://github.com/ClickHouse/clickhouse-jdbc) 写入的行数。 |
-| split_mode                            | Boolean | 否   | false | 仅当目标 ClickHouse 表使用 `Distributed` 引擎且 `internal_replication` 为 `true` 时生效。SeaTunnel 会拆分分布式表写入，并直接写入各个分片。 |
+| split_mode                            | Boolean | 否   | false | 仅当目标 ClickHouse 表使用 `Distributed` 引擎时生效。SeaTunnel 会拆分分布式表写入，并直接写入各个分片。注意：连接器不会校验 `internal_replication`；只有 `internal_replication` 为 `true` 时直接写分片才是安全的，否则同一分片的其它副本会缺失数据。 |
 | sharding_key                          | String  | 否   | -     | `split_mode=true` 时用于分片算法的字段。不配置时会随机选择目标分片。 |
 | primary_key                           | String  | 否   | -     | 用于处理 INSERT/UPDATE/DELETE 变更数据的主键列。多列用英文逗号分隔，例如 `id,name`。 |
 | support_upsert                        | Boolean | 否   | false | 是否按 `primary_key` 查询后再写入，从而实现类似 upsert 的写入效果。 |
@@ -161,7 +161,7 @@ CREATE TABLE IF NOT EXISTS  `${database}`.`${table}` (
 可以使用以下占位符：
 
 - database：用于获取上游schema中的数据库。
-- table_name：用于获取上游schema中的表名。
+- table：用于获取上游schema中的表名。（`table_name` 是已废弃的别名，目前仍可使用。）
 - rowtype_fields：用于获取上游schema中的所有字段，自动映射到 Clickhouse 的字段描述。
 - rowtype_primary_key：用于获取上游模式中的主键（可能是列表）。
 - rowtype_unique_key：用于获取上游模式中的唯一键（可能是列表）。
