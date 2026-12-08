@@ -15,10 +15,11 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.api.file;
+package org.apache.seatunnel.file;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -35,6 +36,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+@Tag("architecture")
 public class MarkdownTest {
 
     private static final List<Path> docsDirectories = new ArrayList<>();
@@ -51,10 +53,10 @@ public class MarkdownTest {
         connectorsDirectories.add(Paths.get("..", "docs", "zh", "connectors", "sink"));
     }
 
+    /** Requires an English Markdown file at the same relative path as each Chinese page. */
     @Test
     @DisabledOnOs(OS.WINDOWS)
     public void testChineseDocFileNameContainsInEnglishVersionDoc() {
-        // Verify that the file names in the English and Chinese directories are the same.
         List<String> enFileName =
                 fileName(docsDirectories.get(0)).stream()
                         .map(path -> path.replace("/en/", "/"))
@@ -98,6 +100,11 @@ public class MarkdownTest {
         }
     }
 
+    /**
+     * Requires the first content line of each page outside the changelog directories to be a
+     * first-level heading after the license header, front matter, blank lines, and imports are
+     * skipped.
+     */
     @Test
     public void testPrimaryHeadersHaveNoTextAbove() {
         docsDirectories.forEach(
@@ -164,6 +171,7 @@ public class MarkdownTest {
                 });
     }
 
+    /** Rejects Connector page headings that end with a half-width or full-width colon. */
     @Test
     public void testAllHeaderNotEndWithSymbol() {
         connectorsDirectories.forEach(
@@ -194,6 +202,10 @@ public class MarkdownTest {
                 });
     }
 
+    /**
+     * Requires each Connector page to import an existing changelog from the same language tree and
+     * end with its {@code <ChangeLog />} component.
+     */
     @Test
     public void testConnectorDocWithChangeLogFlagAndFile() {
         Pattern importPattern =

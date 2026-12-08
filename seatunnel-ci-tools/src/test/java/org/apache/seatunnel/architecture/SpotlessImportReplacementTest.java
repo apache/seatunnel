@@ -15,129 +15,158 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.api;
+package org.apache.seatunnel.architecture;
+
+import org.apache.seatunnel.utils.RootPom;
 
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.w3c.dom.Node;
+import org.w3c.dom.NodeList;
 
 import lombok.extern.slf4j.Slf4j;
 
+import javax.xml.xpath.XPath;
+import javax.xml.xpath.XPathConstants;
+import javax.xml.xpath.XPathFactory;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 @Slf4j
+@Tag("architecture")
 public class SpotlessImportReplacementTest {
 
-    // Regex patterns from pom.xml spotless configuration
-    private static final String GUAVA_REGEX =
-            "import\\s+(static\\s+)?com\\.google\\.common\\.([^;]+);(\\r\\n|\\r|\\n)";
-    private static final String GUAVA_REPLACEMENT =
-            "import $1org.apache.seatunnel.shade.com.google.common.$2;$3";
+    private static List<UnaryOperator<String>> replacements;
 
-    private static final String JETTY_REGEX =
-            "import\\s+(static\\s+)?org\\.eclipse\\.jetty\\.([^;]+);(\\r\\n|\\r|\\n)";
-    private static final String JETTY_REPLACEMENT =
-            "import $1org.apache.seatunnel.shade.org.eclipse.jetty.$2;$3";
+    /** Loads and validates the actual Spotless Java replacement patterns from the root POM. */
+    @BeforeAll
+    static void loadSpotlessReplacements() throws Exception {
+        XPath xpath = XPathFactory.newInstance().newXPath();
+        NodeList rules =
+                (NodeList)
+                        xpath.evaluate(
+                                "/project/build/plugins/plugin[artifactId='spotless-maven-plugin']"
+                                        + "/configuration/java/replaceRegex",
+                                RootPom.read(),
+                                XPathConstants.NODESET);
+        Assertions.assertTrue(
+                rules.getLength() > 0, "No Spotless Java replacement rules in pom.xml");
 
-    private static final String HIKARI_REGEX =
-            "import\\s+(static\\s+)?com\\.zaxxer\\.hikari\\.([^;]+);(\\r\\n|\\r|\\n)";
-    private static final String HIKARI_REPLACEMENT =
-            "import $1org.apache.seatunnel.shade.com.zaxxer.hikari.$2;$3";
+        replacements = new ArrayList<>();
+        for (int i = 0; i < rules.getLength(); i++) {
+            Node rule = rules.item(i);
+            String search = xpath.evaluate("searchRegex", rule);
+            Assertions.assertFalse(
+                    search.isEmpty(), () -> "Missing searchRegex in " + rule.getTextContent());
+            Pattern pattern = Pattern.compile(search);
+            String replacement = xpath.evaluate("replacement", rule);
+            replacements.add(input -> pattern.matcher(input).replaceAll(replacement));
+        }
+    }
 
-    private static final String JANINO_REGEX =
-            "import\\s+(static\\s+)?org\\.codehaus\\.(janino|commons)\\.([^;]+);(\\r\\n|\\r|\\n)";
-    private static final String JANINO_REPLACEMENT =
-            "import $1org.apache.seatunnel.shade.org.codehaus.$2.$3;$4";
+    /** Applies configured replacements in declaration order to match Spotless processing. */
+    private static String applyConfiguredReplacements(String input) {
+        String result = input;
+        for (UnaryOperator<String> replacement : replacements) {
+            result = replacement.apply(result);
+        }
+        return result;
+    }
 
+    /** Verifies both regular and static Guava imports are rewritten to the shaded package. */
     @Test
     public void testGuavaImportReplacement() {
-        Pattern pattern = Pattern.compile(GUAVA_REGEX);
-
         // Test regular import
         String input = "import com.google.common.collect.Lists;\n";
         String expected = "import org.apache.seatunnel.shade.com.google.common.collect.Lists;\n";
-        String result = pattern.matcher(input).replaceAll(GUAVA_REPLACEMENT);
+        String result = applyConfiguredReplacements(input);
         Assertions.assertEquals(expected, result);
 
         // Test static import
         String staticInput = "import static com.google.common.base.Preconditions.checkNotNull;\n";
         String staticExpected =
                 "import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.checkNotNull;\n";
-        String staticResult = pattern.matcher(staticInput).replaceAll(GUAVA_REPLACEMENT);
+        String staticResult = applyConfiguredReplacements(staticInput);
         Assertions.assertEquals(staticExpected, staticResult);
 
         log.info("Guava import replacement test passed");
     }
 
+    /** Verifies both regular and static Jetty imports are rewritten to the shaded package. */
     @Test
     public void testJettyImportReplacement() {
-        Pattern pattern = Pattern.compile(JETTY_REGEX);
-
         // Test regular import
         String input = "import org.eclipse.jetty.server.Server;\n";
         String expected = "import org.apache.seatunnel.shade.org.eclipse.jetty.server.Server;\n";
-        String result = pattern.matcher(input).replaceAll(JETTY_REPLACEMENT);
+        String result = applyConfiguredReplacements(input);
         Assertions.assertEquals(expected, result);
 
         // Test static import
         String staticInput = "import static org.eclipse.jetty.http.HttpStatus.OK_200;\n";
         String staticExpected =
                 "import static org.apache.seatunnel.shade.org.eclipse.jetty.http.HttpStatus.OK_200;\n";
-        String staticResult = pattern.matcher(staticInput).replaceAll(JETTY_REPLACEMENT);
+        String staticResult = applyConfiguredReplacements(staticInput);
         Assertions.assertEquals(staticExpected, staticResult);
 
         log.info("Jetty import replacement test passed");
     }
 
+    /** Verifies both regular and static HikariCP imports are rewritten to the shaded package. */
     @Test
     public void testHikariImportReplacement() {
-        Pattern pattern = Pattern.compile(HIKARI_REGEX);
-
         // Test regular import
         String input = "import com.zaxxer.hikari.HikariDataSource;\n";
         String expected = "import org.apache.seatunnel.shade.com.zaxxer.hikari.HikariDataSource;\n";
-        String result = pattern.matcher(input).replaceAll(HIKARI_REPLACEMENT);
+        String result = applyConfiguredReplacements(input);
         Assertions.assertEquals(expected, result);
 
         // Test static import
         String staticInput = "import static com.zaxxer.hikari.HikariConfig.MINIMUM_IDLE;\n";
         String staticExpected =
                 "import static org.apache.seatunnel.shade.com.zaxxer.hikari.HikariConfig.MINIMUM_IDLE;\n";
-        String staticResult = pattern.matcher(staticInput).replaceAll(HIKARI_REPLACEMENT);
+        String staticResult = applyConfiguredReplacements(staticInput);
         Assertions.assertEquals(staticExpected, staticResult);
 
         log.info("Hikari import replacement test passed");
     }
 
+    /**
+     * Verifies Janino and Commons Compiler imports are rewritten, including static Janino imports.
+     */
     @Test
     public void testJaninoImportReplacement() {
-        Pattern pattern = Pattern.compile(JANINO_REGEX);
-
         // Test janino import
         String janinoInput = "import org.codehaus.janino.ExpressionEvaluator;\n";
         String janinoExpected =
                 "import org.apache.seatunnel.shade.org.codehaus.janino.ExpressionEvaluator;\n";
-        String janinoResult = pattern.matcher(janinoInput).replaceAll(JANINO_REPLACEMENT);
+        String janinoResult = applyConfiguredReplacements(janinoInput);
         Assertions.assertEquals(janinoExpected, janinoResult);
 
         // Test commons import
         String commonsInput = "import org.codehaus.commons.compiler.CompileException;\n";
         String commonsExpected =
                 "import org.apache.seatunnel.shade.org.codehaus.commons.compiler.CompileException;\n";
-        String commonsResult = pattern.matcher(commonsInput).replaceAll(JANINO_REPLACEMENT);
+        String commonsResult = applyConfiguredReplacements(commonsInput);
         Assertions.assertEquals(commonsExpected, commonsResult);
 
         // Test static janino import
         String staticInput = "import static org.codehaus.janino.Scanner.KEYWORD;\n";
         String staticExpected =
                 "import static org.apache.seatunnel.shade.org.codehaus.janino.Scanner.KEYWORD;\n";
-        String staticResult = pattern.matcher(staticInput).replaceAll(JANINO_REPLACEMENT);
+        String staticResult = applyConfiguredReplacements(staticInput);
         Assertions.assertEquals(staticExpected, staticResult);
 
         log.info("Janino import replacement test passed");
     }
 
+    /** Compares the rewrite of each fixture import with its expected shaded form. */
     @ParameterizedTest
     @CsvSource({
         "import com.google.common.collect.Lists;, import org.apache.seatunnel.shade.com.google.common.collect.Lists;",
@@ -150,20 +179,12 @@ public class SpotlessImportReplacementTest {
         "import org.codehaus.commons.compiler.CompileException;, import org.apache.seatunnel.shade.org.codehaus.commons.compiler.CompileException;"
     })
     public void testAllImportReplacements(String input, String expected) {
-        String result = input + "\n";
-
-        // Apply all replacement patterns
-        result = Pattern.compile(GUAVA_REGEX).matcher(result).replaceAll(GUAVA_REPLACEMENT);
-        result = Pattern.compile(JETTY_REGEX).matcher(result).replaceAll(JETTY_REPLACEMENT);
-        result = Pattern.compile(HIKARI_REGEX).matcher(result).replaceAll(HIKARI_REPLACEMENT);
-        result = Pattern.compile(JANINO_REGEX).matcher(result).replaceAll(JANINO_REPLACEMENT);
-
-        // Remove trailing newline for comparison
-        result = result.trim();
+        String result = applyConfiguredReplacements(input + "\n").trim();
 
         Assertions.assertEquals(expected, result);
     }
 
+    /** Verifies applying the replacements to already shaded imports leaves them unchanged. */
     @Test
     public void testNoReplacementForAlreadyShadedImports() {
         // Test that already shaded imports are not modified
@@ -176,13 +197,7 @@ public class SpotlessImportReplacementTest {
 
         for (String shadedImport : shadedImports) {
             String input = shadedImport + "\n";
-            String result = input;
-
-            // Apply all replacement patterns
-            result = Pattern.compile(GUAVA_REGEX).matcher(result).replaceAll(GUAVA_REPLACEMENT);
-            result = Pattern.compile(JETTY_REGEX).matcher(result).replaceAll(JETTY_REPLACEMENT);
-            result = Pattern.compile(HIKARI_REGEX).matcher(result).replaceAll(HIKARI_REPLACEMENT);
-            result = Pattern.compile(JANINO_REGEX).matcher(result).replaceAll(JANINO_REPLACEMENT);
+            String result = applyConfiguredReplacements(input);
 
             Assertions.assertEquals(
                     input, result, "Already shaded import should not be modified: " + shadedImport);

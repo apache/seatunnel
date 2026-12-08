@@ -15,10 +15,9 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.api;
+package org.apache.seatunnel.architecture.rules;
 
 import org.junit.jupiter.api.Assertions;
-import org.junit.jupiter.api.Test;
 
 import com.github.javaparser.JavaParser;
 import com.github.javaparser.ParseResult;
@@ -28,6 +27,12 @@ import com.github.javaparser.symbolsolver.JavaSymbolSolver;
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver;
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver;
 import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver;
+import com.tngtech.archunit.core.domain.JavaClass;
+import com.tngtech.archunit.core.domain.JavaClasses;
+import com.tngtech.archunit.core.domain.JavaModifier;
+import com.tngtech.archunit.lang.ArchCondition;
+import com.tngtech.archunit.lang.ConditionEvents;
+import com.tngtech.archunit.lang.SimpleConditionEvent;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.File;
@@ -44,10 +49,14 @@ import java.util.TreeSet;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-@Slf4j
-public class ConnectorOptionCheckTest {
+import static com.tngtech.archunit.base.DescribedPredicate.describe;
+import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 
-    private static final String javaPathFragment =
+/** Checks Options companion names in connector source files and compiled classes. */
+@Slf4j
+public final class ConnectorOptionRules {
+
+    private static final String JAVA_SOURCE_PATH =
             "src" + File.separator + "main" + File.separator + "java";
     private static final String JAVA_FILE_EXTENSION = ".java";
     private static final String CONNECTOR_DIR = "seatunnel-connectors-v2";
@@ -72,9 +81,9 @@ public class ConnectorOptionCheckTest {
                             "HttpSource",
                             "HttpSink"));
 
-    private static final JavaParser JAVA_PARSER;
+    private ConnectorOptionRules() {}
 
-    static {
+    private static JavaParser sourceParser() {
         CombinedTypeSolver typeSolver = new CombinedTypeSolver();
         typeSolver.add(new ReflectionTypeSolver());
         try (Stream<Path> paths = Files.walk(Paths.get(".."), FileVisitOption.FOLLOW_LINKS)) {
@@ -93,12 +102,16 @@ public class ConnectorOptionCheckTest {
         } catch (IOException e) {
             log.error("Failed to setup type solver", e);
         }
-        JAVA_PARSER = new JavaParser();
-        JAVA_PARSER.getParserConfiguration().setSymbolResolver(new JavaSymbolSolver(typeSolver));
+        JavaParser parser = new JavaParser();
+        parser.getParserConfiguration().setSymbolResolver(new JavaSymbolSolver(typeSolver));
+        return parser;
     }
 
-    @Test
-    public void checkConnectorOptionExist() {
+    /**
+     * Requires each concrete source or sink to have an Options class named after its source file.
+     */
+    public static void checkSourceFiles() {
+        JavaParser parser = sourceParser();
         // A TreeSet keeps the failure output stable across runs.
         Set<String> connectorOptionFileNames = new TreeSet<>();
         try (Stream<Path> paths = Files.walk(Paths.get(".."), FileVisitOption.FOLLOW_LINKS)) {
@@ -108,14 +121,14 @@ public class ConnectorOptionCheckTest {
                                         String pathString = path.toString();
                                         return pathString.endsWith(JAVA_FILE_EXTENSION)
                                                 && pathString.contains(CONNECTOR_DIR)
-                                                && pathString.contains(javaPathFragment);
+                                                && pathString.contains(JAVA_SOURCE_PATH);
                                     })
                             .collect(Collectors.toList());
             connectorClassPaths.forEach(
                     path -> {
                         try {
                             ParseResult<CompilationUnit> parseResult =
-                                    JAVA_PARSER.parse(Files.newInputStream(path));
+                                    parser.parse(Files.newInputStream(path));
                             parseResult
                                     .getResult()
                                     .ifPresent(
@@ -156,14 +169,21 @@ public class ConnectorOptionCheckTest {
         }
     }
 
-    private String classNameOf(Path path) {
-        String fileName = path.getFileName().toString();
+    /**
+     * Strips the Java extension so source filenames can be compared with expected Options names.
+     */
+    private static String classNameOf(Path path) {
+        return classNameOf(path.getFileName().toString());
+    }
+
+    private static String classNameOf(String fileName) {
         return fileName.endsWith(JAVA_FILE_EXTENSION)
                 ? fileName.substring(0, fileName.length() - JAVA_FILE_EXTENSION.length())
                 : fileName;
     }
 
-    private boolean isSeaTunnelConnector(ClassOrInterfaceDeclaration classDeclaration) {
+    /** Identifies source and sink implementations through their resolved type hierarchy. */
+    private static boolean isSeaTunnelConnector(ClassOrInterfaceDeclaration classDeclaration) {
         try {
             // Resolve the whole hierarchy instead of matching only the directly declared
             // types: connectors that implement SeaTunnelSource/SeaTunnelSink through an
@@ -181,7 +201,9 @@ public class ConnectorOptionCheckTest {
         }
     }
 
-    private boolean matchesConnectorByDirectTypes(ClassOrInterfaceDeclaration classDeclaration) {
+    /** Uses declared interfaces and known base class names if full type resolution fails. */
+    private static boolean matchesConnectorByDirectTypes(
+            ClassOrInterfaceDeclaration classDeclaration) {
         return classDeclaration.getImplementedTypes().stream()
                         .anyMatch(
                                 type -> {
@@ -194,5 +216,54 @@ public class ConnectorOptionCheckTest {
                                 type ->
                                         DIRECT_CONNECTOR_BASE_CLASSES.contains(
                                                 type.getNameAsString()));
+    }
+
+    /** Matches compiled source and sink implementations to their Options companions. */
+    public static void checkCompiledClasses(JavaClasses connectors) {
+        Set<String> classNames =
+                connectors.stream().map(JavaClass::getSimpleName).collect(Collectors.toSet());
+        requireOptionsFor(connectors, classNames, SOURCE_FQN);
+        requireOptionsFor(connectors, classNames, SINK_FQN);
+    }
+
+    /** Reports a missing Options companion using the source file's name, including nested types. */
+    private static void requireOptionsFor(
+            JavaClasses connectors, Set<String> classNames, String connectorType) {
+        classes()
+                .that(
+                        describe(
+                                "are concrete implementations of " + connectorType,
+                                type -> isConcrete(type) && type.isAssignableTo(connectorType)))
+                .should(
+                        new ArchCondition<JavaClass>(
+                                "have a corresponding compiled Options class") {
+                            /**
+                             * Reports the expected Options class if it is absent from the imported
+                             * classes.
+                             */
+                            @Override
+                            public void check(JavaClass type, ConditionEvents events) {
+                                String file = type.getSourceCodeLocation().getSourceFileName();
+                                String options = classNameOf(file) + "Options";
+                                if (!classNames.contains(options)) {
+                                    events.add(
+                                            SimpleConditionEvent.violated(
+                                                    type,
+                                                    type.getName()
+                                                            + " requires "
+                                                            + options
+                                                            + ".java"));
+                                }
+                            }
+                        })
+                .check(connectors);
+    }
+
+    /** Selects named implementations, excluding abstract classes, interfaces and enums. */
+    private static boolean isConcrete(JavaClass type) {
+        return !type.isInterface()
+                && !type.isEnum()
+                && !type.isAnonymousClass()
+                && !type.getModifiers().contains(JavaModifier.ABSTRACT);
     }
 }

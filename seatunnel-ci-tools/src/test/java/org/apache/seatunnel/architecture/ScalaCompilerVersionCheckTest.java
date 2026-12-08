@@ -15,29 +15,31 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.api;
+package org.apache.seatunnel.architecture;
+
+import org.apache.seatunnel.utils.RootPom;
 
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.w3c.dom.Document;
 import org.w3c.dom.Node;
 import org.w3c.dom.NodeList;
-
-import javax.xml.parsers.DocumentBuilderFactory;
-
-import java.io.File;
 
 /**
  * Verifies that {@code seatunnel.shade.scala-compiler.version} stays in sync with {@code
  * scala.version} in the root pom.xml. When the root scala version is bumped, the shade
  * scala-compiler version must be updated to match, since both must use the same Scala compiler.
  */
+@Tag("architecture")
 public class ScalaCompilerVersionCheckTest {
 
+    /**
+     * Requires the shaded compiler to use the same Scala major and minor version as the root POM.
+     */
     @Test
     public void testScalaCompilerShadeVersionMatchesRootScalaVersion() throws Exception {
-        File rootPom = new File("../pom.xml");
-        Document pom = parsePom(rootPom);
+        Document pom = RootPom.read();
 
         String scalaVersion = getPropertyValue(pom, "scala.version");
         String shadeScalaCompilerVersion =
@@ -60,16 +62,9 @@ public class ScalaCompilerVersionCheckTest {
                         + "Update seatunnel.shade.scala-compiler.version when bumping scala.version.");
     }
 
-    private Document parsePom(File pomFile) throws Exception {
-        DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
-        factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
-        factory.setFeature("http://xml.org/sax/features/external-general-entities", false);
-        factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
-        factory.setNamespaceAware(false);
-        return factory.newDocumentBuilder().parse(pomFile);
-    }
-
+    /** Reads a root POM property and reports duplicates instead of picking one silently. */
     private String getPropertyValue(Document pom, String propertyName) {
+        String value = null;
         NodeList properties = pom.getDocumentElement().getChildNodes();
         for (int i = 0; i < properties.getLength(); i++) {
             Node node = properties.item(i);
@@ -77,11 +72,13 @@ public class ScalaCompilerVersionCheckTest {
                 NodeList children = node.getChildNodes();
                 for (int j = 0; j < children.getLength(); j++) {
                     if (propertyName.equals(children.item(j).getNodeName())) {
-                        return children.item(j).getTextContent().trim();
+                        Assertions.assertNull(
+                                value, "Duplicate " + propertyName + " in root pom.xml");
+                        value = children.item(j).getTextContent().trim();
                     }
                 }
             }
         }
-        return null;
+        return value;
     }
 }
