@@ -64,7 +64,7 @@ import ChangeLog from '../changelog/connector-paimon.md';
 | dlf.access-key-secret   | String   | `token.provider` 为 `dlf` 时是 | -             | DLF 的 Access Key Secret。 |
 | dlf.security-token      | String   | 否 | -             | 可选的 DLF 临时安全令牌。 |
 | dlf.region              | String   | 否 | -             | DLF 区域；未配置时从 `catalog_uri` 推断。 |
-| database                | String   | 是      | -             | 需要访问的数据库。 |
+| database                | String   | 未配置 `table_list` 时是 | -             | 需要访问的数据库；通过 `table_list` 读取时不使用该参数，每一项自带 `database`。 |
 | table                   | String   | 未配置 `table_list` 时是 | -             | 需要访问的表；必须在 `table` 和 `table_list` 中选择一个配置。 |
 | table_list              | array    | 未配置 `table` 时是 | -             | 需要读取的表列表；每项必须包含 `database` 和 `table`，可单独配置 `query`。 |
 | user                    | String   | 否      | -             | 访问 Paimon 表的用户名。 |
@@ -146,7 +146,7 @@ SELECT * FROM table /*+ OPTIONS('incremental-between' = 'test-tag1,test-tag2') *
 * timestamp 
 * time
 
-### paimon.hadoop.conf [string]
+### paimon.hadoop.conf [map]
 
 hadoop conf 属性
 
@@ -397,7 +397,7 @@ SeaTunnel Paimon 源连接器支持批处理快照读取与流式 changelog 消�
 
 ### Paimon 源连接器是否支持列投影？
 
-支持。Paimon 源连接器仅读取上游作业 Schema 中声明的目标字段，对底层 ORC 或 Parquet 等列式存储格式避免冗余数据反序列化，从而提升查询性能。
+支持。Paimon 源连接器仅读取 `query` 选项 `SELECT` 子句中列出的字段（例如 `select id, name from st_test`），未选择的列不会被读取，从而避免冗余列反序列化，提升 ORC、Parquet 等列式存储格式的读取性能。注意：作业级 `schema` 配置不会用于列投影。
 
 ## 变更日志
 
