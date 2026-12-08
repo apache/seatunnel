@@ -133,44 +133,6 @@ public class EsRestClient implements Closeable {
         return bulk(requestBody, true);
     }
 
-    private BulkResponse bulk(String requestBody, boolean filterResponse) {
-        Request request = new Request("POST", "/_bulk");
-        if (filterResponse) {
-            request.addParameter("filter_path", "errors,took,items.*.error,error,status");
-        }
-        request.setJsonEntity(requestBody);
-        try {
-            Response response = restClient.performRequest(request);
-            if (response == null) {
-                throw new ElasticsearchConnectorException(
-                        ElasticsearchConnectorErrorCode.BULK_RESPONSE_ERROR,
-                        "bulk es Response is null");
-            }
-            String entity = EntityUtils.toString(response.getEntity(), StandardCharsets.UTF_8);
-            if (response.getStatusLine().getStatusCode() == HttpStatus.SC_OK) {
-                JsonNode json = OBJECT_MAPPER.readTree(entity);
-                int took = json.get("took").asInt();
-                boolean errors = json.get("errors").asBoolean();
-                return new BulkResponse(errors, took, entity);
-            } else {
-                throw new ElasticsearchConnectorException(
-                        ElasticsearchConnectorErrorCode.BULK_RESPONSE_ERROR,
-                        String.format(
-                                "bulk es response status=%s, response body=%s, request body(truncate)=%s",
-                                response.getStatusLine().getStatusCode(),
-                                entity,
-                                requestBody.substring(0, Math.min(1000, requestBody.length()))));
-            }
-        } catch (IOException e) {
-            throw new ElasticsearchConnectorException(
-                    ElasticsearchConnectorErrorCode.BULK_RESPONSE_ERROR,
-                    String.format(
-                            "bulk es error,request body(truncate)=%s",
-                            requestBody.substring(0, Math.min(1000, requestBody.length()))),
-                    e);
-        }
-    }
-
     public ElasticsearchClusterInfo getClusterInfo() {
         Request request = new Request("GET", "/");
         try {
@@ -1206,5 +1168,43 @@ public class EsRestClient implements Closeable {
             }
         }
         return fieldValue;
+    }
+
+    private BulkResponse bulk(String requestBody, boolean filterResponse) {
+        Request request = new Request("POST", "/_bulk");
+        if (filterResponse) {
+            request.addParameter("filter_path", "errors,took,items.*.error,error,status");
+        }
+        request.setJsonEntity(requestBody);
+        try {
+            Response response = restClient.performRequest(request);
+            if (response == null) {
+                throw new ElasticsearchConnectorException(
+                        ElasticsearchConnectorErrorCode.BULK_RESPONSE_ERROR,
+                        "bulk es Response is null");
+            }
+            String entity = EntityUtils.toString(response.getEntity(), StandardCharsets.UTF_8);
+            if (response.getStatusLine().getStatusCode() == HttpStatus.SC_OK) {
+                JsonNode json = OBJECT_MAPPER.readTree(entity);
+                int took = json.get("took").asInt();
+                boolean errors = json.get("errors").asBoolean();
+                return new BulkResponse(errors, took, entity);
+            } else {
+                throw new ElasticsearchConnectorException(
+                        ElasticsearchConnectorErrorCode.BULK_RESPONSE_ERROR,
+                        String.format(
+                                "bulk es response status=%s, response body=%s, request body(truncate)=%s",
+                                response.getStatusLine().getStatusCode(),
+                                entity,
+                                requestBody.substring(0, Math.min(1000, requestBody.length()))));
+            }
+        } catch (IOException e) {
+            throw new ElasticsearchConnectorException(
+                    ElasticsearchConnectorErrorCode.BULK_RESPONSE_ERROR,
+                    String.format(
+                            "bulk es error,request body(truncate)=%s",
+                            requestBody.substring(0, Math.min(1000, requestBody.length()))),
+                    e);
+        }
     }
 }
