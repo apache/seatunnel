@@ -23,7 +23,6 @@ import org.apache.seatunnel.engine.imap.storage.file.compaction.CompactionDeferr
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Objects;
@@ -34,7 +33,6 @@ class LatestMutationAccumulator {
 
     private final Map<SerializedKey, IMapFileData> latestMutations = new HashMap<>();
     private final Set<SerializedKey> searchKeys;
-    private final Set<SerializedKey> ambiguousExpirationTimes = new HashSet<>();
     private long retainedBytes;
 
     LatestMutationAccumulator(Set<SerializedKey> searchKeys) {
@@ -83,16 +81,12 @@ class LatestMutationAccumulator {
             retainedBytes += estimateRetainedBytes(mutation);
             return;
         }
-        int comparison = mutation.compareTo(current);
-        if (comparison < 0) {
+        // A mutation that compares equal is not newer, so the one read first stays. compareTo
+        // predates persisted TTLs: such a pair can still differ in expiration time. Replay and
+        // compaction read files in the same order and therefore keep the same one.
+        if (mutation.compareTo(current) < 0) {
             latestMutations.put(serializedKey, mutation);
             retainedBytes += estimateRetainedBytes(mutation) - estimateRetainedBytes(current);
-            ambiguousExpirationTimes.remove(serializedKey);
-        } else if (comparison == 0
-                && !Objects.equals(mutation.getExpirationTime(), current.getExpirationTime())) {
-            // compareTo predates persisted TTLs and does not order this otherwise-equal pair.
-            // Reordering it into a snapshot could change the expiry selected by replay.
-            ambiguousExpirationTimes.add(serializedKey);
         }
     }
 
@@ -101,8 +95,9 @@ class LatestMutationAccumulator {
      * usage also depends on the serializer and JVM; this guard is not an exact heap reservation.
      */
     private static long estimateRetainedBytes(IMapFileData mutation) {
-        // HashMap retains its original SerializedKey on replacement; the latest mutation and
-        // the ambiguity set can each retain another copy of its key bytes and class name.
+        // HashMap retains its original SerializedKey on replacement, and the latest mutation
+        // retains another copy of its key bytes and class name. A third copy is counted as
+        // headroom.
         return 512L
                 + (mutation.getKey() == null ? 0 : 3L * mutation.getKey().length)
                 + (mutation.getValue() == null ? 0 : mutation.getValue().length)
@@ -112,10 +107,6 @@ class LatestMutationAccumulator {
                 + (mutation.getValueClassName() == null
                         ? 0
                         : 2L * mutation.getValueClassName().length());
-    }
-
-    boolean hasAmbiguousExpirationTimes() {
-        return !ambiguousExpirationTimes.isEmpty();
     }
 
     int size() {

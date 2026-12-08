@@ -87,15 +87,13 @@ public final class RegionCompactionPlanner implements CompactionPlanner {
 
     /**
      * Stops compacting this region. A plan always starts with the same snapshot and segments in the
-     * same order, so a capacity limit is reached again at the same record, and an unresolved
-     * expiration time stays unresolved unless a newer mutation of that key is written. Selecting
-     * again after every sealed segment would reread the whole prefix each time and keep every
-     * sealed path.
+     * same order, so a compaction limit is reached again at the same record. Selecting again after
+     * every sealed segment would reread the whole prefix each time and keep every sealed path.
      */
     @Override
     public synchronized void deferred(CompactionPlan plan) {
         if (!paused) {
-            pause("after a compaction limit or an unresolved expiration time deferred its inputs");
+            pause("after a compaction limit deferred its inputs");
         }
     }
 

@@ -154,9 +154,11 @@ class CompactionCoordinatorTest {
         CompactionPlan deferred = plan(INPUT, SECOND);
         Planner planner = new Planner(deferred);
         Storage storage = new Storage();
-        storage.put(INPUT, mutation(1, null));
-        storage.put(SECOND, mutation(1, 100L));
-        try (Closeable ignored = register(planner, storage, 1000)) {
+        // Two distinct keys exceed a key limit of one.
+        storage.put(INPUT, mutation((byte) 1, 1, null));
+        storage.put(SECOND, mutation((byte) 2, 2, null));
+        try (Closeable ignored =
+                CompactionCoordinator.register(planner, storage, 1, MAX_BYTES, 1, 1000)) {
             await().atMost(5, TimeUnit.SECONDS)
                     .untilAsserted(() -> Assertions.assertTrue(planner.selections.get() >= 3));
             Assertions.assertEquals(2, storage.reads.get());
@@ -165,33 +167,23 @@ class CompactionCoordinatorTest {
             // its plan, which the coordinator skips until the selected inputs change.
             Assertions.assertSame(deferred, planner.deferred.get());
             storage.assertPaths(INPUT, SECOND);
-            storage.assertContents(INPUT, mutation(1, null));
-            storage.assertContents(SECOND, mutation(1, 100L));
+            storage.assertContents(INPUT, mutation((byte) 1, 1, null));
+            storage.assertContents(SECOND, mutation((byte) 2, 2, null));
 
-            storage.put(THIRD, mutation(2, null));
-            planner.selected.set(plan(INPUT, SECOND, THIRD));
-            await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> storage.assertPaths(SNAPSHOT));
-            Assertions.assertEquals(5, storage.reads.get());
+            // A plan without the second key stays within the limit.
+            storage.put(THIRD, mutation((byte) 1, 3, null));
+            planner.selected.set(plan(INPUT, THIRD));
+            await().atMost(5, TimeUnit.SECONDS)
+                    .untilAsserted(() -> storage.assertPaths(SECOND, SNAPSHOT));
+            Assertions.assertEquals(4, storage.reads.get());
             Assertions.assertEquals(SNAPSHOT, planner.committedSnapshot.get());
-            storage.assertContents(SNAPSHOT, mutation(2, null));
+            storage.assertContents(SNAPSHOT, mutation((byte) 1, 3, null));
+            storage.assertContents(SECOND, mutation((byte) 2, 2, null));
         }
     }
 
     @Test
     void shouldPauseARegionAfterACapacityLimitWithoutRereadingIt() throws Exception {
-        // Two distinct keys exceed a key limit of one.
-        assertRegionPausesWithoutRereading(
-                1, mutation((byte) 1, 1, null), mutation((byte) 2, 2, null));
-    }
-
-    @Test
-    void shouldPauseARegionAfterAnUnresolvedExpirationTimeWithoutRereadingIt() throws Exception {
-        // Equal mutations with different expiration times cannot be ordered.
-        assertRegionPausesWithoutRereading(MAX_KEYS, mutation(1, null), mutation(1, 100L));
-    }
-
-    private static void assertRegionPausesWithoutRereading(
-            long maxKeys, IMapFileData... deferredMutations) throws Exception {
         RegionCompactionPlanner region = new RegionCompactionPlanner(DIRECTORY);
         AtomicInteger selections = new AtomicInteger();
         CompactionPlanner planner =
@@ -218,16 +210,17 @@ class CompactionCoordinatorTest {
                     }
                 };
         Storage storage = new Storage();
-        storage.put(INPUT, deferredMutations);
+        // Two distinct keys exceed a key limit of one.
+        storage.put(INPUT, mutation((byte) 1, 1, null), mutation((byte) 2, 2, null));
         region.sealed(INPUT);
         try (Closeable ignored =
-                CompactionCoordinator.register(planner, storage, 1, MAX_BYTES, maxKeys, 1000)) {
+                CompactionCoordinator.register(planner, storage, 1, MAX_BYTES, 1, 1000)) {
             await().atMost(5, TimeUnit.SECONDS)
                     .untilAsserted(() -> Assertions.assertFalse(region.plan().isPresent()));
             Assertions.assertEquals(1, storage.reads.get());
 
-            // A later segment changes what the region could select, and its newer mutation would
-            // even settle an expiration time, but the first segment must not be read again.
+            // A later segment changes what the region could select, but the first segment must
+            // not be read again.
             storage.put(SECOND, mutation((byte) 1, 3, null));
             region.sealed(SECOND);
             int selectionsAtSeal = selections.get();
@@ -237,7 +230,7 @@ class CompactionCoordinatorTest {
             Assertions.assertEquals(1, storage.reads.get());
             Assertions.assertFalse(region.plan().isPresent());
             storage.assertPaths(INPUT, SECOND);
-            storage.assertContents(INPUT, deferredMutations);
+            storage.assertContents(INPUT, mutation((byte) 1, 1, null), mutation((byte) 2, 2, null));
             storage.assertContents(SECOND, mutation((byte) 1, 3, null));
         }
     }

@@ -33,6 +33,10 @@ public final class WALCompactor {
     /**
      * Keeps the same latest-mutation order as replay, including deletes and expired puts. Neither
      * timestamps nor payloads are rewritten. Input reclamation is a separate post-commit operation.
+     *
+     * <p>The plan must list its inputs in replay order. Mutations of one key that compare equal can
+     * still differ in expiration time. Replay keeps the one it reads first and so does the
+     * snapshot, so replay selects the same expiration time before and after compaction.
      */
     public Path compact(CompactionPlan plan, CompactionStorage storage) throws IOException {
         return compact(
@@ -70,11 +74,6 @@ public final class WALCompactor {
             }
         }
         checkCancelled(cancelled, plan);
-        if (accumulator.hasAmbiguousExpirationTimes()) {
-            throw new CompactionDeferredException(
-                    "Compaction deferred: equal WAL mutations have different expiration times in "
-                            + plan.getOutputDirectory());
-        }
         return storage.publish(plan, accumulator.values());
     }
 

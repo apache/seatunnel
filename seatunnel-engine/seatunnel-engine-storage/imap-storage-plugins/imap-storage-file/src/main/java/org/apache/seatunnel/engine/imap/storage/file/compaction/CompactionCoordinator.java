@@ -161,10 +161,10 @@ public final class CompactionCoordinator {
         // Written only by the compaction thread, after a fatal Error. No later run of this task
         // starts, and its inputs are retained until the storage is initialized again.
         private boolean failed;
-        // Written only by the compaction thread: the plan last deferred by a capacity limit or an
-        // ambiguous TTL. An identical plan is skipped without reading its inputs again. The task
-        // retries once the planner selects different inputs or another output directory, and
-        // forgets the plan once the planner selects nothing.
+        // Written only by the compaction thread: the plan last deferred by a capacity limit. An
+        // identical plan is skipped without reading its inputs again. The task retries once the
+        // planner selects different inputs or another output directory, and forgets the plan once
+        // the planner selects nothing.
         private CompactionPlan deferredPlan;
 
         private Task(
@@ -214,8 +214,8 @@ public final class CompactionCoordinator {
                 deleteReplacedInputs();
                 log.info("Compacted {} IMap WAL files into {}", plan.getInputs().size(), snapshot);
             } catch (CompactionDeferredException e) {
-                // Immutable, unchanged inputs cannot resolve a capacity limit or an ambiguous TTL.
-                // Retry only after the planner selects a changed file set, without repeated scans.
+                // Immutable, unchanged inputs cannot resolve a capacity limit. Retry only after the
+                // planner selects a changed file set, without repeated scans.
                 deferredPlan = plan;
                 if (!closed) {
                     log.warn(

@@ -872,44 +872,56 @@ public class WALReaderAndWriterTest {
     }
 
     @Test
-    void shouldDeferAmbiguousExpirationTimesUntilANewerMutationResolvesThem() throws IOException {
-        Path scope = new Path(PARENT_PATH, "ambiguous-expiration/region");
+    void shouldCompactEqualMutationsWithDifferentExpirationTimesWithoutChangingReplay()
+            throws IOException {
+        Path root = new Path(PARENT_PATH, "equal-mutations");
+        Path earlierRegion = new Path(root, "a-region");
+        Path scope = new Path(root, "m-region");
+        Path laterRegion = new Path(root, "z-region");
         HdfsCompactionStorage storage = new HdfsCompactionStorage(FS, SERIALIZER);
         storage.initialize(scope);
-        Path first = new Path(scope, "segment-1-wal.txt");
-        Path second = new Path(scope, "segment-2-wal.txt");
-        IMapFileData expiring = mutation("key", "same-value", 10, false);
-        expiring.setExpirationTime(System.currentTimeMillis() + TimeUnit.HOURS.toMillis(1));
-        writeWalFile(first, mutation("key", "same-value", 10, false));
-        writeWalFile(second, expiring);
-        Path tokenPath = new Path(scope, HdfsCompactionStorage.CURRENT_FILE);
-        String previousToken = HdfsCompactionStorage.readToken(FS, tokenPath);
+        long hour = TimeUnit.HOURS.toMillis(1);
+        long now = System.currentTimeMillis();
+        Path first = new Path(scope, "segment-00000000000000000001-wal.txt");
+        Path second = new Path(scope, "segment-00000000000000000002-wal.txt");
+        Path third = new Path(scope, "segment-00000000000000000003-wal.txt");
+        // The records of one key have the same value and timestamp, so compareTo sees no
+        // difference between them. Replay keeps the one it reads first, in path order. Each key
+        // is named after the place of the record that the compacted prefix competes with.
+        writeWalFile(
+                new Path(earlierRegion, "wal.txt"), expiring("earlier-region", now + 2 * hour));
+        writeWalFile(
+                first,
+                mutation("same-prefix", "same-value", 10, false),
+                expiring("earlier-region", now + hour));
+        writeWalFile(
+                second,
+                expiring("same-prefix", now + hour),
+                expiring("later-region", now + hour),
+                expiring("later-segment", now + hour));
+        writeWalFile(third, expiring("later-segment", now + 4 * hour));
+        writeWalFile(new Path(laterRegion, "wal.txt"), expiring("later-region", now + 3 * hour));
+        Map<Object, ExpirableValue> expected = new HashMap<>();
+        expected.put("same-prefix", new ExpirableValue("same-value"));
+        expected.put("earlier-region", new ExpirableValue("same-value", now + 2 * hour));
+        expected.put("later-region", new ExpirableValue("same-value", now + hour));
+        expected.put("later-segment", new ExpirableValue("same-value", now + hour));
+        WALReader reader = new WALReader(FS, FileConfiguration.HDFS, SERIALIZER);
+        Assertions.assertEquals(
+                expected, reader.loadAllDataWithExpirationTime(root, Collections.emptySet()));
 
-        IOException exception =
-                Assertions.assertThrows(
-                        IOException.class,
-                        () ->
-                                new WALCompactor()
-                                        .compact(
-                                                new CompactionPlan(
-                                                        Arrays.asList(first, second), scope),
-                                                storage));
-
-        Assertions.assertTrue(exception.getMessage().contains("different expiration times"));
-        Assertions.assertEquals(previousToken, HdfsCompactionStorage.readToken(FS, tokenPath));
-        Assertions.assertTrue(FS.exists(first));
-        Assertions.assertTrue(FS.exists(second));
-        Path third = new Path(scope, "segment-3-wal.txt");
-        IMapFileData latest = mutation("key", "same-value", 20, false);
-        writeWalFile(third, latest);
         Path snapshot =
                 new WALCompactor()
-                        .compact(
-                                new CompactionPlan(Arrays.asList(first, second, third), scope),
-                                storage);
-        Assertions.assertArrayEquals(
-                SERIALIZER.serialize(latest),
-                SERIALIZER.serialize(readRawMutationMap(snapshot).get("key")));
+                        .compact(new CompactionPlan(Arrays.asList(first, second), scope), storage);
+
+        Assertions.assertNull(readRawMutationMap(snapshot).get("same-prefix").getExpirationTime());
+        // Replay selects the same records while the replaced inputs remain and after they go.
+        Assertions.assertEquals(
+                expected, reader.loadAllDataWithExpirationTime(root, Collections.emptySet()));
+        storage.delete(first);
+        storage.delete(second);
+        Assertions.assertEquals(
+                expected, reader.loadAllDataWithExpirationTime(root, Collections.emptySet()));
     }
 
     @Test
@@ -1172,6 +1184,13 @@ public class WALReaderAndWriterTest {
                 .timestamp(timestamp)
                 .deleted(deleted)
                 .build();
+    }
+
+    /** Differs from every other record of the key only in its expiration time. */
+    private static IMapFileData expiring(String key, long expirationTime) throws IOException {
+        IMapFileData mutation = mutation(key, "same-value", 10, false);
+        mutation.setExpirationTime(expirationTime);
+        return mutation;
     }
 
     private static void writeWalFile(Path file, IMapFileData... mutations) throws IOException {

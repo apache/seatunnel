@@ -240,8 +240,9 @@ The snapshot retains the latest raw mutation per key, including delete markers a
 These records must remain because an older value can exist in another region. Consequently,
 regional compaction reduces update history but does not bound the total number of historical keys
 or reclaim all expired-job metadata. It does not change IMap expiration or checkpoint retention.
-If latest mutations compare equal but carry different expiration times, compaction is deferred
-without deleting inputs to preserve existing replay semantics.
+If the latest mutations of a key compare equal but carry different expiration times, the snapshot
+keeps the one that replay reads first, so replay selects the same expiration time before and after
+compaction.
 
 A snapshot becomes visible through atomic rename only after it is completely written. Replay
 retries if a snapshot changes during loading. Segments and uniquely named snapshots retain the
@@ -261,10 +262,8 @@ limits estimated retained mutations, including an allowance for map/object overh
 exact JVM heap limit. A serialized input frame exceeding this budget is rejected before its buffer
 is allocated. `compaction.max-keys` independently limits the retained key count. Exceeding either
 budget defers publication without deleting inputs and pauses compaction for that writer region,
-because a retry would read the same files and exceed the budget at the same record. A plan deferred
-for ambiguous expiration times pauses the region in the same way: only a newer mutation of that key
-could settle it, and rereading the region after every new segment has no bound. A paused region no
-longer tracks its segments in memory. Its files remain for replay, and a restart creates a fresh
+because a retry would read the same files and exceed the budget at the same record. A paused region
+no longer tracks its segments in memory. Its files remain for replay, and a restart creates a fresh
 region. Increase limits only with sufficient heap alongside the live IMaps. These initial defaults
 are safety budgets, not benchmark-derived optima.
 

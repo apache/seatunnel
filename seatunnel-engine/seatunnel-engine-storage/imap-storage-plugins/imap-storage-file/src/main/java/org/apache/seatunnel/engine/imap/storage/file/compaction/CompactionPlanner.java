@@ -34,9 +34,8 @@ public interface CompactionPlanner {
     void committed(CompactionPlan plan, Path snapshot);
 
     /**
-     * Reports a plan that a compaction limit or an unresolved expiration time deferred. Its inputs
-     * are immutable, so a planner that would select them again may stop selecting instead of
-     * repeating the read.
+     * Reports a plan that a compaction limit deferred. Its inputs are immutable, so a planner that
+     * would select them again may stop selecting instead of repeating the read.
      */
     default void deferred(CompactionPlan plan) {}
 
