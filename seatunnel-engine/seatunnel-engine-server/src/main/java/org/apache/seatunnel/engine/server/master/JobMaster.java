@@ -887,7 +887,6 @@ public class JobMaster {
                                                 pipeline.getPipelineId());
                                 stateKeys.add(checkpointCoordinator.getCheckpointStateImapKey());
                                 stateKeys.add(checkpointCoordinator.getReadyToCloseImapKey());
-                                stateKeys.add(checkpointCoordinator.getRestoreRunImapKey());
                             }
                         });
         return new JobCleanupRecord(

@@ -19,6 +19,7 @@ package org.apache.seatunnel.e2e.connector.doris;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.connectors.doris.config.DorisSinkConfig;
+import org.apache.seatunnel.connectors.doris.sink.committer.DorisAggregatedCommitInfo;
 import org.apache.seatunnel.connectors.doris.sink.committer.DorisCommitInfo;
 import org.apache.seatunnel.connectors.doris.sink.committer.DorisCommitter;
 
@@ -42,15 +43,16 @@ import java.sql.Statement;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * What {@link DorisCommitter#restoreCommit} does against a real Doris for each state the
- * pre-committed transaction of a restored checkpoint can be in. Zeta calls it on automatic
- * recovery: committed now or before must succeed with the rows visible once; aborted or unknown
- * must fail.
+ * pre-committed transaction of a restored checkpoint can be in. Zeta calls it on every restore:
+ * committed now or before must succeed with the rows visible once; aborted must fail; a transaction
+ * Doris no longer knows is treated as already resolved.
  *
  * <p>The test runs on the host, and the BE of the all-in-one image advertises an address inside the
  * container network, so the pre-commit and the committer go straight to the BE's mapped HTTP port,
@@ -98,40 +100,36 @@ public class DorisRestoreCommitIT extends AbstractDorisIT {
     public void testOpenTransactionIsCommittedOnRestore() throws Exception {
         DorisCommitInfo info = preCommit("restore_open", 1, 2);
         // The commit after checkpoint completion never ran (failed or lost with its worker).
-        committer.restoreCommit(Collections.singletonList(info));
+        committer.restoreCommit(oneCheckpoint(info));
         Assertions.assertEquals(2, rowsBetween(1, 2));
     }
 
     @Test
     public void testCommittedTransactionIsCommittedAgainAndVisibleOnce() throws Exception {
         DorisCommitInfo info = preCommit("restore_committed", 10, 12);
-        committer.commit(Collections.singletonList(info));
-        committer.restoreCommit(Collections.singletonList(info));
-        committer.restoreCommit(Collections.singletonList(info));
+        committer.commit(oneCheckpoint(info));
+        committer.restoreCommit(oneCheckpoint(info));
+        committer.restoreCommit(oneCheckpoint(info));
         Assertions.assertEquals(3, rowsBetween(10, 12));
     }
 
     @Test
     public void testAbortedTransactionFailsTheRestore() throws Exception {
         DorisCommitInfo info = preCommit("restore_aborted", 20, 21);
-        committer.abort(Collections.singletonList(info));
+        committer.abort(oneCheckpoint(info));
         Exception e =
                 Assertions.assertThrows(
-                        Exception.class,
-                        () -> committer.restoreCommit(Collections.singletonList(info)));
+                        Exception.class, () -> committer.restoreCommit(oneCheckpoint(info)));
         log.info("restoreCommit of an aborted transaction failed with: {}", e.toString());
         Assertions.assertEquals(0, rowsBetween(20, 21));
     }
 
     @Test
-    public void testUnknownTransactionFailsTheRestore() {
+    public void testUnknownTransactionIsTreatedAsResolved() throws Exception {
+        // Like restoring an old checkpoint whose transaction Doris has removed.
         DorisCommitInfo info =
                 new DorisCommitInfo(backend, DATABASE, 987654321L, "restore_unknown_label");
-        Exception e =
-                Assertions.assertThrows(
-                        Exception.class,
-                        () -> committer.restoreCommit(Collections.singletonList(info)));
-        log.info("restoreCommit of an unknown transaction failed with: {}", e.toString());
+        Assertions.assertTrue(committer.restoreCommit(oneCheckpoint(info)).isEmpty());
     }
 
     /** A 2PC stream load of keys from..to, left pre-committed like a checkpoint's transaction. */
@@ -177,5 +175,10 @@ public class DorisRestoreCommitIT extends AbstractDorisIT {
             resultSet.next();
             return resultSet.getInt(1);
         }
+    }
+
+    private static List<DorisAggregatedCommitInfo> oneCheckpoint(DorisCommitInfo commitInfo) {
+        return Collections.singletonList(
+                new DorisAggregatedCommitInfo(Collections.singletonList(commitInfo)));
     }
 }

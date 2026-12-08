@@ -37,7 +37,6 @@ import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.server.checkpoint.ActionStateKey;
 import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
-import org.apache.seatunnel.engine.server.checkpoint.CommitInfoStateKeys;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TriggerSchemaChangeAfterCheckpointOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TriggerSchemaChangeBeforeCheckpointOperation;
@@ -441,18 +440,8 @@ public abstract class SeaTunnelTask extends AbstractTask {
         return getFlowInfo((action, set) -> set.addAll(action.getConnectorJarIdentifiers()));
     }
 
-    /**
-     * Returns the checkpoint state keys this task reports: one per action, plus the commit
-     * information key of a sink that stores it, see {@link CommitInfoStateKeys#hasCommitInfo}.
-     */
     public Set<ActionStateKey> getActionStateKeys() {
-        return getFlowInfo(
-                (action, set) -> {
-                    set.add(ActionStateKey.of(action));
-                    if (CommitInfoStateKeys.hasCommitInfo(action)) {
-                        set.add(CommitInfoStateKeys.of(action));
-                    }
-                });
+        return getFlowInfo((action, set) -> set.add(ActionStateKey.of(action)));
     }
 
     private <T> Set<T> getFlowInfo(BiConsumer<Action, Set<T>> function) {
@@ -643,20 +632,10 @@ public abstract class SeaTunnelTask extends AbstractTask {
                 .forEach(
                         actionFlowLifeCycle -> {
                             try {
-                                Action action = actionFlowLifeCycle.getAction();
-                                List<ActionSubtaskState> states =
-                                        new ArrayList<>(
-                                                stateMap.getOrDefault(
-                                                        ActionStateKey.of(action),
-                                                        Collections.emptyList()));
-                                if (actionFlowLifeCycle instanceof SinkFlowLifeCycle) {
-                                    // The sink separates its commit information by key.
-                                    states.addAll(
-                                            stateMap.getOrDefault(
-                                                    CommitInfoStateKeys.of(action),
-                                                    Collections.emptyList()));
-                                }
-                                actionFlowLifeCycle.restoreState(states);
+                                actionFlowLifeCycle.restoreState(
+                                        stateMap.getOrDefault(
+                                                ActionStateKey.of(actionFlowLifeCycle.getAction()),
+                                                Collections.emptyList()));
                             } catch (Exception e) {
                                 sneakyThrow(e);
                             }

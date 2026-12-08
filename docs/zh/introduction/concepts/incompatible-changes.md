@@ -208,13 +208,13 @@ MySQL JDBC Sink 现在直接绑定 SeaTunnel `TIMESTAMP`（`LocalDateTime`），
   - **影响**：对批作业，这消除了已完成作业指标多计的问题。对流作业，故障转移恢复后上报的总量会从新一次执行的数值重新开始，而不是延续故障前的累计值；外部聚合这些计数器的看板或告警不应将这种清零解读为数据丢失。该清零是尽力而为的：恢复期间恰好在途的 worker 上报，最多可能在毫秒级窗口内携带一次旧数值。
   - **迁移指南**：正确性上无需任何操作。如果需要跨故障转移的生命周期总量，请在运行中的作业之外自行累计，例如从作业历史中已完成作业存储的指标获取。
 
-### Zeta：Kafka 与 Doris Sink 在自动恢复时再次提交 checkpoint 的事务
+### Kafka 与 Doris Sink 改为通过聚合提交器提交
 
-- **行为变更：提交失败或未执行的 checkpoint 会在恢复时被提交，否则恢复失败**
-  - **影响组件**：使用 Kafka Sink（`semantics = EXACTLY_ONCE`）或 Doris Sink（`sink.enable-2pc = true`）的 Zeta 作业。新增 API `SupportRestorableCommit` 与 `RestorableSinkCommitter`；目前只有这两个 Sink 在上述模式下选择加入。Flink 与 Spark 不受影响。
-  - **描述**：这些 Sink 在 checkpoint 完成后从任务内存中提交该 checkpoint 的事务。当该提交失败，或者 worker 在提交前停止时，恢复后的管道会从该 checkpoint 之后继续执行，而该事务永远不会被提交，其数据因此丢失。现在每个 checkpoint 还会在额外的状态 key 下保存提交信息，从该 checkpoint 的自动恢复（管道恢复或 master 切换）会在创建 writer 之前再次提交该事务。
-  - **影响**：外部系统已经提交过的事务视为已提交，数据仍保持精确一次。无法再提交的事务（Kafka：已中止、已超时或 transactional id 已过期；Doris：已中止或已取消）现在会使本次恢复失败，`job.retry.times` 用尽后作业失败，而不是在缺少这些数据的情况下继续运行。由用户发起的恢复（`-r`）永远不会提交其恢复所用 checkpoint 的事务，该次运行之后的自动恢复只会再次提交本次运行自己完成的 checkpoint。此变更之前写入的 checkpoint 没有该额外 key，按原方式恢复；旧版本引擎会忽略该 key 以及随其保存的运行 token。
-  - **迁移指南**：无需修改配置。对于 Kafka，请让 `transaction.timeout.ms` 长于一次恢复可能花费的时间，使恢复出的 checkpoint 的事务在再次提交时仍处于打开状态。
+- **行为变更：恢复时会再次提交所恢复 checkpoint 的事务，否则恢复失败**
+  - **影响组件**：Kafka Sink（`semantics = EXACTLY_ONCE`）与 Doris Sink（`sink.enable-2pc = true`）。两个 Sink 现在通过 `createAggregatedCommitter()` 而不是 `createCommitter()` 返回提交器，聚合提交信息分别为 `KafkaAggregatedCommitInfo` 和新增的 `DorisAggregatedCommitInfo`。`DorisSink` 的第四个类型参数由 `DorisCommitInfo` 改为 `DorisAggregatedCommitInfo`。在 Flink 和 Spark 上，提交现在也通过聚合提交器执行。
+  - **描述**：这些 Sink 以前从任务内存中提交 checkpoint 的事务。当该提交失败，或任务在提交前停止时，恢复后的作业从该 checkpoint 之后继续运行，这些事务永远不会被提交，其数据因此丢失。现在每个 checkpoint 都会保存提交信息，Zeta 引擎从该 checkpoint 恢复时（自动恢复或使用 `-r`）会再次提交这些事务。
+  - **影响**：外部系统已经提交过的事务视为已提交，数据仍保持精确一次。外部系统已不再识别的事务（Kafka：transactional id 已过期；Doris：not found）会记录警告并跳过，与 JDBC Sink 对 XA 事务的处理一致，因此仍可从较早的 checkpoint 恢复。已中止、已超时（Kafka）或已取消（Doris）的事务现在会导致恢复失败，而不是在缺少这些数据的情况下继续运行。本变更之前写入的 checkpoint 恢复时没有需要再次提交的事务，3.1.0 保存的作业计划仍可加载。
+  - **迁移指南**：无需修改配置。对于 Kafka，请让 `transaction.timeout.ms` 长于一次恢复可能花费的时间，以便再次提交时所恢复 checkpoint 的事务仍处于打开状态。
 
 ### JSON 格式：`ARRAY` 与 `MAP` 字段拒绝容器类型不匹配的值
 

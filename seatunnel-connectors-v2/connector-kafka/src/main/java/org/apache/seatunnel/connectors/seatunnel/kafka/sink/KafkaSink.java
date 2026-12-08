@@ -21,15 +21,12 @@ import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.serialization.DefaultSerializer;
 import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.sink.SeaTunnelSink;
-import org.apache.seatunnel.api.sink.SinkCommitter;
+import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
 import org.apache.seatunnel.api.sink.SinkWriter;
-import org.apache.seatunnel.api.sink.SupportRestorableCommit;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaBaseOptions;
-import org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSemantics;
-import org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSinkOptions;
 import org.apache.seatunnel.connectors.seatunnel.kafka.state.KafkaAggregatedCommitInfo;
 import org.apache.seatunnel.connectors.seatunnel.kafka.state.KafkaCommitInfo;
 import org.apache.seatunnel.connectors.seatunnel.kafka.state.KafkaSinkState;
@@ -44,8 +41,7 @@ import java.util.Optional;
  */
 public class KafkaSink
         implements SeaTunnelSink<
-                        SeaTunnelRow, KafkaSinkState, KafkaCommitInfo, KafkaAggregatedCommitInfo>,
-                SupportRestorableCommit {
+                SeaTunnelRow, KafkaSinkState, KafkaCommitInfo, KafkaAggregatedCommitInfo> {
 
     /**
      * The value the JVM computed for this class in 3.1.0. Zeta stores the sink in the job plan, so
@@ -82,20 +78,18 @@ public class KafkaSink
     }
 
     @Override
-    public Optional<SinkCommitter<KafkaCommitInfo>> createCommitter() {
+    public Optional<SinkAggregatedCommitter<KafkaCommitInfo, KafkaAggregatedCommitInfo>>
+            createAggregatedCommitter() {
         return Optional.of(new KafkaSinkCommitter(pluginConfig));
-    }
-
-    /**
-     * Only {@code EXACTLY_ONCE} prepares a transaction per checkpoint that can be committed again.
-     */
-    @Override
-    public boolean isCommitRestorable() {
-        return KafkaSemantics.EXACTLY_ONCE == pluginConfig.get(KafkaSinkOptions.SEMANTICS);
     }
 
     @Override
     public Optional<Serializer<KafkaCommitInfo>> getCommitInfoSerializer() {
+        return Optional.of(new DefaultSerializer<>());
+    }
+
+    @Override
+    public Optional<Serializer<KafkaAggregatedCommitInfo>> getAggregatedCommitInfoSerializer() {
         return Optional.of(new DefaultSerializer<>());
     }
 

@@ -18,7 +18,6 @@
 package org.apache.seatunnel.connectors.seatunnel.kafka.sink;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
-import org.apache.seatunnel.api.sink.RestorableSinkCommitter;
 import org.apache.seatunnel.api.sink.multitablesink.MultiTableSink;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
@@ -26,6 +25,7 @@ import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSemantics;
+import org.apache.seatunnel.connectors.seatunnel.kafka.state.KafkaAggregatedCommitInfo;
 import org.apache.seatunnel.connectors.seatunnel.kafka.state.KafkaCommitInfo;
 
 import org.junit.jupiter.api.Assertions;
@@ -33,11 +33,14 @@ import org.junit.jupiter.api.Test;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
@@ -62,37 +65,89 @@ class KafkaSinkCommitterTest {
         IOException exception =
                 Assertions.assertThrows(
                         IOException.class,
-                        () -> committer.restoreCommit(Collections.singletonList(commitInfo)));
+                        () ->
+                                committer.restoreCommit(
+                                        Collections.singletonList(
+                                                new KafkaAggregatedCommitInfo(
+                                                        Collections.singletonList(commitInfo)))));
 
         Assertions.assertTrue(exception.getMessage().contains("seatunnel-7-1"));
         Assertions.assertTrue(exception.getCause() instanceof RuntimeException);
     }
 
-    /** Only EXACTLY_ONCE prepares a transaction per checkpoint, so only it declares a restore. */
+    /**
+     * The sink commits through the aggregated committer, whose commit info Zeta stores with each
+     * checkpoint, and no longer through a plain committer.
+     */
     @Test
-    void testOnlyExactlyOnceDeclaresARestorableCommit() {
-        Assertions.assertTrue(sink(KafkaSemantics.EXACTLY_ONCE).isCommitRestorable());
-        Assertions.assertFalse(sink(KafkaSemantics.AT_LEAST_ONCE).isCommitRestorable());
-        Assertions.assertFalse(sink(KafkaSemantics.NON).isCommitRestorable());
-        Assertions.assertFalse(sink(null).isCommitRestorable());
+    void testSinkCommitsThroughTheAggregatedCommitter() throws IOException {
+        KafkaSink sink = sink(KafkaSemantics.EXACTLY_ONCE);
+        Assertions.assertFalse(sink.createCommitter().isPresent());
+        Assertions.assertTrue(sink.createAggregatedCommitter().get() instanceof KafkaSinkCommitter);
+        Assertions.assertTrue(sink.getCommitInfoSerializer().isPresent());
+        Assertions.assertTrue(sink.getAggregatedCommitInfoSerializer().isPresent());
+    }
+
+    /** Every writer's transaction of a checkpoint ends up in the stored commit info. */
+    @Test
+    void testCombineKeepsTheTransactionOfEveryWriter() {
+        KafkaSinkCommitter committer =
+                new KafkaSinkCommitter(ReadonlyConfig.fromMap(new HashMap<>()));
+        KafkaCommitInfo first =
+                new KafkaCommitInfo("seatunnel-7-1", new Properties(), 3L, (short) 0, true);
+        KafkaCommitInfo second =
+                new KafkaCommitInfo("seatunnel-8-1", new Properties(), 4L, (short) 0, true);
+
+        KafkaAggregatedCommitInfo combined = committer.combine(Arrays.asList(first, second));
+
+        Assertions.assertEquals(Arrays.asList(first, second), combined.getCommitInfos());
+    }
+
+    /**
+     * Nothing to commit or abort must not reach a broker. {@code SinkAggregatedCommitterTask}
+     * aborts with null for a checkpoint without commit info.
+     */
+    @Test
+    void testNothingToCommitOrAbortDoesNothing() {
+        KafkaSinkCommitter committer =
+                new KafkaSinkCommitter(ReadonlyConfig.fromMap(new HashMap<>()));
+        Assertions.assertTrue(committer.commit(Collections.emptyList()).isEmpty());
+        Assertions.assertTrue(
+                committer
+                        .commit(
+                                Collections.singletonList(
+                                        new KafkaAggregatedCommitInfo(Collections.emptyList())))
+                        .isEmpty());
+        committer.abort(null);
+        committer.abort(Collections.emptyList());
+        committer.close();
     }
 
     /**
      * Zeta stores the sink in the job plan. The 3.1.0 release jars serialized these fixtures: an
      * AT_LEAST_ONCE KafkaSink, and a MultiTableSink over two EXACTLY_ONCE KafkaSinks. A plan stored
-     * by 3.1.0 must still load and declare the capability its options give it.
+     * by 3.1.0 must still load, and then commits through the aggregated committer.
      */
     @Test
     void testSinksStoredBy310StillLoad() throws Exception {
         KafkaSink sink = (KafkaSink) readFixture("/serialization/kafka-sink-3.1.0.base64");
-        Assertions.assertFalse(sink.isCommitRestorable());
+        Assertions.assertTrue(sink.createAggregatedCommitter().get() instanceof KafkaSinkCommitter);
 
         MultiTableSink multiTableSink =
                 (MultiTableSink) readFixture("/serialization/kafka-multi-table-sink-3.1.0.base64");
         Assertions.assertEquals(2, multiTableSink.getSinks().size());
-        Assertions.assertTrue(multiTableSink.isCommitRestorable());
-        Assertions.assertTrue(
-                multiTableSink.createCommitter().get() instanceof RestorableSinkCommitter);
+        Assertions.assertFalse(multiTableSink.createCommitter().isPresent());
+        Assertions.assertTrue(multiTableSink.createAggregatedCommitter().isPresent());
+    }
+
+    /** Zeta deploys the committer inside a serialized task, before it opens any producer. */
+    @Test
+    void testCommitterCanBeSerialized() throws Exception {
+        KafkaSinkCommitter committer =
+                new KafkaSinkCommitter(ReadonlyConfig.fromMap(new HashMap<>()));
+        try (ObjectOutputStream output = new ObjectOutputStream(new ByteArrayOutputStream())) {
+            output.writeObject(committer);
+        }
     }
 
     private static Object readFixture(String resource) throws Exception {

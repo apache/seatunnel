@@ -48,13 +48,6 @@ public class CompletedCheckpoint implements Checkpoint, Serializable {
 
     @Getter @Setter private volatile boolean isRestored = false;
 
-    /**
-     * The token of the {@code -r} run that stored this checkpoint, or null for any other run and
-     * for checkpoints stored before the token existed; see {@link RestoreRunRecord}. Declared last,
-     * so the Protostuff field numbers of the fields above stay as they were.
-     */
-    @Getter @Setter private String restoreRunToken;
-
     public CompletedCheckpoint(
             long jobId,
             int pipelineId,

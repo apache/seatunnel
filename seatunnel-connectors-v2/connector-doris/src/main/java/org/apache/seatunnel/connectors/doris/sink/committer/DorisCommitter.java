@@ -20,7 +20,7 @@ package org.apache.seatunnel.connectors.doris.sink.committer;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.core.type.TypeReference;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
 
-import org.apache.seatunnel.api.sink.RestorableSinkCommitter;
+import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
 import org.apache.seatunnel.connectors.doris.config.DorisSinkConfig;
 import org.apache.seatunnel.connectors.doris.exception.DorisConnectorErrorCode;
 import org.apache.seatunnel.connectors.doris.exception.DorisConnectorException;
@@ -41,6 +41,7 @@ import org.apache.http.util.EntityUtils;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
+import java.io.Serializable;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -49,10 +50,19 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 /** The committer to commit transaction. */
 @Slf4j
-public class DorisCommitter implements RestorableSinkCommitter<DorisCommitInfo> {
+/**
+ * Commits the Doris transactions that the writers pre-committed for a checkpoint.
+ *
+ * <p>It runs as the aggregated committer, so Zeta stores the commit info of each checkpoint with
+ * the checkpoint and passes it to {@link #restoreCommit(List)} when the job is restored from that
+ * checkpoint.
+ */
+public class DorisCommitter
+        implements SinkAggregatedCommitter<DorisCommitInfo, DorisAggregatedCommitInfo> {
     private static final String COMMIT_PATTERN = "http://%s/api/%s/_stream_load_2pc";
     private static final String LOAD_STATE_PATTERN = "http://%s/api/%s/get_load_state?label=%s";
     private static final int HTTP_OK = 200;
@@ -60,14 +70,15 @@ public class DorisCommitter implements RestorableSinkCommitter<DorisCommitInfo> 
     private static final String LOAD_STATE_VISIBLE = "VISIBLE";
     private static final String LOAD_STATE_ABORTED = "ABORTED";
     private static final String LOAD_STATE_CANCELLED = "CANCELLED";
-    private final CloseableHttpClient httpClient;
+    // Zeta serializes the committer with its task, so the client is created where it runs.
+    private transient CloseableHttpClient httpClient;
     private final DorisSinkConfig dorisSinkConfig;
     private final int maxRetry;
     private final long visibilityTimeoutMs;
     private final RetrySleeper retrySleeper;
 
     public DorisCommitter(DorisSinkConfig dorisSinkConfig) {
-        this(dorisSinkConfig, new HttpUtil().getHttpClient(), DorisCommitter::sleepBeforeRetry);
+        this(dorisSinkConfig, null, DorisCommitter::sleepBeforeRetry);
     }
 
     public DorisCommitter(DorisSinkConfig dorisSinkConfig, CloseableHttpClient client) {
@@ -86,8 +97,9 @@ public class DorisCommitter implements RestorableSinkCommitter<DorisCommitInfo> 
     }
 
     @Override
-    public List<DorisCommitInfo> commit(List<DorisCommitInfo> commitInfos) throws IOException {
-        for (DorisCommitInfo commitInfo : commitInfos) {
+    public List<DorisAggregatedCommitInfo> commit(
+            List<DorisAggregatedCommitInfo> aggregatedCommitInfos) throws IOException {
+        for (DorisCommitInfo commitInfo : flatten(aggregatedCommitInfos)) {
             commitTransaction(commitInfo);
         }
         return Collections.emptyList();
@@ -96,20 +108,80 @@ public class DorisCommitter implements RestorableSinkCommitter<DorisCommitInfo> 
     /**
      * Commits the pre-committed transactions of a restored checkpoint again.
      *
-     * <p>{@link #commit(List)} already accepts a transaction that Doris reports as committed and
-     * then waits until its load label is VISIBLE, so a transaction committed before the restore
-     * passes. An aborted, cancelled or unknown transaction makes it throw.
+     * <p>{@link #commit(List)} accepts a transaction that Doris reports as committed and then waits
+     * until its load label is VISIBLE, so a transaction committed before the restore passes. A
+     * transaction that Doris reports as not found, which happens once Doris has removed an old
+     * transaction, is treated as already resolved and skipped with a warning, so restoring an old
+     * checkpoint still works. An aborted or cancelled transaction makes it throw, so the restore
+     * fails instead of dropping the checkpoint's rows.
      */
     @Override
-    public void restoreCommit(List<DorisCommitInfo> commitInfos) throws IOException {
-        commit(commitInfos);
+    public List<DorisAggregatedCommitInfo> restoreCommit(
+            List<DorisAggregatedCommitInfo> aggregatedCommitInfos) throws IOException {
+        for (DorisCommitInfo commitInfo : flatten(aggregatedCommitInfos)) {
+            try {
+                commitTransaction(commitInfo);
+            } catch (DorisConnectorException e) {
+                if (!isTransactionNotFound(commitInfo, e)) {
+                    throw e;
+                }
+                log.warn(
+                        "Doris transaction {} of the restored checkpoint is no longer known to "
+                                + "Doris, treating it as already resolved",
+                        commitInfo.getTxbID(),
+                        e);
+            }
+        }
+        return Collections.emptyList();
+    }
+
+    /** Doris answers {@code transaction [<id>] not found} for a transaction it does not know. */
+    private static boolean isTransactionNotFound(
+            DorisCommitInfo commitInfo, DorisConnectorException e) {
+        return e.getSeaTunnelErrorCode() == DorisConnectorErrorCode.COMMIT_FAILED
+                && e.getMessage() != null
+                && e.getMessage().contains("transaction [" + commitInfo.getTxbID() + "] not found");
     }
 
     @Override
-    public void abort(List<DorisCommitInfo> commitInfos) throws IOException {
-        for (DorisCommitInfo commitInfo : commitInfos) {
+    public DorisAggregatedCommitInfo combine(List<DorisCommitInfo> commitInfos) {
+        return new DorisAggregatedCommitInfo(new ArrayList<>(commitInfos));
+    }
+
+    @Override
+    public void abort(List<DorisAggregatedCommitInfo> aggregatedCommitInfos) throws IOException {
+        for (DorisCommitInfo commitInfo : flatten(aggregatedCommitInfos)) {
             abortTransaction(commitInfo);
         }
+    }
+
+    @Override
+    public void close() throws IOException {
+        if (httpClient != null) {
+            httpClient.close();
+            httpClient = null;
+        }
+    }
+
+    /**
+     * {@code SinkAggregatedCommitterTask} passes {@code null} to {@link #abort(List)} for a
+     * checkpoint without commit info.
+     */
+    private static List<DorisCommitInfo> flatten(
+            List<DorisAggregatedCommitInfo> aggregatedCommitInfos) {
+        if (aggregatedCommitInfos == null) {
+            return Collections.emptyList();
+        }
+        return aggregatedCommitInfos.stream()
+                .flatMap(info -> info.getCommitInfos().stream())
+                .collect(Collectors.toList());
+    }
+
+    private CloseableHttpClient httpClient() {
+        if (httpClient == null) {
+            httpClient = new HttpUtil().getHttpClient();
+        }
+        return httpClient;
     }
 
     private void commitTransaction(DorisCommitInfo committable)
@@ -133,7 +205,7 @@ public class DorisCommitter implements RestorableSinkCommitter<DorisCommitInfo> 
             try {
                 response =
                         HttpUtil.executeWithRedirectTracking(
-                                httpClient,
+                                httpClient(),
                                 putBuilder.build(),
                                 requestUrl,
                                 dorisSinkConfig.isDirectToBe(),
@@ -204,7 +276,7 @@ public class DorisCommitter implements RestorableSinkCommitter<DorisCommitInfo> 
             try {
                 response =
                         HttpUtil.executeWithRedirectTracking(
-                                httpClient,
+                                httpClient(),
                                 builder.build(),
                                 requestUrl,
                                 dorisSinkConfig.isDirectToBe(),
@@ -344,7 +416,7 @@ public class DorisCommitter implements RestorableSinkCommitter<DorisCommitInfo> 
                                 StandardCharsets.UTF_8));
         try (CloseableHttpResponse response =
                 HttpUtil.executeWithRedirectTracking(
-                        httpClient,
+                        httpClient(),
                         get,
                         requestUrl,
                         dorisSinkConfig.isDirectToBe(),
@@ -426,7 +498,7 @@ public class DorisCommitter implements RestorableSinkCommitter<DorisCommitInfo> 
     }
 
     @FunctionalInterface
-    interface RetrySleeper {
+    interface RetrySleeper extends Serializable {
         void sleep(int retry) throws IOException;
     }
 }

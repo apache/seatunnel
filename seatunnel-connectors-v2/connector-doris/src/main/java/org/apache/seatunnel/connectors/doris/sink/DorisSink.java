@@ -20,13 +20,13 @@ package org.apache.seatunnel.connectors.doris.sink;
 import org.apache.seatunnel.api.common.JobContext;
 import org.apache.seatunnel.api.common.SeaTunnelAPIErrorCode;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.serialization.DefaultSerializer;
 import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.sink.SaveModeHandler;
 import org.apache.seatunnel.api.sink.SeaTunnelSink;
-import org.apache.seatunnel.api.sink.SinkCommitter;
+import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
 import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.sink.SupportMultiTableSink;
-import org.apache.seatunnel.api.sink.SupportRestorableCommit;
 import org.apache.seatunnel.api.sink.SupportSaveMode;
 import org.apache.seatunnel.api.sink.SupportSchemaEvolutionSink;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
@@ -38,6 +38,7 @@ import org.apache.seatunnel.connectors.doris.catalog.DorisCatalog;
 import org.apache.seatunnel.connectors.doris.config.DorisSinkConfig;
 import org.apache.seatunnel.connectors.doris.config.DorisSinkOptions;
 import org.apache.seatunnel.connectors.doris.exception.DorisConnectorException;
+import org.apache.seatunnel.connectors.doris.sink.committer.DorisAggregatedCommitInfo;
 import org.apache.seatunnel.connectors.doris.sink.committer.DorisCommitInfo;
 import org.apache.seatunnel.connectors.doris.sink.committer.DorisCommitInfoSerializer;
 import org.apache.seatunnel.connectors.doris.sink.committer.DorisCommitter;
@@ -58,11 +59,11 @@ import static org.apache.seatunnel.api.table.factory.FactoryUtil.discoverFactory
 
 @Slf4j
 public class DorisSink
-        implements SeaTunnelSink<SeaTunnelRow, DorisSinkState, DorisCommitInfo, DorisCommitInfo>,
+        implements SeaTunnelSink<
+                        SeaTunnelRow, DorisSinkState, DorisCommitInfo, DorisAggregatedCommitInfo>,
                 SupportSaveMode,
                 SupportMultiTableSink,
-                SupportSchemaEvolutionSink,
-                SupportRestorableCommit {
+                SupportSchemaEvolutionSink {
 
     /**
      * The value the JVM computed for this class in 3.1.0. Zeta stores the sink in the job plan, so
@@ -145,7 +146,8 @@ public class DorisSink
     }
 
     @Override
-    public Optional<SinkCommitter<DorisCommitInfo>> createCommitter() throws IOException {
+    public Optional<SinkAggregatedCommitter<DorisCommitInfo, DorisAggregatedCommitInfo>>
+            createAggregatedCommitter() throws IOException {
         // Load the JDBC driver in to DriverManager
         try {
             Class.forName("com.mysql.cj.jdbc.Driver");
@@ -155,17 +157,14 @@ public class DorisSink
         return Optional.of(new DorisCommitter(dorisSinkConfig));
     }
 
-    /**
-     * Only with {@code sink.enable-2pc} does the writer pre-commit a transaction per checkpoint.
-     */
-    @Override
-    public boolean isCommitRestorable() {
-        return Boolean.TRUE.equals(dorisSinkConfig.getEnable2PC());
-    }
-
     @Override
     public Optional<Serializer<DorisCommitInfo>> getCommitInfoSerializer() {
         return Optional.of(new DorisCommitInfoSerializer());
+    }
+
+    @Override
+    public Optional<Serializer<DorisAggregatedCommitInfo>> getAggregatedCommitInfoSerializer() {
+        return Optional.of(new DefaultSerializer<>());
     }
 
     @Override

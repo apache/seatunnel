@@ -194,8 +194,6 @@ sequenceDiagram
 - 需要明确幂等键（例如事务 id、文件清单版本、外部系统的去重 key）
 - 需要能区分“可重试失败”（网络抖动）与“不可重试失败”（权限/数据非法），避免无意义重试
 
-**可恢复的提交器（SeaTunnel Engine）**：普通提交器从任务内存中提交 checkpoint 的提交信息，因此当该提交失败，或者 worker 在提交前停止时，恢复后的任务已不再持有这些信息。Sink 通过实现 `SupportRestorableCommit`、并按其配置的模式（仅依据配置）从 `isCommitRestorable()` 返回 true 来选择加入恢复，此时它的提交器必须实现 `RestorableSinkCommitter`。对于这样的 Sink，引擎把提交信息保存在每个 checkpoint 中（与 writer 状态并列的独立状态 key），并在自动恢复（pipeline 恢复或 master 切换）时、创建 writer 之前，用恢复出的 checkpoint 的提交信息调用 `restoreCommit()`。当信息本次被提交或此前已经提交时，`restoreCommit()` 必须正常返回；其他任何结果（已中止、已超时、已过期、未知）都必须抛出异常，使本次恢复失败。由用户发起的恢复（`-r`）之后，只会对这次运行自己完成的 checkpoint 调用它，永远不会对用户恢复所用的 checkpoint 调用。其他 Sink 以及 Flink、Spark 翻译层的行为不变。Kafka（`semantics = EXACTLY_ONCE`）和 Doris（`sink.enable-2pc = true`）已选择加入。
-
 ### 3.3 SinkAggregatedCommitter 接口
 
 聚合提交器为所有写入器执行单个全局提交。

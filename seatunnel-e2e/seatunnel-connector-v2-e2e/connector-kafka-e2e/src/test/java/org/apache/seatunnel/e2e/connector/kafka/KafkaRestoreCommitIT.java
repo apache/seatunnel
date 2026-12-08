@@ -20,6 +20,7 @@ package org.apache.seatunnel.e2e.connector.kafka;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.connectors.seatunnel.kafka.sink.KafkaInternalProducer;
 import org.apache.seatunnel.connectors.seatunnel.kafka.sink.KafkaSinkCommitter;
+import org.apache.seatunnel.connectors.seatunnel.kafka.state.KafkaAggregatedCommitInfo;
 import org.apache.seatunnel.connectors.seatunnel.kafka.state.KafkaCommitInfo;
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
@@ -62,9 +63,10 @@ import static org.awaitility.Awaitility.await;
 
 /**
  * What {@link KafkaSinkCommitter#restoreCommit} does against a real broker for each state the
- * transaction of a restored checkpoint can be in. Zeta calls it on automatic recovery, so the
- * outcome decides between exactly-once rows and a failed recovery: committed again (it may already
- * be) must succeed and stay visible once; aborted, timed out or expired must fail.
+ * transaction of a restored checkpoint can be in. Zeta calls it on every restore, so the outcome
+ * decides between exactly-once rows and a failed restore: committed again (it may already be) must
+ * succeed and stay visible once; aborted or timed out must fail; a transactional id the broker no
+ * longer knows is treated as already resolved.
  */
 @Slf4j
 public class KafkaRestoreCommitIT extends TestSuiteBase implements TestResource {
@@ -123,10 +125,10 @@ public class KafkaRestoreCommitIT extends TestSuiteBase implements TestResource 
     @Test
     public void testCommittedTransactionIsCommittedAgainAndVisibleOnce() throws Exception {
         OpenTransaction txn = writeOpenTransaction("restore-committed", 3, 60000);
-        committer.commit(Collections.singletonList(txn.info));
+        committer.commit(oneCheckpoint(txn.info));
         // The commit after checkpoint completion ran; the recovery commits the same info again.
-        committer.restoreCommit(Collections.singletonList(txn.info));
-        committer.restoreCommit(Collections.singletonList(txn.info));
+        committer.restoreCommit(oneCheckpoint(txn.info));
+        committer.restoreCommit(oneCheckpoint(txn.info));
         Assertions.assertEquals(3, committedRows(txn));
     }
 
@@ -134,17 +136,16 @@ public class KafkaRestoreCommitIT extends TestSuiteBase implements TestResource 
     public void testOpenTransactionIsCommittedOnRestore() throws Exception {
         OpenTransaction txn = writeOpenTransaction("restore-open", 2, 60000);
         // The commit after checkpoint completion never ran (failed or lost with its worker).
-        committer.restoreCommit(Collections.singletonList(txn.info));
+        committer.restoreCommit(oneCheckpoint(txn.info));
         Assertions.assertEquals(2, committedRows(txn));
     }
 
     @Test
     public void testAbortedTransactionFailsTheRestore() throws Exception {
         OpenTransaction txn = writeOpenTransaction("restore-aborted", 2, 60000);
-        committer.abort(Collections.singletonList(txn.info));
+        committer.abort(oneCheckpoint(txn.info));
         Assertions.assertThrows(
-                IOException.class,
-                () -> committer.restoreCommit(Collections.singletonList(txn.info)));
+                IOException.class, () -> committer.restoreCommit(oneCheckpoint(txn.info)));
         Assertions.assertEquals(0, committedRows(txn));
     }
 
@@ -154,20 +155,18 @@ public class KafkaRestoreCommitIT extends TestSuiteBase implements TestResource 
         // Past transaction.timeout.ms the broker aborts the transaction and fences its epoch.
         awaitTransactionState("restore-timed-out", TransactionState.COMPLETE_ABORT);
         Assertions.assertThrows(
-                IOException.class,
-                () -> committer.restoreCommit(Collections.singletonList(txn.info)));
+                IOException.class, () -> committer.restoreCommit(oneCheckpoint(txn.info)));
         Assertions.assertEquals(0, committedRows(txn));
     }
 
     @Test
-    public void testExpiredTransactionalIdFailsTheRestore() throws Exception {
+    public void testExpiredTransactionalIdIsTreatedAsResolved() throws Exception {
         OpenTransaction txn = writeOpenTransaction("restore-expired", 2, 60000);
-        committer.commit(Collections.singletonList(txn.info));
+        committer.commit(oneCheckpoint(txn.info));
         // Past transactional.id.expiration.ms the broker forgets the producer id of the id.
         awaitTransactionalIdExpired("restore-expired");
-        Assertions.assertThrows(
-                IOException.class,
-                () -> committer.restoreCommit(Collections.singletonList(txn.info)));
+        // Like restoring an old checkpoint: the broker cannot tell, so the restore goes on.
+        committer.restoreCommit(oneCheckpoint(txn.info));
         Assertions.assertEquals(2, committedRows(txn));
     }
 
@@ -293,5 +292,10 @@ public class KafkaRestoreCommitIT extends TestSuiteBase implements TestResource 
                             });
         }
         return rows.size();
+    }
+
+    private static List<KafkaAggregatedCommitInfo> oneCheckpoint(KafkaCommitInfo commitInfo) {
+        return Collections.singletonList(
+                new KafkaAggregatedCommitInfo(Collections.singletonList(commitInfo)));
     }
 }

@@ -30,7 +30,6 @@ import org.apache.seatunnel.api.sink.SeaTunnelSink;
 import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
 import org.apache.seatunnel.api.sink.SinkCommitter;
 import org.apache.seatunnel.api.sink.SinkWriter;
-import org.apache.seatunnel.api.sink.SupportRestorableCommit;
 import org.apache.seatunnel.api.sink.SupportSchemaEvolutionSink;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.TablePath;
@@ -67,14 +66,7 @@ public class MultiTableSink
                         MultiTableState,
                         MultiTableCommitInfo,
                         MultiTableAggregatedCommitInfo>,
-                SupportSchemaEvolutionSink,
-                SupportRestorableCommit {
-
-    /**
-     * The value the JVM computed for this class in 3.1.0. Zeta stores the sink in the job plan, so
-     * a plan stored by 3.1.0 only loads while this value stays the same.
-     */
-    private static final long serialVersionUID = 5361314820845566657L;
+                SupportSchemaEvolutionSink {
 
     @Getter private final Map<TablePath, SeaTunnelSink> sinks;
     private final int replicaNum;
@@ -313,22 +305,7 @@ public class MultiTableSink
         if (committers.isEmpty()) {
             return Optional.empty();
         }
-        return Optional.of(RestorableMultiTableSinkCommitter.of(committers));
-    }
-
-    /**
-     * True only when the sink of every table declares a restorable commit. Each of them then
-     * returns a restorable committer, so {@link #createCommitter()} returns one too.
-     */
-    @Override
-    public boolean isCommitRestorable() {
-        return !sinks.isEmpty()
-                && sinks.values().stream()
-                        .allMatch(
-                                sink ->
-                                        sink instanceof SupportRestorableCommit
-                                                && ((SupportRestorableCommit) sink)
-                                                        .isCommitRestorable());
+        return Optional.of(new MultiTableSinkCommitter(committers));
     }
 
     @Override
