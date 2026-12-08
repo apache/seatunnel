@@ -94,11 +94,11 @@ async function resolveHeads(github, context) {
   }
 
   const run = payload.workflow_run;
-  if (!run || !shaPattern.test(run.head_sha)) {
+  if (!run) {
     return [];
   }
   if (run.event === 'pull_request_review' && run.path === '.github/workflows/approve-label-trigger.yml' &&
-      payload.action === 'requested') {
+      payload.action === 'requested' && shaPattern.test(run.head_sha)) {
     // Review runs for fork PRs can report the base repository and an empty pull_requests list.
     return [run.head_sha];
   }
@@ -107,19 +107,19 @@ async function resolveHeads(github, context) {
     return [];
   }
 
-  // The previous SHA only requests a refresh. The evaluator independently checks open dev PRs
-  // and their current approvals before publishing anything, regardless of the signal contents.
-  const match = /^Review policy: (opened|reopened|synchronize|edited|closed) ([0-9a-f]{40}|none)$/
+  // A merged close event can refer to the base branch. Use the PR head from the signal.
+  // These SHAs only request a refresh. The evaluator checks open dev PRs and approvals itself.
+  const match = /^Review policy: (opened|reopened|synchronize|edited|closed) ([0-9a-f]{40}) ([0-9a-f]{40}|none)$/
     .exec(run.display_title);
   if (!match) {
     return [];
   }
-  const previousHead = match[2];
-  if (match[1] === 'synchronize' && shaPattern.test(previousHead) &&
-      previousHead !== '0'.repeat(40) && previousHead !== run.head_sha) {
-    return [run.head_sha, previousHead];
+  const [, action, head, previousHead] = match;
+  if (action === 'synchronize' && shaPattern.test(previousHead) &&
+      previousHead !== '0'.repeat(40) && previousHead !== head) {
+    return [head, previousHead];
   }
-  return [run.head_sha];
+  return [head];
 }
 
 async function readCommitters(apiUrl, token) {

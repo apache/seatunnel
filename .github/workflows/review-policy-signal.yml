@@ -16,10 +16,11 @@
 #
 
 name: Review policy PR signal
-# The previous head is only a request to reconcile status for still-open dev PRs.
+# Both event SHAs are hints to refresh the status for still-open dev PRs.
 run-name: >-
   Review policy: ${{ (github.event.action != 'edited' || github.event.changes.base != null)
-  && github.event.action || 'ignored' }} ${{ github.event.before || 'none' }}
+  && github.event.action || 'ignored' }} ${{ github.event.pull_request.head.sha }}
+  ${{ github.event.before || 'none' }}
 
 on:
   pull_request:

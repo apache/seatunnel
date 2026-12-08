@@ -201,23 +201,26 @@ test('refresh close and retarget events and both SHAs on a push, ignoring skippe
     };
     for (const action of ['opened', 'reopened', 'closed', 'edited']) {
       assert.deepEqual(await resolve(github, 'completed', {
-        ...lifecycle, display_title: `Review policy: ${action} none`,
+        ...lifecycle, display_title: `Review policy: ${action} ${head} none`,
       }), [head]);
     }
     assert.deepEqual(await resolve(github, 'completed', {
-      ...lifecycle, display_title: `Review policy: synchronize ${previous}`,
+      ...lifecycle, head_sha: previous, display_title: `Review policy: closed ${head} none`,
+    }), [head]);
+    assert.deepEqual(await resolve(github, 'completed', {
+      ...lifecycle, display_title: `Review policy: synchronize ${head} ${previous}`,
     }), [head, previous]);
     assert.deepEqual(await resolve(github, 'completed', {
-      ...lifecycle, display_title: 'Review policy: edited none', conclusion: 'skipped',
+      ...lifecycle, display_title: `Review policy: edited ${head} none`, conclusion: 'skipped',
     }), []);
     assert.deepEqual(await resolve(github, 'completed', {
-      ...lifecycle, display_title: 'Review policy: ignored none',
+      ...lifecycle, display_title: `Review policy: ignored ${head} none`,
     }), []);
     assert.deepEqual(await resolve(github, 'completed', {
-      ...lifecycle, display_title: 'Review policy: edited none', path: '.github/workflows/pr-signal.yml',
+      ...lifecycle, display_title: `Review policy: edited ${head} none`, path: '.github/workflows/pr-signal.yml',
     }), []);
     assert.deepEqual(await resolve(github, 'completed', {
-      ...lifecycle, display_title: 'Review policy: opened none', event: 'merge_group',
+      ...lifecycle, display_title: `Review policy: opened ${head} none`, event: 'merge_group',
       path: '.github/workflows/merge_queue.yml',
     }), []);
     assert.deepEqual(await policy.resolveHeads(github, {
