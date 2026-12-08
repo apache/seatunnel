@@ -42,6 +42,7 @@ import org.apache.iceberg.Snapshot;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.data.IcebergGenerics;
 import org.apache.iceberg.data.Record;
+import org.apache.iceberg.expressions.Expressions;
 import org.apache.iceberg.io.CloseableIterable;
 
 import org.junit.jupiter.api.Assertions;
@@ -82,6 +83,8 @@ public class IcebergSinkIT extends TestSuiteBase {
     private static final String V4_TABLE = "iceberg_v4_table";
     private static final String FLUSH_UPSERT_TABLE = "iceberg_flush_upsert_table";
     private static final String FLUSH_CDC_TABLE = "iceberg_flush_cdc_table";
+    private static final String SAVE_MODE_CUSTOM_TABLE = "iceberg_save_mode_custom_table";
+    private static final String SAVE_MODE_DROP_TABLE = "iceberg_save_mode_drop_table";
 
     @TestContainerExtension
     protected final ContainerExtendedFactory extendedFactory =
@@ -263,6 +266,61 @@ public class IcebergSinkIT extends TestSuiteBase {
         Assertions.assertFalse(loadIcebergTableObject(FLUSH_CDC_TABLE).spec().isUnpartitioned());
     }
 
+    /**
+     * CUSTOM_PROCESSING reruns one partition idempotently: the custom_sql deletes only partition
+     * 'A' before the job rewrites it, while partition 'B' stays untouched.
+     */
+    @TestTemplate
+    public void testDataSaveModeCustomProcessingRewritePartition(TestContainer container)
+            throws IOException, InterruptedException {
+        resetTableDirectory(container, SAVE_MODE_CUSTOM_TABLE);
+
+        // Seed partition 'A' with 10 rows and partition 'B' with 20 rows (APPEND_DATA).
+        Container.ExecResult seedA =
+                container.executeJob("/iceberg/fake_to_iceberg_save_mode_partition_a.conf");
+        Assertions.assertEquals(0, seedA.getExitCode(), seedA.getStderr());
+        Container.ExecResult seedB =
+                container.executeJob("/iceberg/fake_to_iceberg_save_mode_partition_b.conf");
+        Assertions.assertEquals(0, seedB.getExitCode(), seedB.getStderr());
+        Table table = loadIcebergTableObject(SAVE_MODE_CUSTOM_TABLE);
+        Assertions.assertEquals(10, countRows(table, "dt", "A"));
+        Assertions.assertEquals(20, countRows(table, "dt", "B"));
+
+        // CUSTOM_PROCESSING deletes only partition 'A' through custom_sql, then the job rewrites
+        // it with 5 rows.
+        Container.ExecResult rewrite =
+                container.executeJob("/iceberg/fake_to_iceberg_save_mode_custom_processing.conf");
+        Assertions.assertEquals(0, rewrite.getExitCode(), rewrite.getStderr());
+
+        table = loadIcebergTableObject(SAVE_MODE_CUSTOM_TABLE);
+        Assertions.assertEquals(5, countRows(table, "dt", "A"), "partition 'A' must be rewritten");
+        Assertions.assertEquals(20, countRows(table, "dt", "B"), "partition 'B' must be untouched");
+        Assertions.assertEquals(25, countRows(table));
+    }
+
+    /** DROP_DATA truncates the whole table before the new batch is written. */
+    @TestTemplate
+    public void testDataSaveModeDropDataRewritesWholeTable(TestContainer container)
+            throws IOException, InterruptedException {
+        resetTableDirectory(container, SAVE_MODE_DROP_TABLE);
+
+        Container.ExecResult seed =
+                container.executeJob("/iceberg/fake_to_iceberg_save_mode_drop_seed.conf");
+        Assertions.assertEquals(0, seed.getExitCode(), seed.getStderr());
+        Table table = loadIcebergTableObject(SAVE_MODE_DROP_TABLE);
+        Assertions.assertEquals(10, countRows(table));
+
+        Container.ExecResult rewrite =
+                container.executeJob("/iceberg/fake_to_iceberg_save_mode_drop_data.conf");
+        Assertions.assertEquals(0, rewrite.getExitCode(), rewrite.getStderr());
+
+        table = loadIcebergTableObject(SAVE_MODE_DROP_TABLE);
+        Assertions.assertEquals(7, countRows(table));
+        Assertions.assertEquals(7, countRows(table, "dt", "X"));
+        Assertions.assertEquals(
+                0, countRows(table, "dt", "A"), "DROP_DATA must remove the previous rows");
+    }
+
     private void assertFlushRowSizeJob(TestContainer container, String conf, String tableName)
             throws IOException, InterruptedException {
         resetTableDirectory(container, tableName);
@@ -406,6 +464,30 @@ public class IcebergSinkIT extends TestSuiteBase {
                                 sourceFieldName.equals(
                                                 table.schema().findField(field.sourceId()).name())
                                         && transform.equals(field.transform().toString()));
+    }
+
+    private int countRows(Table table) throws IOException {
+        int count = 0;
+        try (CloseableIterable<Record> records = IcebergGenerics.read(table).build()) {
+            for (Record record : records) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private int countRows(Table table, String partitionColumn, String partitionValue)
+            throws IOException {
+        int count = 0;
+        try (CloseableIterable<Record> records =
+                IcebergGenerics.read(table)
+                        .where(Expressions.equal(partitionColumn, partitionValue))
+                        .build()) {
+            for (Record record : records) {
+                count++;
+            }
+        }
+        return count;
     }
 
     private Table loadIcebergTableObject() throws IOException {
