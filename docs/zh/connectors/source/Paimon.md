@@ -64,7 +64,7 @@ import ChangeLog from '../changelog/connector-paimon.md';
 | dlf.access-key-secret   | String   | `token.provider` 为 `dlf` 时是 | -             | DLF 的 Access Key Secret。 |
 | dlf.security-token      | String   | 否 | -             | 可选的 DLF 临时安全令牌。 |
 | dlf.region              | String   | 否 | -             | DLF 区域；未配置时从 `catalog_uri` 推断。 |
-| database                | String   | 是      | -             | 需要访问的数据库。 |
+| database                | String   | 未配置 `table_list` 时是 | -             | 需要访问的数据库；通过 `table_list` 读取时不使用该参数，每一项自带 `database`。 |
 | table                   | String   | 未配置 `table_list` 时是 | -             | 需要访问的表；必须在 `table` 和 `table_list` 中选择一个配置。 |
 | table_list              | array    | 未配置 `table` 时是 | -             | 需要读取的表列表；每项必须包含 `database` 和 `table`，可单独配置 `query`。 |
 | user                    | String   | 否      | -             | 访问 Paimon 表的用户名。 |
