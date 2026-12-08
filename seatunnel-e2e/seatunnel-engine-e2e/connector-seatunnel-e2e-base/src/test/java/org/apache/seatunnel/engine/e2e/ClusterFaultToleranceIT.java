@@ -37,6 +37,7 @@ import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointInfo;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
+import org.apache.seatunnel.engine.core.checkpoint.InProgressCheckpoint;
 import org.apache.seatunnel.engine.core.checkpoint.PipelineCheckpointOverview;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
@@ -1319,9 +1320,20 @@ public class ClusterFaultToleranceIT {
                                 Assertions.assertEquals(JobStatus.RUNNING, jobStatus);
                             });
             // The checkpoint ID counter was not persisted, so the restore rebuilds it from the
-            // latest completed checkpoint: the first checkpoint after the restart continues the
-            // IDs instead of starting again from 1. The storage returns the checkpoint written
-            // last, so the first ID that differs from the baseline is one of the restart.
+            // latest completed checkpoint: the first checkpoint after the restart takes the next
+            // ID instead of starting again from 1. The overview counts the triggers since the
+            // restart, so this holds however many checkpoints ran before the check.
+            Awaitility.await()
+                    .atMost(60, TimeUnit.SECONDS)
+                    .pollInterval(1, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            Long.valueOf(checkpointIdBeforeRestart + 1),
+                                            firstCheckpointIdSinceStart(restoreFinalNode, jobId)));
+            // A checkpoint of the restart is also written to the storage with a continuing ID.
+            // The storage returns the checkpoint written last, so the first ID that differs from
+            // the baseline is one of the restart.
             long checkpointIdAfterRestore =
                     Awaitility.await()
                             .atMost(60, TimeUnit.SECONDS)
@@ -1721,6 +1733,39 @@ public class ClusterFaultToleranceIT {
      */
     private static CheckpointInfo latestCompletedCheckpoint(
             HazelcastInstanceImpl node, long jobId) {
+        PipelineCheckpointOverview pipeline = pipelineCheckpointOverview(node, jobId);
+        return pipeline == null ? null : pipeline.getLatestCompleted();
+    }
+
+    /**
+     * Returns the ID of the first checkpoint that pipeline 1 triggered since the cluster started,
+     * or null before the first trigger. The checkpoint overview is not persisted, so after a
+     * restart it counts only the new triggers, and every trigger takes the next checkpoint ID.
+     */
+    private static Long firstCheckpointIdSinceStart(HazelcastInstanceImpl node, long jobId) {
+        PipelineCheckpointOverview pipeline = pipelineCheckpointOverview(node, jobId);
+        if (pipeline == null || pipeline.getCounts().getTriggered() == 0) {
+            return null;
+        }
+        long latestTriggeredId =
+                pipeline.getInProgress().stream()
+                        .mapToLong(InProgressCheckpoint::getCheckpointId)
+                        .max()
+                        .orElse(0L);
+        if (pipeline.getLatestCompleted() != null) {
+            latestTriggeredId =
+                    Math.max(latestTriggeredId, pipeline.getLatestCompleted().getCheckpointId());
+        }
+        if (pipeline.getLatestFailed() != null) {
+            latestTriggeredId =
+                    Math.max(latestTriggeredId, pipeline.getLatestFailed().getCheckpointId());
+        }
+        return latestTriggeredId - pipeline.getCounts().getTriggered() + 1;
+    }
+
+    /** Reads the checkpoint overview of pipeline 1, or null before the job has one. */
+    private static PipelineCheckpointOverview pipelineCheckpointOverview(
+            HazelcastInstanceImpl node, long jobId) {
         SeaTunnelServer server = node.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
         CheckpointOverview overview =
                 server.getEngineContext()
@@ -1728,8 +1773,6 @@ public class ClusterFaultToleranceIT {
                         .auxiliary()
                         .checkpointOverviewStateStore()
                         .get(jobId);
-        PipelineCheckpointOverview pipeline =
-                overview == null ? null : overview.getPipelines().get(1);
-        return pipeline == null ? null : pipeline.getLatestCompleted();
+        return overview == null ? null : overview.getPipelines().get(1);
     }
 }
