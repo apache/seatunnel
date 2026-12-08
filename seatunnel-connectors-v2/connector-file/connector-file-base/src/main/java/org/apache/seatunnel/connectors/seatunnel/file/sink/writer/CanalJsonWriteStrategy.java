@@ -89,7 +89,8 @@ public class CanalJsonWriteStrategy extends AbstractWriteStrategy<FSDataOutputSt
                     serializationSchema.serialize(
                             mergeUpdateEventFlag
                                     ? safeProjectedRow(seaTunnelRow)
-                                    : borrowProjectedRow(seaTunnelRow));
+                                    : projectedRowForWrite(
+                                            seaTunnelRow, CanalJsonWriteStrategy.class));
             if (rowBytes == null) {
                 return;
             }

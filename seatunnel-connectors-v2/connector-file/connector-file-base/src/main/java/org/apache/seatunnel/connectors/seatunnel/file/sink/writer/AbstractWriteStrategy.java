@@ -385,6 +385,28 @@ public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
         return copyProjectedRow(row, current);
     }
 
+    /**
+     * Projects a row for a built-in write method, reserving the borrowed fast path for the audited
+     * built-in runtime class.
+     *
+     * <p>A built-in {@code write} method used to call the overridable {@link
+     * #safeProjectedRow(SeaTunnelRow)}, so an extension that overrode the hook and inherited the
+     * built-in {@code write} method saw every row it wrote. Calling {@link
+     * #borrowProjectedRow(SeaTunnelRow)} directly from those methods would silently skip such an
+     * override. This helper keeps the fast path for the runtime class whose serializer was traced
+     * and routes every subclass that inherits the method through the protected hook, so the
+     * historical dispatch is preserved.
+     *
+     * @param row the row handed to {@code write}
+     * @param auditedClass the built-in strategy class whose serializer only reads the row inside
+     *     {@code write}
+     * @return the caller's row when the audited built-in class writes an identity projection,
+     *     otherwise an owned copy
+     */
+    protected final SeaTunnelRow projectedRowForWrite(SeaTunnelRow row, Class<?> auditedClass) {
+        return getClass() == auditedClass ? borrowProjectedRow(row) : safeProjectedRow(row);
+    }
+
     private SeaTunnelRow copyProjectedRow(SeaTunnelRow row, Projection current) {
         int[] indexMapping = current.indices;
         int arity = row.getArity();

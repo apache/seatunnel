@@ -77,7 +77,9 @@ public class JsonWriteStrategy extends AbstractWriteStrategy<FSDataOutputStream>
         String filePath = getOrCreateFilePathBeingWritten(seaTunnelRow);
         FSDataOutputStream fsDataOutputStream = getOrCreateOutputStream(filePath);
         try {
-            byte[] rowBytes = serializationSchema.serialize(borrowProjectedRow(seaTunnelRow));
+            byte[] rowBytes =
+                    serializationSchema.serialize(
+                            projectedRowForWrite(seaTunnelRow, JsonWriteStrategy.class));
             if (isFirstWrite.get(filePath)) {
                 isFirstWrite.put(filePath, false);
             } else {

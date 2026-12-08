@@ -89,7 +89,8 @@ public class MaxWellJsonWriteStrategy extends AbstractWriteStrategy<FSDataOutput
                     serializationSchema.serialize(
                             mergeUpdateEventFlag
                                     ? safeProjectedRow(seaTunnelRow)
-                                    : borrowProjectedRow(seaTunnelRow));
+                                    : projectedRowForWrite(
+                                            seaTunnelRow, MaxWellJsonWriteStrategy.class));
             if (rowBytes == null) {
                 return;
             }

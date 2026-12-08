@@ -118,7 +118,8 @@ public class CsvWriteStrategy extends AbstractWriteStrategy<FSDataOutputStream> 
                 fsDataOutputStream.write(rowDelimiter.getBytes(charset));
             }
             fsDataOutputStream.write(
-                    serializationSchema.serialize(borrowProjectedRow(seaTunnelRow)));
+                    serializationSchema.serialize(
+                            projectedRowForWrite(seaTunnelRow, CsvWriteStrategy.class)));
         } catch (IOException e) {
             throw CommonError.fileOperationFailed("CsvFile", "write", filePath, e);
         }

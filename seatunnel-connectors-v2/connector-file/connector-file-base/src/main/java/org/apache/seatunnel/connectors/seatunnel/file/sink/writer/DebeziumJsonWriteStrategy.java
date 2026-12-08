@@ -89,7 +89,8 @@ public class DebeziumJsonWriteStrategy extends AbstractWriteStrategy<FSDataOutpu
                     serializationSchema.serialize(
                             mergeUpdateEventFlag
                                     ? safeProjectedRow(seaTunnelRow)
-                                    : borrowProjectedRow(seaTunnelRow));
+                                    : projectedRowForWrite(
+                                            seaTunnelRow, DebeziumJsonWriteStrategy.class));
             if (rowBytes == null) {
                 return;
             }

@@ -55,6 +55,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -549,11 +550,38 @@ class AbstractWriteStrategyTest {
     @Test
     void shouldWriteTheExactColumnsOfTheTextWriterForIdentityAndReorderedProjections()
             throws IOException {
-        // The real text writer through its committed output: the identity route borrows the
-        // caller's row and the reordered route copies it, and both must commit the exact field
-        // order and values while the caller reuses its row instance.
+        // The real text writer through its committed output: both projection routes must commit
+        // the exact field order and values while the caller reuses its row instance.
         assertTextOutput(null, "1,seatunnel\n2,flink");
         assertTextOutput(Arrays.asList("name", "id"), "seatunnel,1\nflink,2");
+    }
+
+    @Test
+    void shouldRouteAnInheritedWriteThroughTheOverriddenProjection() throws IOException {
+        // An extension that overrides safeProjectedRow() and inherits the built-in write() method
+        // must still see every row it writes: the borrowed fast path is reserved for the audited
+        // built-in runtime class, so a subclass keeps the historical protected dispatch.
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        FSDataOutputStream outputStream = new FSDataOutputStream(buffer, null);
+        HadoopFileSystemProxy fs = Mockito.mock(HadoopFileSystemProxy.class);
+        Mockito.when(fs.getOutputStream(Mockito.anyString())).thenReturn(outputStream);
+
+        NormalizingTextWriteStrategy writeStrategy =
+                new NormalizingTextWriteStrategy(
+                        newTextFileSinkConfig(PROJECTION_ROW_TYPE, null, ","));
+        writeStrategy.setFileSystemProxy(fs);
+        writeStrategy.setCatalogTable(
+                CatalogTableUtil.getCatalogTable("test", PROJECTION_ROW_TYPE));
+        writeStrategy.setTransactionContext(JOB_ID, UUID_PREFIX);
+        writeStrategy.beginTransaction(1L);
+
+        writeStrategy.write(new SeaTunnelRow(new Object[] {1, "seatunnel"}));
+        writeStrategy.finishAndCloseFile();
+
+        Assertions.assertEquals(
+                "1,SEATUNNEL",
+                buffer.toString(StandardCharsets.UTF_8),
+                "an inherited write method must still go through the overridden projection");
     }
 
     private void assertTextOutput(List<String> sinkColumns, String expected) throws IOException {
@@ -810,6 +838,36 @@ class AbstractWriteStrategyTest {
         public synchronized void write(SeaTunnelRow seaTunnelRow) {
             // An extension that writes on its own and keeps the projected row: it must own it.
             retained.add(safeProjectedRow(seaTunnelRow));
+        }
+    }
+
+    private static class NormalizingTextWriteStrategy extends TextWriteStrategy {
+
+        private NormalizingTextWriteStrategy(FileSinkConfig fileSinkConfig) {
+            super(fileSinkConfig);
+        }
+
+        private void setFileSystemProxy(HadoopFileSystemProxy proxy) {
+            this.hadoopFileSystemProxy = proxy;
+        }
+
+        private void setTransactionContext(String jobId, String uuidPrefix) {
+            this.jobId = jobId;
+            this.uuidPrefix = uuidPrefix;
+        }
+
+        @Override
+        protected SeaTunnelRow safeProjectedRow(SeaTunnelRow row) {
+            // An extension that normalizes every written row through the protected hook while it
+            // inherits the built-in write method.
+            SeaTunnelRow projected = super.safeProjectedRow(row);
+            for (int i = 0; i < projected.getArity(); i++) {
+                Object field = projected.getField(i);
+                if (field instanceof String) {
+                    projected.setField(i, ((String) field).toUpperCase(Locale.ROOT));
+                }
+            }
+            return projected;
         }
     }
 
