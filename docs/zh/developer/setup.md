@@ -74,6 +74,22 @@ Apache SeaTunnel 使用 `Spotless` 来统一代码风格和格式检查。可以
 
 拷贝 `pre-commit hook` 文件 `/tools/spotless_check/pre-commit.sh` 到你项目的 `.git/hooks/` 目录， 这样每次你使用 `git commit` 提交代码的时候会自动调用 `Spotless` 修复格式问题。
 
+### 架构检查
+
+在仓库根目录使用 JDK 17 和 Python 3 执行下面的命令。脚本默认先用 Maven 全量构建并安装模块，再检查引擎依赖、插件注册、多表 Writer 和连接器打包。
+
+```shell
+bash tools/architecture/check_architecture.sh
+```
+
+如果已经在当前工作目录执行过 `./mvnw clean install -DskipTests`，可以直接复用编译产物。只修改检查规则时，可以反复运行下面的命令。修改了生产代码或依赖时，请先重新构建受影响的模块。
+
+```shell
+bash tools/architecture/check_architecture.sh --skip-build
+```
+
+对于多表 Sink，检查同时覆盖 `createWriter` 和 `restoreWriter`，两者都必须返回实现 `SupportMultiTableSinkWriter` 的 Writer。如果要调整公共包装类 `MultiTableSink` 或 `MultiTableSinkWriter` 实现的接口，请先在 `dev@seatunnel.apache.org` 讨论。
+
 ## 运行一个简单的示例
 
 完成上面所有的工作后，环境搭建已经完成， 可以直接运行我们的示例了。 所有的示例在 `seatunnel-examples` 模块里， 你可以随意选择进行编译和调试，参考 [running or debugging

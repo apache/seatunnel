@@ -118,7 +118,7 @@ jobs:
           ./mvnw -B -T 1C -Pci -pl ":seatunnel-engine-client,:seatunnel-transforms-v2,$connectors" -am install \
             -Dmaven.test.skip=true -DskipUT=true -Dskip.ui=true -Dlicense.skipAddThirdParty=true
       - name: Run architecture checks
-        run: bash tools/architecture/check_architecture.sh
+        run: bash tools/architecture/check_architecture.sh --skip-build
 
   sanity-check:
     name: Sanity check results

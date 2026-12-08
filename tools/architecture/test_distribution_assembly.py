@@ -21,10 +21,10 @@ import unittest
 import xml.etree.ElementTree as ET
 
 from check_connector_registration import (
-    EXCLUDED_FROM_ALL,
     SEATUNNEL_GROUP,
     assembly_connector_jars,
     build_dist_registered,
+    find_all_connector_modules,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -67,13 +67,13 @@ class DistributionMetadataTest(unittest.TestCase):
     def test_ci_assembly_routes_registered_connector_jars(self):
         """Verify all expected CI connector JARs are routed to the connectors directory."""
         descriptor = ASSEMBLY_ROOT / "assembly-seatunnel-bin-ci.xml"
-        default_jars = build_dist_registered(
+        declared_jars = build_dist_registered(
             REPO_ROOT / "seatunnel-dist/pom.xml", profiles=("seatunnel",)
         )
-        expected_jars = default_jars - EXCLUDED_FROM_ALL
-        self.assertTrue(expected_jars, "Expected connector dependencies in the CI distribution POM")
+        expected_jars = set(find_all_connector_modules(REPO_ROOT / "seatunnel-connectors-v2"))
+        self.assertTrue(expected_jars, "No deployable connector modules found")
         root, _ = self.read_descriptor(descriptor)
-        missing = expected_jars - assembly_connector_jars(root, expected_jars)
+        missing = expected_jars - assembly_connector_jars(root, declared_jars)
         self.assertFalse(
             missing, f"{descriptor.name} would omit connector JARs: {', '.join(sorted(missing))}"
         )

@@ -281,7 +281,7 @@ def assembly_connector_jars(assembly, candidates):
     }
 
 
-def release_bundled_connectors(dist_pom_path):
+def release_bundled_connectors(dist_pom_path, release_jars):
     """Identify connectors preinstalled in the release without building an archive.
 
     A provided JAR must be declared for the release profile and selected for
@@ -296,7 +296,6 @@ def release_bundled_connectors(dist_pom_path):
     if not descriptor:
         return set()
     assembly = ET.parse(Path(dist_pom_path).parent / descriptor).getroot()
-    release_jars = build_dist_registered(dist_pom_path, profiles=("release",))
     return assembly_connector_jars(assembly, release_jars)
 
 
@@ -433,8 +432,9 @@ def main():
 
     # --- Load registration data from all files ---
     try:
-        dist_registered = build_dist_registered(dist_pom)
-        release_bundled = release_bundled_connectors(dist_pom)
+        ci_registered = build_dist_registered(dist_pom, profiles=("seatunnel",))
+        release_registered = build_dist_registered(dist_pom, profiles=("release",))
+        release_bundled = release_bundled_connectors(dist_pom, release_registered)
         pm_jars = build_plugin_mapping_jars(plugin_mapping)
         pc_names = build_plugin_config_set(plugin_config)
     except (OSError, ValueError, ET.ParseError) as e:
@@ -446,7 +446,7 @@ def main():
         # Catch misspelled artifact IDs and entries left behind after a connector is removed.
         known_modules = connectors_to_check.keys() | EXCLUDED_FROM_ALL
         for location, registered in (
-            ("seatunnel-dist/pom.xml", dist_registered),
+            ("seatunnel-dist/pom.xml", ci_registered | release_registered),
             ("plugin-mapping.properties", pm_jars),
             ("config/plugin_config", pc_names),
         ):
@@ -470,10 +470,10 @@ def main():
 
         # Check 2: seatunnel-dist/pom.xml scope=provided dependency
         # This controls whether the connector jar ends up in the dist connectors/ dir.
-        if artifact_id not in dist_registered:
+        if artifact_id not in ci_registered:
             connector_errors.append(
                 "seatunnel-dist/pom.xml (missing <scope>provided</scope> dependency on the main "
-                "connector JAR in project, seatunnel or release dependencies)"
+                "connector JAR in the effective seatunnel profile for the CI distribution)"
             )
 
         # Check 3: plugin-mapping.properties name->jar mapping

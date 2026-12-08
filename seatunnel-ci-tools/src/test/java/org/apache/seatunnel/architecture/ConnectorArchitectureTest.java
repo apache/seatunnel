@@ -39,6 +39,8 @@ import javax.tools.ToolProvider;
 
 import java.io.File;
 import java.io.IOException;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -253,6 +255,9 @@ class ConnectorArchitectureTest {
         for (String sink :
                 Arrays.asList(
                         "InvalidRestoreSink",
+                        "NullStateRestoreSink",
+                        "ThrowingRestoreSink",
+                        "NullSupplierRestoreSink",
                         "InvalidSupplierRestoreSink",
                         "InvalidInstanceSupplierRestoreSink")) {
             JavaClasses fixtures = connectorFixtures(sink);
@@ -266,9 +271,8 @@ class ConnectorArchitectureTest {
             assertTrue(message.contains(FIXTURE + sink + ".restoreWriter()"), message);
             assertTrue(
                     message.contains(
-                            "Return a Writer implementing"
-                                    + " org.apache.seatunnel.api.sink.SupportMultiTableSinkWriter"
-                                    + " on every path."),
+                            "every normal return must produce a non-null Writer implementing"
+                                    + " org.apache.seatunnel.api.sink.SupportMultiTableSinkWriter"),
                     message);
         }
     }
@@ -282,7 +286,10 @@ class ConnectorArchitectureTest {
     @Test
     void restoreAcceptsSuppliersOfMultiTableWriters() throws Exception {
         ConnectorMultiTableWriterRules.check(
-                connectorFixtures("SupplierRestoreSink", "InstanceSupplierRestoreSink"),
+                connectorFixtures(
+                        "SupplierRestoreSink",
+                        "InstanceSupplierRestoreSink",
+                        "ValidatingRestoreSink"),
                 Collections.emptySet());
     }
 
@@ -339,6 +346,35 @@ class ConnectorArchitectureTest {
         assertTrue(error.getMessage().contains("dev@seatunnel.apache.org"));
         assertFalse(error.getMessage().contains(FIXTURE + "AllowedCapabilitySink"));
         assertFalse(error.getMessage().contains(FIXTURE + "OrdinarySink"));
+    }
+
+    /** Exercises discovery of Catalog-only providers on a connector's isolated classpath. */
+    @Test
+    void catalogFactoriesMustBeConstructible(@TempDir Path services) throws Exception {
+        connectorFixtures("WorkingCatalogFactory", "BrokenCatalogFactory");
+        URL[] classpath = {
+            fixtureOutput.toUri().toURL(),
+            productionOutput("seatunnel-api").toUri().toURL(),
+            productionOutput("seatunnel-common").toUri().toURL()
+        };
+        Path descriptor = services.resolve(FactoryRegistrationRules.FACTORY);
+        String working = FIXTURE + "WorkingCatalogFactory";
+        String broken = FIXTURE + "BrokenCatalogFactory";
+        try (URLClassLoader loader = new URLClassLoader(classpath, getClass().getClassLoader())) {
+            Files.write(descriptor, Collections.singletonList(working));
+            assertEquals(
+                    working,
+                    PluginFactorySpecificationTest.loadFactories(services, loader)
+                            .get(0)
+                            .getClass()
+                            .getName());
+            Files.write(descriptor, Arrays.asList(working, broken));
+            IllegalStateException error =
+                    assertThrows(
+                            IllegalStateException.class,
+                            () -> PluginFactorySpecificationTest.loadFactories(services, loader));
+            assertTrue(error.getMessage().contains(broken), error.getMessage());
+        }
     }
 
     private JavaClasses connectorFixtures(String... names) {

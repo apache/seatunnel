@@ -30,9 +30,12 @@ import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Properties;
 import java.util.Set;
@@ -40,6 +43,7 @@ import java.util.TreeSet;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Loads registered factories on the Maven test classpath of their owning module. */
@@ -72,8 +76,10 @@ class PluginFactorySpecificationTest {
         assertTrue(
                 legacyTransforms.isEmpty(),
                 () -> "Transform providers must use the Factory SPI: " + legacyTransforms);
+        List<Object> factories =
+                loadFactories(services, PluginFactorySpecificationTest.class.getClassLoader());
         if (module.equals(repository.resolve("seatunnel-transforms-v2"))) {
-            checkTransforms(services);
+            checkTransforms(factories);
             return;
         }
 
@@ -81,10 +87,29 @@ class PluginFactorySpecificationTest {
         assertTrue(
                 connector || module.equals(repository.resolve("seatunnel-api")),
                 () -> "Unexpected Factory check module " + module);
-        checkConnectors(repository, services, connector);
+        checkConnectors(repository, services, connector, factories);
     }
 
-    private static void checkConnectors(Path repository, Path services, boolean connector)
+    /** Instantiate every owned Factory before filtering by role, as runtime discovery does. */
+    static List<Object> loadFactories(Path services, ClassLoader loader) throws Exception {
+        Class<?> type = Class.forName(FactoryRegistrationRules.FACTORY, false, loader);
+        List<Object> factories = new ArrayList<>();
+        for (String name : readProviders(services.resolve(FactoryRegistrationRules.FACTORY))) {
+            try {
+                factories.add(
+                        Class.forName(name, false, loader)
+                                .asSubclass(type)
+                                .getConstructor()
+                                .newInstance());
+            } catch (ReflectiveOperationException | LinkageError e) {
+                throw new IllegalStateException("Cannot instantiate registered Factory " + name, e);
+            }
+        }
+        return factories;
+    }
+
+    private static void checkConnectors(
+            Path repository, Path services, boolean connector, List<Object> factories)
             throws Exception {
         Class<?> sourceFactory = Class.forName(FACTORY_PACKAGE + "TableSourceFactory");
         Class<?> sinkFactory = Class.forName(FACTORY_PACKAGE + "TableSinkFactory");
@@ -92,16 +117,13 @@ class PluginFactorySpecificationTest {
                 Class.forName(FactoryRegistrationRules.FACTORY).getMethod("factoryIdentifier");
         Set<String> actual = new HashSet<>();
         Properties spi = new Properties();
-        for (String name : readProviders(services.resolve(FactoryRegistrationRules.FACTORY))) {
-            Class<?> provider =
-                    Class.forName(
-                            name, false, PluginFactorySpecificationTest.class.getClassLoader());
-            boolean source = sourceFactory.isAssignableFrom(provider);
-            boolean sink = sinkFactory.isAssignableFrom(provider);
+        for (Object factory : factories) {
+            String name = factory.getClass().getName();
+            boolean source = sourceFactory.isInstance(factory);
+            boolean sink = sinkFactory.isInstance(factory);
             if (!source && !sink) {
                 continue;
             }
-            Object factory = provider.getConstructor().newInstance();
             String id = (String) identifier.invoke(factory);
             if (source) {
                 addMapping(actual, "source", id, name);
@@ -130,16 +152,46 @@ class PluginFactorySpecificationTest {
                 Paths.get(System.getProperty("architecture.spiReports")), artifact, spi);
     }
 
-    private static void checkTransforms(Path services) throws Exception {
+    private static void checkTransforms(List<Object> factories) throws Exception {
         Class<?> transformFactory = Class.forName(FACTORY_PACKAGE + "TableTransformFactory");
+        Method identifier = transformFactory.getMethod("factoryIdentifier");
         Object option = Class.forName(TRANSFORM_OPTIONS).getField("MULTI_TABLES").get(null);
-        Set<String> providers = readProviders(services.resolve(FactoryRegistrationRules.FACTORY));
-        assertTrue(!providers.isEmpty(), "No registered Transform factories");
-        for (String name : providers) {
-            Object factory =
-                    Class.forName(name).asSubclass(transformFactory).getConstructor().newInstance();
+        Set<String> identifiers = new TreeSet<>();
+        for (Object factory : factories) {
+            String id = (String) identifier.invoke(transformFactory.cast(factory));
+            assertTrue(identifiers.add(id), () -> "Duplicate built-in Transform identifier: " + id);
             ConnectorSpecificationRules.checkTransformOption(factory, option);
         }
+        // Keep this inventory independent of the SPI descriptor and the classes under test.
+        assertEquals(
+                new TreeSet<>(
+                        Arrays.asList(
+                                "Calcite",
+                                "Copy",
+                                "DataValidator",
+                                "DefineSinkType",
+                                "DynamicCompile",
+                                "Embedding",
+                                "FieldEncrypt",
+                                "FieldMapper",
+                                "FieldRename",
+                                "Filter",
+                                "FilterRowKind",
+                                "JsonPath",
+                                "LLM",
+                                "Metadata",
+                                "Python",
+                                "RegexExtract",
+                                "Replace",
+                                "RowKindExtractor",
+                                "Split",
+                                "Sql",
+                                "TableFilter",
+                                "TableMerge",
+                                "TableRename",
+                                "TextChunk")),
+                identifiers,
+                "Update the built-in Transform inventory when adding or retiring a public identifier");
     }
 
     /** Checks both directions, so swapping names between registered artifacts fails. */

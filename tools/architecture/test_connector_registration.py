@@ -184,13 +184,13 @@ class ConnectorRegistrationTest(unittest.TestCase):
         ))
         self.expect_failure("seatunnel-dist/pom.xml (missing")
 
-    def test_release_profile_can_register_a_connector(self):
-        """Verify a release-only dist dependency counts if the connector can be installed."""
+    def test_moving_a_ci_dependency_to_release_fails_even_with_an_installer_entry(self):
+        """A release dependency and installer entry cannot supply a JAR to the CI assembly."""
         self.write("seatunnel-dist/pom.xml", self.pom(
             f"<profiles><profile><id>release</id><dependencies>{self.dependency}</dependencies>"
             "</profile></profiles>"
         ))
-        self.assertEqual(0, self.check_registration().returncode)
+        self.expect_failure("effective seatunnel profile for the CI distribution")
 
     def configure_release_binary(self, *, release="", ci="", common="", excludes=""):
         """Write independent profile fixtures without an installer fallback.
@@ -232,7 +232,7 @@ class ConnectorRegistrationTest(unittest.TestCase):
 
     def test_connector_shipped_in_release_does_not_need_installer_entry(self):
         """Verify a connector bundled by the release needs no separate installer entry."""
-        self.configure_release_binary(release=self.dependency)
+        self.configure_release_binary(release=self.dependency, ci=self.dependency)
         result = self.check_registration()
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
 
@@ -244,7 +244,7 @@ class ConnectorRegistrationTest(unittest.TestCase):
     def test_connector_excluded_from_release_assembly_needs_installer_entry(self):
         """Verify the installer entry is required when the release assembly excludes the JAR."""
         self.configure_release_binary(
-            release=self.dependency, excludes=f"<exclude>{SEATUNNEL_GROUP}:{CONNECTOR}</exclude>"
+            common=self.dependency, excludes=f"<exclude>{SEATUNNEL_GROUP}:{CONNECTOR}</exclude>"
         )
         self.expect_failure("config/plugin_config (missing")
 

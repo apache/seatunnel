@@ -20,9 +20,14 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 cd "$root"
 
-if [[ $# -ne 0 ]]; then
-    echo "Usage: $0" >&2
+if [[ $# -gt 1 || ( $# -eq 1 && $1 != --skip-build ) ]]; then
+    echo "Usage: $0 [--skip-build]" >&2
     exit 2
+fi
+
+if [[ $# -eq 0 ]]; then
+    ./mvnw -B -T 1C clean install -DskipTests \
+        -Dskip.ui=true -Dlicense.skipAddThirdParty=true
 fi
 
 python3 tools/architecture/check_connector_registration.py --base-ref ''
@@ -40,4 +45,4 @@ trap 'rm -rf -- "$spi_reports"' EXIT
     "-Darchitecture.repoRoot=$root" "-Darchitecture.spiReports=$spi_reports" surefire:test
 
 ./mvnw -B -Pci -pl :seatunnel-ci-tools -Dgroups=architecture -DfailIfNoTests=true \
-    "-Darchitecture.spiReports=$spi_reports" test
+    "-Darchitecture.spiReports=$spi_reports" surefire:test

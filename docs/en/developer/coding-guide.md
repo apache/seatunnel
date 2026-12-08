@@ -20,26 +20,6 @@ This guide documents an overview of the current Apache SeaTunnel modules and bes
 | seatunnel-transforms-v2                | SeaTunnel transform V2 module, currently transform V2 is under development and the community will focus on it                                      |
 | seatunnel-translation                  | SeaTunnel translation module, used to adapt Connector V2 and other computing engines such as Spark, Flink etc...                                   |
 
-## Run the architecture checks locally
-
-Use JDK 17 and Python 3. From a clean checkout, prepare the engine and connector classes and install their dependencies once:
-
-```bash
-connectors=$(python3 tools/architecture/check_connector_registration.py --maven-projects)
-./mvnw -B -T 1C -Pci -pl ":seatunnel-engine-client,$connectors" -am install \
-  -Dmaven.test.skip=true -DskipUT=true -Dskip.ui=true -Dlicense.skipAddThirdParty=true
-```
-
-After the build, run the checks from the same checkout. Repeat this command when editing the architecture rules. Rebuild affected modules after changing their production code or dependencies.
-
-```bash
-bash tools/architecture/check_architecture.sh
-```
-
-The engine-facing `MultiTableSink` implements `SeaTunnelSink` and `SupportSchemaEvolutionSink`. Its `MultiTableSinkWriter` implements `SinkWriter` and `SupportSchemaEvolutionSinkWriter`. Discuss new interface contracts on either wrapper, including inherited contracts, on the dev mailing list at `dev@seatunnel.apache.org`.
-
-Connectors that implement `SupportMultiTableSink` must return a `SupportMultiTableSinkWriter` from both `createWriter` and `restoreWriter`. A connector can implement additional capabilities, such as `SupportSaveMode` on its sink or `SupportRowLevelErrorClassifier` on its writer.
-
 ## How To Submit A High Quality Pull Request
 
 1. Create entity classes using annotations in the `lombok` plugin (`@Data` `@Getter` `@Setter` `@NonNull` etc...) to reduce the amount of code. It's a good practice to prioritize the use of lombok plugins in your coding process.

@@ -20,26 +20,6 @@
 | seatunnel-transforms-v2                | SeaTunnel transform V2 模块, transform V2 处于社区重点开发中                  |
 | seatunnel-translation                  | SeaTunnel translation 模块, 用来适配Connector V2 和其他计算引擎， 例如Spark、Flink等 |
 
-## 在本地运行架构检查
-
-使用 JDK 17 和 Python 3。首次检出仓库时，先构建引擎和连接器，并将依赖安装到本地 Maven 仓库：
-
-```bash
-connectors=$(python3 tools/architecture/check_connector_registration.py --maven-projects)
-./mvnw -B -T 1C -Pci -pl ":seatunnel-engine-client,$connectors" -am install \
-  -Dmaven.test.skip=true -DskipUT=true -Dskip.ui=true -Dlicense.skipAddThirdParty=true
-```
-
-构建完成后，在同一工作目录执行检查。只修改架构规则时可以直接重复执行该命令。修改生产代码或依赖后，先重新构建受影响的模块。
-
-```bash
-bash tools/architecture/check_architecture.sh
-```
-
-面向引擎的 `MultiTableSink` 实现 `SeaTunnelSink` 和 `SupportSchemaEvolutionSink`，`MultiTableSinkWriter` 实现 `SinkWriter` 和 `SupportSchemaEvolutionSinkWriter`。给这两个包装类引入新的接口契约（包括通过继承引入）前，请先发邮件到 `dev@seatunnel.apache.org` 讨论。
-
-声明支持 `SupportMultiTableSink` 的 Connector，其 `createWriter` 和 `restoreWriter` 都必须返回实现 `SupportMultiTableSinkWriter` 的 Writer。Connector 可以按需实现其他接口，例如 Sink 的 `SupportSaveMode` 或 Writer 的 `SupportRowLevelErrorClassifier`。
-
 ## 如何提交一个高质量的Pull Request
 
 1. 创建实体类的时候使用 `lombok` 插件的注解(`@Data` `@Getter` `@Setter` `@NonNull` 等)来减少代码量。在编码过程中优先使用 lombok 插件是一个很好的习惯。

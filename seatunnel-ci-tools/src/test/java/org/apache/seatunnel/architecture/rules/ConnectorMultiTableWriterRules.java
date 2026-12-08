@@ -98,9 +98,7 @@ public final class ConnectorMultiTableWriterRules {
                     || sink.getModifiers().contains(JavaModifier.ABSTRACT)) {
                 continue;
             }
-            if (!requiresDeclaration) {
-                factories.check(sink, "createWriter", "(" + CONTEXT + ")" + WRITER);
-            }
+            factories.check(sink, "createWriter", "(" + CONTEXT + ")" + WRITER);
             factories.check(sink, "restoreWriter", "(" + CONTEXT + "Ljava/util/List;)" + WRITER);
         }
     }
@@ -180,6 +178,8 @@ public final class ConnectorMultiTableWriterRules {
         private static final Type SUPPLIER = Type.getObjectType("java/util/function/Supplier");
         private static final BasicValue WRITER_SUPPLIER =
                 new BasicValue(Type.getObjectType("<multi-table-writer-supplier>"));
+        private static final BasicValue INVALID_WRITER =
+                new BasicValue(Type.getObjectType("<invalid-writer>"));
         private static final BasicValue THIS = new BasicValue(Type.getObjectType("<this>"));
 
         private final JavaClasses classes;
@@ -210,10 +210,10 @@ public final class ConnectorMultiTableWriterRules {
                                     + name
                                     + "(). The resolved implementation is "
                                     + entry.getFullName()
-                                    + ". Return a Writer implementing "
+                                    + ". At least one path must return normally, and every normal return"
+                                    + " must produce a non-null Writer implementing "
                                     + MULTI_TABLE_WRITER
-                                    + " on every path. If the method already returns a compatible Writer,"
-                                    + " declare its type on the method or its delegate.");
+                                    + ".");
         }
 
         // Start from the erased API method, including javac bridges, to follow the same override
@@ -258,9 +258,6 @@ public final class ConnectorMultiTableWriterRules {
                 Map<Integer, BasicValue> parameters,
                 Set<MethodNode> visiting)
                 throws IOException, AnalyzerException {
-            if (method.getRawReturnType().isAssignableTo(MULTI_TABLE_WRITER)) {
-                return true;
-            }
             JavaClass owner = method.getOwner();
             MethodNode body =
                     methodBody(owner, method.getName(), method.getDescriptor())
@@ -287,15 +284,17 @@ public final class ConnectorMultiTableWriterRules {
                 Frame<BasicValue>[] frames =
                         new Analyzer<>(new WriterTypes(sink, parameters, visiting))
                                 .analyze(owner.getName().replace('.', '/'), body);
+                boolean hasWriterReturn = false;
                 for (int i = 0; i < frames.length; i++) {
                     Frame<BasicValue> frame = frames[i];
-                    if (frame != null
-                            && body.instructions.get(i).getOpcode() == Opcodes.ARETURN
-                            && !CAPABLE.equals(frame.getStack(frame.getStackSize() - 1))) {
-                        return false;
+                    if (frame != null && body.instructions.get(i).getOpcode() == Opcodes.ARETURN) {
+                        if (!CAPABLE.equals(frame.getStack(frame.getStackSize() - 1))) {
+                            return false;
+                        }
+                        hasWriterReturn = true;
                     }
                 }
-                return true;
+                return hasWriterReturn;
             } finally {
                 visiting.remove(body);
             }
@@ -318,6 +317,9 @@ public final class ConnectorMultiTableWriterRules {
 
             @Override
             public BasicValue newValue(Type type) {
+                if (BasicInterpreter.NULL_TYPE.equals(type)) {
+                    return INVALID_WRITER;
+                }
                 if (type != null
                         && type.getSort() == Type.OBJECT
                         && classes.contain(type.getClassName())
@@ -337,6 +339,7 @@ public final class ConnectorMultiTableWriterRules {
                     throws AnalyzerException {
                 if (insn.getOpcode() == Opcodes.CHECKCAST
                         && (CAPABLE.equals(value)
+                                || INVALID_WRITER.equals(value)
                                 || WRITER_SUPPLIER.equals(value)
                                 || THIS.equals(value))) {
                     return value;
@@ -348,13 +351,16 @@ public final class ConnectorMultiTableWriterRules {
             public BasicValue naryOperation(AbstractInsnNode insn, List<? extends BasicValue> args)
                     throws AnalyzerException {
                 BasicValue declared = super.naryOperation(insn, args);
-                if (!BasicValue.REFERENCE_VALUE.equals(declared)) {
+                if (!BasicValue.REFERENCE_VALUE.equals(declared) && !CAPABLE.equals(declared)) {
                     return declared;
                 }
                 if (insn instanceof InvokeDynamicInsnNode) {
+                    if (!SUPPLIER.equals(Type.getReturnType(((InvokeDynamicInsnNode) insn).desc))) {
+                        return declared;
+                    }
                     return producesWriterSupplier((InvokeDynamicInsnNode) insn, args)
                             ? WRITER_SUPPLIER
-                            : declared;
+                            : INVALID_WRITER;
                 }
                 if (!(insn instanceof MethodInsnNode)) {
                     return declared;
@@ -362,9 +368,11 @@ public final class ConnectorMultiTableWriterRules {
                 MethodInsnNode call = (MethodInsnNode) insn;
                 if (call.getOpcode() == Opcodes.INVOKEINTERFACE
                         && SUPPLIER.getInternalName().equals(call.owner)
-                        && "get".equals(call.name)
-                        && WRITER_SUPPLIER.equals(args.get(0))) {
-                    return CAPABLE;
+                        && "get".equals(call.name)) {
+                    if (WRITER_SUPPLIER.equals(args.get(0))) {
+                        return CAPABLE;
+                    }
+                    return INVALID_WRITER.equals(args.get(0)) ? INVALID_WRITER : declared;
                 }
                 if (call.owner.equals("java/util/Objects") && call.name.equals("requireNonNull")) {
                     return args.get(0);
@@ -386,22 +394,29 @@ public final class ConnectorMultiTableWriterRules {
                                 || !target.getModifiers().contains(JavaModifier.PRIVATE))) {
                     target = resolve(sink, call.name, call.desc);
                 }
-                return followsWriterReturn(target, args, insn) ? CAPABLE : declared;
+                // A javac bridge can call a covariant implementation that returns null or only
+                // throws. Its descriptor alone cannot establish that it returns a usable writer.
+                return writerReturn(target, args, insn, declared);
             }
 
             /** Checks a delegate's return while preserving values supplied by its caller. */
-            private boolean followsWriterReturn(
-                    JavaMethod target, List<? extends BasicValue> args, AbstractInsnNode insn)
+            private BasicValue writerReturn(
+                    JavaMethod target,
+                    List<? extends BasicValue> args,
+                    AbstractInsnNode insn,
+                    BasicValue declared)
                     throws AnalyzerException {
                 if (target == null
                         || !target.getRawReturnType().isAssignableTo(SINK_WRITER)
                                 && !target.getRawReturnType()
                                         .getName()
                                         .equals("java.lang.Object")) {
-                    return false;
+                    return declared;
                 }
                 try {
-                    return returnsMultiTableWriter(sink, target, argumentLocals(args), visiting);
+                    return returnsMultiTableWriter(sink, target, argumentLocals(args), visiting)
+                            ? CAPABLE
+                            : INVALID_WRITER;
                 } catch (IOException e) {
                     throw new AnalyzerException(insn, "Cannot read " + target.getFullName(), e);
                 }
@@ -420,23 +435,18 @@ public final class ConnectorMultiTableWriterRules {
                     return false;
                 }
 
-                Type instantiatedMethod = (Type) call.bsmArgs[2];
-                if (instantiatedMethod.getSort() == Type.METHOD
-                        && CAPABLE.equals(newValue(instantiatedMethod.getReturnType()))) {
-                    return true;
-                }
-
                 // A constructor reference can produce a narrower type than the supplier declares.
                 Handle implementation = (Handle) call.bsmArgs[1];
                 int kind = implementation.getTag();
-                Type result =
-                        kind == Opcodes.H_NEWINVOKESPECIAL
-                                ? Type.getObjectType(implementation.getOwner())
-                                : Type.getReturnType(implementation.getDesc());
-                if (CAPABLE.equals(newValue(result))) {
-                    return true;
+                if (kind == Opcodes.H_NEWINVOKESPECIAL) {
+                    return CAPABLE.equals(newValue(Type.getObjectType(implementation.getOwner())));
                 }
-
+                Type result = Type.getReturnType(implementation.getDesc());
+                Type signature = (Type) call.bsmArgs[2];
+                boolean typedWriter =
+                        CAPABLE.equals(newValue(result))
+                                || (signature.getSort() == Type.METHOD
+                                        && CAPABLE.equals(newValue(signature.getReturnType())));
                 boolean virtual =
                         kind == Opcodes.H_INVOKEVIRTUAL || kind == Opcodes.H_INVOKEINTERFACE;
                 // For a bound instance delegate the first capture is its receiver.
@@ -445,11 +455,11 @@ public final class ConnectorMultiTableWriterRules {
                                 && ((!virtual && kind != Opcodes.H_INVOKESPECIAL)
                                         || captures.isEmpty()
                                         || !THIS.equals(captures.get(0))))) {
-                    return false;
+                    return typedWriter;
                 }
                 String ownerName = implementation.getOwner().replace('/', '.');
                 if (!classes.contain(ownerName)) {
-                    return false;
+                    return typedWriter;
                 }
                 JavaClass owner = classes.get(ownerName);
                 try {
@@ -465,13 +475,15 @@ public final class ConnectorMultiTableWriterRules {
                                     sink, owner, body, argumentLocals(captures), visiting);
                         }
                     }
-                    return followsWriterReturn(
-                            resolve(
-                                    virtual ? sink : owner,
-                                    implementation.getName(),
-                                    implementation.getDesc()),
-                            captures,
-                            call);
+                    return CAPABLE.equals(
+                            writerReturn(
+                                    resolve(
+                                            virtual ? sink : owner,
+                                            implementation.getName(),
+                                            implementation.getDesc()),
+                                    captures,
+                                    call,
+                                    typedWriter ? CAPABLE : BasicValue.REFERENCE_VALUE));
                 } catch (IOException e) {
                     throw new AnalyzerException(
                             call, "Cannot read " + ownerName + "." + implementation.getName(), e);
