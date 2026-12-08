@@ -500,8 +500,8 @@ public class SqlServerConnection extends JdbcConnection {
      * Reads CDC changes within the inclusive LSN range. For bounded backfill, the lower bound is
      * adjusted to each capture instance's start LSN. The query checks its upper bound against the
      * current CDC maximum and checks the actual lower bounds against the retained CDC range before
-     * and after consuming the results. A failure after consumption invalidates the interval even
-     * if the consumer has already received rows. Unbounded reads retain the regular streaming
+     * and after consuming the results. A failure after consumption invalidates the interval even if
+     * the consumer has already received rows. Unbounded reads retain the regular streaming
      * behavior.
      *
      * @param databaseName the source database
