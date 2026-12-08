@@ -122,14 +122,15 @@ class EngineArchitectureTest {
     }
 
     /**
-     * The engine subtype inherits this overload from {@code CompletableFuture}.
+     * A caller of the {@link CompletableFuture#thenRunAsync(Runnable)} overload inherited by {@link
+     * EngineFuture}.
+     *
+     * <p>The engine's executor rule rejects the following call because the inherited method uses
+     * the future's default executor.
      *
      * <pre>{@code
-     * call = future.thenRunAsync(task)  // future has type EngineFuture
-     * target = resolve(call)            // CompletableFuture.thenRunAsync(Runnable)
-     * if target.owner in [CompletableFuture, CompletionStage]
-     *    and target.name ends with "Async" and Executor not in target.parameterTypes:
-     *     report(call)                   // FAIL: the JDK chooses the executor
+     * EngineFuture future = new EngineFuture();
+     * future.thenRunAsync(() -> {});
      * }</pre>
      */
     private static class AsyncCalls {
@@ -139,12 +140,16 @@ class EngineArchitectureTest {
     }
 
     /**
-     * Both calls in {@code allowed()} route work to an explicit executor.
+     * A future whose {@link #thenAcceptAsync(Consumer)} override passes {@code Runnable::run} to
+     * the {@link CompletableFuture#thenAcceptAsync(Consumer, java.util.concurrent.Executor)
+     * two-argument overload}.
+     *
+     * <p>Both calls below satisfy the engine's executor rule.
      *
      * <pre>{@code
-     * future.thenAcceptAsync(action)                     // PASS: calls EngineFuture's override
-     *   -> super.thenAcceptAsync(action, Runnable::run)  // PASS: override supplies the executor
-     * future.thenRunAsync(task, Runnable::run)           // PASS: caller supplies the executor
+     * EngineFuture future = new EngineFuture();
+     * future.thenAcceptAsync(value -> {});           // The override supplies the executor.
+     * future.thenRunAsync(() -> {}, Runnable::run);  // The caller supplies the executor.
      * }</pre>
      */
     private static class EngineFuture extends CompletableFuture<Void> {
