@@ -21,27 +21,11 @@ import java.io.IOException;
 
 /** A safe compaction deferral that leaves every input authoritative and readable. */
 public final class CompactionDeferredException extends IOException {
-    // True when a key, memory or record-size limit stopped the read. The record that reached the
-    // limit stays in an immutable input, so a later plan that keeps that input stops there again.
-    private final boolean capacityExceeded;
-
-    /** A deferral that a later input can still resolve, such as an ambiguous expiration time. */
     public CompactionDeferredException(String message) {
-        this(message, false);
-    }
-
-    public CompactionDeferredException(String message, boolean capacityExceeded) {
         super(message);
-        this.capacityExceeded = capacityExceeded;
     }
 
-    /** Adds context to a deferral and keeps whether a capacity limit caused it. */
-    public CompactionDeferredException(String message, CompactionDeferredException cause) {
+    public CompactionDeferredException(String message, Throwable cause) {
         super(message, cause);
-        this.capacityExceeded = cause.capacityExceeded;
-    }
-
-    public boolean isCapacityExceeded() {
-        return capacityExceeded;
     }
 }

@@ -163,7 +163,8 @@ public final class CompactionCoordinator {
         private boolean failed;
         // Written only by the compaction thread: the plan last deferred by a capacity limit or an
         // ambiguous TTL. An identical plan is skipped without reading its inputs again. The task
-        // retries once the planner selects different inputs or another output directory.
+        // retries once the planner selects different inputs or another output directory, and
+        // forgets the plan once the planner selects nothing.
         private CompactionPlan deferredPlan;
 
         private Task(
@@ -195,6 +196,8 @@ public final class CompactionCoordinator {
                 deleteReplacedInputs();
                 Optional<CompactionPlan> selected = planner.plan();
                 if (!selected.isPresent()) {
+                    // A planner that stopped selecting no longer needs the deferred plan's paths.
+                    deferredPlan = null;
                     return;
                 }
                 plan = selected.get();
@@ -214,20 +217,17 @@ public final class CompactionCoordinator {
                 // Immutable, unchanged inputs cannot resolve a capacity limit or an ambiguous TTL.
                 // Retry only after the planner selects a changed file set, without repeated scans.
                 deferredPlan = plan;
-                boolean capacityExceeded = plan != null && e.isCapacityExceeded();
                 if (!closed) {
                     log.warn(
-                            "IMap WAL compaction deferred under {}; retained inputs {}: {}",
+                            "IMap WAL compaction deferred under {}; retained inputs will be retried "
+                                    + "when the plan changes: {}",
                             plan == null ? planner : plan.getOutputDirectory(),
-                            capacityExceeded
-                                    ? "exceed a capacity limit"
-                                    : "will be retried when the plan changes",
                             e.getMessage());
                 }
-                if (capacityExceeded) {
-                    // A changed plan keeps these inputs in the same order and stops at the same
-                    // record. Report it so that the planner can stop selecting them.
-                    planner.capacityExceeded(plan);
+                if (plan != null) {
+                    // A plan that only grows keeps these inputs, so every change would reread
+                    // them. Report the deferral so that the planner can stop selecting them.
+                    planner.deferred(plan);
                 }
             } catch (Exception e) {
                 if (!closed) {
@@ -235,6 +235,9 @@ public final class CompactionCoordinator {
                             "IMap WAL compaction failed under {}; retained inputs will be retried",
                             plan == null ? planner : plan.getOutputDirectory(),
                             e);
+                    // The failure may be transient, so the inputs stay selected. Report it so
+                    // that the planner can bound what it retains while no run commits.
+                    planner.runFailed();
                 }
             } catch (Error e) {
                 // Continuing after an OOM or another VM error is not a safe retry policy. Make the
@@ -245,6 +248,8 @@ public final class CompactionCoordinator {
                                 + "retained. Reinitialize the storage after resolving the failure",
                         plan == null ? planner : plan.getOutputDirectory(),
                         e);
+                // No later run of this task commits, so the planner must not keep collecting.
+                planner.runFailed();
                 throw e;
             } finally {
                 synchronized (lifecycle) {

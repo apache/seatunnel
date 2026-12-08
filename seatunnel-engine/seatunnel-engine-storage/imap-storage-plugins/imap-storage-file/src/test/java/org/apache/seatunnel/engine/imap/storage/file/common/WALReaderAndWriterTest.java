@@ -701,10 +701,47 @@ public class WALReaderAndWriterTest {
                                                 () -> false));
 
         Assertions.assertTrue(exception.getMessage().contains("compaction.max-keys=1"));
-        Assertions.assertTrue(exception.isCapacityExceeded());
         Assertions.assertTrue(FS.exists(input));
         Assertions.assertEquals(beforeToken, HdfsCompactionStorage.readToken(FS, token));
         Assertions.assertEquals(2, FS.listStatus(scope).length);
+    }
+
+    @Test
+    void shouldKeepSealingAndReplayingAfterADeferredRegionPauses() throws IOException {
+        Path root = new Path(PARENT_PATH, "deferred-region");
+        Path scope = new Path(root, "region");
+        HdfsCompactionStorage storage = new HdfsCompactionStorage(FS, SERIALIZER);
+        storage.initialize(scope);
+        RegionCompactionPlanner planner = new RegionCompactionPlanner(scope);
+        try (SegmentedHdfsWriter writer = new SegmentedHdfsWriter(1, planner)) {
+            writer.initialize(FS, scope, SERIALIZER);
+            writer.write(mutation("first", "old", 10, false));
+            writer.write(mutation("second", "kept", 20, false));
+            CompactionPlan plan = planner.plan().get();
+            Assertions.assertEquals(2, plan.getInputs().size());
+            // Two distinct keys exceed a key limit of one, whatever is sealed afterwards.
+            Assertions.assertThrows(
+                    CompactionDeferredException.class,
+                    () -> new WALCompactor().compact(plan, storage, 8192, 1, () -> false));
+            planner.deferred(plan);
+
+            writer.write(mutation("first", "new", 30, false));
+            writer.write(mutation("third", "added", 40, false));
+            Assertions.assertFalse(
+                    planner.plan().isPresent(),
+                    "a paused region must not select the segments sealed after the deferral");
+            for (int index = 1; index <= 4; index++) {
+                Assertions.assertTrue(
+                        FS.exists(new Path(scope, String.format("segment-%020d-wal.txt", index))));
+            }
+        }
+
+        Map<Object, Object> expected = new HashMap<>();
+        expected.put("first", "new");
+        expected.put("second", "kept");
+        expected.put("third", "added");
+        WALReader reader = new WALReader(FS, FileConfiguration.HDFS, SERIALIZER);
+        Assertions.assertEquals(expected, reader.loadAllData(root, Collections.emptySet()));
     }
 
     @Test
@@ -754,7 +791,6 @@ public class WALReaderAndWriterTest {
                                                 () -> false));
 
         Assertions.assertTrue(exception.getMessage().contains("compaction.max-memory-bytes=1024"));
-        Assertions.assertTrue(exception.isCapacityExceeded());
         Assertions.assertEquals(beforeToken, HdfsCompactionStorage.readToken(FS, token));
         Assertions.assertTrue(FS.exists(snapshot));
         Assertions.assertTrue(FS.exists(oversized));
@@ -786,7 +822,6 @@ public class WALReaderAndWriterTest {
                         () -> storage.read(input, ignored -> {}));
 
         Assertions.assertTrue(exception.getMessage().contains("serialized record"));
-        Assertions.assertTrue(exception.isCapacityExceeded());
         Assertions.assertTrue(FS.exists(input));
         DefaultReader replay = new DefaultReader();
         replay.initialize(FS, SERIALIZER);
@@ -850,9 +885,9 @@ public class WALReaderAndWriterTest {
         Path tokenPath = new Path(scope, HdfsCompactionStorage.CURRENT_FILE);
         String previousToken = HdfsCompactionStorage.readToken(FS, tokenPath);
 
-        CompactionDeferredException exception =
+        IOException exception =
                 Assertions.assertThrows(
-                        CompactionDeferredException.class,
+                        IOException.class,
                         () ->
                                 new WALCompactor()
                                         .compact(
@@ -861,7 +896,6 @@ public class WALReaderAndWriterTest {
                                                 storage));
 
         Assertions.assertTrue(exception.getMessage().contains("different expiration times"));
-        Assertions.assertFalse(exception.isCapacityExceeded());
         Assertions.assertEquals(previousToken, HdfsCompactionStorage.readToken(FS, tokenPath));
         Assertions.assertTrue(FS.exists(first));
         Assertions.assertTrue(FS.exists(second));

@@ -34,8 +34,16 @@ public interface CompactionPlanner {
     void committed(CompactionPlan plan, Path snapshot);
 
     /**
-     * Reports a plan that a key, memory or record-size limit stopped. Its inputs are immutable, so
-     * a planner that would select them again may stop selecting instead of repeating the read.
+     * Reports a plan that a compaction limit or an unresolved expiration time deferred. Its inputs
+     * are immutable, so a planner that would select them again may stop selecting instead of
+     * repeating the read.
      */
-    default void capacityExceeded(CompactionPlan plan) {}
+    default void deferred(CompactionPlan plan) {}
+
+    /**
+     * Reports a run that failed without committing, including one that failed before it selected a
+     * plan. The failure may be transient, so the inputs stay selectable; a planner may limit how
+     * many more it retains until a run commits.
+     */
+    default void runFailed() {}
 }

@@ -261,15 +261,20 @@ limits estimated retained mutations, including an allowance for map/object overh
 exact JVM heap limit. A serialized input frame exceeding this budget is rejected before its buffer
 is allocated. `compaction.max-keys` independently limits the retained key count. Exceeding either
 budget defers publication without deleting inputs and pauses compaction for that writer region,
-because a retry would read the same files and exceed the budget at the same record. The region's
-files remain for replay, and a restart creates a fresh region. A plan deferred for ambiguous
-expiration times is not reread or repeatedly logged while it is unchanged; a changed plan can be
-tried again. Increase limits only with sufficient heap alongside the live IMaps. These initial
-defaults are safety budgets, not benchmark-derived optima.
+because a retry would read the same files and exceed the budget at the same record. A plan deferred
+for ambiguous expiration times pauses the region in the same way: only a newer mutation of that key
+could settle it, and rereading the region after every new segment has no bound. A paused region no
+longer tracks its segments in memory. Its files remain for replay, and a restart creates a fresh
+region. Increase limits only with sufficient heap alongside the live IMaps. These initial defaults
+are safety budgets, not benchmark-derived optima.
 
 An unresolved segment write/close failure retains that file and disables compaction for that writer
 region, so later snapshots cannot move records ahead of it. Subsequent writes open another segment;
 failed writes are reported to Hazelcast. Restart creates a fresh region and still replays the old one.
+A compaction run that fails for another reason, for example because an input cannot be read or a
+replaced input cannot be deleted, is retried at the next interval. If the region seals 1024 more
+segments before a run completes a compaction again, it is paused as well, so a region that cannot
+compact does not keep accumulating segments to track and reread.
 Ordinary stop requests cancellation and waits at most five seconds for the current compaction;
 uninterruptible filesystem I/O may outlive that wait. If close cannot confirm completion, destruction
 fails and does not delete the storage directory. A fatal compaction error is logged and disables

@@ -63,8 +63,7 @@ class LatestMutationAccumulator {
         IMapFileData current = latestMutations.get(serializedKey);
         if (current == null && latestMutations.size() >= maxKeys) {
             throw new CompactionDeferredException(
-                    "Compaction deferred: distinct keys exceed compaction.max-keys=" + maxKeys,
-                    true);
+                    "Compaction deferred: distinct keys exceed compaction.max-keys=" + maxKeys);
         }
         if (current == null || mutation.compareTo(current) < 0) {
             long replacedBytes = current == null ? 0 : estimateRetainedBytes(current);
@@ -72,8 +71,7 @@ class LatestMutationAccumulator {
             if (estimateRetainedBytes(mutation) > remainingBytes) {
                 throw new CompactionDeferredException(
                         "Compaction deferred: retained mutations exceed compaction.max-memory-bytes="
-                                + maxMemoryBytes,
-                        true);
+                                + maxMemoryBytes);
             }
         }
         accept(mutation, serializedKey, current);
