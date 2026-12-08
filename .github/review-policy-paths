@@ -50,6 +50,17 @@ seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/internal/executor/**
 seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/internal/xa/**
 seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/state/**
 
+# PostgreSQL-compatible JDBC dialects and catalogs.
+seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/**/psql/**
+seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/**/psqllow/**
+seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/**/opengauss/**
+seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/**/kingbase/**
+seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/**/highgo/**
+seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/**/greenplum/**
+seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/**/cockroachdb/**
+seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/**/dsql/**
+seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/**/redshift/**
+
 # Kafka consumption, offset recovery, and publishing.
 seatunnel-connectors-v2/connector-kafka/src/main/**/kafka/source/KafkaSource.java
 seatunnel-connectors-v2/connector-kafka/src/main/**/kafka/source/KafkaSourceSplit*.java
@@ -65,18 +76,23 @@ seatunnel-connectors-v2/connector-kafka/src/main/**/kafka/sink/*Sender.java
 seatunnel-connectors-v2/connector-kafka/src/main/**/kafka/sink/MessageContentPartitioner.java
 seatunnel-connectors-v2/connector-kafka/src/main/**/kafka/state/**
 
-# MySQL and PostgreSQL CDC reading, offsets, and schema changes.
+# MySQL CDC reading, offsets, and schema changes.
 seatunnel-connectors-v2/connector-cdc/connector-cdc-mysql/src/main/**/source/**
 seatunnel-connectors-v2/connector-cdc/connector-cdc-mysql/src/main/**/MySqlSpecificOffsetGuards.java
 seatunnel-connectors-v2/connector-cdc/connector-cdc-mysql/src/main/java/io/debezium/**
-seatunnel-connectors-v2/connector-cdc/connector-cdc-postgres/src/main/**/source/**
+
+# PostgreSQL-family CDC implementations, replication configuration, and runtime dependencies.
+seatunnel-connectors-v2/connector-cdc/connector-cdc-postgres/src/main/**
+seatunnel-connectors-v2/connector-cdc/connector-cdc-postgres/pom.xml
+seatunnel-connectors-v2/connector-cdc/connector-cdc-opengauss/src/main/**
+seatunnel-connectors-v2/connector-cdc/connector-cdc-opengauss/pom.xml
+seatunnel-connectors-v2/connector-cdc/connector-cdc-pg-base/src/main/**
+seatunnel-connectors-v2/connector-cdc/connector-cdc-pg-base/pom.xml
 
 # Shared CDC and file read, recovery, and commit paths.
-seatunnel-connectors-v2/connector-cdc/connector-cdc-postgres/src/main/java/io/debezium/**
 seatunnel-connectors-v2/connector-cdc/connector-cdc-base/src/main/**/source/**
 seatunnel-connectors-v2/connector-cdc/connector-cdc-base/src/main/**/schema/**
 seatunnel-connectors-v2/connector-cdc/connector-cdc-base/src/main/**/debezium/**
-seatunnel-connectors-v2/connector-cdc/connector-cdc-pg-base/src/main/**/source/**
 seatunnel-connectors-v2/connector-file/connector-file-base/src/main/**/file/source/**
 seatunnel-connectors-v2/connector-file/connector-file-base/src/main/**/file/sink/**
 

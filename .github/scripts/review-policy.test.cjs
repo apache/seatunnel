@@ -16,7 +16,7 @@
  */
 
 const assert = require('node:assert/strict');
-const { readFileSync } = require('node:fs');
+const { existsSync, readFileSync } = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const policy = require('./review-policy.cjs');
@@ -114,6 +114,45 @@ test('keep ordinary connectors, runtime tests, sample configs and UI on the base
     assert.equal(policy.touchesProtectedPath([{ filename }]), false, filename);
   }
   assert.equal(policy.touchesProtectedPath([{ ...ordinaryFile, previous_filename: engineFile.filename }]), true);
+});
+
+test('require two approvals for PostgreSQL-family JDBC and CDC production changes', async () => {
+  const root = path.join(__dirname, '..', '..');
+  const jdbc = 'seatunnel-connectors-v2/connector-jdbc/src/main/java/org/apache/seatunnel/connectors/seatunnel/jdbc';
+  const cdc = 'seatunnel-connectors-v2/connector-cdc';
+  const cdcJava = 'src/main/java/org/apache/seatunnel/connectors/seatunnel/cdc';
+  for (const filename of [
+    `${jdbc}/internal/dialect/psql/PostgresDialect.java`,
+    `${jdbc}/internal/dialect/psqllow/PostgresLowDialect.java`,
+    `${jdbc}/catalog/psql/PostgresCatalog.java`,
+    `${jdbc}/internal/dialect/opengauss/OpenGaussDialect.java`,
+    `${jdbc}/catalog/kingbase/KingbaseCatalog.java`,
+    `${jdbc}/catalog/highgo/HighGoCatalog.java`,
+    `${jdbc}/internal/dialect/greenplum/GreenplumDialectFactory.java`,
+    `${jdbc}/internal/dialect/cockroachdb/CockroachDBDialect.java`,
+    `${jdbc}/internal/dialect/dsql/DsqlDialect.java`,
+    `${jdbc}/internal/dialect/redshift/RedshiftTypeConverter.java`,
+    `${cdc}/connector-cdc-postgres/${cdcJava}/postgres/config/PostgresSourceConfigFactory.java`,
+    `${cdc}/connector-cdc-opengauss/${cdcJava}/opengauss/OpengaussIncrementalSource.java`,
+    `${cdc}/connector-cdc-pg-base/${cdcJava}/pgbase/config/PgBaseSourceConfigFactory.java`,
+    ...['postgres', 'opengauss', 'pg-base'].map(moduleName => `${cdc}/connector-cdc-${moduleName}/pom.xml`),
+  ]) {
+    assert.ok(existsSync(path.join(root, filename)), filename);
+    const reviews = { 42: [review(2)] };
+    const { github } = fixture({ files: { 42: [{ filename }] }, reviews });
+    assert.equal((await policy.approvalResult(github, repo, pull, committers)).state, 'failure', filename);
+    reviews[42].push(review(3));
+    assert.equal((await policy.approvalResult(github, repo, pull, committers)).state, 'success', filename);
+  }
+
+  for (const filename of [
+    `${jdbc}/internal/dialect/mysql/MysqlDialect.java`,
+    `${cdc}/connector-cdc-postgres/src/test/java/io/debezium/connector/postgresql/RelationAwarePostgresSchemaTest.java`,
+    'docs/en/connectors/source/PostgreSQL-CDC.md',
+  ]) {
+    assert.ok(existsSync(path.join(root, filename)), filename);
+    assert.equal(policy.touchesProtectedPath([{ filename }]), false, filename);
+  }
 });
 
 test('count humans once and ignore the author, stale, withdrawn and superseded approvals', () => {
