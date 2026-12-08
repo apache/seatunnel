@@ -19,7 +19,7 @@ name: SeaTunnel review policy
 
 on:
   workflow_run:
-    workflows: [PR signal, Label-when-reviewed, Merge Queue]
+    workflows: [Review policy PR signal, Label-when-reviewed]
     types: [requested, completed]
   workflow_dispatch:
     inputs:
@@ -35,16 +35,21 @@ jobs:
     if: >-
       github.repository == 'apache/seatunnel' && github.ref == 'refs/heads/dev'
       && (github.event_name == 'workflow_dispatch'
-          || (github.event.action == 'requested' && github.event.workflow_run.event == 'pull_request_review')
+          || (github.event.action == 'requested'
+              && github.event.workflow_run.event == 'pull_request_review')
           || (github.event.action == 'completed'
-              && (github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'merge_group')))
+              && github.event.workflow_run.event == 'pull_request'
+              && startsWith(github.event.workflow_run.display_title, 'Review policy: ')
+              && !startsWith(github.event.workflow_run.display_title, 'Review policy: ignored ')
+              && (github.event.workflow_run.conclusion == 'success'
+                  || github.event.workflow_run.conclusion == 'action_required')))
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
       contents: read
       pull-requests: read
     outputs:
-      scope: ${{ steps.resolve.outputs.scope }}
+      heads: ${{ steps.resolve.outputs.heads }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -56,14 +61,17 @@ jobs:
         with:
           script: |
             const policy = require('./.github/scripts/review-policy.cjs');
-            const scope = await policy.resolveScope(github, context);
-            if (scope) core.setOutput('scope', JSON.stringify(scope));
+            const heads = await policy.resolveHeads(github, context);
+            if (heads.length > 0) core.setOutput('heads', JSON.stringify(heads));
   evaluate:
     needs: target
-    if: needs.target.outputs.scope != ''
-    # PR events and queue events for the same head must not overwrite each other's results.
+    if: needs.target.outputs.heads != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        head: ${{ fromJSON(needs.target.outputs.heads) }}
     concurrency:
-      group: review-policy-${{ fromJSON(needs.target.outputs.scope || '{}').head || github.run_id }}
+      group: review-policy-${{ matrix.head }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -82,8 +90,15 @@ jobs:
           sparse-checkout-cone-mode: false
       - uses: actions/github-script@v7
         env:
-          REVIEW_SCOPE: ${{ needs.target.outputs.scope }}
+          REVIEW_HEAD: ${{ matrix.head }}
+          REVIEW_POLICY_MEMBERS_TOKEN: ${{ secrets.REVIEW_POLICY_MEMBERS_TOKEN }}
         with:
           script: |
             const policy = require('./.github/scripts/review-policy.cjs');
-            await policy.evaluate(github, context, JSON.parse(process.env.REVIEW_SCOPE));
+            const results = await policy.evaluate(github, context, process.env.REVIEW_HEAD,
+              () => policy.readCommitters(context.apiUrl, process.env.REVIEW_POLICY_MEMBERS_TOKEN));
+            if (results.length > 0) {
+              await core.summary.addHeading('Advisory review policy').addList(
+                results.map(result => result.description)
+              ).write();
+            }

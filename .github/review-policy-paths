@@ -27,6 +27,14 @@ seatunnel-api/src/main/**
 seatunnel-api/pom.xml
 config/seatunnel.yaml
 config/hazelcast*.yaml
+config/seatunnel-env.sh
+config/seatunnel-env.cmd
+config/jvm_options
+config/jvm_client_options
+config/jvm_master_options
+config/jvm_worker_options
+config/log4j2.properties
+config/log4j2_client.properties
 
 # JDBC split reading, writes, and transactions.
 seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/source/*Split*.java
@@ -40,6 +48,7 @@ seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/internal/JdbcOutputForma
 seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/internal/connection/JdbcTransactionStateManager.java
 seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/internal/executor/**
 seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/internal/xa/**
+seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/state/**
 
 # Kafka consumption, offset recovery, and publishing.
 seatunnel-connectors-v2/connector-kafka/src/main/**/kafka/source/KafkaSource.java
@@ -53,9 +62,10 @@ seatunnel-connectors-v2/connector-kafka/src/main/**/kafka/sink/KafkaSinkCommitte
 seatunnel-connectors-v2/connector-kafka/src/main/**/kafka/sink/KafkaInternalProducer.java
 seatunnel-connectors-v2/connector-kafka/src/main/**/kafka/sink/KafkaSinkSerializer.java
 seatunnel-connectors-v2/connector-kafka/src/main/**/kafka/sink/*Sender.java
+seatunnel-connectors-v2/connector-kafka/src/main/**/kafka/sink/MessageContentPartitioner.java
+seatunnel-connectors-v2/connector-kafka/src/main/**/kafka/state/**
 
 # MySQL and PostgreSQL CDC reading, offsets, and schema changes.
-seatunnel-connectors-v2/connector-kafka/src/main/**/kafka/sink/MessageContentPartitioner.java
 seatunnel-connectors-v2/connector-cdc/connector-cdc-mysql/src/main/**/source/**
 seatunnel-connectors-v2/connector-cdc/connector-cdc-mysql/src/main/**/MySqlSpecificOffsetGuards.java
 seatunnel-connectors-v2/connector-cdc/connector-cdc-mysql/src/main/java/io/debezium/**
@@ -75,4 +85,4 @@ seatunnel-connectors-v2/connector-file/connector-file-base/src/main/**/file/sink
 .github/review-policy-paths
 .github/workflows/**
 .github/actions/**
-.github/scripts/review-policy.cjs
+.github/scripts/review-policy*.cjs

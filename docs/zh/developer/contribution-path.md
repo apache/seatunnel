@@ -132,11 +132,15 @@ title: 贡献路径
 
 对代码贡献来说，不要把无关清理和真实修复混在一起。
 
-### `dev` 分支的审批要求
+### `dev` 分支的审批提示
 
-大多数 PR 需要 1 位 Committer 批准并通过 `Build` 检查。改到受保护的路径时，必过的 `Review Policy` 检查会核对当前提交是否已获得 2 位 SeaTunnel Committer 批准。范围包括 Zeta、Flink 和 Spark 的运行代码与配置，以及引擎共用的 API、适配和启动代码。
+现有审批、`Build` 检查和合并队列规则继续生效。PR 改到受保护路径时，`Review Policy` 会报告当前提交是否已获得两位 SeaTunnel Committer 的批准。该状态只用于提示，不影响合并资格。检查结果发布在 PR 的当前提交上，合并队列继续使用现有检查。
 
-JDBC、Kafka、MySQL CDC、PostgreSQL CDC，以及共享 CDC 和文件模块中受保护的读写、恢复和提交路径，同样需要 2 人批准。仅修改普通连接器路径、文档、测试或 Zeta Web UI 的 PR 按 1 人审批。如果已打开的 PR 在等待 `Review Policy`，Committer 可以手动运行 **SeaTunnel review policy** 工作流并填入 PR 编号。
+受保护范围包括 Zeta 的运行代码与启动配置、Flink 和 Spark 的适配与启动代码、共用运行时 API，以及 JDBC、Kafka、MySQL CDC、PostgreSQL CDC 和共享 CDC、文件模块中指定的读写、恢复与提交路径。ASF 规则、CI 工作流和动作、审批策略文件也在此范围内。普通连接器路径、文档、大多数测试和 Zeta Web UI 继续按现有规则审批。
+
+工作流从 ASF 管理的 SeaTunnel Committer 团队读取成员名单。仓库维护者需要配置具有该团队成员读取权限的 Actions 密钥 `REVIEW_POLICY_MEMBERS_TOKEN`，受保护的 PR 才能显示批准人数。密钥缺失或名单不可读取时会显示无法评估。要刷新已打开且目标为 `dev` 的 PR，可以手动运行 **SeaTunnel review policy** 并填入 PR 编号。
+
+试运行期间，应确认受保护的 fork PR 在审批与撤销后会刷新结果，普通 PR 继续使用现有规则。已有 PR 可通过同一工作流补跑。未来启用强制门禁前，应单独验证合并时的审批状态，覆盖合并队列和项目团队的备用合并路径。
 
 ## 理解 Backend CI 的覆盖范围
 

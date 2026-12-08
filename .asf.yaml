@@ -95,21 +95,8 @@ github:
             merge_method: SQUASH
             min_entries_to_merge: 1
             min_entries_to_merge_wait_minutes: 0
-    - name: Core code reviews
-      type: branch
-      branches:
-        includes:
-          - dev
-      # Keep the project team's merge queue fallback separate from the approval check.
-      bypass_teams:
-        - root
-      restrict_deletion: false
-      restrict_force_push: false
-      required_status_checks:
-        - name: Review Policy
-          # GitHub Actions. The convenience syntax normalizes the integration ID.
-          app_slug: '15368'
-  # The Merge Queue ruleset owns the general dev branch merge requirements.
+  # Classic branch protection is intentionally disabled: the ruleset above now owns
+  # the dev branch merge requirements and its bypass actors can bypass the full gate.
   protected_branches: ~
 
 notifications:

@@ -24,13 +24,12 @@
 name: PR signal
 on:
   pull_request:
-    types: [opened, reopened, synchronize, edited]
+    types: [opened, reopened, synchronize]
 
 permissions: {}
 
 jobs:
   signal:
-    if: github.event.action != 'edited' || github.event.changes.base != null
     name: Signal pull request update
     runs-on: ubuntu-latest
     timeout-minutes: 2
