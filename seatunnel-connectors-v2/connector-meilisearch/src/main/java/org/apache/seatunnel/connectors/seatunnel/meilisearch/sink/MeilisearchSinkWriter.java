@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.connectors.seatunnel.meilisearch.sink;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.core.JsonGenerator;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -25,20 +26,16 @@ import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.table.type.RowKind;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
-import org.apache.seatunnel.format.json.JsonSerializationSchema;
 
 import org.apache.http.HttpResponse;
 import org.apache.http.client.config.RequestConfig;
 import org.apache.http.client.methods.HttpGet;
 import org.apache.http.client.methods.HttpPost;
 import org.apache.http.client.methods.HttpRequestBase;
-import org.apache.http.entity.ByteArrayEntity;
-import org.apache.http.entity.ContentType;
 import org.apache.http.impl.nio.client.CloseableHttpAsyncClient;
 import org.apache.http.impl.nio.client.HttpAsyncClients;
 import org.apache.http.impl.nio.reactor.IOReactorConfig;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -59,8 +56,10 @@ final class MeilisearchSinkWriter implements SinkWriter<SeaTunnelRow, Void, Void
     private final int batchSize;
     private final int timeoutMillis;
     private final int keyIndex;
-    private final JsonSerializationSchema serializer;
-    private final ByteArrayOutputStream batch = new ByteArrayOutputStream();
+    private final DocumentEncoder encoder;
+    private final int maxBatchBytes;
+    private final RequestBuffer document;
+    private final RequestBuffer batch;
     private int count;
     private boolean failed;
 
@@ -91,7 +90,13 @@ final class MeilisearchSinkWriter implements SinkWriter<SeaTunnelRow, Void, Void
         if (batchSize < 1 || timeoutMillis < 1) {
             throw new IllegalArgumentException("batch_size and request_timeout must be positive");
         }
-        serializer = new JsonSerializationSchema(type);
+        maxBatchBytes = options.get(MeilisearchSinkFactory.MAX_BATCH_BYTES);
+        if (maxBatchBytes < 4) {
+            throw new IllegalArgumentException("max_batch_bytes must be at least 4");
+        }
+        document = new RequestBuffer(maxBatchBytes - 2);
+        batch = new RequestBuffer(maxBatchBytes);
+        encoder = DocumentEncoder.forType(type, MAPPER);
         client =
                 HttpAsyncClients.custom()
                         .setDefaultIOReactorConfig(
@@ -105,15 +110,32 @@ final class MeilisearchSinkWriter implements SinkWriter<SeaTunnelRow, Void, Void
 
     @Override
     public void write(SeaTunnelRow row) throws IOException {
+        ensureActive();
         if (row.getRowKind() != RowKind.INSERT && row.getRowKind() != RowKind.UPDATE_AFTER) {
             throw new IOException("Unsupported Meilisearch row kind: " + row.getRowKind());
         }
         if (row.getField(keyIndex) == null) {
             throw new IOException("Missing Meilisearch primary key");
         }
-        byte[] document = serializer.serialize(row);
+        document.reset();
+        try (JsonGenerator json = MAPPER.getFactory().createGenerator(document)) {
+            json.enable(JsonGenerator.Feature.WRITE_BIGDECIMAL_AS_PLAIN);
+            encoder.write(json, row);
+        } catch (IOException | RuntimeException error) {
+            failed = true;
+            if (document.exceededLimit()) {
+                throw new IOException(
+                        "Meilisearch document exceeds max_batch_bytes (" + maxBatchBytes + ")");
+            }
+            throw new IOException("Unable to encode Meilisearch document");
+        }
+
+        // Include the separator before the document and the closing bracket reserved for flush.
+        if (count > 0 && document.size() > maxBatchBytes - batch.size() - 2) {
+            flush();
+        }
         batch.write(count == 0 ? '[' : ',');
-        batch.write(document);
+        batch.append(document);
         if (++count == batchSize) {
             flush();
         }
@@ -126,10 +148,14 @@ final class MeilisearchSinkWriter implements SinkWriter<SeaTunnelRow, Void, Void
         return Optional.empty();
     }
 
-    private void flush() throws IOException {
+    private void ensureActive() throws IOException {
         if (failed) {
             throw new IOException("A previous Meilisearch batch failed");
         }
+    }
+
+    private void flush() throws IOException {
+        ensureActive();
         if (count == 0) {
             return;
         }
@@ -155,7 +181,7 @@ final class MeilisearchSinkWriter implements SinkWriter<SeaTunnelRow, Void, Void
 
     private long submitBatch(long deadline) throws IOException {
         HttpPost post = new HttpPost(documents);
-        post.setEntity(new ByteArrayEntity(batch.toByteArray(), ContentType.APPLICATION_JSON));
+        post.setEntity(batch.asEntity());
         JsonNode uid = execute(post, 202, deadline).path("taskUid");
         if (!uid.isIntegralNumber() || !uid.canConvertToLong() || uid.asLong() < 0) {
             throw new IOException("No valid Meilisearch task UID in submission response");

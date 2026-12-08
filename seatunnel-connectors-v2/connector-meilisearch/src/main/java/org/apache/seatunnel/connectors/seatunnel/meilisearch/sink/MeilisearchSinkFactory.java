@@ -56,6 +56,12 @@ public class MeilisearchSinkFactory implements TableSinkFactory {
                     .intType()
                     .defaultValue(100)
                     .withDescription("Maximum documents in one indexing task.");
+    static final Option<Integer> MAX_BATCH_BYTES =
+            Options.key("max_batch_bytes")
+                    .intType()
+                    .defaultValue(5 * 1024 * 1024)
+                    .withDescription(
+                            "Maximum UTF-8 bytes in one JSON request, including array delimiters.");
     static final Option<Integer> TIMEOUT =
             Options.key("request_timeout")
                     .intType()
@@ -72,7 +78,7 @@ public class MeilisearchSinkFactory implements TableSinkFactory {
     public OptionRule optionRule() {
         return OptionRule.builder()
                 .required(HOST, INDEX, PRIMARY_KEY)
-                .optional(API_KEY, BATCH_SIZE, TIMEOUT)
+                .optional(API_KEY, BATCH_SIZE, MAX_BATCH_BYTES, TIMEOUT)
                 .build();
     }
 

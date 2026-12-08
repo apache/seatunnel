@@ -32,7 +32,10 @@ limitations under the License.
 | primary_key | string | 是 | | 源数据中用作稳定文档 ID 的字段，值不能为空。 |
 | api_key | string | 否 | | 具有写入文档和读取任务状态权限的密钥。 |
 | batch_size | int | 否 | 100 | 单次请求包含的最大文档数。 |
+| max_batch_bytes | int | 否 | 5242880 | 单次请求的最大 UTF-8 字节数，包括方括号和逗号。 |
 | request_timeout | int | 否 | 30000 | 从提交一批文档到等待索引任务完成的总超时时间，单位为毫秒。 |
+
+若加入下一条文档会超出 `max_batch_bytes`，Sink 会先提交当前批次。若单条文档加上方括号就已超出限制，作业将失败。Sink 不会发送该文档，错误信息也不会包含文档内容。
 
 ## 示例
 

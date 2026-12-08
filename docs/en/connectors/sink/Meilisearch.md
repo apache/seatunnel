@@ -32,7 +32,10 @@ Tested with Meilisearch 1.59.0 on the Zeta engine in batch mode.
 | primary_key | string | Yes | | Source field containing a stable, non-null document ID. |
 | api_key | string | No | | Key with permission to write documents and read task status. |
 | batch_size | int | No | 100 | Maximum number of documents in one request. |
+| max_batch_bytes | int | No | 5242880 | Maximum UTF-8 bytes per request, including brackets and commas. |
 | request_timeout | int | No | 30000 | Total milliseconds allowed for submitting a batch and waiting for the indexing result. |
+
+The sink starts a new batch if adding the next document would exceed `max_batch_bytes`. If one document and its enclosing brackets exceed the limit, the job fails without sending that document or including its contents in the error.
 
 ## Example
 

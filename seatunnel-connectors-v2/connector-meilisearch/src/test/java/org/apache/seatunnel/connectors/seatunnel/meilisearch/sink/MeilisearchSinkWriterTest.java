@@ -17,25 +17,37 @@
 
 package org.apache.seatunnel.connectors.seatunnel.meilisearch.sink;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.core.JsonGenerator;
+
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.table.type.ArrayType;
 import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.DecimalType;
+import org.apache.seatunnel.api.table.type.MapType;
+import org.apache.seatunnel.api.table.type.PrimitiveByteArrayType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
+import org.apache.seatunnel.format.json.JsonSerializationSchema;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import com.sun.net.httpserver.HttpServer;
 
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -109,5 +121,133 @@ class MeilisearchSinkWriterTest {
             release.countDown();
             server.stop(0);
         }
+    }
+
+    @Test
+    void splitsAtTheUtf8ByteLimitAndWaitsForEachTask() throws Exception {
+        List<String> requests = new CopyOnWriteArrayList<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext(
+                "/",
+                exchange -> {
+                    boolean post = "POST".equals(exchange.getRequestMethod());
+                    String request =
+                            post
+                                    ? new String(
+                                            exchange.getRequestBody().readAllBytes(),
+                                            StandardCharsets.UTF_8)
+                                    : exchange.getRequestURI().getPath();
+                    requests.add(request);
+                    byte[] reply =
+                            (post ? "{\"taskUid\":42}" : "{\"status\":\"succeeded\"}")
+                                    .getBytes(StandardCharsets.UTF_8);
+                    try {
+                        exchange.sendResponseHeaders(post ? 202 : 200, reply.length);
+                        exchange.getResponseBody().write(reply);
+                    } finally {
+                        exchange.close();
+                    }
+                });
+        server.start();
+        String pair = "[{\"id\":\"é\"},{\"id\":\"b\"}]";
+        int limit = pair.getBytes(StandardCharsets.UTF_8).length;
+        MeilisearchSinkWriter writer = writer(server.getAddress().getPort(), limit);
+        try {
+            writer.write(row("é"));
+            writer.write(row("b"));
+            writer.write(row("c"));
+            assertEquals(List.of(pair, "/tasks/42"), requests);
+            writer.prepareCommit(7);
+            assertEquals(List.of(pair, "/tasks/42", "[{\"id\":\"c\"}]", "/tasks/42"), requests);
+        } finally {
+            writer.close();
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void rejectsASingleOversizedDocumentBeforeSubmission() throws Exception {
+        // A single row with this value needs one byte more than the configured request limit.
+        String value = "private-é";
+        int limit = ("[{\"id\":\"" + value + "\"}]").getBytes(StandardCharsets.UTF_8).length - 1;
+        MeilisearchSinkWriter writer = writer(1, limit);
+        try {
+            writer.write(row("a"));
+            IOException error = assertThrows(IOException.class, () -> writer.write(row(value)));
+            assertEquals(
+                    "Meilisearch document exceeds max_batch_bytes (" + limit + ")",
+                    error.getMessage());
+            assertEquals(
+                    "A previous Meilisearch batch failed",
+                    assertThrows(IOException.class, writer::prepareCommit).getMessage());
+        } finally {
+            writer.close();
+        }
+    }
+
+    @Test
+    void streamsNestedValuesInTheSeaTunnelJsonFormat() throws Exception {
+        SeaTunnelRowType nested =
+                new SeaTunnelRowType(
+                        new String[] {"bytes", "items", "price"},
+                        new SeaTunnelDataType<?>[] {
+                            PrimitiveByteArrayType.INSTANCE,
+                            ArrayType.STRING_ARRAY_TYPE,
+                            new DecimalType(12, 2)
+                        });
+        SeaTunnelRowType type =
+                new SeaTunnelRowType(
+                        new String[] {"id", "attributes"},
+                        new SeaTunnelDataType<?>[] {
+                            BasicType.STRING_TYPE, new MapType<>(BasicType.INT_TYPE, nested)
+                        });
+        SeaTunnelRow row =
+                new SeaTunnelRow(
+                        new Object[] {
+                            "a",
+                            Map.of(
+                                    7,
+                                    new SeaTunnelRow(
+                                            new Object[] {
+                                                new byte[] {1, 2, 3},
+                                                new String[] {"é", null, "\""},
+                                                new BigDecimal("1E+3")
+                                            }))
+                        });
+        JsonSerializationSchema reference = new JsonSerializationSchema(type);
+        byte[] expected = reference.serialize(row);
+        RequestBuffer buffer = new RequestBuffer(expected.length);
+        try (JsonGenerator json = reference.getMapper().getFactory().createGenerator(buffer)) {
+            json.enable(JsonGenerator.Feature.WRITE_BIGDECIMAL_AS_PLAIN);
+            DocumentEncoder.forType(type, reference.getMapper()).write(json, row);
+        }
+        assertArrayEquals(expected, buffer.asEntity().getContent().readAllBytes());
+    }
+
+    @Test
+    void rejectsAnInvalidBatchByteLimit() {
+        assertThrows(IllegalArgumentException.class, () -> writer(1, 3));
+    }
+
+    private static SeaTunnelRow row(String id) {
+        return new SeaTunnelRow(new Object[] {id});
+    }
+
+    private static MeilisearchSinkWriter writer(int port, int limit) {
+        SeaTunnelRowType type =
+                new SeaTunnelRowType(
+                        new String[] {"id"}, new SeaTunnelDataType<?>[] {BasicType.STRING_TYPE});
+        return new MeilisearchSinkWriter(
+                type,
+                ReadonlyConfig.fromMap(
+                        Map.of(
+                                "host",
+                                "http://127.0.0.1:" + port,
+                                "index",
+                                "products",
+                                "primary_key",
+                                "id",
+                                "max_batch_bytes",
+                                limit)));
     }
 }
