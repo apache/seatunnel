@@ -27,11 +27,22 @@ import org.apache.seatunnel.core.starter.utils.CommandLineUtils;
 
 import lombok.extern.slf4j.Slf4j;
 
+import java.io.IOException;
+import java.util.Arrays;
+
 @Slf4j
 public class SeaTunnelClient {
     private static final int HELP_EXIT_CODE = 0;
 
     public static void main(String[] args) throws CommandException {
+        if (args.length > 0 && "rpc".equals(args[0])) {
+            try {
+                ZetaRpcCommand.run(Arrays.copyOfRange(args, 1, args.length));
+                return;
+            } catch (IOException | IllegalArgumentException e) {
+                throw new CommandException("Zeta RPC command failed: " + e.getMessage(), e);
+            }
+        }
         ClientCommandArgs clientCommandArgs =
                 CommandLineUtils.parse(
                         args,

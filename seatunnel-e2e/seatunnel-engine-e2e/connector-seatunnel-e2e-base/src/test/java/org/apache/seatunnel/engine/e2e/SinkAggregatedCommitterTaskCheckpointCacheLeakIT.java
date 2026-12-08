@@ -29,7 +29,7 @@ import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.e2e.emptycommit.EmptyCommitInfoSink;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
-import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.WorkerTaskExecutor;
 import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
@@ -72,13 +72,13 @@ import java.util.concurrent.TimeUnit;
  * <p>This test submits a real streaming job with an aggregated-commit sink ({@code LocalFile} with
  * transactions enabled, which routes through {@code FileSinkAggregatedCommitter}) at a 1-second
  * checkpoint interval, locates the live {@code SinkAggregatedCommitterTask} instance on the worker
- * via {@code TaskExecutionService}'s own execution-context bookkeeping, and repeatedly samples
- * {@code commitInfoCache} and {@code checkpointBarrierCounter} by reflection — the identical
- * field-access technique {@code SinkAggregatedCommitterTaskTest} already uses, just against a live
- * task instead of a directly-instantiated one. Over roughly 20 real checkpoint cycles, a pre-fix
- * regression would grow both maps roughly linearly with the checkpoint count; this test asserts
- * every sample stays at or below a small fixed bound instead, which a fixed-size wait alone could
- * not distinguish from "leaking slowly."
+ * via {@code WorkerTaskExecutor}'s execution-context bookkeeping, and repeatedly samples {@code
+ * commitInfoCache} and {@code checkpointBarrierCounter} by reflection — the identical field-access
+ * technique {@code SinkAggregatedCommitterTaskTest} already uses, just against a live task instead
+ * of a directly-instantiated one. Over roughly 20 real checkpoint cycles, a pre-fix regression
+ * would grow both maps roughly linearly with the checkpoint count; this test asserts every sample
+ * stays at or below a small fixed bound instead, which a fixed-size wait alone could not
+ * distinguish from "leaking slowly."
  */
 public class SinkAggregatedCommitterTaskCheckpointCacheLeakIT {
 
@@ -156,7 +156,7 @@ public class SinkAggregatedCommitterTaskCheckpointCacheLeakIT {
 
             SeaTunnelServer workerServer =
                     workerNode.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
-            TaskExecutionService taskExecutionService = workerServer.getTaskExecutionService();
+            WorkerTaskExecutor taskExecutionService = workerServer.getTaskExecutionService();
 
             SinkAggregatedCommitterTask<?, ?> committerTask =
                     awaitSinkAggregatedCommitterTask(taskExecutionService);
@@ -378,15 +378,15 @@ public class SinkAggregatedCommitterTaskCheckpointCacheLeakIT {
 
     /**
      * Waits for the streaming job's {@code SinkAggregatedCommitterTask} to be deployed on the
-     * worker and returns the live instance, found by scanning {@link TaskExecutionService}'s own
+     * worker and returns the live instance, found by scanning {@link WorkerTaskExecutor}'s
      * execution-context bookkeeping via reflection (there is no public accessor from a {@code
      * TaskGroupLocation} the client side can compute directly, since the committer task's own task
      * id is an engine-internal implementation detail).
      */
     private static SinkAggregatedCommitterTask<?, ?> awaitSinkAggregatedCommitterTask(
-            TaskExecutionService taskExecutionService) throws Exception {
+            WorkerTaskExecutor taskExecutionService) throws Exception {
         Field executionContextsField =
-                TaskExecutionService.class.getDeclaredField("executionContexts");
+                WorkerTaskExecutor.class.getDeclaredField("executionContexts");
         executionContextsField.setAccessible(true);
 
         SinkAggregatedCommitterTask<?, ?>[] found = new SinkAggregatedCommitterTask<?, ?>[1];

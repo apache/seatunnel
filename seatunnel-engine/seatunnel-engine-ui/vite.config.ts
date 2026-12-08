@@ -34,7 +34,7 @@ export default defineConfig(async ({ command, mode }) => {
   return {
     base: '/',
     build: {
-      outDir: '../seatunnel-engine-server/src/main/resources/ui'
+      outDir: '../seatunnel-engine-runtime/src/main/resources/ui'
     },
     plugins,
     resolve: {

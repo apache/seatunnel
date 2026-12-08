@@ -14,6 +14,7 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 
+import fnmatch
 import json
 import sys
 import zlib
@@ -76,19 +77,20 @@ _CONNECTOR_IT_MODULES_WITH_DEDICATED_JOB = set(
 ) - {"connector-jdbc-e2e"}
 
 
-# Paths that no other change filter in backend.yml covers, mapped to the module whose
-# tests exercise them. These tests only run in the unit-test job.
+# Route changes in these paths to modules exercised by the unit-test job.
 STANDALONE_MODULE_PATHS = (
-    ("seatunnel-trace/", "seatunnel-trace-analyzer"),
-    ("seatunnel-e2e/seatunnel-core-e2e/", "seatunnel-starter-e2e"),
+    ("seatunnel-trace/**", "seatunnel-trace-analyzer"),
+    ("seatunnel-e2e/seatunnel-core-e2e/**", "seatunnel-starter-e2e"),
+    ("seatunnel-e2e/seatunnel-engine-e2e/src/**", "seatunnel-engine-e2e"),
+    ("seatunnel-e2e/seatunnel-engine-e2e/pom.xml", "seatunnel-engine-e2e"),
 )
 
 
 def build_standalone_modules(files):
     modules = []
     for file in json.loads(files):
-        for path_prefix, module in STANDALONE_MODULE_PATHS:
-            if file.startswith(path_prefix) and module not in modules:
+        for pattern, module in STANDALONE_MODULE_PATHS:
+            if fnmatch.fnmatchcase(file, pattern) and module not in modules:
                 modules.append(module)
     return modules
 
@@ -105,7 +107,7 @@ def get_cv2_e2e_modules(files):
     get_modules(files, 2, "connector-", "seatunnel-connector-v2-e2e")
 
 
-def get_engine_modules(files):
+def get_engine_modules():
     # We don't run all connector e2e when engine module update
     print(",connector-seatunnel-e2e-base,connector-console-seatunnel-e2e")
 
@@ -337,7 +339,7 @@ def main(argv):
     elif argv[1] == "cv2-e2e":
         get_cv2_e2e_modules(argv[2])
     elif argv[1] == "engine":
-        get_engine_modules(argv[2])
+        get_engine_modules()
     elif argv[1] == "standalone":
         get_standalone_modules(argv[2])
     elif argv[1] == "engine-e2e":

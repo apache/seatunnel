@@ -159,16 +159,11 @@ public class FinishedJobHistoryRetentionIT {
             node = SeaTunnelServerStarter.createHazelcastInstance(seaTunnelConfig);
             HazelcastInstanceImpl finalNode = node;
 
-            CoordinatorService coordinator = coordinatorOf(finalNode);
-            Awaitility.await()
-                    .atMost(CLUSTER_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                    .pollInterval(200, TimeUnit.MILLISECONDS)
-                    .untilAsserted(
-                            () ->
-                                    Assertions.assertTrue(
-                                            coordinator.isCoordinatorActive(),
-                                            "the coordinator service of the single node must become"
-                                                    + " active before any job is submitted"));
+            SeaTunnelServer server =
+                    finalNode.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+            CoordinatorService coordinator =
+                    server.awaitCoordinatorService(
+                            TimeUnit.SECONDS.toMillis(CLUSTER_TIMEOUT_SECONDS));
 
             IMap<Long, Object> runningJobStateImap =
                     finalNode.getMap(Constant.IMAP_RUNNING_JOB_STATE);
@@ -235,9 +230,9 @@ public class FinishedJobHistoryRetentionIT {
             Assertions.assertNotNull(
                     finishedJobMetricsImap.get(batchJobId),
                     "a terminal job must keep its metrics in the finished-job metrics map");
-            Assertions.assertNotNull(
-                    finishedJobDagInfoImap.get(batchJobId),
-                    "a terminal job must keep its DAG in the finished-job DAG map");
+            JobDAGInfo retained = finishedJobDagInfoImap.get(batchJobId);
+            Assertions.assertNotNull(retained, "a terminal job must retain its 3.1 DAG record");
+            Assertions.assertEquals(batchJobId, retained.getJobId());
 
             long stateTtl = finishedJobStateImap.getEntryView(batchJobId).getTtl();
             long metricsTtl = finishedJobMetricsImap.getEntryView(batchJobId).getTtl();
@@ -408,11 +403,6 @@ public class FinishedJobHistoryRetentionIT {
                 Common.setDeployMode(previousDeployMode);
             }
         }
-    }
-
-    private static CoordinatorService coordinatorOf(HazelcastInstanceImpl node) {
-        SeaTunnelServer server = node.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
-        return server.getCoordinatorService();
     }
 
     private static ClientJobProxy submit(

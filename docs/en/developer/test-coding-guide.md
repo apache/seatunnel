@@ -68,7 +68,7 @@ test doubles for collaborators when possible.
 
 Keep one assertion scope per test method, so failures point to a single behavior.
 
-Real engine-side mock example from `JobInfoServiceNullSafetyTest` (module: `seatunnel-engine-server`):
+Real engine-side mock example from `JobInfoServiceNullSafetyTest` (module: `seatunnel-engine-hazelcast-compat`):
 
 ```java
 @BeforeEach
@@ -88,7 +88,7 @@ void setUp() {
     when(hazelcastInstance.getMap(Constant.IMAP_FINISHED_JOB_VERTEX_INFO))
             .thenReturn(finishedJobVertexInfoMap);
 
-    jobInfoService = new JobInfoService(nodeEngine);
+    jobInfoService = new JobInfoService(new HazelcastRestJobGateway(nodeEngine));
 }
 
 @Test

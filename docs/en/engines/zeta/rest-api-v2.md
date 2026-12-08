@@ -2064,3 +2064,37 @@ There is no dedicated `pause`, `resume` or `delete` endpoint. Use the existing j
 
 **Note:** `isStartWithSavePoint: true` requires `jobId` to be provided in the request; submitting
 without a `jobId` in that case fails with `Please provide jobId when start with save point.`
+
+## Zeta job-control RPC
+
+The `org.apache.seatunnel:seatunnel-engine-rpc-core` Java client uses the same Jetty listener, authentication filter and TLS settings as the REST API. The URI includes the configured context path followed by `/zeta/rpc`. An optional per-client `java.net.Authenticator` supplies HTTP credentials.
+
+```java
+ZetaRpcClient rpc = new ZetaRpcClient(
+        URI.create("https://engine.example.com:8443/zeta/rpc"), Duration.ofSeconds(10));
+if (rpc.supportsProtocol()) {
+    rpc.submitJob(jobId, jsonJobConfig);   // unused positive job ID, UTF-8 JSON bytes
+    String status = rpc.getJobStatus(jobId);
+    rpc.cancelJob(jobId, false);           // true requests force-stop
+}
+```
+
+The distribution CLI exposes the same commands. For HTTP Basic authentication, set both
+`SEATUNNEL_RPC_USERNAME` and `SEATUNNEL_RPC_PASSWORD` in the process environment. The command
+uses a 30-second connect/read timeout.
+
+```bash
+bin/seatunnel.sh rpc https://engine.example.com:8443/zeta/rpc submit 42001 job.json
+bin/seatunnel.sh rpc https://engine.example.com:8443/zeta/rpc status 42001
+bin/seatunnel.sh rpc https://engine.example.com:8443/zeta/rpc cancel 42001
+```
+
+`OPTIONS /zeta/rpc` advertises `Zeta-Rpc-Version: 1`. The client negotiates before submitting or cancelling a job. A 3.1.0 server can still be accessed with the 3.1.0 client. If a mutation times out or the connection drops, query the same job ID to reconcile the outcome; submission and cancellation may already have been accepted.
+
+`POST /zeta/rpc` carries one frame with media type `application/vnd.apache.seatunnel.zeta-rpc`. Every v1 frame starts with the four ASCII bytes `ZETA`, a 16-bit version, a 16-bit message type, and a positive 64-bit job ID, all integers in network byte order. The response echoes the ID. Existing message IDs and layouts remain fixed within v1.
+
+| Command | Request / response type | Request body after header | Response body after header |
+|---|---|---|---|
+| Job status | 1 / 2 | Empty | Unsigned byte length and ASCII status name (1–64 bytes) |
+| Submit job | 3 / 4 | 32-bit length and UTF-8 JSON job document (1 byte–1 MiB) | Empty acknowledgement |
+| Cancel job | 5 / 6 | One byte, 0 for normal cancellation or 1 for force-stop | Empty acknowledgement |

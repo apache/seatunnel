@@ -60,7 +60,7 @@
         </dependency>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>seatunnel-engine-client</artifactId>
+            <artifactId>seatunnel-engine-hazelcast-compat</artifactId>
             <version>${project.version}</version>
             <exclusions>
                 <exclusion>
@@ -71,14 +71,8 @@
         </dependency>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>seatunnel-engine-server</artifactId>
+            <artifactId>imap-storage-file</artifactId>
             <version>${project.version}</version>
-            <exclusions>
-                <exclusion>
-                    <groupId>org.apache.seatunnel</groupId>
-                    <artifactId>seatunnel-hazelcast-shade</artifactId>
-                </exclusion>
-            </exclusions>
         </dependency>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>

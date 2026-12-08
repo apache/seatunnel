@@ -17,6 +17,30 @@ SeaTunnel Engine（Zeta）在作业执行过程中会持久化多类状态数据
 
 ---
 
+## 集群后端与控制面状态
+
+SeaTunnel 3.1.0 配置继续启动 Hazelcast 后端。该后端负责成员管理及 ID 分配，通过 Hazelcast IMap 保存控制面状态，并通过 Hazelcast 通道传输引擎的成员命令。默认引擎部署在 Kubernetes 中时仍采用这套配置，包括通过 Kubernetes 发现 Hazelcast 成员的部署。
+
+与 3.1.0 混合运行的滚动升级全程使用 Hazelcast 后端，新旧版本均可担任 Coordinator 或 Worker。不支持跨选主后端滚动升级，两套独立的选主系统可能同时选出各自的 Coordinator。更换后端需要单独部署。
+
+发行包内置 Hazelcast 成员后端。扩展可以通过 `BackendOptions` 注册集群配置，并提供自己的成员服务。使用独立服务的集群通过 `rpc.transport` 选择成员间传输方式，通过 `store.backend` 选择保存全部控制面状态的存储。省略配置项时使用集群后端声明的默认值。后端未提供默认值时，需要显式配置对应服务。`rpc.options` 和 `store.options` 分别由选定的实现解析。
+
+升级后仍可通过原有 3.1.0 Maven 坐标加载 SDK、嵌入式服务和存储 SPI。Checkpoint 和 Savepoint 使用 `checkpoint.storage.type` 选定的插件。
+
+应用可以直接更新 `seatunnel-engine-common` 和 `seatunnel-engine-client` 的版本。这两个模块分别发布共享配置入口和 Application 提交 API。默认 Hazelcast SDK 和内嵌成员实现继续通过 `seatunnel-engine-hazelcast-compat` 提供。Maven 也会将 3.1.0 的 `seatunnel-engine-core` 和 `seatunnel-engine-server` 坐标解析到兼容入口。独立规划作业可以依赖 `seatunnel-engine-planner`。
+
+升级时，Maven 会将 3.1.0 的 `serializer-api` 和 `serializer-protobuf` 分别解析到 `seatunnel-engine-serializer-api` 和 `seatunnel-engine-serializer-protobuf`。
+
+发行包在 `lib/` 装配存储实现。使用 Maven 的用户可以沿用 3.1.0 存储制品的 artifactId，只更新版本号。外部插件若将 `imap-storage-plugins` 或 `checkpoint-storage-plugins` 用作 Maven 父 POM，或将其声明为 `pom` 类型的依赖，升级后仍能使用相应的存储 API。
+
+| 制品 | 职责 |
+|---|---|
+| `seatunnel-engine-base` | Zeta 和成员存储后端共用的控制面状态接口 |
+| `imap-storage-api` 和 `checkpoint-storage-api` | 原有的 `IMapStorageFactory` 和 `CheckpointStorageFactory` SPI |
+| `seatunnel-engine-hazelcast-compat` | 分布式恢复元数据和 Hazelcast `MapStore` 适配 |
+| `imap-storage-file` | Hazelcast IMap 的文件持久化和 WAL 重放，保留原 `IMapStorageFactory` 工厂标识 `hdfs` |
+| `checkpoint-storage-local-file` 和 `checkpoint-storage-hdfs` | 通过 `localfile` 或 `hdfs` 读写 Checkpoint 和 Savepoint |
+
 ## 1. Checkpoint 存储
 
 ### 存储内容

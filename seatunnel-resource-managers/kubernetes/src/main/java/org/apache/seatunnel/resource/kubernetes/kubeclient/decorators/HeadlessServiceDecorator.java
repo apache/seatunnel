@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.resource.kubernetes.kubeclient.decorators;
 
+import org.apache.seatunnel.engine.common.config.EngineYaml;
 import org.apache.seatunnel.resource.kubernetes.config.KubernetesApplicationConfig;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.KubernetesConstants;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.KubernetesResourceIdentity;
@@ -67,8 +68,8 @@ public final class HeadlessServiceDecorator extends AbstractKubernetesStepDecora
                                                 .addPortsItem(
                                                         new V1ServicePort()
                                                                 .name(
-                                                                        KubernetesConstants
-                                                                                .HAZELCAST_PORT_NAME)
+                                                                        EngineYaml.clusterProvider()
+                                                                                .servicePortName())
                                                                 .port(port)
                                                                 .targetPort(
                                                                         new IntOrString(port))))));

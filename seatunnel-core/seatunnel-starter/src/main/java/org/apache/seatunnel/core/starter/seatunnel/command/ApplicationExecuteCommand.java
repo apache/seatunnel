@@ -21,14 +21,14 @@ import org.apache.seatunnel.common.constants.ApplicationOperation;
 import org.apache.seatunnel.core.starter.command.Command;
 import org.apache.seatunnel.core.starter.exception.CommandExecuteException;
 import org.apache.seatunnel.core.starter.seatunnel.args.ApplicationCommandArgs;
-import org.apache.seatunnel.engine.client.deployment.ApplicationClusterDeployer;
-import org.apache.seatunnel.engine.client.deployment.ApplicationClusterDescriptorFactory;
-import org.apache.seatunnel.engine.client.deployment.ClusterClientServiceLoader;
-import org.apache.seatunnel.engine.client.deployment.ClusterDescriptor;
-import org.apache.seatunnel.engine.common.config.SeatunnelApplicationConfig;
+import org.apache.seatunnel.engine.client.deployment.ApplicationDeployer;
+import org.apache.seatunnel.engine.client.deployment.ApplicationPlatform;
+import org.apache.seatunnel.engine.client.deployment.ApplicationPlatformFactory;
+import org.apache.seatunnel.engine.client.deployment.ApplicationPlatformLoader;
 import org.apache.seatunnel.engine.common.config.server.ApplicationOptions;
 import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
 import org.apache.seatunnel.engine.common.runtime.ApplicationStatus;
+import org.apache.seatunnel.engine.config.ApplicationConfiguration;
 
 import java.nio.file.Paths;
 import java.util.LinkedHashMap;
@@ -60,7 +60,7 @@ public class ApplicationExecuteCommand implements Command<ApplicationCommandArgs
         exitCode = 0;
         try {
             Map<String, String> options = resolveOptions();
-            ClusterClientServiceLoader clientServiceLoader = new ClusterClientServiceLoader();
+            ApplicationPlatformLoader clientServiceLoader = new ApplicationPlatformLoader();
             String applicationId = applicationCommandArgs.getId();
             ApplicationOperation operation = applicationCommandArgs.getOperation();
             if (operation == ApplicationOperation.SUBMIT) {
@@ -88,24 +88,24 @@ public class ApplicationExecuteCommand implements Command<ApplicationCommandArgs
     }
 
     private <ID> void cancelApplication(
-            ClusterClientServiceLoader clientServiceLoader, Map<String, String> options, String id)
+            ApplicationPlatformLoader clientServiceLoader, Map<String, String> options, String id)
             throws Exception {
-        ApplicationClusterDescriptorFactory<ID> factory =
+        ApplicationPlatformFactory<ID> factory =
                 clientServiceLoader.getClusterClientFactory(applicationCommandArgs.getTarget());
         ID applicationId = factory.parseApplicationId(id);
-        try (ClusterDescriptor<ID> descriptor = factory.create(options)) {
+        try (ApplicationPlatform<ID> descriptor = factory.create(options)) {
             descriptor.cancelApplication(applicationId);
             System.out.println("Cancellation requested");
         }
     }
 
     private <ID> void printStatus(
-            ClusterClientServiceLoader clientServiceLoader, Map<String, String> options, String id)
+            ApplicationPlatformLoader clientServiceLoader, Map<String, String> options, String id)
             throws Exception {
-        ApplicationClusterDescriptorFactory<ID> factory =
+        ApplicationPlatformFactory<ID> factory =
                 clientServiceLoader.getClusterClientFactory(applicationCommandArgs.getTarget());
         ID applicationId = factory.parseApplicationId(id);
-        try (ClusterDescriptor<ID> descriptor = factory.create(options)) {
+        try (ApplicationPlatform<ID> descriptor = factory.create(options)) {
             ApplicationStatus status = getStatus(descriptor, applicationId);
             System.out.println("Status: " + status);
             if (applicationCommandArgs.isWait() && status == ApplicationStatus.UNKNOWN) {
@@ -124,7 +124,7 @@ public class ApplicationExecuteCommand implements Command<ApplicationCommandArgs
      * Reads one platform status; with {@code --wait} it polls until a terminal status or the
      * configured client-side timeout.
      */
-    <ID> ApplicationStatus getStatus(ClusterDescriptor<ID> descriptor, ID applicationId)
+    <ID> ApplicationStatus getStatus(ApplicationPlatform<ID> descriptor, ID applicationId)
             throws Exception {
         ApplicationStatus status = descriptor.getApplicationStatus(applicationId);
         if (!applicationCommandArgs.isWait()) {
@@ -165,7 +165,7 @@ public class ApplicationExecuteCommand implements Command<ApplicationCommandArgs
                     applicationCommandArgs.getRestoreJobId().toString());
         }
         String applicationConfig = applicationCommandArgs.getApplicationConfig();
-        return SeatunnelApplicationConfig.load(
+        return ApplicationConfiguration.load(
                 applicationConfig == null ? null : Paths.get(applicationConfig), overrides);
     }
 
@@ -176,13 +176,12 @@ public class ApplicationExecuteCommand implements Command<ApplicationCommandArgs
         String jobConfig = applicationCommandArgs.getConfig();
         ApplicationSpecification specification;
         if (jobConfig == null) {
-            specification = SeatunnelApplicationConfig.parse("", options);
+            specification = ApplicationConfiguration.parse("", options);
         } else {
-            specification = SeatunnelApplicationConfig.parse(Paths.get(jobConfig), options);
+            specification = ApplicationConfiguration.parse(Paths.get(jobConfig), options);
         }
-        ApplicationClusterDeployer deployer =
-                new ApplicationClusterDeployer(
-                        applicationCommandArgs.getTarget(), specification, options);
+        ApplicationDeployer deployer =
+                new ApplicationDeployer(applicationCommandArgs.getTarget(), specification, options);
         String applicationId = deployer.run().toString();
         System.out.println("Application ID: " + applicationId);
         System.out.println("Job ID: " + specification.getJobId());

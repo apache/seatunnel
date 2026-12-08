@@ -34,7 +34,7 @@ import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
-import org.apache.seatunnel.engine.server.master.JobHistoryService;
+import org.apache.seatunnel.engine.server.master.JobHistory;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 
 import org.awaitility.Awaitility;
@@ -204,13 +204,13 @@ public class CloseFailureTerminalStateIT {
             // 3b. The engine's finished-job history must keep the FAILED state, the per-pipeline
             // terminal state and the close failure, so the outcome stays queryable after the
             // coordinator released the job master and its runtime state.
-            JobHistoryService jobHistoryService = coordinatorService.getJobHistoryService();
+            JobHistory jobHistoryService = coordinatorService.getJobHistoryService();
             Awaitility.await()
                     .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .pollInterval(200, TimeUnit.MILLISECONDS)
                     .untilAsserted(
                             () -> {
-                                JobHistoryService.JobState historyState =
+                                JobHistory.JobState historyState =
                                         jobHistoryService.getJobDetailState(jobId);
                                 Assertions.assertNotNull(
                                         historyState,

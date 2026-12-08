@@ -61,22 +61,13 @@ if [[ -n "${application_target}" ]]; then
 fi
 
 # Configure logging consistently with the SeaTunnel client launcher.
-JAVA_OPTS="${JAVA_OPTS:-} -Dlog4j2.isThreadContextMapInheritable=true"
-
-if [[ -f "${CONF_DIR}/hazelcast-client.yaml" ]]; then
-    JAVA_OPTS="${JAVA_OPTS} -Dhazelcast.client.config=${CONF_DIR}/hazelcast-client.yaml"
-fi
+JAVA_OPTS="${JAVA_OPTS:-} -Dlog4j2.isThreadContextMapInheritable=true -Dseatunnel.config.dir=${CONF_DIR}"
 
 if [[ -f "${CONF_DIR}/seatunnel.yaml" ]]; then
     JAVA_OPTS="${JAVA_OPTS} -Dseatunnel.config=${CONF_DIR}/seatunnel.yaml"
 fi
 
-if [[ -f "${CONF_DIR}/hazelcast.yaml" ]]; then
-    JAVA_OPTS="${JAVA_OPTS} -Dhazelcast.config=${CONF_DIR}/hazelcast.yaml"
-fi
-
 if [[ -f "${CONF_DIR}/log4j2_client.properties" ]]; then
-    JAVA_OPTS="${JAVA_OPTS} -Dhazelcast.logging.type=log4j2"
     JAVA_OPTS="${JAVA_OPTS} -Dlog4j2.configurationFile=${CONF_DIR}/log4j2_client.properties"
     JAVA_OPTS="${JAVA_OPTS} -Dseatunnel.logs.path=${APPLICATION_HOME}/logs"
     JAVA_OPTS="${JAVA_OPTS} -Dseatunnel.logs.file_name=seatunnel-application"

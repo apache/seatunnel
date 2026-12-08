@@ -24,6 +24,7 @@ import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.rpc.ZetaRpcClient;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 
 import org.awaitility.Awaitility;
@@ -36,6 +37,8 @@ import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.config.MemberAttributeConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 
+import java.net.URI;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -106,9 +109,13 @@ public class JobInfoDagStabilityRestIT {
     }
 
     @Test
-    public void testJobInfoDagIsStableWithinOneRunningJob() {
+    public void testJobInfoDagIsStableWithinOneRunningJob() throws Exception {
         String baseUrl = HOST + config.getEngineConfig().getHttpConfig().getPort();
         long jobId = jobProxy.getJobId();
+
+        ZetaRpcClient rpc =
+                new ZetaRpcClient(URI.create(baseUrl + ZetaRpcClient.PATH), Duration.ofSeconds(10));
+        Assertions.assertEquals(jobProxy.getJobStatus().name(), rpc.getJobStatus(jobId));
 
         String first = dagSignature(baseUrl, jobId);
         // Repeat calls (simulate UI refresh).
@@ -119,6 +126,11 @@ public class JobInfoDagStabilityRestIT {
                     next,
                     "jobDag signature changed between requests, this may cause UI pipeline mixing");
         }
+        rpc.cancelJob(jobId, false);
+        Awaitility.await()
+                .atMost(2, TimeUnit.MINUTES)
+                .untilAsserted(
+                        () -> Assertions.assertEquals(JobStatus.CANCELED, jobProxy.getJobStatus()));
     }
 
     @SuppressWarnings("unchecked")

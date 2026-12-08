@@ -28,5 +28,6 @@
     <name>SeaTunnel : Resource Managers</name>
     <modules>
         <module>kubernetes</module>
+        <module>kubernetes-hazelcast</module>
     </modules>
 </project>

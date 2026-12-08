@@ -20,11 +20,13 @@ package org.apache.seatunnel.engine.e2e;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
+import org.apache.seatunnel.engine.common.exception.MissingJobException;
 import org.apache.seatunnel.engine.core.classloader.DefaultClassLoaderService;
 import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.WorkerTaskExecutor;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.ProgressState;
@@ -108,11 +110,11 @@ import static java.util.Collections.emptySet;
  * started with {@link SeaTunnelServerStarter}. The group is deployed through {@link
  * TaskExecutionService#deployTask} exactly as the master's deploy operation invokes it on the
  * worker, the failure is raised by a real {@link Task} lifecycle hook, and the resulting {@code
- * FAILED} state travels through the real {@code NotifyTaskStatusOperation} RPC to the real master.
- * The master's {@code CoordinatorService} answers with {@code JobNotFoundException} because no job
- * is registered for the synthetic job id, which is the production path a worker takes for a task
- * group whose job the master no longer tracks, and the branch that makes {@code
- * notifyTaskStatusToMaster} stop retrying instead of looping forever.
+ * FAILED} state travels through the real member RPC to the master. The master's {@code
+ * CoordinatorService} answers with {@link MissingJobException} because no job is registered for the
+ * synthetic job id, which is the production path a worker takes for a task group whose job the
+ * master no longer tracks, and the branch that makes {@code notifyTaskStatusToMaster} stop retrying
+ * instead of looping forever.
  *
  * <p>Which hook fails matters. {@link Task#init()} is invoked by the worker threads ({@code
  * BlockingWorker#run} and {@code CooperativeTaskWorker}) only after the context has been published,
@@ -140,9 +142,9 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
 
     /**
      * Upper bound for the asynchronous part of a deployment: the completion callback on the
-     * worker's executor, the {@code NotifyTaskStatusOperation} round trip to the master and, on a
-     * freshly started master, the 1s retry the worker performs while the master is still finishing
-     * its job restore. Generous on purpose so the test fails on a real defect, not on CI load.
+     * worker's executor, the member RPC round trip to the master and, on a freshly started master,
+     * the 1s retry the worker performs while the master is still finishing its job restore.
+     * Generous on purpose so the test fails on a real defect, not on CI load.
      */
     private static final long ASYNC_REPORT_TIMEOUT_SECONDS = 60;
 
@@ -229,7 +231,7 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
      * {@link TaskGroupContext} owns the one acquired reference; once the gate opens and the task
      * finishes, {@code taskDone} releases it, the context moves to the finished contexts, and the
      * worker reports {@code FINISHED} to the master, which rejects it with {@code
-     * JobNotFoundException} because the synthetic job was never submitted.
+     * MissingJobException} because the synthetic job was never submitted.
      *
      * <p>This is the baseline the Site B assertions are compared against: the same counters and the
      * same log lines, observed on the same worker and master, moving the way a healthy deployment
@@ -338,7 +340,7 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
      * synchronous success from {@code deployTask}, no published or finished context, both
      * references released before {@code deployTask} returned, no residue in the service's live
      * classloader count, and an asynchronous {@code FAILED} report that reaches the master and
-     * terminates on the master's {@code JobNotFoundException}.
+     * terminates on the master's {@link MissingJobException}.
      *
      * <p>The classloader assertions need no polling: the release runs inside {@code
      * deployLocalTask}'s catch block, on the deploying thread, before {@code deployTask} returns.
@@ -424,7 +426,7 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
             awaitReportedToMaster(engineLog, location, ExecutionState.FAILED, attemptJobId);
             Assertions.assertTrue(
                     engineLog.contains(
-                            TaskExecutionService.class.getName(),
+                            WorkerTaskExecutor.class.getName(),
                             "Task " + location + " complete with error",
                             failureMessage),
                     "The error reported for attempt "
@@ -454,7 +456,7 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
                         () -> {
                             Assertions.assertTrue(
                                     engineLog.contains(
-                                            TaskExecutionService.class.getName(),
+                                            WorkerTaskExecutor.class.getName(),
                                             "Task "
                                                     + location
                                                     + " complete with state "
@@ -474,15 +476,16 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
                                             + expectedState
                                             + " for "
                                             + location
-                                            + " through NotifyTaskStatusOperation");
+                                            + " through member RPC");
                             Assertions.assertTrue(
                                     engineLog.contains(
-                                            TaskExecutionService.class.getName(),
+                                            WorkerTaskExecutor.class.getName(),
                                             "can't find job",
+                                            MissingJobException.class.getName(),
                                             "Job " + jobId + " not running"),
                                     "The worker must stop retrying the report for job "
                                             + jobId
-                                            + " once the master answers JobNotFoundException");
+                                            + " once the master answers MissingJobException");
                         });
     }
 
@@ -651,19 +654,18 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
     }
 
     /**
-     * Captures what the worker's {@link TaskExecutionService} and the master's {@link
+     * Captures what the worker's {@link WorkerTaskExecutor} and the master's {@link
      * CoordinatorService} log, so the asynchronous report can be observed at both ends of the real
-     * RPC without stubbing anything. The engine routes Hazelcast's {@code ILogger} to Log4j2, and
-     * master and worker share this JVM's Log4j2 context, so a single appender sees both nodes.
-     * Dedicated {@code INFO}-level logger configurations are registered for the two loggers so the
-     * assertions do not depend on the level the surrounding Log4j2 configuration happens to give
-     * them; they stay additive, so the regular console output is unchanged, and they are removed
-     * again by {@link #close()}.
+     * RPC without stubbing anything. Master and worker share this JVM's Log4j2 context, so a single
+     * appender sees both nodes. Dedicated {@code INFO}-level logger configurations are registered
+     * for the two loggers so the assertions do not depend on the level the surrounding Log4j2
+     * configuration happens to give them; they stay additive, so the regular console output is
+     * unchanged, and they are removed again by {@link #close()}.
      */
     private static final class EngineLogCapture extends AbstractAppender implements AutoCloseable {
 
         private static final String[] CAPTURED_LOGGERS = {
-            TaskExecutionService.class.getName(), CoordinatorService.class.getName()
+            WorkerTaskExecutor.class.getName(), CoordinatorService.class.getName()
         };
 
         private final LoggerContext loggerContext;

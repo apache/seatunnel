@@ -51,8 +51,8 @@ Command-line overrides (`-Dkey=value`) may be visible to other users on the subm
 | `kubernetes.active-deadline-seconds` | long | no | - | Absolute deadline in seconds counted from Job creation for the whole application, including master startup. Set it for unattended batch runs; unset keeps the Job active until the job finishes or is canceled. |
 | `kubernetes.checkpoint-pvc` | string | no | - | Existing PVC mounted at `kubernetes.checkpoint-directory` in the master. |
 | `kubernetes.checkpoint-directory` | string | no | `/opt/seatunnel/checkpoints` | Absolute container path where the checkpoint PVC is mounted on the master. |
-| `kubernetes.master.hazelcast-config` | string | no | - | Hazelcast member configuration for the master: a file name under `<seatunnel-home>/config` or an absolute `.yaml`/`.yml`/`.xml` path. Not set keeps the built-in configuration. |
-| `kubernetes.worker.hazelcast-config` | string | no | - | Hazelcast member configuration for worker containers, using the same forms as the master option. |
+| `kubernetes.master.member-config` | string | no | - | Path to the master cluster backend configuration. Use a file name under `<seatunnel-home>/config` or an absolute path. Hazelcast accepts YAML and XML. Omitting this option keeps the built-in configuration. Also accepts the 3.1.0 key `kubernetes.master.hazelcast-config`. |
+| `kubernetes.worker.member-config` | string | no | - | Path to the worker cluster backend configuration. It accepts the same path forms as the master option. Also accepts the 3.1.0 key `kubernetes.worker.hazelcast-config`. |
 | `kubernetes.master.jvm-options-file` | string | no | `jvm_master_options` | Master JVM options file: a file name under `<seatunnel-home>/config` or an absolute path, applied through the Java `@argfile` syntax; `disabled` passes no argument file for the master. |
 | `kubernetes.worker.jvm-options-file` | string | no | `jvm_worker_options` | Worker JVM options file, using the same forms as the master option. |
 | `kubernetes.jvm-options-file` | string | no | `jvm_options` | Common JVM options file applied to master and workers before the role-specific file; `disabled` passes no common argument file. |
@@ -401,7 +401,7 @@ image ships in the same directory. Referenced keys and created keys may not shar
 :::
 
 Runtime file options pick the mounted paths: `kubernetes.seatunnel-config-file` (engine
-configuration), `kubernetes.master.hazelcast-config` / `kubernetes.worker.hazelcast-config`,
+configuration), `kubernetes.master.member-config` / `kubernetes.worker.member-config`,
 `kubernetes.jvm-options-file` plus the role-specific files, `kubernetes.log4j-config-file` and
 `kubernetes.job-config-file`.
 

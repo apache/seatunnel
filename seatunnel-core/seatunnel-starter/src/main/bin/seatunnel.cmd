@@ -42,14 +42,6 @@ if "%~1"=="" (
 )
 
 REM SeaTunnel Engine Config
-if not defined HAZELCAST_CLIENT_CONFIG (
-    set "HAZELCAST_CLIENT_CONFIG=%CONF_DIR%\hazelcast-client.yaml"
-)
-
-if not defined HAZELCAST_CONFIG (
-    set "HAZELCAST_CONFIG=%CONF_DIR%\hazelcast.yaml"
-)
-
 if not defined SEATUNNEL_CONFIG (
     set "SEATUNNEL_CONFIG=%CONF_DIR%\seatunnel.yaml"
 )
@@ -58,9 +50,7 @@ if defined JvmOption (
     set "JAVA_OPTS=!JAVA_OPTS! %JvmOption%"
 )
 
-set "JAVA_OPTS=!JAVA_OPTS! -Dhazelcast.client.config=%HAZELCAST_CLIENT_CONFIG%"
-set "JAVA_OPTS=!JAVA_OPTS! -Dseatunnel.config=%SEATUNNEL_CONFIG%"
-set "JAVA_OPTS=!JAVA_OPTS! -Dhazelcast.config=%HAZELCAST_CONFIG%"
+set "JAVA_OPTS=!JAVA_OPTS! -Dseatunnel.config=%SEATUNNEL_CONFIG% -Dseatunnel.config.dir=%CONF_DIR%"
 
 REM if you want to debug, please
 REM set "JAVA_OPTS=!JAVA_OPTS! -Xdebug -Xrunjdwp:transport=dt_socket,server=y,address=5000,suspend=n"
@@ -68,7 +58,6 @@ REM set "JAVA_OPTS=!JAVA_OPTS! -Xdebug -Xrunjdwp:transport=dt_socket,server=y,ad
 REM Log4j2 Config
 set "JAVA_OPTS=!JAVA_OPTS! -Dlog4j2.isThreadContextMapInheritable=true"
 if exist "%CONF_DIR%\log4j2_client.properties" (
-    set "JAVA_OPTS=!JAVA_OPTS! -Dhazelcast.logging.type=log4j2"
     set "JAVA_OPTS=!JAVA_OPTS! -Dlog4j2.configurationFile=%CONF_DIR%\log4j2_client.properties"
     set "JAVA_OPTS=!JAVA_OPTS! -Dseatunnel.logs.path=%APP_DIR%\logs"
     for %%i in (%args%) do (
@@ -151,4 +140,4 @@ if defined GC_LOG_PATH (
     if defined GC_LOG_DIR if not exist "!GC_LOG_DIR!" mkdir "!GC_LOG_DIR!"
 )
 
-java !JAVA_OPTS! -cp %CLASS_PATH% %APP_MAIN% %args%
+java !JAVA_OPTS! -cp "%CLASS_PATH%" %APP_MAIN% %args%

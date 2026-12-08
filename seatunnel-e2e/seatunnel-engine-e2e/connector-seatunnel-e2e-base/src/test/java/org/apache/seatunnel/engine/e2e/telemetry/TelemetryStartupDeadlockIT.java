@@ -28,6 +28,7 @@ import org.apache.seatunnel.engine.e2e.TestUtils;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.telemetry.metrics.exports.JobMetricExports;
 import org.apache.seatunnel.engine.server.telemetry.metrics.exports.JobThreadPoolStatusExports;
+import org.apache.seatunnel.engine.server.telemetry.metrics.hazelcast.HazelcastEngineMetricContext;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
@@ -344,11 +345,14 @@ public class TelemetryStartupDeadlockIT {
             // running job, following the same job_count{type="running"} assertion style already
             // used by MasterWorkerClusterSeaTunnelWithTelemetryIT#testGetMetrics.
             List<Collector.MetricFamilySamples> jobMetrics =
-                    new JobMetricExports(masterNode.node).collect();
+                    new JobMetricExports(new HazelcastEngineMetricContext(masterNode.node))
+                            .collect();
             assertRunningJobCount(jobMetrics, 1.0D);
 
             List<Collector.MetricFamilySamples> poolMetrics =
-                    new JobThreadPoolStatusExports(masterNode.node).collect();
+                    new JobThreadPoolStatusExports(
+                                    new HazelcastEngineMetricContext(masterNode.node))
+                            .collect();
             Assertions.assertFalse(
                     poolMetrics.isEmpty(),
                     "job_thread_pool_* metrics must be reachable on the active master node");
@@ -361,7 +365,9 @@ public class TelemetryStartupDeadlockIT {
                     continue;
                 }
                 Assertions.assertTrue(
-                        new JobMetricExports(node.node).collect().isEmpty(),
+                        new JobMetricExports(new HazelcastEngineMetricContext(node.node))
+                                .collect()
+                                .isEmpty(),
                         "non-master nodes must never report job metrics");
             }
         } finally {
@@ -422,8 +428,9 @@ public class TelemetryStartupDeadlockIT {
                     }
                     long startNanos = System.nanoTime();
                     try {
-                        new JobMetricExports(node.node).collect();
-                        new JobThreadPoolStatusExports(node.node).collect();
+                        new JobMetricExports(new HazelcastEngineMetricContext(node.node)).collect();
+                        new JobThreadPoolStatusExports(new HazelcastEngineMetricContext(node.node))
+                                .collect();
                         scrapeDurationsMillis.add(
                                 TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos));
                     } catch (Throwable t) {

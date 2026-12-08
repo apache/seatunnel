@@ -29,37 +29,32 @@ import org.apache.seatunnel.core.starter.enums.MasterType;
 import org.apache.seatunnel.core.starter.exception.CommandExecuteException;
 import org.apache.seatunnel.core.starter.seatunnel.args.ClientCommandArgs;
 import org.apache.seatunnel.core.starter.utils.FileUtils;
-import org.apache.seatunnel.engine.client.SeaTunnelClient;
-import org.apache.seatunnel.engine.client.job.ClientJobExecutionEnvironment;
-import org.apache.seatunnel.engine.client.job.ClientJobProxy;
-import org.apache.seatunnel.engine.client.job.JobMetricsRunner;
-import org.apache.seatunnel.engine.client.job.JobStatusRunner;
-import org.apache.seatunnel.engine.common.Constant;
-import org.apache.seatunnel.engine.common.config.ConfigProvider;
-import org.apache.seatunnel.engine.common.config.DryRunSampleConfig;
+import org.apache.seatunnel.engine.client.EngineClient;
+import org.apache.seatunnel.engine.client.EngineClientProvider;
+import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
-import org.apache.seatunnel.engine.common.config.JobConfig;
-import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
-import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
+import org.apache.seatunnel.engine.common.config.EngineYaml;
+import org.apache.seatunnel.engine.common.config.JobSettings;
+import org.apache.seatunnel.engine.common.config.SampleDryRunOptions;
+import org.apache.seatunnel.engine.common.exception.EngineOperationException;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.config.MemberConfiguration;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointHistoryEntry;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointStatus;
-import org.apache.seatunnel.engine.server.SeaTunnelNodeContext;
+import org.apache.seatunnel.engine.core.job.RestoreMode;
+import org.apache.seatunnel.engine.server.RunningSeaTunnelServer;
+import org.apache.seatunnel.engine.server.ZetaMemberLauncher;
+import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDeployment;
 
-import com.hazelcast.client.config.ClientConfig;
-import com.hazelcast.core.HazelcastInstance;
-import com.hazelcast.instance.impl.HazelcastInstanceFactory;
-import com.hazelcast.internal.util.ConcurrencyUtil;
 import lombok.extern.slf4j.Slf4j;
 
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.LocalDateTime;
-import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Random;
@@ -76,8 +71,8 @@ public class ClientExecuteCommand implements Command<ClientCommandArgs> {
     private final ClientCommandArgs clientCommandArgs;
 
     private JobStatus jobStatus;
-    private SeaTunnelClient engineClient;
-    private HazelcastInstance instance;
+    private EngineClient engineClient;
+    private RunningSeaTunnelServer instance;
     private ScheduledExecutorService executorService;
 
     public ClientExecuteCommand(ClientCommandArgs clientCommandArgs) {
@@ -86,32 +81,27 @@ public class ClientExecuteCommand implements Command<ClientCommandArgs> {
 
     @Override
     public void execute() throws CommandExecuteException {
-        JobMetricsRunner.JobMetricsSummary jobMetricsSummary = null;
+        EngineClient.MetricsSummary jobMetricsSummary = null;
         LocalDateTime startTime = LocalDateTime.now();
         LocalDateTime endTime = LocalDateTime.now();
-        SeaTunnelConfig seaTunnelConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
+        MemberConfiguration seaTunnelConfig = EngineYaml.load(null);
         try {
             String clusterName = clientCommandArgs.getClusterName();
-            ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+            MemberEndpoint endpoint = null;
             //  get running mode
             boolean isLocalMode = clientCommandArgs.getMasterType().equals(MasterType.LOCAL);
             if (isLocalMode) {
                 clusterName =
                         creatRandomClusterName(
-                                StringUtils.isNotEmpty(clusterName)
-                                        ? clusterName
-                                        : Constant.DEFAULT_SEATUNNEL_CLUSTER_NAME);
+                                StringUtils.isNotEmpty(clusterName) ? clusterName : "seatunnel");
                 instance = createServerInLocal(clusterName, seaTunnelConfig);
-                int port = instance.getCluster().getLocalMember().getSocketAddress().getPort();
-                clientConfig
-                        .getNetworkConfig()
-                        .setAddresses(Collections.singletonList("localhost:" + port));
+                int port = instance.getServer().getClusterBackend().localEndpoint().getPort();
+                endpoint = new MemberEndpoint("localhost", port);
             }
-            if (StringUtils.isNotEmpty(clusterName)) {
-                seaTunnelConfig.getHazelcastConfig().setClusterName(clusterName);
-                clientConfig.setClusterName(clusterName);
-            }
-            engineClient = new SeaTunnelClient(clientConfig);
+            engineClient =
+                    EngineClientProvider.select(
+                                    seaTunnelConfig.getEngineConfig().getClusterBackend())
+                            .connect(clusterName, endpoint, null);
             if (clientCommandArgs.isListJob()) {
                 String jobStatus = engineClient.getJobClient().listJobStatus(true);
                 System.out.println(jobStatus);
@@ -181,51 +171,39 @@ public class ClientExecuteCommand implements Command<ClientCommandArgs> {
             } else {
                 Path configFile = FileUtils.getConfigPath(clientCommandArgs);
                 checkConfigExist(configFile);
-                JobConfig jobConfig = new JobConfig();
-                ClientJobExecutionEnvironment jobExecutionEnv;
+                JobSettings jobConfig = new JobSettings();
                 jobConfig.setName(clientCommandArgs.getJobName());
                 if (clientCommandArgs.getDryRun() == DryRun.SAMPLE) {
-                    DryRunSampleConfig.configure(
+                    SampleDryRunOptions.configure(
                             jobConfig,
                             clientCommandArgs.getSampleLimit(),
                             clientCommandArgs.isSamplePrintData());
                 }
-                if (null != clientCommandArgs.getRestoreJobId()) {
-                    jobExecutionEnv =
-                            engineClient.restoreExecutionContext(
-                                    configFile.toString(),
-                                    clientCommandArgs.getVariables(),
-                                    jobConfig,
-                                    seaTunnelConfig,
-                                    Long.parseLong(clientCommandArgs.getRestoreJobId()));
-                } else if (null != clientCommandArgs.getRestoreWithCheckpointJobId()) {
-                    jobExecutionEnv =
-                            engineClient.restoreFromCheckpointExecutionContext(
-                                    configFile.toString(),
-                                    clientCommandArgs.getVariables(),
-                                    jobConfig,
-                                    seaTunnelConfig,
-                                    Long.parseLong(
-                                            clientCommandArgs.getRestoreWithCheckpointJobId()),
-                                    clientCommandArgs.getCustomJobId() != null
-                                            ? Long.parseLong(clientCommandArgs.getCustomJobId())
-                                            : null);
-                } else {
-                    jobExecutionEnv =
-                            engineClient.createExecutionContext(
-                                    configFile.toString(),
-                                    clientCommandArgs.getVariables(),
-                                    jobConfig,
-                                    seaTunnelConfig,
-                                    clientCommandArgs.getCustomJobId() != null
-                                            ? Long.parseLong(clientCommandArgs.getCustomJobId())
-                                            : null);
+                Long jobIdOverride =
+                        clientCommandArgs.getCustomJobId() == null
+                                ? null
+                                : Long.valueOf(clientCommandArgs.getCustomJobId());
+                RestoreMode restoreMode = RestoreMode.NONE;
+                Long sourceJobId = null;
+                if (clientCommandArgs.getRestoreJobId() != null) {
+                    restoreMode = RestoreMode.SAVEPOINT;
+                    sourceJobId = Long.valueOf(clientCommandArgs.getRestoreJobId());
+                    jobIdOverride = sourceJobId;
+                } else if (clientCommandArgs.getRestoreWithCheckpointJobId() != null) {
+                    restoreMode = RestoreMode.CHECKPOINT;
+                    sourceJobId = Long.valueOf(clientCommandArgs.getRestoreWithCheckpointJobId());
                 }
 
-                // get job start time
                 startTime = LocalDateTime.now();
-                // create job proxy
-                ClientJobProxy clientJobProxy = jobExecutionEnv.execute();
+                EngineClient.SubmittedJob clientJobProxy =
+                        engineClient.submit(
+                                configFile.toString(),
+                                clientCommandArgs.getVariables(),
+                                jobConfig,
+                                seaTunnelConfig,
+                                restoreMode,
+                                sourceJobId,
+                                jobIdOverride);
                 if (clientCommandArgs.isAsync()) {
                     if (isLocalMode) {
                         log.warn("The job is running in local mode, can not use async mode.");
@@ -253,7 +231,7 @@ public class ClientExecuteCommand implements Command<ClientCommandArgs> {
                                         }));
                 // get job id
                 long jobId = clientJobProxy.getJobId();
-                JobMetricsRunner jobMetricsRunner = new JobMetricsRunner(engineClient, jobId);
+                Runnable jobMetricsRunner = engineClient.metricsReporter(jobId);
                 executorService =
                         Executors.newScheduledThreadPool(
                                 2,
@@ -270,16 +248,14 @@ public class ClientExecuteCommand implements Command<ClientCommandArgs> {
                 if (!isLocalMode) {
                     // LOCAL mode does not require running the job status runner
                     executorService.schedule(
-                            new JobStatusRunner(engineClient.getJobClient(), jobId),
-                            0,
-                            TimeUnit.SECONDS);
+                            engineClient.statusReporter(jobId), 0, TimeUnit.SECONDS);
                 }
                 // wait for job complete
                 JobResult jobResult = clientJobProxy.waitForJobCompleteV2();
                 jobStatus = jobResult.getStatus();
                 if (StringUtils.isNotEmpty(jobResult.getError())
                         || jobResult.getStatus().equals(JobStatus.FAILED)) {
-                    throw new SeaTunnelEngineException(jobResult.getError());
+                    throw new EngineOperationException(jobResult.getError());
                 }
                 // get job end time
                 endTime = LocalDateTime.now();
@@ -335,8 +311,8 @@ public class ClientExecuteCommand implements Command<ClientCommandArgs> {
             log.info("Closed SeaTunnel client......");
         }
         if (instance != null) {
-            instance.shutdown();
-            log.info("Closed HazelcastInstance ......");
+            instance.close();
+            log.info("Closed local engine member");
         }
         if (executorService != null) {
             executorService.shutdownNow();
@@ -344,16 +320,15 @@ public class ClientExecuteCommand implements Command<ClientCommandArgs> {
         }
     }
 
-    private HazelcastInstance createServerInLocal(
-            String clusterName, SeaTunnelConfig seaTunnelConfig) {
-        seaTunnelConfig.getHazelcastConfig().setClusterName(clusterName);
+    private RunningSeaTunnelServer createServerInLocal(
+            String clusterName, MemberConfiguration seaTunnelConfig) {
+        seaTunnelConfig.configureLocalMember(clusterName);
         // local mode only support MASTER_AND_WORKER role
         seaTunnelConfig
                 .getEngineConfig()
                 .setClusterRole(EngineConfig.ClusterRole.MASTER_AND_WORKER);
         // set local mode
         seaTunnelConfig.getEngineConfig().setMode(ExecutionMode.LOCAL);
-        seaTunnelConfig.getHazelcastConfig().getNetworkConfig().setPortAutoIncrement(true);
 
         // Ensure the local mode can expose REST/UI endpoints by default when users didn't provide
         // a custom seatunnel.yaml. If users explicitly provide a config (system property:
@@ -374,13 +349,8 @@ public class ClientExecuteCommand implements Command<ClientCommandArgs> {
                     seaTunnelConfig.getEngineConfig().getHttpConfig().getHttpsPort());
         }
 
-        // set the default async executor for Hazelcast InvocationFuture
-        ConcurrencyUtil.setDefaultAsyncExecutor(CompletableFuture.EXECUTOR);
-
-        return HazelcastInstanceFactory.newHazelcastInstance(
-                seaTunnelConfig.getHazelcastConfig(),
-                Thread.currentThread().getName(),
-                new SeaTunnelNodeContext(seaTunnelConfig));
+        return ZetaMemberLauncher.start(
+                seaTunnelConfig, Thread.currentThread().getName(), new ResourceManagerDeployment());
     }
 
     private String creatRandomClusterName(String namePrefix) {
@@ -388,7 +358,7 @@ public class ClientExecuteCommand implements Command<ClientCommandArgs> {
         return namePrefix + "-" + random.nextInt(1000000);
     }
 
-    private void shutdownHook(ClientJobProxy clientJobProxy) {
+    private void shutdownHook(EngineClient.SubmittedJob clientJobProxy) {
         if (clientCommandArgs.isCloseJob()) {
             if (clientJobProxy.getJobResultCache() == null
                     && (jobStatus == null || !jobStatus.isEndState())) {

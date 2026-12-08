@@ -34,8 +34,8 @@ import org.apache.seatunnel.engine.e2e.forcecancel.ForceCancelBlockingSink;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
-import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
+import org.apache.seatunnel.engine.server.dag.physical.TaskGroupVertex;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
@@ -96,7 +96,7 @@ import java.util.stream.Collectors;
  * existing test pins the property that makes force-stop meaningful: it must not wait for the
  * task-level cancel acknowledgement.
  *
- * <p><b>Regression it catches.</b> If {@code PhysicalVertex#forceStop} or the {@code stopJob}
+ * <p><b>Regression it catches.</b> If {@code TaskGroupVertex#forceStop} or the {@code stopJob}
  * branch starts waiting for the task terminal callback (for example by dropping the direct {@code
  * CANCELED} transition and relying on {@code cancel()}), this test fails at the terminal-state
  * assertion because the parked writer can never ack, and at the captured live {@code JobMaster}
@@ -251,7 +251,7 @@ public class ForceCancelUnresponsiveTaskIT {
             List<TaskGroupLocation> fixtureTaskGroups =
                     liveJobMaster.getPhysicalPlan().getPipelineList().stream()
                             .flatMap(pipeline -> pipeline.getPhysicalVertexList().stream())
-                            .map(PhysicalVertex::getTaskGroupLocation)
+                            .map(TaskGroupVertex::getTaskGroupLocation)
                             .collect(Collectors.toList());
             Assertions.assertFalse(
                     fixtureTaskGroups.isEmpty(),

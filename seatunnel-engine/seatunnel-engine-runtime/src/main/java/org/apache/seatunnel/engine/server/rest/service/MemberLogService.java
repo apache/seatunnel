@@ -1,0 +1,153 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.seatunnel.engine.server.rest.service;
+
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
+import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
+
+import org.apache.seatunnel.common.utils.FileUtils;
+import org.apache.seatunnel.common.utils.JsonUtils;
+import org.apache.seatunnel.engine.common.config.server.HttpConfig;
+import org.apache.seatunnel.engine.core.job.ExecutionAddress;
+
+import lombok.extern.slf4j.Slf4j;
+import scala.Tuple3;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.stream.Collectors;
+
+import static org.apache.seatunnel.engine.server.rest.RestApiConstants.REST_URL_GET_ALL_LOG_NAME;
+import static org.apache.seatunnel.engine.server.rest.RestApiConstants.REST_URL_LOGS;
+
+/** Lists and serves logs through the member directory supplied by the cluster backend. */
+@Slf4j(topic = "org.apache.seatunnel.engine.server.rest.service.LogService")
+public class MemberLogService extends BaseLogService {
+    private final HttpMemberDirectory members;
+
+    public MemberLogService(HttpMemberDirectory members) {
+        this.members = members;
+    }
+
+    /**
+     * Returns the cap in bytes on the content of a single log response, translated from {@code
+     * log-response-max-size-mb}. A value <= 0 means unlimited.
+     */
+    public long maxLogResponseBytes() {
+        return members.localConfig().getLogResponseMaxSizeBytes();
+    }
+
+    public List<String> allLogName() {
+        String logPath = getLogPath();
+        List<File> logFileList = FileUtils.listFile(logPath);
+        if (logFileList == null) {
+            return new ArrayList<>();
+        }
+        return logFileList.stream().map(File::getName).collect(Collectors.toList());
+    }
+
+    public List<Tuple3<String, String, String>> allLogNameList(String jobId) {
+
+        HttpConfig httpConfig = members.localConfig();
+        String contextPath = httpConfig.getContextPath();
+
+        List<Tuple3<String, String, String>> allLogNameList = new ArrayList<>();
+
+        for (ExecutionAddress member : members.members()) {
+            String host = member.getHostname();
+            int nodeHttpPort;
+            try {
+                nodeHttpPort = members.httpPort(member);
+            } catch (Exception e) {
+                log.warn("Failed to get HTTP port from member {}, skip.", member, e);
+                continue;
+            }
+
+            String url = "http://" + host + ":" + nodeHttpPort + contextPath;
+            String logUrl = url + REST_URL_GET_ALL_LOG_NAME;
+
+            String allName =
+                    httpConfig.isEnableBasicAuth()
+                            ? sendGet(
+                                    logUrl,
+                                    httpConfig.getBasicAuthUsername(),
+                                    httpConfig.getBasicAuthPassword())
+                            : sendGet(logUrl);
+
+            if (StringUtils.isBlank(allName)) {
+                log.warn("GET {} returned empty body (null/empty). Skip this node.", logUrl);
+                continue;
+            }
+
+            if (log.isDebugEnabled()) {
+                log.debug("Request: {} , Result: {}", url, allName);
+            }
+            ArrayNode jsonNodes = JsonUtils.parseArray(allName);
+
+            final String nodeId = host + ":" + nodeHttpPort;
+            jsonNodes.forEach(
+                    jsonNode -> {
+                        String fileName = jsonNode.asText();
+                        if (StringUtils.isNotBlank(jobId) && !fileName.contains(jobId)) {
+                            return;
+                        }
+                        allLogNameList.add(
+                                new Tuple3<>(
+                                        nodeId, url + REST_URL_LOGS + "/" + fileName, fileName));
+                    });
+        }
+
+        return allLogNameList;
+    }
+
+    public ArrayNode allNodeLogsJson(String jobId) {
+
+        return allLogNameList(jobId).stream()
+                .map(
+                        tuple -> {
+                            ObjectNode jsonObject = JsonUtils.createObjectNode();
+                            jsonObject.put("node", tuple._1());
+                            jsonObject.put("logLink", tuple._2());
+                            jsonObject.put("logName", tuple._3());
+                            return jsonObject;
+                        })
+                .collect(JsonUtils::createArrayNode, ArrayNode::add, ArrayNode::addAll);
+    }
+
+    public String allNodeLogFormatHtml(String jobId) {
+        StringBuilder logLink = new StringBuilder();
+
+        allLogNameList(jobId)
+                .forEach(tuple -> logLink.append(buildLogLink(tuple._2(), tuple._3())));
+        return buildWebSiteContent(logLink);
+    }
+
+    public String currentNodeLog() {
+        List<File> logFileList = FileUtils.listFile(getLogPath());
+        StringBuilder logLink = new StringBuilder();
+        if (logFileList != null) {
+            for (File file : logFileList) {
+                logLink.append(buildLogLink("log/" + file.getName(), file.getName()));
+            }
+        }
+
+        return buildWebSiteContent(logLink);
+    }
+}

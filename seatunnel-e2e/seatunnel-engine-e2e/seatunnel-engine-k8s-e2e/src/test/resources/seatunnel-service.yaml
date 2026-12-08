@@ -26,4 +26,5 @@ spec:
   ports:
     - port: 5801
       name: seatunnel
+  publishNotReadyAddresses: true
   clusterIP: None

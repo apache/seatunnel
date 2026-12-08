@@ -17,6 +17,7 @@
 
 seatunnel:
   engine:
+    # Existing configurations use Hazelcast for membership, member RPC and control state.
     classloader-cache-mode: true
     history-job-expire-minutes: 1440
     backup-count: 1

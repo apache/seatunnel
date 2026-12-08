@@ -24,10 +24,10 @@ import org.apache.seatunnel.core.starter.exception.CommandExecuteException;
 import org.apache.seatunnel.core.starter.seatunnel.SeaTunnelApplication;
 import org.apache.seatunnel.core.starter.seatunnel.args.ApplicationCommandArgs;
 import org.apache.seatunnel.core.starter.utils.CommandLineUtils;
-import org.apache.seatunnel.engine.client.deployment.ApplicationClusterDeployer;
-import org.apache.seatunnel.engine.client.deployment.ApplicationClusterDescriptorFactory;
-import org.apache.seatunnel.engine.client.deployment.ClusterClientServiceLoader;
-import org.apache.seatunnel.engine.client.deployment.ClusterDescriptor;
+import org.apache.seatunnel.engine.client.deployment.ApplicationDeployer;
+import org.apache.seatunnel.engine.client.deployment.ApplicationPlatform;
+import org.apache.seatunnel.engine.client.deployment.ApplicationPlatformFactory;
+import org.apache.seatunnel.engine.client.deployment.ApplicationPlatformLoader;
 import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
 import org.apache.seatunnel.engine.common.runtime.ApplicationStatus;
 import org.apache.seatunnel.engine.common.runtime.DeployType;
@@ -148,16 +148,15 @@ class ApplicationExecuteCommandTest {
                         .getBytes(StandardCharsets.UTF_8));
         Path job = temporary.resolve("job.config");
         Files.write(job, "env.parallelism = 1".getBytes(StandardCharsets.UTF_8));
-        ClusterDescriptor<String> descriptor = mock(ClusterDescriptor.class);
-        ApplicationClusterDescriptorFactory<String> factory =
-                mock(ApplicationClusterDescriptorFactory.class);
+        ApplicationPlatform<String> descriptor = mock(ApplicationPlatform.class);
+        ApplicationPlatformFactory<String> factory = mock(ApplicationPlatformFactory.class);
         when(factory.create(any())).thenReturn(descriptor);
         when(descriptor.deployApplication(any())).thenReturn("application_1");
         when(factory.parseApplicationId("application_1")).thenReturn("native-id");
         when(descriptor.getApplicationStatus("native-id")).thenReturn(ApplicationStatus.SUCCEEDED);
-        try (MockedConstruction<ClusterClientServiceLoader> loaders =
+        try (MockedConstruction<ApplicationPlatformLoader> loaders =
                 mockConstruction(
-                        ClusterClientServiceLoader.class,
+                        ApplicationPlatformLoader.class,
                         (loader, context) ->
                                 when(loader.<String>getClusterClientFactory(DeployType.KUBERNETES))
                                         .thenReturn(factory))) {
@@ -207,14 +206,13 @@ class ApplicationExecuteCommandTest {
                 application,
                 "kubernetes { job-config-file = \"/etc/seatunnel-secrets/application/job.conf\" }"
                         .getBytes(StandardCharsets.UTF_8));
-        ClusterDescriptor<String> descriptor = mock(ClusterDescriptor.class);
-        ApplicationClusterDescriptorFactory<String> factory =
-                mock(ApplicationClusterDescriptorFactory.class);
+        ApplicationPlatform<String> descriptor = mock(ApplicationPlatform.class);
+        ApplicationPlatformFactory<String> factory = mock(ApplicationPlatformFactory.class);
         when(factory.create(any())).thenReturn(descriptor);
         when(descriptor.deployApplication(any())).thenReturn("application_1");
-        try (MockedConstruction<ClusterClientServiceLoader> loaders =
+        try (MockedConstruction<ApplicationPlatformLoader> loaders =
                 mockConstruction(
-                        ClusterClientServiceLoader.class,
+                        ApplicationPlatformLoader.class,
                         (loader, context) ->
                                 when(loader.<String>getClusterClientFactory(DeployType.KUBERNETES))
                                         .thenReturn(factory))) {
@@ -239,8 +237,8 @@ class ApplicationExecuteCommandTest {
                         .getMessage()
                         .contains("--application-config"));
         Files.write(application, "application { invalid".getBytes(StandardCharsets.UTF_8));
-        try (MockedConstruction<ClusterClientServiceLoader> loaders =
-                mockConstruction(ClusterClientServiceLoader.class)) {
+        try (MockedConstruction<ApplicationPlatformLoader> loaders =
+                mockConstruction(ApplicationPlatformLoader.class)) {
             assertThrows(CommandExecuteException.class, () -> missing.buildCommand().execute());
             assertTrue(loaders.constructed().isEmpty());
         }
@@ -249,19 +247,22 @@ class ApplicationExecuteCommandTest {
     @Test
     void serviceLoaderRejectsMissingOrAmbiguousProvidersWithoutOpeningConnections()
             throws Exception {
-        ApplicationClusterDescriptorFactory<?> provider =
-                mock(ApplicationClusterDescriptorFactory.class);
-        ApplicationClusterDescriptorFactory<?> duplicate =
-                mock(ApplicationClusterDescriptorFactory.class);
+        ApplicationPlatformFactory<?> provider = mock(ApplicationPlatformFactory.class);
+        ApplicationPlatformFactory<?> duplicate = mock(ApplicationPlatformFactory.class);
         when(provider.getDeployType()).thenReturn(DeployType.KUBERNETES);
         when(duplicate.getDeployType()).thenReturn(DeployType.KUBERNETES);
-        ServiceLoader<ApplicationClusterDescriptorFactory> providers = mock(ServiceLoader.class);
+        ServiceLoader<ApplicationPlatformFactory> providers = mock(ServiceLoader.class);
         when(providers.iterator())
                 .thenAnswer(ignored -> Collections.singletonList(provider).iterator());
         try (MockedStatic<ServiceLoader> spi = mockStatic(ServiceLoader.class)) {
-            spi.when(() -> ServiceLoader.load(ApplicationClusterDescriptorFactory.class))
+            spi.when(() -> ServiceLoader.load(ApplicationPlatformFactory.class))
                     .thenReturn(providers);
-            ClusterClientServiceLoader loader = new ClusterClientServiceLoader();
+            ServiceLoader<ApplicationPlatformLoader.Compatibility> legacy =
+                    mock(ServiceLoader.class);
+            spi.when(() -> ServiceLoader.load(ApplicationPlatformLoader.Compatibility.class))
+                    .thenReturn(legacy);
+            when(legacy.iterator()).thenAnswer(ignored -> Collections.emptyIterator());
+            ApplicationPlatformLoader loader = new ApplicationPlatformLoader();
             assertSame(provider, loader.getClusterClientFactory(DeployType.KUBERNETES));
             assertThrows(
                     IllegalArgumentException.class,
@@ -278,16 +279,15 @@ class ApplicationExecuteCommandTest {
 
     @Test
     void deployerUsesInjectedLoaderAndClosesDescriptorOnSuccessAndFailure() throws Exception {
-        ClusterClientServiceLoader loader = mock(ClusterClientServiceLoader.class);
-        ApplicationClusterDescriptorFactory<String> factory =
-                mock(ApplicationClusterDescriptorFactory.class);
-        ClusterDescriptor<String> descriptor = mock(ClusterDescriptor.class);
+        ApplicationPlatformLoader loader = mock(ApplicationPlatformLoader.class);
+        ApplicationPlatformFactory<String> factory = mock(ApplicationPlatformFactory.class);
+        ApplicationPlatform<String> descriptor = mock(ApplicationPlatform.class);
         ApplicationSpecification specification = mock(ApplicationSpecification.class);
         when(loader.<String>getClusterClientFactory(DeployType.KUBERNETES)).thenReturn(factory);
         when(factory.create(Collections.emptyMap())).thenReturn(descriptor);
         when(descriptor.deployApplication(specification)).thenReturn("application_1");
-        ApplicationClusterDeployer deployer =
-                new ApplicationClusterDeployer(
+        ApplicationDeployer deployer =
+                new ApplicationDeployer(
                         loader, DeployType.KUBERNETES, specification, Collections.emptyMap());
         assertEquals("application_1", deployer.<String>run());
         verify(descriptor).close();
@@ -305,7 +305,7 @@ class ApplicationExecuteCommandTest {
 
     @Test
     void reportsApplicationStateWithoutConnectingToMaster() throws Exception {
-        ClusterDescriptor<String> descriptor = mock(ClusterDescriptor.class);
+        ApplicationPlatform<String> descriptor = mock(ApplicationPlatform.class);
         when(descriptor.getApplicationStatus("app")).thenReturn(ApplicationStatus.UNKNOWN);
         ApplicationCommandArgs args = new ApplicationCommandArgs();
         ApplicationExecuteCommand command = new ApplicationExecuteCommand(args);
@@ -348,9 +348,8 @@ class ApplicationExecuteCommandTest {
     void unknownWaitExitsTwoFromApplicationEntrypoint(String operation) throws Exception {
         Path application = temporary.resolve("application.config");
         Files.write(application, "application.name = demo".getBytes(StandardCharsets.UTF_8));
-        ClusterDescriptor<String> descriptor = mock(ClusterDescriptor.class);
-        ApplicationClusterDescriptorFactory<String> factory =
-                mock(ApplicationClusterDescriptorFactory.class);
+        ApplicationPlatform<String> descriptor = mock(ApplicationPlatform.class);
+        ApplicationPlatformFactory<String> factory = mock(ApplicationPlatformFactory.class);
         when(factory.create(any())).thenReturn(descriptor);
         when(factory.parseApplicationId("application_1")).thenReturn("native-id");
         when(descriptor.deployApplication(any())).thenReturn("application_1");
@@ -363,9 +362,9 @@ class ApplicationExecuteCommandTest {
                         : new String[] {
                             "status", "-t", "kubernetes", "--id", "application_1", "--wait"
                         };
-        try (MockedConstruction<ClusterClientServiceLoader> loaders =
+        try (MockedConstruction<ApplicationPlatformLoader> loaders =
                 mockConstruction(
-                        ClusterClientServiceLoader.class,
+                        ApplicationPlatformLoader.class,
                         (loader, context) ->
                                 when(loader.<String>getClusterClientFactory(DeployType.KUBERNETES))
                                         .thenReturn(factory))) {
@@ -408,15 +407,14 @@ class ApplicationExecuteCommandTest {
     }
 
     private int executeStatus(ApplicationStatus status, boolean wait) throws Exception {
-        ClusterDescriptor<String> descriptor = mock(ClusterDescriptor.class);
-        ApplicationClusterDescriptorFactory<String> factory =
-                mock(ApplicationClusterDescriptorFactory.class);
+        ApplicationPlatform<String> descriptor = mock(ApplicationPlatform.class);
+        ApplicationPlatformFactory<String> factory = mock(ApplicationPlatformFactory.class);
         when(factory.parseApplicationId("application_1")).thenReturn("native-id");
         doReturn(descriptor).when(factory).create(any());
         when(descriptor.getApplicationStatus("native-id")).thenReturn(status);
-        try (MockedConstruction<ClusterClientServiceLoader> loaders =
+        try (MockedConstruction<ApplicationPlatformLoader> loaders =
                 mockConstruction(
-                        ClusterClientServiceLoader.class,
+                        ApplicationPlatformLoader.class,
                         (loader, context) ->
                                 when(loader.<String>getClusterClientFactory(DeployType.KUBERNETES))
                                         .thenReturn(factory))) {
@@ -432,7 +430,7 @@ class ApplicationExecuteCommandTest {
 
     @Test
     void waitsForPlatformTerminalState() throws Exception {
-        ClusterDescriptor<String> descriptor = mock(ClusterDescriptor.class);
+        ApplicationPlatform<String> descriptor = mock(ApplicationPlatform.class);
         when(descriptor.getApplicationStatus("app"))
                 .thenReturn(ApplicationStatus.RUNNING, ApplicationStatus.SUCCEEDED);
         ApplicationCommandArgs args = new ApplicationCommandArgs();
@@ -446,7 +444,7 @@ class ApplicationExecuteCommandTest {
 
     @Test
     void failsWithTheLastStatusWhenTheWaitTimeoutElapses() throws Exception {
-        ClusterDescriptor<String> descriptor = mock(ClusterDescriptor.class);
+        ApplicationPlatform<String> descriptor = mock(ApplicationPlatform.class);
         when(descriptor.getApplicationStatus("app")).thenReturn(ApplicationStatus.RUNNING);
         ApplicationCommandArgs args = new ApplicationCommandArgs();
         args.setWait(true);
@@ -492,15 +490,14 @@ class ApplicationExecuteCommandTest {
 
     @Test
     void statusAndCancelUseApplicationIdWithoutJobId() throws Exception {
-        ClusterDescriptor<String> descriptor = mock(ClusterDescriptor.class);
-        ApplicationClusterDescriptorFactory<String> factory =
-                mock(ApplicationClusterDescriptorFactory.class);
+        ApplicationPlatform<String> descriptor = mock(ApplicationPlatform.class);
+        ApplicationPlatformFactory<String> factory = mock(ApplicationPlatformFactory.class);
         when(factory.parseApplicationId("application_1")).thenReturn("native-id");
         doReturn(descriptor).when(factory).create(any());
         when(descriptor.getApplicationStatus("native-id")).thenReturn(ApplicationStatus.SUCCEEDED);
-        try (MockedConstruction<ClusterClientServiceLoader> loaders =
+        try (MockedConstruction<ApplicationPlatformLoader> loaders =
                 mockConstruction(
-                        ClusterClientServiceLoader.class,
+                        ApplicationPlatformLoader.class,
                         (loader, context) ->
                                 when(loader.<String>getClusterClientFactory(DeployType.KUBERNETES))
                                         .thenReturn(factory))) {
@@ -528,16 +525,15 @@ class ApplicationExecuteCommandTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void submitsWithDeploymentOverridesOnly(boolean wait) throws Exception {
-        ClusterDescriptor<String> descriptor = mock(ClusterDescriptor.class);
-        ApplicationClusterDescriptorFactory<String> factory =
-                mock(ApplicationClusterDescriptorFactory.class);
+        ApplicationPlatform<String> descriptor = mock(ApplicationPlatform.class);
+        ApplicationPlatformFactory<String> factory = mock(ApplicationPlatformFactory.class);
         when(factory.create(any())).thenReturn(descriptor);
         when(descriptor.deployApplication(any())).thenReturn("application_1");
         when(factory.parseApplicationId("application_1")).thenReturn("native-id");
         when(descriptor.getApplicationStatus("native-id")).thenReturn(ApplicationStatus.SUCCEEDED);
-        try (MockedConstruction<ClusterClientServiceLoader> loaders =
+        try (MockedConstruction<ApplicationPlatformLoader> loaders =
                 mockConstruction(
-                        ClusterClientServiceLoader.class,
+                        ApplicationPlatformLoader.class,
                         (loader, context) ->
                                 when(loader.<String>getClusterClientFactory(DeployType.KUBERNETES))
                                         .thenReturn(factory))) {

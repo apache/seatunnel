@@ -19,21 +19,16 @@ package org.apache.seatunnel.api.table.factory;
 
 import org.apache.seatunnel.api.table.connector.TableTransform;
 
-/**
- * This is an SPI interface, used to create {@link
- * org.apache.seatunnel.api.table.connector.TableTransform}. Each plugin need to have it own
- * implementation.
- */
+/** Creates a transform for the input catalog tables selected by the planner. */
 public interface TableTransformFactory extends Factory {
 
     /**
-     * We will never use this method now. So gave a default implement and return null.
+     * Creates the table transform for the input tables, options and connector class loader in the
+     * supplied context.
      *
-     * @param context TableFactoryContext
-     * @return
+     * @throws UnsupportedOperationException if the factory has no table-transform implementation
      */
     default <T> TableTransform<T> createTransform(TableTransformFactoryContext context) {
-        throw new UnsupportedOperationException(
-                "The Factory has not been implemented and the deprecated Plugin will be used.");
+        throw new UnsupportedOperationException(FactoryUtil.LEGACY_FACTORY_MESSAGE);
     }
 }

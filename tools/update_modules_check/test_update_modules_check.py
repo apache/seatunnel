@@ -380,18 +380,30 @@ class ConnectorItShardingTest(unittest.TestCase):
 
     def test_standalone_paths_map_to_their_test_modules(self) -> None:
         self.assertEqual(
-            ["seatunnel-trace-analyzer", "seatunnel-starter-e2e"],
+            [
+                "seatunnel-trace-analyzer",
+                "seatunnel-starter-e2e",
+                "seatunnel-engine-e2e",
+            ],
             build_standalone_modules(
                 json.dumps(
                     [
                         "seatunnel-trace/seatunnel-trace-analyzer/src/main/java/A.java",
                         "seatunnel-trace/pom.xml",
                         "seatunnel-e2e/seatunnel-core-e2e/seatunnel-starter-e2e/pom.xml",
+                        "seatunnel-e2e/seatunnel-engine-e2e/src/test/java/EngineTest.java",
+                        "seatunnel-e2e/seatunnel-engine-e2e/pom.xml",
                     ]
                 )
             ),
         )
         self.assertEqual([], build_standalone_modules("[]"))
+        self.assertEqual(
+            [],
+            build_standalone_modules(
+                '["seatunnel-e2e/seatunnel-engine-e2e/seatunnel-engine-k8s-e2e/pom.xml"]'
+            ),
+        )
 
     def test_standalone_modules_exist_and_match_workflow_filter(self) -> None:
         workflow = self.workflow_text()
@@ -399,16 +411,17 @@ class ConnectorItShardingTest(unittest.TestCase):
             line for line in workflow.splitlines() if line.strip().startswith("standalone_files=")
         )
         self.assertEqual(
-            [prefix + "**" for prefix, _ in STANDALONE_MODULE_PATHS],
+            [pattern for pattern, _ in STANDALONE_MODULE_PATHS],
             re.findall(r'"([^"]+)"', filter_line),
         )
-        for path_prefix, module in STANDALONE_MODULE_PATHS:
-            with self.subTest(module=module):
+        for pattern, module in STANDALONE_MODULE_PATHS:
+            with self.subTest(pattern=pattern):
+                directory = (self.repo_root() / pattern).parent
                 poms = [
-                    pom
-                    for pom in (self.repo_root() / path_prefix).rglob("pom.xml")
-                    if "target" not in pom.parts
+                    pom for pom in directory.rglob("pom.xml") if "target" not in pom.parts
                 ]
+                if not poms:
+                    poms = [directory.parent / "pom.xml"]
                 self.assertIn(module, {self.pom_artifact_id(pom) for pom in poms})
 
     def test_engine_changes_run_the_k8s_integration_test(self) -> None:

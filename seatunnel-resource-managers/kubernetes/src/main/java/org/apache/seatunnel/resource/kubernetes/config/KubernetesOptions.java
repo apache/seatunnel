@@ -123,6 +123,20 @@ public final class KubernetesOptions {
                                     + "name under <seatunnel-home>/config or an absolute "
                                     + ".yaml/.yml/.xml path; unset keeps the built-in "
                                     + "configuration.");
+    public static final Option<String> MASTER_MEMBER_CONFIG =
+            Options.key("kubernetes.master.member-config")
+                    .stringType()
+                    .noDefaultValue()
+                    .withFallbackKeys(MASTER_HAZELCAST_CONFIG.key())
+                    .withDescription(
+                            "Configuration file passed to the selected master cluster backend.");
+    public static final Option<String> WORKER_MEMBER_CONFIG =
+            Options.key("kubernetes.worker.member-config")
+                    .stringType()
+                    .noDefaultValue()
+                    .withFallbackKeys(WORKER_HAZELCAST_CONFIG.key())
+                    .withDescription(
+                            "Configuration file passed to the selected worker cluster backend.");
     public static final Option<String> JVM_OPTIONS =
             Options.key("kubernetes.jvm-options-file")
                     .stringType()

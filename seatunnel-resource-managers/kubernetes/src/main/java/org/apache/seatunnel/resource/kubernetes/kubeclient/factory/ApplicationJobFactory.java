@@ -107,7 +107,7 @@ public final class ApplicationJobFactory extends AbstractWorkloadFactory {
         container.setCommand(
                 command(
                         memoryMb,
-                        parameters.getMasterHazelcastConfig(),
+                        parameters.getMasterMemberConfig(),
                         parameters.getMasterJvmOptionsFiles(),
                         mainClass,
                         applicationId));
@@ -146,7 +146,7 @@ public final class ApplicationJobFactory extends AbstractWorkloadFactory {
     }
 
     /**
-     * Guards master startup with TCP probes on the Hazelcast port. Kubernetes restarts nothing
+     * Guards master startup with TCP probes on the cluster member port. Kubernetes restarts nothing
      * because the restart policy is {@code Never}, but the Job only reports completion after the
      * master has been reachable.
      */

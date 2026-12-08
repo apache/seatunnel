@@ -86,6 +86,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.apache.seatunnel.e2e.common.util.ContainerUtil.PROJECT_ROOT_PATH;
 import static org.apache.seatunnel.e2e.common.util.ContainerUtil.getResourcesFile;
+import static org.apache.seatunnel.e2e.common.util.ContainerUtil.getZetaRuntimeLibDir;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -758,6 +759,7 @@ public abstract class AbstractKubernetesApplicationIT implements TestResource {
             Path home = context.resolve("seatunnel");
             Path starter = Files.createDirectories(home.resolve("starter"));
             Path lib = Files.createDirectories(home.resolve("lib"));
+            FileUtils.copyDirectory(getZetaRuntimeLibDir().toFile(), lib.toFile());
             Path connectors = Files.createDirectories(home.resolve("connectors"));
             Path platform = Files.createDirectories(home.resolve("resource-managers/kubernetes"));
             Files.copy(

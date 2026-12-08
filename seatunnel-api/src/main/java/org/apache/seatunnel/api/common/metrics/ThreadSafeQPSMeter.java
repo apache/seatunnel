@@ -28,14 +28,43 @@ public class ThreadSafeQPSMeter implements Meter, Serializable {
             AtomicLongFieldUpdater.newUpdater(ThreadSafeQPSMeter.class, "value");
 
     private final String name;
+    private final Unit unit;
+    private final Double sampledRate;
 
     private volatile long value;
 
     private final long timestamp;
 
     public ThreadSafeQPSMeter(String name) {
+        this(name, Unit.COUNT, 0L, System.currentTimeMillis(), null);
+    }
+
+    /**
+     * Restores a meter report, retaining the start time used by existing QPS meters.
+     *
+     * @param name metric name
+     * @param unit unit declared by the source instrument
+     * @param count total events recorded at the source
+     * @param startTimeMillis time origin for the source's average rate
+     * @param sampledRate rate observed on a custom meter, or null to compute the lifetime average
+     */
+    public ThreadSafeQPSMeter(
+            String name, Unit unit, long count, long startTimeMillis, Double sampledRate) {
         this.name = name;
-        timestamp = System.currentTimeMillis();
+        this.unit = unit;
+        this.value = count;
+        this.timestamp = startTimeMillis;
+        this.sampledRate = sampledRate;
+    }
+
+    /** Returns the time origin used to compute this meter's lifetime average. */
+    public long getStartTimeMillis() {
+        return timestamp;
+    }
+
+    /** Returns whether this report contains a rate sampled from a custom instrument. */
+    public boolean hasSampledRate() {
+        return sampledRate != null;
     }
 
     @Override
@@ -50,6 +79,9 @@ public class ThreadSafeQPSMeter implements Meter, Serializable {
 
     @Override
     public double getRate() {
+        if (sampledRate != null) {
+            return sampledRate;
+        }
         long cost = System.currentTimeMillis() - timestamp;
         return (double) value * 1000 / cost;
     }
@@ -66,7 +98,7 @@ public class ThreadSafeQPSMeter implements Meter, Serializable {
 
     @Override
     public Unit unit() {
-        return Unit.COUNT;
+        return unit == null ? Unit.COUNT : unit;
     }
 
     @Override

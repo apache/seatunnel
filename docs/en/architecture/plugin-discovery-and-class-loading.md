@@ -219,10 +219,10 @@ When adding a new plugin, verify these items before debugging engine internals:
 Useful code entry points:
 
 - `seatunnel-api/src/main/java/org/apache/seatunnel/api/table/factory/FactoryUtil.java`
-- `seatunnel-engine/seatunnel-engine-common/src/main/java/org/apache/seatunnel/engine/common/utils/FactoryUtil.java`
-- `seatunnel-engine/seatunnel-engine-core/src/main/java/org/apache/seatunnel/engine/core/classloader/ClassLoaderService.java`
-- `seatunnel-engine/seatunnel-engine-core/src/main/java/org/apache/seatunnel/engine/core/classloader/DefaultClassLoaderService.java`
-- `seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/rest/service/OptionRulesService.java`
+- `seatunnel-engine/seatunnel-engine-control-plane/seatunnel-engine-cluster-hazelcast/src/main/java/org/apache/seatunnel/engine/common/utils/FactoryUtil.java`
+- `seatunnel-engine/seatunnel-engine-planner/src/main/java/org/apache/seatunnel/engine/core/classloader/ClassLoaderService.java`
+- `seatunnel-engine/seatunnel-engine-hazelcast-compat/src/main/java/org/apache/seatunnel/engine/core/classloader/DefaultClassLoaderService.java`
+- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/rest/service/OptionRulesService.java`
 
 ## Recommended Reading Path
 

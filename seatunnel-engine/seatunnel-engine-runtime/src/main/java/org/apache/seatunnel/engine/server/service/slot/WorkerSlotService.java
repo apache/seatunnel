@@ -1,0 +1,359 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.seatunnel.engine.server.service.slot;
+
+import org.apache.seatunnel.engine.cluster.MemberEndpoint;
+import org.apache.seatunnel.engine.common.config.server.AllocateStrategy;
+import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
+import org.apache.seatunnel.engine.common.utils.IdGenerator;
+import org.apache.seatunnel.engine.server.WorkerTaskExecutor;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.Memory;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
+import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerResources;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import oshi.SystemInfo;
+import oshi.hardware.CentralProcessor;
+import oshi.hardware.HardwareAbstractionLayer;
+
+import java.lang.management.ManagementFactory;
+import java.lang.management.MemoryMXBean;
+import java.lang.management.MemoryUsage;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+/** The slot service of seatunnel server, used for manage slot in worker. */
+public abstract class WorkerSlotService implements WorkerSlots {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(WorkerSlotService.class);
+    private static final long DEFAULT_HEARTBEAT_TIMEOUT = 5000;
+    private static final int SYSTEM_LOAD_SEND_INTERVAL = 2;
+    private final String heartbeatThreadName;
+
+    private AtomicReference<ResourceProfile> unassignedResource;
+
+    private AtomicReference<ResourceProfile> assignedResource;
+
+    private ConcurrentMap<Integer, SlotAllocation> assignedSlots;
+
+    private ConcurrentMap<Integer, SlotAllocation> unassignedSlots;
+    private ScheduledExecutorService scheduledExecutorService;
+    private final SlotServiceConfig config;
+    private volatile boolean initStatus;
+    private final IdGenerator idGenerator;
+    private final WorkerTaskExecutor taskExecutionService;
+    private ConcurrentMap<Integer, SlotContext> contexts;
+    private String slotServiceSequence;
+
+    private volatile CentralProcessor processor;
+    private volatile long[] previousCpuTicks;
+
+    protected WorkerSlotService(
+            String heartbeatThreadName,
+            WorkerTaskExecutor taskExecutionService,
+            SlotServiceConfig config) {
+        this.heartbeatThreadName = heartbeatThreadName;
+        this.config = config;
+        this.taskExecutionService = taskExecutionService;
+        this.idGenerator = new IdGenerator();
+    }
+
+    @Override
+    public void init() {
+        initStatus = true;
+        slotServiceSequence = UUID.randomUUID().toString();
+        contexts = new ConcurrentHashMap<>();
+        assignedSlots = new ConcurrentHashMap<>();
+        unassignedSlots = new ConcurrentHashMap<>();
+        unassignedResource = new AtomicReference<>(new ResourceProfile());
+        assignedResource = new AtomicReference<>(new ResourceProfile());
+        scheduledExecutorService =
+                Executors.newSingleThreadScheduledExecutor(r -> new Thread(r, heartbeatThreadName));
+        if (!config.isDynamicSlot()) {
+            initFixedSlots();
+        }
+        unassignedResource.set(getNodeResource());
+        AtomicInteger systemLoadSendCountDown = new AtomicInteger(SYSTEM_LOAD_SEND_INTERVAL);
+        scheduledExecutorService.scheduleAtFixedRate(
+                () -> {
+                    try {
+                        LOGGER.debug(
+                                "start send heartbeat to resource manager, this address: "
+                                        + localEndpoint());
+                        // Must first obtain SYSTEM_LOAD and then obtain workProfile. If you obtain
+                        // workProfile first and then obtain SYSTEM_LOAD, resource information will
+                        // be reported inaccurately.
+                        SystemLoadInfo systemLoadInfo =
+                                Optional.of(systemLoadSendCountDown.decrementAndGet())
+                                        .filter(
+                                                count ->
+                                                        count == 0
+                                                                && config.getAllocateStrategy()
+                                                                        == AllocateStrategy
+                                                                                .SYSTEM_LOAD)
+                                        .map(
+                                                count -> {
+                                                    systemLoadSendCountDown.set(
+                                                            SYSTEM_LOAD_SEND_INTERVAL);
+                                                    SystemLoadInfo info = new SystemLoadInfo();
+                                                    info.setCpuPercentage(getCpuPercentage());
+                                                    info.setMemPercentage(getMemPercentage());
+                                                    LOGGER.debug("send system load info to master");
+                                                    return info;
+                                                })
+                                        .orElse(null);
+
+                        WorkerResources workerProfile = getWorkerProfile();
+                        Optional.ofNullable(systemLoadInfo)
+                                .ifPresent(workerProfile::setSystemLoadInfo);
+
+                        reportHeartbeat(workerProfile);
+                    } catch (Exception e) {
+                        LOGGER.warn(
+                                "failed send heartbeat to resource manager, will retry later. this address: "
+                                        + localEndpoint());
+                    }
+                },
+                0,
+                DEFAULT_HEARTBEAT_TIMEOUT,
+                TimeUnit.MILLISECONDS);
+    }
+
+    @Override
+    public void reset() {
+        if (!initStatus) {
+            synchronized (this) {
+                if (!initStatus) {
+                    this.close();
+                    init();
+                }
+            }
+        }
+    }
+
+    @Override
+    public synchronized SlotAllocationResult requestSlot(
+            long jobId, ResourceProfile resourceProfile) {
+        initStatus = false;
+        SlotAllocation profile = selectBestMatchSlot(resourceProfile);
+        if (profile != null) {
+            // A fixed slot can return to the same job after release, so every assignment needs a
+            // new identity instead of reusing the worker-service sequence.
+            profile.assign(jobId, UUID.randomUUID().toString());
+            assignedResource.accumulateAndGet(profile.getResourceProfile(), ResourceProfile::merge);
+            unassignedResource.accumulateAndGet(
+                    profile.getResourceProfile(), ResourceProfile::subtract);
+            unassignedSlots.remove(profile.getSlotID());
+            assignedSlots.put(profile.getSlotID(), profile);
+            contexts.computeIfAbsent(
+                    profile.getSlotID(),
+                    p -> new SlotContext(profile.getSlotID(), taskExecutionService));
+        }
+        LOGGER.debug(
+                String.format(
+                        "received slot request, jobID: %d, resource profile: %s, return: %s",
+                        jobId, resourceProfile, profile));
+        return new SlotAllocationResult(getWorkerProfile(), profile);
+    }
+
+    @Override
+    public SlotContext getSlotContext(SlotAllocation slotProfile) {
+        SlotContext context = contexts.get(slotProfile.getSlotID());
+        if (context == null) {
+            throw new WrongTargetSlotException(
+                    "Unknown slot in slot service, slot profile: " + slotProfile);
+        }
+        return context;
+    }
+
+    @Override
+    public synchronized void releaseSlot(long jobId, SlotAllocation profile) {
+        LOGGER.info(
+                String.format(
+                        "received slot release request, jobID: %d, slot: %s", jobId, profile));
+        SlotAllocation assignedSlot = assignedSlots.get(profile.getSlotID());
+        if (assignedSlot == null) {
+            throw new WrongTargetSlotException(
+                    "Not exist this slot in slot service, slot profile: " + profile);
+        }
+
+        if (!assignedSlot.getSequence().equals(profile.getSequence())) {
+            throw new WrongTargetSlotException(
+                    "Wrong slot sequence in profile, slot profile: " + profile);
+        }
+
+        if (assignedSlot.getOwnerJobID() != jobId) {
+            throw new WrongTargetSlotException(
+                    String.format("The profile %s not belong with job %d", assignedSlot, jobId));
+        }
+
+        assignedResource.accumulateAndGet(
+                assignedSlot.getResourceProfile(), ResourceProfile::subtract);
+        unassignedResource.accumulateAndGet(
+                assignedSlot.getResourceProfile(), ResourceProfile::merge);
+        assignedSlot.unassigned();
+        if (!config.isDynamicSlot()) {
+            unassignedSlots.put(assignedSlot.getSlotID(), assignedSlot);
+        }
+        assignedSlots.remove(assignedSlot.getSlotID());
+        contexts.remove(assignedSlot.getSlotID());
+    }
+
+    @Override
+    public void close() {
+        if (scheduledExecutorService != null) {
+            scheduledExecutorService.shutdownNow();
+        }
+    }
+
+    /**
+     * Select the best match slot for the profile.
+     *
+     * @return the best match slot, null if no suitable slot found.
+     */
+    private SlotAllocation selectBestMatchSlot(ResourceProfile profile) {
+        if (unassignedSlots.isEmpty() && !config.isDynamicSlot()) {
+            return null;
+        }
+        if (config.isDynamicSlot()) {
+            if (unassignedResource.get().enoughThan(profile)) {
+                return newSlot((int) idGenerator.getNextId(), profile, slotServiceSequence);
+            }
+        } else {
+            Optional<SlotAllocation> result =
+                    unassignedSlots.values().stream()
+                            .filter(slot -> slot.getResourceProfile().enoughThan(profile))
+                            .min(
+                                    (slot1, slot2) -> {
+                                        if (slot1.getResourceProfile().getHeapMemory().getBytes()
+                                                != slot2.getResourceProfile()
+                                                        .getHeapMemory()
+                                                        .getBytes()) {
+                                            return slot1.getResourceProfile()
+                                                                            .getHeapMemory()
+                                                                            .getBytes()
+                                                                    - slot2.getResourceProfile()
+                                                                            .getHeapMemory()
+                                                                            .getBytes()
+                                                            >= 0
+                                                    ? 1
+                                                    : -1;
+                                        } else {
+                                            return slot1.getResourceProfile().getCpu().getCore()
+                                                    - slot2.getResourceProfile().getCpu().getCore();
+                                        }
+                                    });
+            return result.orElse(null);
+        }
+        return null;
+    }
+
+    private void initFixedSlots() {
+        long maxMemory = Runtime.getRuntime().maxMemory();
+        for (int i = 0; i < config.getSlotNum(); i++) {
+            unassignedSlots.put(
+                    i,
+                    newSlot(
+                            i,
+                            new ResourceProfile(
+                                    CPU.of(0),
+                                    Memory.of(maxMemory / Math.max(1, config.getSlotNum()))),
+                            slotServiceSequence));
+        }
+    }
+
+    @Override
+    public synchronized WorkerResources getWorkerProfile() {
+        WorkerResources workerProfile = newWorkerProfile();
+        workerProfile.setProfile(getNodeResource());
+        workerProfile.setAssignedSlots(assignedSlots.values().toArray(new SlotAllocation[0]));
+        workerProfile.setUnassignedSlots(unassignedSlots.values().toArray(new SlotAllocation[0]));
+        workerProfile.setUnassignedResource(unassignedResource.get());
+        workerProfile.setDynamicSlot(config.isDynamicSlot());
+        return workerProfile;
+    }
+
+    private ResourceProfile getNodeResource() {
+        return new ResourceProfile(CPU.of(0), Memory.of(Runtime.getRuntime().maxMemory()));
+    }
+
+    /** Returns the endpoint advertised to the coordinator. */
+    protected abstract MemberEndpoint localEndpoint();
+
+    /** Creates the slot declaration carried by the member's resource protocol. */
+    protected abstract SlotAllocation newSlot(
+            int slotId, ResourceProfile capacity, String sequence);
+
+    /** Creates a profile with the member's current address and scheduling tags. */
+    protected abstract WorkerResources newWorkerProfile();
+
+    /** Sends one profile and waits for the coordinator's acknowledgement or transport failure. */
+    protected abstract void reportHeartbeat(WorkerResources worker);
+
+    public double getMemPercentage() {
+        MemoryMXBean memoryMxBean = ManagementFactory.getMemoryMXBean();
+        MemoryUsage heapMemoryUsage = memoryMxBean.getHeapMemoryUsage();
+        return ((double) heapMemoryUsage.getUsed() / (double) heapMemoryUsage.getMax());
+    }
+
+    public double getCpuPercentage() {
+        try {
+            CentralProcessor p = getProcessor();
+            long[] prev = previousCpuTicks;
+            if (prev == null) {
+                previousCpuTicks = p.getSystemCpuLoadTicks();
+                return 0D;
+            }
+            double load = p.getSystemCpuLoadBetweenTicks(prev);
+            previousCpuTicks = p.getSystemCpuLoadTicks();
+            if (Double.isNaN(load) || Double.isInfinite(load)) {
+                return 0D;
+            }
+            return Math.max(0D, Math.min(1D, load));
+        } catch (Throwable ignored) {
+            return 0D;
+        }
+    }
+
+    private CentralProcessor getProcessor() {
+        CentralProcessor local = processor;
+        if (local != null) {
+            return local;
+        }
+        synchronized (this) {
+            if (processor == null) {
+                SystemInfo si = new SystemInfo();
+                HardwareAbstractionLayer hal = si.getHardware();
+                processor = hal.getProcessor();
+            }
+            return processor;
+        }
+    }
+}

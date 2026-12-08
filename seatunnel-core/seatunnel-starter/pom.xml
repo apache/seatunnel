@@ -28,7 +28,10 @@
     <name>SeaTunnel : Core : Starter</name>
 
     <properties>
+        <zeta.runtime.library.scope>test</zeta.runtime.library.scope>
         <hadoop3.version>3.1.4</hadoop3.version>
+        <!-- Shade replaces the main JAR. Recreate its input when only engine dependencies change. -->
+        <maven.jar.forceCreation>true</maven.jar.forceCreation>
         <netty.version>4.1.118.Final</netty.version>
     </properties>
 
@@ -63,20 +66,29 @@
 
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
+            <artifactId>seatunnel-engine-runtime</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>org.apache.seatunnel</groupId>
             <artifactId>seatunnel-engine-client</artifactId>
             <version>${project.version}</version>
+            <exclusions>
+                <exclusion>
+                    <groupId>org.apache.seatunnel</groupId>
+                    <artifactId>seatunnel-engine-hazelcast-compat</artifactId>
+                </exclusion>
+            </exclusions>
         </dependency>
+
+        <!-- The default launcher distribution includes the released adapters at runtime. -->
 
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>seatunnel-engine-core</artifactId>
+            <artifactId>seatunnel-engine-hazelcast-compat</artifactId>
             <version>${project.version}</version>
-        </dependency>
-
-        <dependency>
-            <groupId>org.apache.seatunnel</groupId>
-            <artifactId>seatunnel-engine-server</artifactId>
-            <version>${project.version}</version>
+            <scope>runtime</scope>
         </dependency>
 
         <!-- logger provider & bridges -->
@@ -86,6 +98,8 @@
             <artifactId>disruptor</artifactId>
         </dependency>
         <!-- logger provider & bridges -->
+
+        <!-- The E2E launcher uses the same loose libraries as the binary distribution. -->
 
         <!-- test -->
         <dependency>
@@ -140,6 +154,14 @@
                                     log4j-1.2-api(log4j1.x to log4j2.x bridge)
                                     jcl-over-slf4j(commons-logging to slf4j bridge)
                             -->
+                            <!-- The distribution installs these as separate lib/ artifacts. -->
+                            <exclude>org.apache.seatunnel:seatunnel-engine-cluster-hazelcast</exclude>
+                            <exclude>org.apache.seatunnel:imap-storage-file</exclude>
+                            <exclude>org.apache.seatunnel:checkpoint-storage-local-file</exclude>
+                            <exclude>org.apache.seatunnel:checkpoint-storage-hdfs</exclude>
+                            <exclude>org.apache.seatunnel:seatunnel-engine-hazelcast-compat</exclude>
+                            <exclude>org.apache.seatunnel:seatunnel-shade-hazelcast</exclude>
+                            <exclude>com.hazelcast:hazelcast</exclude>
                             <exclude>org.slf4j:slf4j-jdk14</exclude>
                             <exclude>org.slf4j:slf4j-jcl</exclude>
                             <exclude>org.slf4j:slf4j-nop</exclude>
@@ -165,19 +187,54 @@
                             <shadedPattern>${seatunnel.shade.package}.engine.okio</shadedPattern>
                         </relocation>
                     </relocations>
-                    <filters combine.children="append">
-                        <filter>
-                            <artifact>com.hazelcast:hazelcast</artifact>
-                            <excludes>
-                                <exclude>THIRD-PARTY.txt</exclude>
-                                <exclude>META-INF/THIRD-PARTY.txt</exclude>
-                            </excludes>
-                        </filter>
-                    </filters>
                     <transformers>
                         <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer" />
                     </transformers>
                 </configuration>
+            </plugin>
+            <plugin>
+                <artifactId>maven-assembly-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>stage-zeta-runtime-for-e2e</id>
+                        <goals>
+                            <goal>single</goal>
+                        </goals>
+                        <phase>package</phase>
+                        <configuration>
+                            <attach>false</attach>
+                            <finalName>zeta-runtime</finalName>
+                            <appendAssemblyId>false</appendAssemblyId>
+                            <descriptors>
+                                <descriptor>src/assembly/e2e-runtime.xml</descriptor>
+                            </descriptors>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+            <!-- The vendor classifier first exists at package; clean compile/test must not resolve it. -->
+            <plugin>
+                <artifactId>maven-dependency-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>stage-zeta-vendor-for-e2e</id>
+                        <goals>
+                            <goal>copy</goal>
+                        </goals>
+                        <phase>package</phase>
+                        <configuration>
+                            <artifactItems>
+                                <artifactItem>
+                                    <groupId>org.apache.seatunnel</groupId>
+                                    <artifactId>seatunnel-engine-cluster-hazelcast</artifactId>
+                                    <version>${project.version}</version>
+                                    <classifier>vendor</classifier>
+                                    <outputDirectory>${project.build.directory}/zeta-runtime/lib</outputDirectory>
+                                </artifactItem>
+                            </artifactItems>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
         </plugins>
     </build>

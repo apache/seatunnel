@@ -67,7 +67,7 @@ public final class WorkerPodFactory extends AbstractWorkloadFactory {
         container.setCommand(
                 command(
                         memoryMb,
-                        parameters.getWorkerHazelcastConfig(),
+                        parameters.getWorkerMemberConfig(),
                         parameters.getWorkerJvmOptionsFiles(),
                         SeatunnelKubernetesApplicationWorker.class.getName(),
                         clusterName,

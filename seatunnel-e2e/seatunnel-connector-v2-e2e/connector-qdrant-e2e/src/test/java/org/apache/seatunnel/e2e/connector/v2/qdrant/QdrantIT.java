@@ -45,6 +45,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
@@ -109,36 +110,40 @@ public class QdrantIT extends TestSuiteBase implements TestResource {
                                 .build());
     }
 
+    private static <T> T await(Future<T> response) throws InterruptedException, ExecutionException {
+        return response.get();
+    }
+
     private void initSourceData(QdrantClient client) throws Exception {
-        client.createCollectionAsync(
+        await(
+                client.createCollectionAsync(
                         SOURCE_COLLECTION,
                         ImmutableMap.of(
                                 "my_vector",
                                 Collections.VectorParams.newBuilder()
                                         .setSize(4)
                                         .setDistance(Collections.Distance.Cosine)
-                                        .build()))
-                .get();
+                                        .build())));
 
-        client.createCollectionAsync(
+        await(
+                client.createCollectionAsync(
                         NUMERIC_PAYLOAD_COLLECTION,
                         ImmutableMap.of(
                                 "my_vector",
                                 Collections.VectorParams.newBuilder()
                                         .setSize(4)
                                         .setDistance(Collections.Distance.Cosine)
-                                        .build()))
-                .get();
+                                        .build())));
 
-        client.createCollectionAsync(
+        await(
+                client.createCollectionAsync(
                         SINK_COLLECTION,
                         ImmutableMap.of(
                                 "my_vector",
                                 Collections.VectorParams.newBuilder()
                                         .setSize(4)
                                         .setDistance(Collections.Distance.Cosine)
-                                        .build()))
-                .get();
+                                        .build())));
 
         List<Points.PointStruct> points = new ArrayList<>();
         for (int i = 1; i <= 10; i++) {
@@ -153,12 +158,12 @@ public class QdrantIT extends TestSuiteBase implements TestResource {
             points.add(pointStruct.build());
         }
 
-        client.upsertAsync(
+        await(
+                client.upsertAsync(
                         Points.UpsertPoints.newBuilder()
                                 .setCollectionName(SOURCE_COLLECTION)
                                 .addAllPoints(points)
-                                .build())
-                .get();
+                                .build()));
     }
 
     @AfterAll
@@ -173,7 +178,7 @@ public class QdrantIT extends TestSuiteBase implements TestResource {
             throws IOException, InterruptedException, ExecutionException {
         Container.ExecResult execResult = container.executeJob("/qdrant-to-qdrant.conf");
         Assertions.assertEquals(0, execResult.getExitCode());
-        Assertions.assertEquals(10, qdrantClient.countAsync(SINK_COLLECTION).get());
+        Assertions.assertEquals(10, await(qdrantClient.countAsync(SINK_COLLECTION)));
     }
 
     @TestTemplate
@@ -181,7 +186,7 @@ public class QdrantIT extends TestSuiteBase implements TestResource {
             throws IOException, InterruptedException, ExecutionException {
         Container.ExecResult execResult = container.executeJob("/qdrant-auth-to-qdrant.conf");
         Assertions.assertEquals(0, execResult.getExitCode());
-        Assertions.assertEquals(10, authenticatedClient.countAsync(SINK_COLLECTION).get());
+        Assertions.assertEquals(10, await(authenticatedClient.countAsync(SINK_COLLECTION)));
     }
 
     /**
@@ -196,16 +201,15 @@ public class QdrantIT extends TestSuiteBase implements TestResource {
         Container.ExecResult execResult =
                 container.executeJob("/fake_to_qdrant_numeric_payload.conf");
         Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
-        Assertions.assertEquals(5, qdrantClient.countAsync(NUMERIC_PAYLOAD_COLLECTION).get());
+        Assertions.assertEquals(5, await(qdrantClient.countAsync(NUMERIC_PAYLOAD_COLLECTION)));
 
         Points.ScrollResponse response =
-                qdrantClient
-                        .scrollAsync(
+                await(
+                        qdrantClient.scrollAsync(
                                 Points.ScrollPoints.newBuilder()
                                         .setCollectionName(NUMERIC_PAYLOAD_COLLECTION)
                                         .setLimit(10)
-                                        .build())
-                        .get();
+                                        .build()));
         List<Points.RetrievedPoint> points = response.getResultList();
         Assertions.assertEquals(5, points.size());
         for (Points.RetrievedPoint point : points) {

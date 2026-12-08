@@ -24,6 +24,7 @@ import org.apache.seatunnel.common.utils.FileUtils;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobExecutionEnvironment;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
@@ -34,9 +35,9 @@ import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.e2e.TestUtils;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
-import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinator;
-import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
+import org.apache.seatunnel.engine.server.checkpoint.PipelineCheckpointCoordinator;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
+import org.apache.seatunnel.engine.server.dag.physical.TaskGroupVertex;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 
@@ -78,20 +79,21 @@ import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.ch
  * Regression coverage for apache/seatunnel#11563 (fixed by apache/seatunnel#11565): a Worker that
  * disappears after a bounded BATCH pipeline already completed its final checkpoint, but before
  * every task of that pipeline reported FINISHED, must not fail the job with a {@code
- * NullPointerException} in {@code CheckpointCoordinator#isNoErrorCompleted()} while the pipeline is
- * restored.
+ * NullPointerException} in {@code PipelineCheckpointCoordinator#isNoErrorCompleted()} while the
+ * pipeline is restored.
  *
  * <p><b>The window.</b> When the last source subtask reports ready-to-close, the coordinator
  * triggers the {@code COMPLETED_POINT_TYPE} checkpoint. {@code
- * CheckpointCoordinator#completePendingCheckpoint} stores it as {@code latestCompletedCheckpoint}
- * and only then notifies the tasks through {@code CheckpointFinishedOperation}; the tasks close and
- * report FINISHED afterwards, and the pipeline turns FINISHED once the last of them did. A worker
- * that is lost inside that gap has RUNNING tasks on the master's books, so {@code
- * CoordinatorService#failedTaskOnMemberRemoved} marks them FAILED, the pipeline turns FAILED and
- * {@code SubPlan#restorePipeline} asks {@code CheckpointManager#isCompletedPipeline}, which reads
- * the coordinator status entry {@code checkpoint_state_<jobId>_<pipelineId>} from the running job
- * state map. On current {@code dev} nothing seeds that entry for a freshly submitted job and {@code
- * CheckpointCoordinator#updateStatus} skips persisting when the entry is missing
+ * PipelineCheckpointCoordinator#completePendingCheckpoint} stores it as {@code
+ * latestCompletedCheckpoint} and only then notifies the tasks through {@code
+ * CheckpointFinishedOperation}; the tasks close and report FINISHED afterwards, and the pipeline
+ * turns FINISHED once the last of them did. A worker that is lost inside that gap has RUNNING tasks
+ * on the master's books, so {@code CoordinatorService#failedTaskOnMemberRemoved} marks them FAILED,
+ * the pipeline turns FAILED and {@code SubPlan#restorePipeline} asks {@code
+ * JobCheckpointManager#isCompletedPipeline}, which reads the coordinator status entry {@code
+ * checkpoint_state_<jobId>_<pipelineId>} from the running job state map. On current {@code dev}
+ * nothing seeds that entry for a freshly submitted job and {@code
+ * PipelineCheckpointCoordinator#updateStatus} skips persisting when the entry is missing
  * (apache/seatunnel#10687), so the read yields {@code null}; before apache/seatunnel#11565 the
  * method dereferenced it and the job failed once the retries were exhausted, now the missing state
  * counts as "not completed" and the normal restore path continues.
@@ -111,12 +113,13 @@ import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.ch
  * FinalCheckpointCloseHoldSink}, whose writer parks inside {@code close()} on {@link
  * FinalCheckpointCloseHoldGate}. Because a sink task closes its writer only after the final
  * checkpoint was completed and notified, the held task keeps the pipeline RUNNING exactly inside
- * the window. The test polls the master's own {@link CheckpointCoordinator#isCompleted()} plus the
- * gate until both confirm the window is open, shuts down the worker that hosts the held task, waits
- * until the master booked a pipeline restore, and only then releases the writer and starts a
- * replacement worker (the "service manager restarts the worker" step of the issue). The job must
- * still finish with every row exactly once, the pipeline must have gone through a restore, and no
- * {@code NullPointerException} from {@code isNoErrorCompleted()} may be logged by the engine.
+ * the window. The test polls the master's own {@link PipelineCheckpointCoordinator#isCompleted()}
+ * plus the gate until both confirm the window is open, shuts down the worker that hosts the held
+ * task, waits until the master booked a pipeline restore, and only then releases the writer and
+ * starts a replacement worker (the "service manager restarts the worker" step of the issue). The
+ * job must still finish with every row exactly once, the pipeline must have gone through a restore,
+ * and no {@code NullPointerException} from {@code isNoErrorCompleted()} may be logged by the
+ * engine.
  */
 @Slf4j
 public class SplitClusterWorkerRestartAfterFinalCheckpointIT {
@@ -170,7 +173,8 @@ public class SplitClusterWorkerRestartAfterFinalCheckpointIT {
 
     /**
      * Fragment identifying that a captured NullPointerException originated from {@code
-     * CheckpointCoordinator#isNoErrorCompleted()}, i.e. the exact regression this test guards.
+     * PipelineCheckpointCoordinator#isNoErrorCompleted()}, i.e. the exact regression this test
+     * guards.
      */
     private static final String RESTORE_CHECK_SIGNATURE = "isNoErrorCompleted";
 
@@ -239,7 +243,7 @@ public class SplitClusterWorkerRestartAfterFinalCheckpointIT {
             List<SubPlan> pipelines = jobMaster.getPhysicalPlan().getPipelineList();
             Assertions.assertEquals(1, pipelines.size(), "The test job must have one pipeline");
             SubPlan pipeline = pipelines.get(0);
-            CheckpointCoordinator coordinator =
+            PipelineCheckpointCoordinator coordinator =
                     jobMaster
                             .getCheckpointManager()
                             .getCheckpointCoordinator(pipeline.getPipelineId());
@@ -263,7 +267,7 @@ public class SplitClusterWorkerRestartAfterFinalCheckpointIT {
                                         runningVertices(pipeline).size(),
                                         "Exactly one task must still be RUNNING after the final checkpoint");
                             });
-            PhysicalVertex heldVertex = runningVertices(pipeline).get(0);
+            TaskGroupVertex heldVertex = runningVertices(pipeline).get(0);
             Assertions.assertTrue(
                     pipeline.getPhysicalVertexList().contains(heldVertex),
                     "The task still RUNNING after the final checkpoint must be the held sink task");
@@ -282,9 +286,10 @@ public class SplitClusterWorkerRestartAfterFinalCheckpointIT {
                     coordinator.getCheckpointStateImapKey(),
                     coordinatorStateEntry,
                     heldVertex.getTaskFullName(),
-                    heldVertex.getCurrentExecutionAddress());
+                    heldVertex.executionEndpoint());
 
-            Address heldAddress = heldVertex.getCurrentExecutionAddress();
+            Address heldAddress =
+                    HazelcastMemberEndpoints.toAddress(heldVertex.executionEndpoint());
             HazelcastInstanceImpl workerToKill = findWorker(heldAddress, workerNode1, workerNode2);
 
             CompletableFuture<JobResult> completeFuture =
@@ -468,7 +473,7 @@ public class SplitClusterWorkerRestartAfterFinalCheckpointIT {
         return getSeaTunnelServer(activeMaster).getCoordinatorService().getJobMaster(jobId);
     }
 
-    private static List<PhysicalVertex> runningVertices(SubPlan pipeline) {
+    private static List<TaskGroupVertex> runningVertices(SubPlan pipeline) {
         return Stream.concat(
                         pipeline.getCoordinatorVertexList().stream(),
                         pipeline.getPhysicalVertexList().stream())

@@ -33,17 +33,9 @@ public final class ClusterClientServiceLoader {
      */
     @SuppressWarnings("unchecked")
     public <ID> ApplicationClusterDescriptorFactory<ID> getClusterClientFactory(DeployType type) {
-        ApplicationClusterDescriptorFactory<?> deployerFactory = null;
-        for (ApplicationClusterDescriptorFactory<?> factory :
-                ServiceLoader.load(ApplicationClusterDescriptorFactory.class)) {
-            if (factory.getDeployType() == type) {
-                if (deployerFactory != null) {
-                    throw new IllegalStateException(
-                            "Multiple application deployment providers for " + type);
-                }
-                deployerFactory = factory;
-            }
-        }
+        ApplicationClusterDescriptorFactory<?> deployerFactory =
+                ApplicationPlatformLoader.find(
+                        type, ServiceLoader.load(ApplicationClusterDescriptorFactory.class));
         if (deployerFactory == null) {
             throw new IllegalArgumentException(
                     "No application deployment provider for "

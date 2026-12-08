@@ -24,6 +24,7 @@ import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.master.JobHistory;
 import org.apache.seatunnel.engine.server.master.JobHistoryService;
 
 import org.openjdk.jmh.annotations.Level;
@@ -53,7 +54,7 @@ public class IMapJobGrowthBenchmarkWorkload {
     private JobInfo runningJobInfo;
     private JobHistoryService.JobState finishedJobState;
     private JobMetrics finishedJobMetrics;
-    private JobHistoryService jobHistoryService;
+    private JobHistory jobHistoryService;
 
     private IMap<Long, JobInfo> runningJobInfoMap;
     private IMap<Object, Object> runningJobStateMap;

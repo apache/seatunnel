@@ -38,7 +38,7 @@ import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
-import org.apache.seatunnel.engine.server.master.JobHistoryService;
+import org.apache.seatunnel.engine.server.master.JobHistory;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 
@@ -231,13 +231,13 @@ public class FailedRestoreWriterIT {
 
             SeaTunnelServer seaTunnelServer = seaTunnelServer(node);
             CoordinatorService coordinatorService = seaTunnelServer.getCoordinatorService();
-            JobHistoryService jobHistoryService = coordinatorService.getJobHistoryService();
+            JobHistory jobHistoryService = coordinatorService.getJobHistoryService();
             Awaitility.await()
                     .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .pollInterval(200, TimeUnit.MILLISECONDS)
                     .untilAsserted(
                             () -> {
-                                JobHistoryService.JobState historyState =
+                                JobHistory.JobState historyState =
                                         jobHistoryService.getJobDetailState(jobId);
                                 Assertions.assertNotNull(
                                         historyState,

@@ -33,7 +33,7 @@
         <build.node.version>v16.13.2</build.node.version>
         <build.npm.version>8.1.2</build.npm.version>
         <nodemodules.dir>node_modules</nodemodules.dir>
-        <dist.dir>../seatunnel-engine-server/src/main/resources/ui</dist.dir>
+        <dist.dir>../seatunnel-engine-runtime/src/main/resources/ui</dist.dir>
         <deployed.dir>.deployed</deployed.dir>
         <skip.ui>false</skip.ui>
     </properties>

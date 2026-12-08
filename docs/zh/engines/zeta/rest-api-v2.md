@@ -2040,3 +2040,36 @@ Checkpoint 信息字段：
 
 **注意：** 当 `isStartWithSavePoint: true` 时必须提供 `jobId`；不提供 `jobId` 会导致请求失败，报错信息为
 `Please provide jobId when start with save point.`
+
+## Zeta 作业控制 RPC
+
+`org.apache.seatunnel:seatunnel-engine-rpc-core` Java 客户端使用 REST API 已有的 Jetty 监听器、认证过滤器和 TLS 配置。URI 包含配置的上下文路径及 `/zeta/rpc` 后缀。客户端可单独传入 `java.net.Authenticator` 提供 HTTP 认证信息。
+
+```java
+ZetaRpcClient rpc = new ZetaRpcClient(
+        URI.create("https://engine.example.com:8443/zeta/rpc"), Duration.ofSeconds(10));
+if (rpc.supportsProtocol()) {
+    rpc.submitJob(jobId, jsonJobConfig);   // 未使用的正数作业 ID、UTF-8 JSON 字节
+    String status = rpc.getJobStatus(jobId);
+    rpc.cancelJob(jobId, false);           // true 表示强制停止
+}
+```
+
+发行包的 CLI 也提供这三个命令。需要 HTTP Basic 认证时，在进程环境中同时设置
+`SEATUNNEL_RPC_USERNAME` 和 `SEATUNNEL_RPC_PASSWORD`。连接和读取超时均为 30 秒。
+
+```bash
+bin/seatunnel.sh rpc https://engine.example.com:8443/zeta/rpc submit 42001 job.json
+bin/seatunnel.sh rpc https://engine.example.com:8443/zeta/rpc status 42001
+bin/seatunnel.sh rpc https://engine.example.com:8443/zeta/rpc cancel 42001
+```
+
+`OPTIONS /zeta/rpc` 返回 `Zeta-Rpc-Version: 1` 表示支持此协议。客户端在提交和取消前协商版本。可继续使用 3.1.0 客户端访问 3.1.0 服务端。如果提交或取消超时、连接断开，先使用相同的作业 ID 查询状态，服务端可能已经接收了请求。
+
+`POST /zeta/rpc` 携带一帧，媒体类型为 `application/vnd.apache.seatunnel.zeta-rpc`。版本 1 的帧头包含四个 ASCII 字节 `ZETA`、16 位版本号、16 位消息类型、64 位正数作业 ID，整数均采用网络字节序。响应回传作业 ID。版本 1 内已定义的消息 ID 和字段布局保持稳定。
+
+| 命令 | 请求 / 响应类型 | 帧头后的请求内容 | 帧头后的响应内容 |
+|---|---|---|---|
+| 查询状态 | 1 / 2 | 空 | 一个无符号字节的长度及 ASCII 状态名（1 至 64 字节） |
+| 提交作业 | 3 / 4 | 32 位长度及 UTF-8 JSON 作业配置（1 字节至 1 MiB） | 空，表示已接收 |
+| 取消作业 | 5 / 6 | 一个字节，0 为常规取消，1 为强制停止 | 空，表示已接收 |

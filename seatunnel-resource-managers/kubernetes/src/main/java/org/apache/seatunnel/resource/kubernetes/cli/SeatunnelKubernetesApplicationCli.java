@@ -17,22 +17,23 @@
 
 package org.apache.seatunnel.resource.kubernetes.cli;
 
-import org.apache.seatunnel.engine.common.config.ConfigProvider;
-import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
-import org.apache.seatunnel.engine.common.config.SeatunnelApplicationConfig;
+import org.apache.seatunnel.engine.common.config.EngineConfig;
+import org.apache.seatunnel.engine.common.config.EngineYaml;
 import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
 import org.apache.seatunnel.engine.common.runtime.DeployType;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
-import org.apache.seatunnel.engine.server.application.ApplicationJobRunner;
-import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
+import org.apache.seatunnel.engine.config.ApplicationConfiguration;
+import org.apache.seatunnel.engine.config.MemberConfiguration;
+import org.apache.seatunnel.engine.server.EngineMember;
+import org.apache.seatunnel.engine.server.RunningSeaTunnelServer;
+import org.apache.seatunnel.engine.server.ZetaMemberLauncher;
+import org.apache.seatunnel.engine.server.application.MemberApplicationRunner;
+import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDeployment;
 import org.apache.seatunnel.resource.kubernetes.KubernetesResourceManagerDriver;
 import org.apache.seatunnel.resource.kubernetes.config.KubernetesApplicationConfig;
 import org.apache.seatunnel.resource.kubernetes.config.KubernetesOptions;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.KubernetesClientFactory;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.KubernetesConstants;
 
-import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.Collections;
@@ -58,9 +59,9 @@ public final class SeatunnelKubernetesApplicationCli {
                             System.getenv(KubernetesConstants.SPECIFICATION_ENV));
             ApplicationSpecification specification = parameters.getSpecification();
             log.debug("Loaded application specification {}", specification.getName());
-            SeaTunnelConfig engineConfiguration = configureEngine(id, specification);
+            MemberConfiguration engineConfiguration = configureEngine(id, specification);
             KubernetesResourceManagerDriver driver = createDriver(parameters, id, clusterName(id));
-            HazelcastInstanceImpl master =
+            RunningSeaTunnelServer master =
                     startMaster(engineConfiguration, specification, id, driver);
             log.info("Master started for Kubernetes application {}", id);
             runJob(specification, master, driver);
@@ -85,43 +86,38 @@ public final class SeatunnelKubernetesApplicationCli {
     }
 
     /**
-     * Builds the isolated Hazelcast cluster name for one application.
+     * Builds the isolated application cluster name for one application.
      *
      * @param id Kubernetes application ID
      * @return cluster name shared only by this application's master and workers
      */
     private static String clusterName(String id) {
-        return SeatunnelApplicationConfig.clusterName(id);
+        return ApplicationConfiguration.clusterName(id);
     }
 
     /**
-     * Prepares the master's Engine and Hazelcast configuration.
+     * Prepares the master's engine and cluster configuration.
      *
      * @param id Kubernetes application ID used for the cluster name
      * @param specification resolved application fields
      * @return configuration ready for master startup
      */
-    private static SeaTunnelConfig configureEngine(
+    private static MemberConfiguration configureEngine(
             String id, ApplicationSpecification specification) {
-        SeaTunnelConfig engineConfiguration = ConfigProvider.locateAndGetSeaTunnelConfig();
-        SeatunnelApplicationConfig.configure(
+        MemberConfiguration engineConfiguration = EngineYaml.load(EngineConfig.ClusterRole.MASTER);
+        ApplicationConfiguration.configure(
                 engineConfiguration,
                 clusterName(id),
                 null,
                 specification.getWorkerSpecification().getSlots());
-        SeatunnelApplicationConfig.configureCheckpointRetention(engineConfiguration);
-        engineConfiguration
-                .getHazelcastConfig()
-                .getNetworkConfig()
-                .setPort(specification.getMasterPort())
-                .setPortAutoIncrement(false);
+        ApplicationConfiguration.configureCheckpointRetention(engineConfiguration);
         String host = System.getenv(KubernetesConstants.MASTER_HOST_ENV);
-        if (host != null && !host.trim().isEmpty()) {
-            engineConfiguration
-                    .getHazelcastConfig()
-                    .getNetworkConfig()
-                    .setPublicAddress(masterAddress(host, specification.getMasterPort()));
-        }
+        String publicAddress =
+                host == null || host.trim().isEmpty()
+                        ? null
+                        : masterAddress(host, specification.getMasterPort());
+        engineConfiguration.setApplicationMasterEndpoint(
+                specification.getMasterPort(), publicAddress);
         return engineConfiguration;
     }
 
@@ -130,7 +126,7 @@ public final class SeatunnelKubernetesApplicationCli {
      *
      * @param parameters resolved Kubernetes settings
      * @param id Kubernetes application ID
-     * @param clusterName isolated Hazelcast cluster name
+     * @param clusterName isolated application cluster name
      * @return driver that owns the in-cluster SDK connection
      */
     private static KubernetesResourceManagerDriver createDriver(
@@ -147,24 +143,25 @@ public final class SeatunnelKubernetesApplicationCli {
     }
 
     /**
-     * Starts the Hazelcast master and closes the driver if startup fails.
+     * Starts the application master and closes the driver if startup fails.
      *
-     * @param engineConfiguration prepared Engine/Hazelcast configuration
+     * @param engineConfiguration prepared engine and cluster configuration
      * @param specification resolved application fields
      * @param id Kubernetes application ID
      * @param driver resource manager driver owned by the master
-     * @return started Hazelcast master instance
+     * @return running application master
      */
-    private static HazelcastInstanceImpl startMaster(
-            SeaTunnelConfig engineConfiguration,
+    private static RunningSeaTunnelServer startMaster(
+            MemberConfiguration engineConfiguration,
             ApplicationSpecification specification,
             String id,
             KubernetesResourceManagerDriver driver) {
         try {
-            return SeaTunnelServerStarter.createHazelcastInstance(
+            return ZetaMemberLauncher.start(
                     engineConfiguration,
                     null,
-                    new ResourceManagerFactory(DeployType.KUBERNETES, id, specification, driver));
+                    new ResourceManagerDeployment(
+                            DeployType.KUBERNETES, id, specification, driver));
         } catch (Exception failure) {
             try {
                 driver.close();
@@ -179,26 +176,25 @@ public final class SeatunnelKubernetesApplicationCli {
      * Runs the application job and releases driver and master resources afterwards.
      *
      * @param specification resolved application fields
-     * @param master started Hazelcast master instance
+     * @param master running application master
      * @param driver resource manager driver to close during cleanup
      */
     private static void runJob(
             ApplicationSpecification specification,
-            HazelcastInstanceImpl master,
+            RunningSeaTunnelServer master,
             KubernetesResourceManagerDriver driver)
             throws Exception {
-        SeaTunnelServer server =
-                master.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+        EngineMember server = master.getServer();
         CountDownLatch stopped = new CountDownLatch(1);
         Thread shutdown = shutdownHook(stopped);
         try {
             Runtime.getRuntime().addShutdownHook(shutdown);
-            new ApplicationJobRunner(server, specification).run();
+            new MemberApplicationRunner(server, specification).run();
         } finally {
             removeShutdownHook(shutdown);
             closeDriverIfNeeded(server, driver);
             try {
-                master.shutdown();
+                master.close();
             } finally {
                 stopped.countDown();
             }
@@ -247,7 +243,7 @@ public final class SeatunnelKubernetesApplicationCli {
      * @param driver driver to close if cleanup ownership belongs to this process
      */
     private static void closeDriverIfNeeded(
-            SeaTunnelServer server, KubernetesResourceManagerDriver driver) throws Exception {
+            EngineMember server, KubernetesResourceManagerDriver driver) throws Exception {
         try {
             if (server.getCoordinatorService().getInitializedResourceManager() == null) {
                 driver.close();
@@ -264,7 +260,7 @@ public final class SeatunnelKubernetesApplicationCli {
      *
      * @param host master host or IP address
      * @param port master port
-     * @return host:port endpoint suitable for Hazelcast public address configuration
+     * @return host:port endpoint suitable for the advertised cluster address
      */
     private static String masterAddress(String host, int port) {
         String formattedHost = host.contains(":") ? "[" + host + "]" : host;

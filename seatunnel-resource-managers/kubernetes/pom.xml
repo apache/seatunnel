@@ -24,12 +24,18 @@
         <version>${revision}</version>
         <relativePath>../pom.xml</relativePath>
     </parent>
-    <artifactId>seatunnel-resource-manager-kubernetes</artifactId>
-    <name>SeaTunnel : Resource Managers : Kubernetes</name>
+    <artifactId>seatunnel-resource-manager-kubernetes-runtime</artifactId>
+    <name>SeaTunnel : Resource Managers : Kubernetes Runtime</name>
     <dependencies>
+        <!-- InformerPodWatch and the shaded Kubernetes client use the SDK's Gson API. -->
+        <dependency>
+            <groupId>com.google.code.gson</groupId>
+            <artifactId>gson</artifactId>
+            <version>2.10.1</version>
+        </dependency>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>seatunnel-engine-common</artifactId>
+            <artifactId>seatunnel-engine-runtime</artifactId>
             <version>${project.version}</version>
             <scope>provided</scope>
         </dependency>
@@ -38,12 +44,25 @@
             <artifactId>seatunnel-engine-client</artifactId>
             <version>${project.version}</version>
             <scope>provided</scope>
+            <exclusions>
+                <exclusion>
+                    <groupId>org.apache.seatunnel</groupId>
+                    <artifactId>seatunnel-engine-common</artifactId>
+                </exclusion>
+            </exclusions>
         </dependency>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>seatunnel-engine-server</artifactId>
+            <artifactId>seatunnel-engine-common</artifactId>
             <version>${project.version}</version>
-            <scope>provided</scope>
+            <scope>test</scope>
+            <exclusions>
+                <!-- The embedded server's Hadoop bundle contains an older copy of Okio. -->
+                <exclusion>
+                    <groupId>org.apache.seatunnel</groupId>
+                    <artifactId>seatunnel-shade-hadoop3-uber</artifactId>
+                </exclusion>
+            </exclusions>
         </dependency>
         <dependency>
             <groupId>io.kubernetes</groupId>

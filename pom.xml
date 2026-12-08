@@ -60,6 +60,8 @@
     <properties>
         <!--todo The classification is too confusing, reclassify by type-->
         <revision>3.1.1-SNAPSHOT</revision>
+        <!-- Freeze the engine version in the published parent for external storage plugins. -->
+        <seatunnel.storage.plugin.version>${revision}</seatunnel.storage.plugin.version>
         <seatunnel.config.shade.version>2.1.1</seatunnel.config.shade.version>
         <!-- The seatunnel shade version  e.g. ${seatunnel.shade.hazelcast.version}-${seatunnel.shade.version} -->
         <seatunnel.shade.version>3.0.1</seatunnel.shade.version>
@@ -358,7 +360,8 @@
             <dependency>
                 <groupId>org.apache.seatunnel</groupId>
                 <artifactId>seatunnel-config-shade</artifactId>
-                <version>${project.version}</version>
+                <!-- release:prepare updates revision here for both the tag and the next development version. -->
+                <version>${revision}</version>
             </dependency>
             <dependency>
                 <groupId>commons-codec</groupId>

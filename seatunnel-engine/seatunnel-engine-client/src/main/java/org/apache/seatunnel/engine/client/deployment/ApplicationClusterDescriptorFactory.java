@@ -31,7 +31,7 @@ import java.util.Map;
  * discovery. Exactly one factory may advertise a given deployment type on the selected classpath.
  */
 @Experimental
-public interface ApplicationClusterDescriptorFactory<ID> {
+public interface ApplicationClusterDescriptorFactory<ID> extends ApplicationPlatformFactory<ID> {
 
     /** @return the external resource platform handled by this provider */
     DeployType getDeployType();
