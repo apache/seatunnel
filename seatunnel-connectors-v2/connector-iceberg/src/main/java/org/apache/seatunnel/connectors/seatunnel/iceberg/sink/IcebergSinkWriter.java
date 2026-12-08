@@ -30,6 +30,7 @@ import org.apache.seatunnel.api.table.schema.event.RestoreTableSchemaEvent;
 import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
 import org.apache.seatunnel.api.table.schema.handler.DataTypeChangeEventDispatcher;
 import org.apache.seatunnel.api.table.schema.handler.DataTypeChangeEventHandler;
+import org.apache.seatunnel.api.table.type.RowKind;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.IcebergTableLoader;
@@ -100,6 +101,11 @@ public class IcebergSinkWriter
 
     @Override
     public void write(SeaTunnelRow element) throws IOException {
+        if (config.isOverwriteModeEnabled() && element.getRowKind() != RowKind.INSERT) {
+            throw new IllegalArgumentException(
+                    "iceberg.table.overwrite-mode-enabled only supports INSERT rows, received "
+                            + element.getRowKind());
+        }
         tryCreateRecordWriter();
         writer.write(element, rowType);
     }
