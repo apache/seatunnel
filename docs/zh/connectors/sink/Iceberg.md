@@ -84,6 +84,7 @@ libfb303-xxx.jar
 | iceberg.table.primary-keys             | string  | 否   | -                            | 用于标识表中一行数据的主键列列表，默认情况下以逗号分隔                                                                                                                                                                                       |
 | iceberg.table.partition-keys           | string  | 否   | -                            | 创建表时使用的分区字段列表，默认情况下以逗号分隔。多表场景可使用占位符 `${partition_keys}`                                                                                                                                                 |
 | iceberg.table.upsert-mode-enabled      | boolean | 否   | false                        | 设置为 `true` 以启用 upsert 模式，默认值为 `false`                                                                                                                                                                             |
+| iceberg.table.overwrite-mode-enabled   | boolean | 否   | false                        | 用批处理任务的输入数据原子替换目标表或分支的数据 |
 | schema_save_mode                       | Enum    | 否   | CREATE_SCHEMA_WHEN_NOT_EXIST | schema 变更方式, 请参考下面的 `schema_save_mode`                                                                                                                                                                            |
 | data_save_mode                         | Enum    | 否   | APPEND_DATA                  | 数据写入方式, 请参考下面的 `data_save_mode`                                                                                                                                                                                   |
 | custom_sql                             | string  | 当 `data_save_mode` 为 `CUSTOM_PROCESSING` 时是 | -                            | `CUSTOM_PROCESSING` 数据写入方式使用的自定义 `delete` SQL，例如 `delete from ... where ...`。                                                                                                                                       |
@@ -129,6 +130,12 @@ iceberg.table.auto-create-props = {
 ### iceberg.table.partition-keys [string]
 
 使用英文逗号分隔多个分区字段，例如 `dt,region`，也可以使用 Iceberg transform，例如 `days(ts)`。多表写入场景可以使用 `${partition_keys}` 占位符，从上游表元信息中取分区字段。
+
+### iceberg.table.overwrite-mode-enabled [boolean]
+
+设置为 `true` 时，在一个 Iceberg 快照中替换目标表或分支的全部数据。输入为空时，保留现有数据，且不会创建数据快照。
+
+此模式要求使用 `job.mode = BATCH` 并关闭周期性检查点，输入只能包含 `INSERT` 行。请保持 `data_save_mode = APPEND_DATA` 和 `iceberg.table.upsert-mode-enabled = false`。请选择其他 schema 保存模式，因为 `RECREATE_SCHEMA` 会在写入前删除已有表。
 
 ### iceberg.table.commit-branch [string]
 

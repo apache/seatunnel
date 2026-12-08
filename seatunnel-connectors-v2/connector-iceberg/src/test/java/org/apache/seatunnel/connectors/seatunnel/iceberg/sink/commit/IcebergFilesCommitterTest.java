@@ -331,11 +331,122 @@ class IcebergFilesCommitterTest {
         assertEquals(1, Iterables.size(table.snapshots()));
     }
 
+    @Test
+    void overwriteReplacesBranchFilesAndReplaysWithoutNewSnapshot() {
+        DataFile oldFile = dataFile("old");
+        table.newAppend().appendFile(oldFile).commit();
+        Snapshot main = table.currentSnapshot();
+        String branch = "overwrite-branch";
+        table.manageSnapshots().createBranch(branch, main.snapshotId()).commit();
+        DeleteFile oldDelete =
+                FileMetadata.deleteFileBuilder(table.spec())
+                        .ofEqualityDeletes(1)
+                        .withPath("in-memory://bucket/old-delete.parquet")
+                        .withFileSizeInBytes(128)
+                        .withRecordCount(1)
+                        .build();
+        table.newRowDelta().toBranch(branch).addDeletes(oldDelete).commit();
+        Snapshot previous = table.snapshot(branch);
+        List<WriteResult> payload = results(dataFile("replacement"));
+        IcebergFilesCommitter overwriteCommitter = newCommitter(branch, true);
+
+        overwriteCommitter.doCommit(payload, 42);
+
+        Snapshot replacement = table.snapshot(branch);
+        assertEquals(previous.snapshotId(), replacement.parentId().longValue());
+        assertEquals(main.snapshotId(), table.currentSnapshot().snapshotId());
+        assertEquals(
+                dataFile("replacement").location(),
+                Iterables.getOnlyElement(replacement.addedDataFiles(table.io())).location());
+        assertEquals(
+                oldFile.location(),
+                Iterables.getOnlyElement(replacement.removedDataFiles(table.io())).location());
+        assertEquals(
+                oldDelete.location(),
+                Iterables.getOnlyElement(replacement.removedDeleteFiles(table.io())).location());
+        assertNotNull(replacement.summary().get(IcebergFilesCommitter.SNAPSHOT_PROPERTY_COMMIT_ID));
+        assertTrue(overwriteCommitter.isAlreadyCommitted(42, payload));
+
+        newCommitter(branch, true).doCommit(payload, 42);
+
+        assertEquals(replacement.snapshotId(), table.snapshot(branch).snapshotId());
+    }
+
+    @Test
+    void overwriteRejectsPendingDeleteFilesAndPreservesTheSnapshot() {
+        DataFile original = dataFile("old");
+        committer.doCommit(results(original), 1);
+        long snapshotId = table.currentSnapshot().snapshotId();
+        DeleteFile pendingDelete =
+                FileMetadata.deleteFileBuilder(table.spec())
+                        .ofEqualityDeletes(1)
+                        .withPath("in-memory://bucket/pending-delete.parquet")
+                        .withFileSizeInBytes(128)
+                        .withRecordCount(1)
+                        .build();
+        List<WriteResult> payload =
+                Collections.singletonList(
+                        new WriteResult(
+                                Collections.emptyList(),
+                                Collections.singletonList(pendingDelete),
+                                null));
+        IcebergFilesCommitter overwriteCommitter = newCommitter(null, true);
+
+        IllegalArgumentException error =
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () -> overwriteCommitter.doCommit(payload, 42));
+
+        assertTrue(error.getMessage().contains("cannot commit delete files for table ns.tbl"));
+        assertEquals(snapshotId, table.currentSnapshot().snapshotId());
+    }
+
+    @Test
+    void overwriteRejectsMultipleGroupsBeforePublishingAnyFiles() {
+        committer.doCommit(results(dataFile("old")), 1);
+        long snapshotId = table.currentSnapshot().snapshotId();
+        IcebergFilesCommitter overwriteCommitter = newCommitter(null, true);
+        List<List<WriteResult>> groups =
+                Arrays.asList(results(dataFile("first")), results(dataFile("second")));
+
+        IcebergConnectorException error =
+                assertThrows(
+                        IcebergConnectorException.class,
+                        () -> overwriteCommitter.doCommitInOrder(groups, 2));
+
+        assertEquals(IcebergConnectorErrorCode.INVALID_COMMIT_GROUP, error.getSeaTunnelErrorCode());
+        assertEquals(snapshotId, table.currentSnapshot().snapshotId());
+    }
+
+    @Test
+    void overwriteRejectsPartiallyPublishedPayload() {
+        IcebergFilesCommitter overwriteCommitter = newCommitter(null, true);
+        List<WriteResult> first = results(dataFile("published"));
+        overwriteCommitter.doCommit(first, 1);
+        long snapshotId = table.currentSnapshot().snapshotId();
+        List<WriteResult> mixed = Arrays.asList(first.get(0), results(dataFile("pending")).get(0));
+
+        IcebergConnectorException error =
+                assertThrows(
+                        IcebergConnectorException.class,
+                        () -> overwriteCommitter.doCommit(mixed, 2));
+
+        assertEquals(
+                IcebergConnectorErrorCode.COMMIT_PUBLICATION_STATE_UNCERTAIN,
+                error.getSeaTunnelErrorCode());
+        assertEquals(snapshotId, table.currentSnapshot().snapshotId());
+    }
+
     private IcebergFilesCommitter newCommitter(String branch) {
+        return newCommitter(branch, false);
+    }
+
+    private IcebergFilesCommitter newCommitter(String branch, boolean overwrite) {
         Map<String, Object> config = new HashMap<>();
         config.put("catalog_name", "test");
         config.put("namespace", "ns");
         config.put("table", "tbl");
+        config.put("iceberg.table.overwrite-mode-enabled", overwrite);
         config.put(
                 "iceberg.catalog.config",
                 Map.of("type", "hadoop", "warehouse", "file:///tmp/test"));
