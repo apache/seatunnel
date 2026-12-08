@@ -496,6 +496,23 @@ public class SqlServerConnection extends JdbcConnection {
                 databaseName, changeTables, intervalFromLsn, intervalToLsn, false, consumer);
     }
 
+    /**
+     * Reads CDC changes within the inclusive LSN range. For bounded backfill, the lower bound is
+     * adjusted to each capture instance's start LSN. The query checks its upper bound against the
+     * current CDC maximum and checks the actual lower bounds against the retained CDC range before
+     * and after consuming the results. A failure after consumption invalidates the interval even
+     * if the consumer has already received rows. Unbounded reads retain the regular streaming
+     * behavior.
+     *
+     * @param databaseName the source database
+     * @param changeTables the capture instances to query
+     * @param intervalFromLsn the inclusive lower bound of the requested query interval
+     * @param intervalToLsn the inclusive upper bound of the requested query interval
+     * @param boundedRead whether to enforce bounded backfill range validation
+     * @param consumer the consumer of the query result sets
+     * @throws SQLException if the query fails or bounded backfill cannot validate the range
+     * @throws InterruptedException if result consumption is interrupted
+     */
     public void getChangesForTables(
             String databaseName,
             SqlServerChangeTable[] changeTables,

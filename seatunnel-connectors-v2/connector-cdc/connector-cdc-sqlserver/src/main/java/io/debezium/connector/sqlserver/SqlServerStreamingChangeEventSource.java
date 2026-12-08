@@ -859,6 +859,11 @@ public class SqlServerStreamingChangeEventSource
         return false;
     }
 
+    /**
+     * Allows bounded backfill to cap the inclusive query upper bound at its snapshot HIGH. The
+     * default leaves regular streaming unchanged. This hook only changes the query range; it does
+     * not change the offset of any CDC row.
+     */
     protected Lsn limitQueryUpperBound(Lsn toLsn) {
         return toLsn;
     }
