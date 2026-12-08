@@ -22,6 +22,7 @@ import org.apache.seatunnel.architecture.rules.ConnectorMultiTableWriterRules;
 import org.apache.seatunnel.architecture.rules.ConnectorOptionRules;
 import org.apache.seatunnel.architecture.rules.FactoryRegistrationRules;
 import org.apache.seatunnel.architecture.rules.LibraryDependencyRules;
+import org.apache.seatunnel.architecture.rules.PluginFactoryRules;
 
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -29,10 +30,6 @@ import org.junit.jupiter.api.TestInstance;
 
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
-import com.tngtech.archunit.core.domain.JavaModifier;
-import com.tngtech.archunit.lang.ArchCondition;
-import com.tngtech.archunit.lang.ConditionEvents;
-import com.tngtech.archunit.lang.SimpleConditionEvent;
 
 import java.io.IOException;
 import java.nio.file.FileVisitResult;
@@ -53,8 +50,6 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.stream.Collectors;
 
-import static com.tngtech.archunit.base.DescribedPredicate.describe;
-import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static org.apache.seatunnel.utils.ArchitectureClasses.importClasses;
 import static org.apache.seatunnel.utils.ArchitectureClasses.productionOutput;
 import static org.apache.seatunnel.utils.ArchitectureClasses.repositoryRoot;
@@ -73,8 +68,6 @@ class ConnectorArchitectureTest {
     // by auto-registering its unused catalog factory as part of this rule.
     private static final String HIGHGO_CATALOG_FACTORY =
             "org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.highgo.HighGoCatalogFactory";
-    private static final String SOURCE = "org.apache.seatunnel.api.source.SeaTunnelSource";
-    private static final String SINK = "org.apache.seatunnel.api.sink.SeaTunnelSink";
 
     private List<Path> connectorOutputs;
     private JavaClasses compiledConnectors;
@@ -96,10 +89,7 @@ class ConnectorArchitectureTest {
                                 productionOutput(CONNECTOR_MODULES + "/connector-fake"),
                                 productionOutput(CONNECTOR_MODULES + "/connector-console"))
                         .that(JavaClass.Predicates.resideInAPackage(CONNECTOR_PACKAGES));
-        Set<String> classNames =
-                connectors.stream().map(JavaClass::getSimpleName).collect(Collectors.toSet());
-        requireOptionsFor(connectors, classNames, SOURCE);
-        requireOptionsFor(connectors, classNames, SINK);
+        ConnectorOptionRules.checkCompiledClasses(connectors);
         LibraryDependencyRules.check(connectors);
     }
 
@@ -138,7 +128,7 @@ class ConnectorArchitectureTest {
                         .flatMap(Set::stream)
                         .collect(Collectors.toSet());
         registered.addAll(
-                PluginFactorySpecificationTest.readProviders(
+                PluginFactoryRules.readProviders(
                         FactoryRegistrationRules.serviceFile(productionOutput("seatunnel-api"))));
         ConnectorMultiTableWriterRules.check(compiledConnectors(), registered);
     }
@@ -161,7 +151,7 @@ class ConnectorArchitectureTest {
             for (Path output : connectorOutputs()) {
                 registrations.put(
                         output,
-                        PluginFactorySpecificationTest.readProviders(
+                        PluginFactoryRules.readProviders(
                                 FactoryRegistrationRules.serviceFile(output)));
             }
             connectorRegistrations = registrations;
@@ -217,7 +207,7 @@ class ConnectorArchitectureTest {
                 assertThrows(
                         IllegalStateException.class,
                         () ->
-                                PluginFactorySpecificationTest.checkMappings(
+                                PluginFactoryRules.checkMappings(
                                         "connector-example", mappings, discovered));
         String message = error.getMessage();
         assertTrue(message.contains("in plugin-mapping.properties."), message);
@@ -239,7 +229,7 @@ class ConnectorArchitectureTest {
                     assertThrows(
                             IllegalStateException.class,
                             () ->
-                                    PluginFactorySpecificationTest.checkMappings(
+                                    PluginFactoryRules.checkMappings(
                                             "connector-" + id,
                                             mappings,
                                             Collections.singleton("seatunnel.sink." + id)));
@@ -321,51 +311,5 @@ class ConnectorArchitectureTest {
         Collections.sort(outputs);
         connectorOutputs = outputs;
         return connectorOutputs;
-    }
-
-    /** Reports a missing Options companion using the source file's name, including nested types. */
-    private static void requireOptionsFor(
-            JavaClasses connectors, Set<String> classNames, String connectorType) {
-        classes()
-                .that(
-                        describe(
-                                "are concrete implementations of " + connectorType,
-                                type -> isConcrete(type) && type.isAssignableTo(connectorType)))
-                .should(
-                        new ArchCondition<JavaClass>(
-                                "have a corresponding compiled Options class") {
-                            /**
-                             * Reports the expected Options class if it is absent from the imported
-                             * classes.
-                             */
-                            @Override
-                            public void check(JavaClass type, ConditionEvents events) {
-                                String file = type.getSourceCodeLocation().getSourceFileName();
-                                String options =
-                                        file.endsWith(".java")
-                                                ? file.substring(
-                                                                0, file.length() - ".java".length())
-                                                        + "Options"
-                                                : file + "Options";
-                                if (!classNames.contains(options)) {
-                                    events.add(
-                                            SimpleConditionEvent.violated(
-                                                    type,
-                                                    type.getName()
-                                                            + " requires "
-                                                            + options
-                                                            + ".java"));
-                                }
-                            }
-                        })
-                .check(connectors);
-    }
-
-    /** Selects named implementations, excluding abstract classes, interfaces and enums. */
-    private static boolean isConcrete(JavaClass type) {
-        return !type.isInterface()
-                && !type.isEnum()
-                && !type.isAnonymousClass()
-                && !type.getModifiers().contains(JavaModifier.ABSTRACT);
     }
 }

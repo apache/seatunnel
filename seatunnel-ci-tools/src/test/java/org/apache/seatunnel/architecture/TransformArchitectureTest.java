@@ -18,6 +18,7 @@
 package org.apache.seatunnel.architecture;
 
 import org.apache.seatunnel.architecture.rules.FactoryRegistrationRules;
+import org.apache.seatunnel.architecture.rules.PluginFactoryRules;
 
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -27,12 +28,10 @@ import com.tngtech.archunit.core.domain.JavaClasses;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Collections;
-import java.util.Set;
 
 import static org.apache.seatunnel.utils.ArchitectureClasses.importClasses;
 import static org.apache.seatunnel.utils.ArchitectureClasses.productionOutput;
 import static org.apache.seatunnel.utils.ArchitectureClasses.repositoryRoot;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @Tag("architecture")
 class TransformArchitectureTest {
@@ -53,15 +52,10 @@ class TransformArchitectureTest {
                 types,
                 Collections.singletonMap(
                         output,
-                        PluginFactorySpecificationTest.readProviders(
+                        PluginFactoryRules.readProviders(
                                 FactoryRegistrationRules.serviceFile(output))),
                 "org.apache.seatunnel.api.table.factory.TableTransformFactory",
                 Collections.emptySet());
-        Set<String> legacy =
-                PluginFactorySpecificationTest.readProviders(
-                        output.resolve(
-                                "META-INF/services/org.apache.seatunnel.api.transform.SeaTunnelTransform"));
-        assertTrue(
-                legacy.isEmpty(), () -> "Transform providers must use the Factory SPI: " + legacy);
+        PluginFactoryRules.checkNoLegacyTransforms(output.resolve("META-INF/services"));
     }
 }

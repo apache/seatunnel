@@ -88,8 +88,6 @@ bash tools/architecture/check_architecture.sh
 bash tools/architecture/check_architecture.sh --skip-build
 ```
 
-对于多表 Sink，检查同时覆盖 `createWriter` 和 `restoreWriter`，两者都必须返回实现 `SupportMultiTableSinkWriter` 的 Writer。如果要调整公共包装类 `MultiTableSink` 或 `MultiTableSinkWriter` 实现的接口，请先在 `dev@seatunnel.apache.org` 讨论。
-
 ## 运行一个简单的示例
 
 完成上面所有的工作后，环境搭建已经完成， 可以直接运行我们的示例了。 所有的示例在 `seatunnel-examples` 模块里， 你可以随意选择进行编译和调试，参考 [running or debugging

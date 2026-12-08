@@ -92,8 +92,6 @@ If you already ran `./mvnw clean install -DskipTests` in this checkout, reuse th
 bash tools/architecture/check_architecture.sh --skip-build
 ```
 
-For multi-table sinks, the checks cover both `createWriter` and `restoreWriter`. Both must return a `SupportMultiTableSinkWriter`. Discuss changes to the interfaces implemented by the shared `MultiTableSink` or `MultiTableSinkWriter` wrappers on `dev@seatunnel.apache.org`.
-
 ## Run Simple Example
 
 After all the above things are done, you just finish the environment setup and can run an example we provide to you out
