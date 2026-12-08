@@ -77,10 +77,14 @@ import java.util.concurrent.atomic.AtomicReference;
  * gates the attempt-1 write, so the failure only happens after the test has announced itself and is
  * already waiting for it ({@link RetryBackoffFailingSinkWriter#armFirstWriteGate()}); the test then
  * releases the gate and waits for the engine's durable record that the restore was authorized
- * ({@code pipelineRestoreNum == 1}), which the engine writes immediately before it waits out the
- * interval. Only then does the test cancel the job. Nothing in that path depends on catching a
- * transient pipeline state: the restore counter only grows, and the attempt timestamps and writer
- * counter are recorded by the fixture on the engine threads.
+ * ({@code pipelineRestoreNum == 1}) together with the moment the engine published its entry into
+ * the backoff of that attempt. The counter is incremented before the engine clears metrics, resets
+ * the task state and reports the pipeline status, and the entry timestamp is only published
+ * afterwards, so the counter alone is not a readiness barrier for the timestamp the assertions are
+ * anchored to. Only then does the test cancel the job. Nothing in that path depends on catching a
+ * transient pipeline state: the restore counter only grows, the entry timestamp belongs to this
+ * job's own restore, and the attempt timestamps and writer counter are recorded by the fixture on
+ * the engine threads.
  *
  * <p>The test then requires that: the job reaches {@code CANCELED} within {@link
  * #CANCEL_LATENCY_DEADLINE_SECONDS} of the cancel request, and before the 60s backoff could have
@@ -232,7 +236,7 @@ public class CancelDuringPipelineRetryBackoffIT {
                 // the counter is incremented right before the backoff and never decreases. No
                 // transient pipeline status (such as CREATED during the wait) is required, so a
                 // delayed observer cannot miss the window and time out.
-                SubPlan pipeline = awaitRestoreAuthorized(nodes, jobId);
+                SubPlan pipeline = awaitRestoreBackoffEntered(nodes, jobId, jobSubmittedNanos, 1);
                 // The engine records the moment it entered the authorized backoff, so the
                 // assertions below are anchored to the engine's own transition and not to this
                 // observer's clock: a delayed observation can no longer make a cancel that was
@@ -381,7 +385,8 @@ public class CancelDuringPipelineRetryBackoffIT {
                                     clusterConfig)
                             .execute();
             long controlJobId = controlJob.getJobId();
-            SubPlan controlPipeline = awaitRestoreAuthorized(nodes, controlJobId);
+            SubPlan controlPipeline =
+                    awaitRestoreBackoffEntered(nodes, controlJobId, controlSubmittedNanos, 1);
             long controlFailureNanos =
                     RetryBackoffFailingSinkWriter.attemptFirstFailedWriteNanos(1);
             Assertions.assertTrue(
@@ -469,16 +474,23 @@ public class CancelDuringPipelineRetryBackoffIT {
     }
 
     /**
-     * Waits for the engine's durable record that attempt 1 of the job failed and a restore was
-     * authorized for it.
+     * Waits for the engine's durable record that attempt 1 of the job failed, a restore was
+     * authorized for it and the engine published the moment it entered the backoff of that attempt.
      *
-     * <p>{@code pipelineRestoreNum} is incremented immediately before the pipeline waits out its
-     * retry interval and only ever grows, so this wait cannot miss a short window: it stays true no
-     * matter how late the caller looks. A pipeline that already moved on to a further attempt fails
-     * the caller's follow-up assertion instead of timing out here.
+     * <p>{@code pipelineRestoreNum} is incremented before the engine clears metrics, resets the
+     * task state and reports the pipeline status, and the backoff entry timestamp is only published
+     * once that work is done and {@code awaitRestoreBackoff()} starts waiting. A poll that observes
+     * the counter can therefore still read an unpublished entry timestamp, so the counter alone is
+     * not a readiness barrier for the timestamp the caller anchors its assertions to. This wait
+     * therefore requires both: the expected attempt number and an entry timestamp that postdates
+     * the job submission, which can only belong to this job's own restore.
      */
-    private static SubPlan awaitRestoreAuthorized(HazelcastInstanceImpl[] nodes, long jobId) {
-        AtomicReference<SubPlan> restoreAuthorized = new AtomicReference<>();
+    private static SubPlan awaitRestoreBackoffEntered(
+            HazelcastInstanceImpl[] nodes,
+            long jobId,
+            long jobSubmittedNanos,
+            int expectedRestoreNum) {
+        AtomicReference<SubPlan> backoffEntered = new AtomicReference<>();
         Awaitility.await()
                 .atMost(RESTORE_AUTHORIZED_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .pollInterval(100, TimeUnit.MILLISECONDS)
@@ -496,9 +508,28 @@ public class CancelDuringPipelineRetryBackoffIT {
                                             + pipeline.getPipelineRestoreNum()
                                             + " and status "
                                             + pipeline.getCurrPipelineStatus());
-                            restoreAuthorized.set(pipeline);
+                            Assertions.assertEquals(
+                                    expectedRestoreNum,
+                                    pipeline.getPipelineRestoreNum(),
+                                    "Job "
+                                            + jobId
+                                            + " must still be inside the backoff of its expected"
+                                            + " restore attempt, current restore counter "
+                                            + pipeline.getPipelineRestoreNum());
+                            long entryNanos = pipeline.getRestoreBackoffEntryNanos();
+                            Assertions.assertTrue(
+                                    entryNanos > jobSubmittedNanos,
+                                    "Waiting for job "
+                                            + jobId
+                                            + " to publish the backoff entry of its own restore,"
+                                            + " but the recorded entry ("
+                                            + entryNanos
+                                            + ") does not postdate the job submission ("
+                                            + jobSubmittedNanos
+                                            + ")");
+                            backoffEntered.set(pipeline);
                         });
-        return restoreAuthorized.get();
+        return backoffEntered.get();
     }
 
     private static SubPlan findPipeline(HazelcastInstanceImpl[] nodes, long jobId) {
