@@ -133,6 +133,25 @@ public class OracleCDCIT extends AbstractOracleCDCIT implements TestResource {
     @DisabledOnContainer(
             value = {},
             type = {EngineType.SPARK, EngineType.FLINK},
+            disabledReason = "The SCN gap detection log is read from the zeta server log.")
+    public void testOracleCdcCheckDataE2eWithScnGapDetection(TestContainer container)
+            throws Exception {
+        checkDataForTheJob(container, "/oraclecdc_to_oracle_with_scn_gap_detection.conf", false);
+
+        // The streaming loop read the SCN times with SCN_TO_TIMESTAMP and found a gap
+        await().atMost(120000, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertTrue(
+                                        container
+                                                .getServerLogs()
+                                                .contains("Detected possible SCN gap")));
+    }
+
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.SPARK, EngineType.FLINK},
             disabledReason =
                     "Heartbeat action query is currently only supported by the zeta engine.")
     public void testOracleCdcCheckDataE2eWithHeartbeat(TestContainer container) throws Exception {
