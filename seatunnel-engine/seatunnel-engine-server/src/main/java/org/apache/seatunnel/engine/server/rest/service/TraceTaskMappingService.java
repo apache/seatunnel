@@ -17,31 +17,29 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
-import org.apache.seatunnel.common.utils.JsonUtils;
-import org.apache.seatunnel.engine.server.operation.GetJobTaskMappingOperation;
-import org.apache.seatunnel.engine.server.trace.TaskMappingBuilder;
-import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
+import org.apache.seatunnel.engine.server.rest.HazelcastRestNodeContext;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
 
 import com.hazelcast.spi.impl.NodeEngineImpl;
-
-import java.util.Map;
 
 /** Exposes the task mapping payload used by the stain trace UI and diagnostic endpoints. */
 public class TraceTaskMappingService extends BaseService {
 
+    public TraceTaskMappingService(RestNodeContext nodeContext) {
+        super(nodeContext);
+    }
+
+    /**
+     * Creates the component on a Hazelcast member.
+     *
+     * @param nodeEngine node engine of the member
+     */
     public TraceTaskMappingService(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
+        this(HazelcastRestNodeContext.of(nodeEngine));
     }
 
     /** Reads the mapping locally when possible and falls back to a master operation otherwise. */
     public String getJobTaskMappingJson(long jobId) {
-        if (getSeaTunnelServer(true) == null) {
-            return (String)
-                    NodeEngineUtil.sendOperationToMasterNode(
-                                    nodeEngine, new GetJobTaskMappingOperation(jobId))
-                            .join();
-        }
-        Map<String, Object> mapping = TaskMappingBuilder.build(getSeaTunnelServer(false), jobId);
-        return JsonUtils.toJsonString(mapping);
+        return nodeContext.taskMappingJson(jobId);
     }
 }

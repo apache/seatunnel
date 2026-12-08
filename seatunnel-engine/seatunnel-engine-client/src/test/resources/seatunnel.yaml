@@ -17,6 +17,9 @@
 
 seatunnel:
     engine:
+        # These tests run the Hazelcast control plane; the default backend is raft.
+        cluster:
+          backend: hazelcast
         backup-count: 1
         print-execution-info-interval: 2
         state-cleanup-delay-ms: 0

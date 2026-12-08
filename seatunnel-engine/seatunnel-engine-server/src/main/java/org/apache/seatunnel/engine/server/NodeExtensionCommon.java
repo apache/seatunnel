@@ -20,9 +20,11 @@ package org.apache.seatunnel.engine.server;
 import org.apache.seatunnel.common.Constants;
 import org.apache.seatunnel.engine.common.Constant;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import com.hazelcast.cluster.ClusterState;
 import com.hazelcast.instance.impl.Node;
-import com.hazelcast.logging.ILogger;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import java.util.HashMap;
@@ -32,12 +34,12 @@ import static com.hazelcast.cluster.ClusterState.PASSIVE;
 
 class NodeExtensionCommon {
     private final Node node;
-    private final ILogger logger;
+    private final Logger logger;
     private final SeaTunnelServer server;
 
     NodeExtensionCommon(Node node, SeaTunnelServer server) {
         this.node = node;
-        this.logger = node.getLogger(getClass().getName());
+        this.logger = LoggerFactory.getLogger(getClass().getName());
         this.server = server;
     }
 
@@ -58,12 +60,12 @@ class NodeExtensionCommon {
         // TODO This is where cluster state changes are handled
     }
 
-    void printNodeInfo(ILogger log) {
-        log.info(imgVersionMessage());
-        log.info(clusterNameMessage());
-        log.fine(serializationVersionMessage());
-        log.info('\n' + Constants.ST_LOGO);
-        log.info(Constants.COPYRIGHT_LINE);
+    void printNodeInfo() {
+        logger.info(imgVersionMessage());
+        logger.info(clusterNameMessage());
+        logger.debug(serializationVersionMessage());
+        logger.info('\n' + Constants.ST_LOGO);
+        logger.info(Constants.COPYRIGHT_LINE);
     }
 
     private String imgVersionMessage() {

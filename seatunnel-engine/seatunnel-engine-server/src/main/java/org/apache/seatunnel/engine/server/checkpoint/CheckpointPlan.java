@@ -17,9 +17,9 @@
 
 package org.apache.seatunnel.engine.server.checkpoint;
 
+import org.apache.seatunnel.engine.common.utils.Tuple2;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 
-import com.hazelcast.jet.datamodel.Tuple2;
 import lombok.AccessLevel;
 import lombok.AllArgsConstructor;
 import lombok.Builder;

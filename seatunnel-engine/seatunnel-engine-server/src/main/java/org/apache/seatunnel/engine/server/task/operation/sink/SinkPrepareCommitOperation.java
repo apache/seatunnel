@@ -17,11 +17,11 @@
 
 package org.apache.seatunnel.engine.server.task.operation.sink;
 
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.rpc.CheckpointRpc;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
-import org.apache.seatunnel.engine.server.task.SinkAggregatedCommitterTask;
 import org.apache.seatunnel.engine.server.task.operation.checkpoint.BarrierFlowOperation;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
 
@@ -69,28 +69,29 @@ public class SinkPrepareCommitOperation<CommitInfoT> extends BarrierFlowOperatio
     }
 
     @Override
-    public void runInternal() throws Exception {
-        TaskExecutionService taskExecutionService =
-                ((SeaTunnelServer) getService()).getTaskExecutionService();
-        SinkAggregatedCommitterTask<CommitInfoT, ?> committerTask =
-                taskExecutionService.getTask(taskLocation);
-        ClassLoader taskClassLoader =
-                taskExecutionService
-                        .getExecutionContext(taskLocation.getTaskGroupLocation())
-                        .getClassLoader(committerTask.getTaskID());
-        ClassLoader mainClassLoader = Thread.currentThread().getContextClassLoader();
+    public RpcMethod rpcMethod() {
+        return CheckpointRpc.SINK_PREPARE_COMMIT;
+    }
 
-        if (commitInfos != null) {
-            CommitInfoT deserializeCommitInfo = null;
-            try {
-                Thread.currentThread().setContextClassLoader(taskClassLoader);
-                deserializeCommitInfo =
-                        committerTask.getCommitInfoSerializer().deserialize(commitInfos);
-            } finally {
-                Thread.currentThread().setContextClassLoader(mainClassLoader);
-            }
-            committerTask.receivedWriterCommitInfo(barrier.getId(), deserializeCommitInfo);
-        }
-        committerTask.triggerBarrier(barrier);
+    @Override
+    public byte[] encodeRequest() {
+        return CheckpointRpc.encodeSinkPrepareCommitRequest(taskLocation, barrier, commitInfos);
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        CheckpointRpc.decodeEmptyResponse(payload);
+        return null;
+    }
+
+    @Override
+    public void runInternal() throws Exception {
+        SeaTunnelServer server = getService();
+        CheckpointRpc.decodeEmptyResponse(
+                server.getRpcDispatcher()
+                        .invoke(
+                                CheckpointRpc.SINK_PREPARE_COMMIT,
+                                CheckpointRpc.encodeSinkPrepareCommitRequest(
+                                        taskLocation, barrier, commitInfos)));
     }
 }

@@ -18,7 +18,12 @@
 package org.apache.seatunnel.engine.server.common.statestore;
 
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.connectorjar.ConnectorJarRefCountStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobDAGInfoStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobMetricsStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimestampStateStore;
 
 /**
  * Bundle of state that is closer to observability, recent history, or cleanup than to failover
@@ -41,6 +46,41 @@ public interface AuxiliaryStateStores extends AutoCloseable {
      * @return checkpoint overview state store
      */
     CheckpointOverviewStateStore checkpointOverviewStateStore();
+
+    /**
+     * Returns the store for the timestamps at which a job and its pipelines entered a state.
+     *
+     * @return state timestamp store
+     */
+    StateTimestampStateStore stateTimestampStateStore();
+
+    /**
+     * Returns the store for retained finished job states.
+     *
+     * @return finished job state store
+     */
+    FinishedJobStateStore finishedJobStateStore();
+
+    /**
+     * Returns the store for retained finished job metrics.
+     *
+     * @return finished job metrics store
+     */
+    FinishedJobMetricsStore finishedJobMetricsStore();
+
+    /**
+     * Returns the store for retained finished job DAG information.
+     *
+     * @return finished job DAG info store
+     */
+    FinishedJobDAGInfoStore finishedJobDAGInfoStore();
+
+    /**
+     * Returns the store for shared connector jar reference counters.
+     *
+     * @return connector jar reference counter store
+     */
+    ConnectorJarRefCountStore connectorJarRefCountStore();
 
     /**
      * Releases resources owned by auxiliary stores.

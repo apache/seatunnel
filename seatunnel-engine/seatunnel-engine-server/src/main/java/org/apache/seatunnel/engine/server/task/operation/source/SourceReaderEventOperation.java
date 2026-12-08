@@ -18,20 +18,18 @@
 package org.apache.seatunnel.engine.server.task.operation.source;
 
 import org.apache.seatunnel.api.source.SourceEvent;
-import org.apache.seatunnel.common.utils.RetryUtils;
-import org.apache.seatunnel.common.utils.SerializationUtils;
-import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
+import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
-import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
 
 /**
  * For {@link org.apache.seatunnel.api.source.SourceReader} send event to the {@link
  * org.apache.seatunnel.api.source.SourceSplitEnumerator}
  */
-public class SourceReaderEventOperation extends SourceEventOperation {
+public class SourceReaderEventOperation extends SourceEventOperation implements RpcOperation {
     public SourceReaderEventOperation() {}
 
     public SourceReaderEventOperation(
@@ -45,27 +43,29 @@ public class SourceReaderEventOperation extends SourceEventOperation {
     }
 
     @Override
+    public RpcMethod rpcMethod() {
+        return TaskRpc.SOURCE_READER_EVENT;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return TaskRpc.encodeSourceEventRequest(taskLocation, currentTaskLocation, sourceEvent);
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        TaskRpc.decodeEmptyResponse(payload);
+        return null;
+    }
+
+    @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
-        RetryUtils.retryWithException(
-                () -> {
-                    SourceSplitEnumeratorTask<?> task =
-                            server.getTaskExecutionService().getTask(taskLocation);
-                    ClassLoader classLoader =
-                            server.getTaskExecutionService()
-                                    .getExecutionContext(taskLocation.getTaskGroupLocation())
-                                    .getClassLoader(task.getTaskID());
-                    task.handleSourceEvent(
-                            currentTaskLocation.getTaskIndex(),
-                            SerializationUtils.deserialize(sourceEvent, classLoader));
-                    return null;
-                },
-                new RetryUtils.RetryMaterial(
-                        Constant.OPERATION_RETRY_TIME,
-                        true,
-                        exception ->
-                                exception instanceof TaskGroupContextNotFoundException
-                                        && !server.taskIsEnded(taskLocation.getTaskGroupLocation()),
-                        Constant.OPERATION_RETRY_SLEEP));
+        TaskRpc.decodeEmptyResponse(
+                server.getRpcDispatcher()
+                        .invoke(
+                                TaskRpc.SOURCE_READER_EVENT,
+                                TaskRpc.encodeSourceEventRequest(
+                                        taskLocation, currentTaskLocation, sourceEvent)));
     }
 }

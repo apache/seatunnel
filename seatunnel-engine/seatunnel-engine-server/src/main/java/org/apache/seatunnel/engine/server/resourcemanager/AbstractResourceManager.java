@@ -24,12 +24,16 @@ import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.Ra
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotAllocationStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotRatioStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SystemLoadStrategy;
+import org.apache.seatunnel.engine.server.resourcemanager.dedicated.DedicatedWorkerAttributes;
+import org.apache.seatunnel.engine.server.resourcemanager.dedicated.DedicatedWorkerWaitQueue;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ReleaseSlotOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ResetResourceOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.SyncWorkerProfileOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
+import org.apache.seatunnel.engine.server.rpc.WorkerRpcTransport;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.RequestSlotOperationStats;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
@@ -47,6 +51,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -61,6 +66,14 @@ public abstract class AbstractResourceManager implements ResourceManager {
 
     protected final NodeEngine nodeEngine;
 
+    /**
+     * Transport for worker calls, or {@code null} to keep using the Hazelcast operation service.
+     *
+     * <p>It is set at assembly time by a control plane that reaches workers over its own transport.
+     * Only operations that are already an {@link RpcOperation} can travel over it.
+     */
+    private volatile WorkerRpcTransport workerRpcTransport;
+
     private final ExecutionMode mode;
 
     @Getter private final EngineConfig engineConfig;
@@ -68,6 +81,13 @@ public abstract class AbstractResourceManager implements ResourceManager {
     private volatile boolean isRunning = true;
 
     @Getter private final SlotAllocationStrategy slotAllocationStrategy;
+
+    private volatile DedicatedWorkerWaitQueue dedicatedWorkerWaitQueue;
+    private volatile long dedicatedWorkerWaitTimeoutMillis;
+    /** Per-job replacement queues; a dedicated job waits only for its own workers. */
+    private final Map<Long, DedicatedWait> dedicatedWaits = new ConcurrentHashMap<>();
+    /** Jobs whose slot requests may only match workers they own. */
+    private final Set<Long> dedicatedJobs = ConcurrentHashMap.newKeySet();
 
     // Track master-side slot request cost without changing allocation behavior.
     private final AtomicLong requestSlotOperationSuccessCount = new AtomicLong();
@@ -183,19 +203,187 @@ public abstract class AbstractResourceManager implements ResourceManager {
         registerWorker.remove(event.getMember().getAddress());
     }
 
+    /**
+     * Enables the dedicated-worker suspension rule on this manager.
+     *
+     * <p>Once enabled, a request that cannot be satisfied does not fail immediately: it waits for
+     * one of this job's replacement workers (see {@link DedicatedWorkerWaitQueue}) and retries once
+     * the replacement is live. Without a registered queue the manager keeps the shared-mode
+     * behaviour, where an unsatisfiable request fails right away.
+     *
+     * @param queue queue woken by the job's replacement loop; must outlive this manager
+     * @param timeoutMillis longest time a request waits for a replacement
+     */
+    public void enableDedicatedWorkerWait(DedicatedWorkerWaitQueue queue, long timeoutMillis) {
+        Objects.requireNonNull(queue, "queue");
+        if (timeoutMillis <= 0) {
+            throw new IllegalArgumentException("timeoutMillis must be positive");
+        }
+        this.dedicatedWorkerWaitQueue = queue;
+        this.dedicatedWorkerWaitTimeoutMillis = timeoutMillis;
+    }
+
+    /**
+     * Registers the dedicated wait of one job.
+     *
+     * <p>Each dedicated job waits for its own replacement workers, so one job's replacement never
+     * wakes another job's pending request. The job is also marked dedicated: from now on its slot
+     * requests match only the workers it owns.
+     *
+     * @param jobId job being prepared
+     * @param queue queue woken by that job's replacement loop
+     * @param timeoutMillis longest time the job's request waits for a replacement
+     */
+    public void enableDedicatedWorkerWait(
+            long jobId, DedicatedWorkerWaitQueue queue, long timeoutMillis) {
+        Objects.requireNonNull(queue, "queue");
+        if (timeoutMillis <= 0) {
+            throw new IllegalArgumentException("timeoutMillis must be positive");
+        }
+        dedicatedJobs.add(jobId);
+        dedicatedWaits.put(jobId, new DedicatedWait(queue, timeoutMillis));
+    }
+
+    /**
+     * Stops treating a job as dedicated.
+     *
+     * <p>Called when the job reaches a terminal state and its workers have been reclaimed, so its
+     * queue and ownership filter do not outlive it.
+     *
+     * @param jobId finished job
+     */
+    public void clearDedicatedJob(long jobId) {
+        dedicatedJobs.remove(jobId);
+        dedicatedWaits.remove(jobId);
+    }
+
+    /** @return whether slot requests of this job match only its own workers */
+    public boolean isDedicatedJob(long jobId) {
+        return dedicatedJobs.contains(jobId);
+    }
+
     @Override
     public CompletableFuture<List<SlotProfile>> applyResources(
             long jobId, List<ResourceProfile> resourceProfile, Map<String, String> tagFilter)
             throws NoEnoughResourceException {
+        DedicatedWait dedicated = dedicatedWaits.get(jobId);
+        DedicatedWorkerWaitQueue queue =
+                dedicated == null ? dedicatedWorkerWaitQueue : dedicated.queue;
+        if (queue == null) {
+            return applyResourcesNow(jobId, resourceProfile, tagFilter);
+        }
+        long timeoutMillis =
+                dedicated == null ? dedicatedWorkerWaitTimeoutMillis : dedicated.timeoutMillis;
+        CompletableFuture<List<SlotProfile>> result = new CompletableFuture<>();
+        requestWithDedicatedWait(queue, timeoutMillis, jobId, resourceProfile, tagFilter, result);
+        return result;
+    }
+
+    /**
+     * Requests slots once and, when the request fails for lack of resources, waits for a
+     * replacement worker and retries exactly once.
+     *
+     * <p>Only {@link NoEnoughResourceException} triggers the wait. Any other failure, and a retry
+     * that still cannot be satisfied, completes the caller's future exceptionally, so the wait
+     * cannot turn a genuine capacity problem into an endless suspension.
+     */
+    private void requestWithDedicatedWait(
+            DedicatedWorkerWaitQueue queue,
+            long timeoutMillis,
+            long jobId,
+            List<ResourceProfile> resourceProfile,
+            Map<String, String> tagFilter,
+            CompletableFuture<List<SlotProfile>> result) {
+        CompletableFuture<List<SlotProfile>> attempt;
+        try {
+            attempt = applyResourcesNow(jobId, resourceProfile, tagFilter);
+        } catch (RuntimeException e) {
+            if (!isNoEnoughResource(e)) {
+                result.completeExceptionally(e);
+                return;
+            }
+            awaitReplacementThenRetry(
+                    queue, timeoutMillis, jobId, resourceProfile, tagFilter, result);
+            return;
+        }
+        attempt.whenComplete(
+                (slots, error) -> {
+                    if (error == null) {
+                        result.complete(slots);
+                    } else if (isNoEnoughResource(error)) {
+                        awaitReplacementThenRetry(
+                                queue, timeoutMillis, jobId, resourceProfile, tagFilter, result);
+                    } else {
+                        result.completeExceptionally(error);
+                    }
+                });
+    }
+
+    private void awaitReplacementThenRetry(
+            DedicatedWorkerWaitQueue queue,
+            long timeoutMillis,
+            long jobId,
+            List<ResourceProfile> resourceProfile,
+            Map<String, String> tagFilter,
+            CompletableFuture<List<SlotProfile>> result) {
+        CompletableFuture<Void> wait = queue.awaitWorker(jobId, timeoutMillis);
+        wait.whenComplete(
+                (ignored, waitError) -> {
+                    if (waitError != null) {
+                        result.completeExceptionally(waitError);
+                        return;
+                    }
+                    CompletableFuture<List<SlotProfile>> retry;
+                    try {
+                        retry = applyResourcesNow(jobId, resourceProfile, tagFilter);
+                    } catch (RuntimeException e) {
+                        result.completeExceptionally(e);
+                        return;
+                    }
+                    retry.whenComplete(
+                            (slots, error) -> {
+                                if (error != null) {
+                                    result.completeExceptionally(error);
+                                } else {
+                                    result.complete(slots);
+                                }
+                            });
+                });
+    }
+
+    private CompletableFuture<List<SlotProfile>> applyResourcesNow(
+            long jobId, List<ResourceProfile> resourceProfile, Map<String, String> tagFilter) {
         waitingWorkerRegister();
-        ConcurrentMap<Address, WorkerProfile> matchedWorker = filterWorkerByTag(tagFilter);
+        ConcurrentMap<Address, WorkerProfile> matchedWorker =
+                dedicatedJobs.contains(jobId)
+                        ? filterDedicatedWorkers(jobId)
+                        : filterWorkerByTag(tagFilter);
         if (matchedWorker.isEmpty()) {
-            log.error("No matched worker with tag filter {}.", tagFilter);
+            if (dedicatedJobs.contains(jobId)) {
+                log.error("Dedicated job {} has no registered worker of its own.", jobId);
+            } else {
+                log.error("No matched worker with tag filter {}.", tagFilter);
+            }
             throw new NoEnoughResourceException();
         }
         return new ResourceRequestHandler(
                         jobId, resourceProfile, matchedWorker, this, slotAllocationStrategy)
                 .request(tagFilter);
+    }
+
+    private static boolean isNoEnoughResource(Throwable failure) {
+        Throwable current = failure;
+        while (current != null) {
+            if (current instanceof NoEnoughResourceException) {
+                return true;
+            }
+            Throwable cause = current.getCause();
+            if (cause == current) {
+                return false;
+            }
+            current = cause;
+        }
+        return false;
     }
 
     protected boolean supportDynamicWorker() {
@@ -229,7 +417,36 @@ public abstract class AbstractResourceManager implements ResourceManager {
     /** Adds deployment-specific cleanup to the common idempotent close lifecycle. */
     protected void closeResourceManager() throws Exception {}
 
+    /**
+     * Installs the transport that reaches workers on a non-Hazelcast control plane.
+     *
+     * @param workerRpcTransport transport for worker calls, or {@code null} to keep Hazelcast
+     */
+    public void setWorkerRpcTransport(WorkerRpcTransport workerRpcTransport) {
+        this.workerRpcTransport = workerRpcTransport;
+    }
+
+    /**
+     * Answers whether a worker is still part of the cluster.
+     *
+     * <p>The default reads the Hazelcast member view. A control plane without that view overrides
+     * this with its own membership.
+     *
+     * @param address worker address
+     * @return whether the worker can still be called
+     */
+    protected boolean isWorkerAlive(Address address) {
+        return nodeEngine != null && nodeEngine.getClusterService().getMember(address) != null;
+    }
+
+    @SuppressWarnings("unchecked")
     protected <E> CompletableFuture<E> sendToMember(Operation operation, Address address) {
+        WorkerRpcTransport transport = workerRpcTransport;
+        if (transport != null && operation instanceof RpcOperation) {
+            return (CompletableFuture<E>)
+                    new CompletableFuture<>(
+                            transport.callWorker(address, (RpcOperation) operation));
+        }
         return new CompletableFuture<>(
                 NodeEngineUtil.sendOperationToMemberNode(nodeEngine, operation, address));
     }
@@ -286,7 +503,7 @@ public abstract class AbstractResourceManager implements ResourceManager {
 
     @Override
     public CompletableFuture<Void> releaseResource(long jobId, SlotProfile profile) {
-        if (nodeEngine.getClusterService().getMember(profile.getWorker()) != null) {
+        if (isWorkerAlive(profile.getWorker())) {
             CompletableFuture<WorkerProfile> future =
                     sendToMember(new ReleaseSlotOperation(jobId, profile), profile.getWorker());
             return future.thenAccept(this::heartbeat);
@@ -362,6 +579,25 @@ public abstract class AbstractResourceManager implements ResourceManager {
         return filterWorkerByTag(tags).size();
     }
 
+    /**
+     * Selects the workers a dedicated job owns.
+     *
+     * <p>The ownership check is a hard constraint applied before any tag filter: a job never
+     * schedules on another job's worker, and an agent exposes no slots. The job's {@code
+     * tag_filter} selects the hosts its workers are launched on, not the workers themselves.
+     *
+     * @param jobId requesting job
+     * @return owned workers, as a snapshot so allocation cannot observe a registry mutation
+     */
+    private ConcurrentMap<Address, WorkerProfile> filterDedicatedWorkers(long jobId) {
+        return registerWorker.entrySet().stream()
+                .filter(
+                        e ->
+                                DedicatedWorkerAttributes.ownerJobId(e.getValue().getAttributes())
+                                        == jobId)
+                .collect(Collectors.toConcurrentMap(Map.Entry::getKey, Map.Entry::getValue));
+    }
+
     private ConcurrentMap<Address, WorkerProfile> filterWorkerByTag(Map<String, String> tagFilter) {
         if (tagFilter == null || tagFilter.isEmpty()) {
             return registerWorker;
@@ -385,5 +621,16 @@ public abstract class AbstractResourceManager implements ResourceManager {
                             return match;
                         })
                 .collect(Collectors.toConcurrentMap(Map.Entry::getKey, Map.Entry::getValue));
+    }
+
+    /** Replacement queue and wait bound of one dedicated job. */
+    private static final class DedicatedWait {
+        private final DedicatedWorkerWaitQueue queue;
+        private final long timeoutMillis;
+
+        private DedicatedWait(DedicatedWorkerWaitQueue queue, long timeoutMillis) {
+            this.queue = queue;
+            this.timeoutMillis = timeoutMillis;
+        }
     }
 }

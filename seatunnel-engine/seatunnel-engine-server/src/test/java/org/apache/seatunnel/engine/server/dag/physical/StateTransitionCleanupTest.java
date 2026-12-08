@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.dag.physical;
 
 import org.apache.seatunnel.api.common.JobContext;
 import org.apache.seatunnel.common.constants.JobMode;
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastEngineIdGenerator;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.JobConfig;
@@ -35,7 +36,10 @@ import org.apache.seatunnel.engine.server.TestUtils;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorStatus;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.hazelcast.HazelcastJobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.slot.hazelcast.HazelcastSlotProfileStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.timestamp.hazelcast.HazelcastStateTimestampStateStore;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
@@ -45,6 +49,7 @@ import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.runtime.HazelcastCoordinatorRuntime;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -220,8 +225,8 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
                             Collections.emptyList(),
                             jobImmutableInformation,
                             executorService,
-                            runningJobState,
-                            runningJobStateTimestamps,
+                            new HazelcastJobStateStore(runningJobState),
+                            new HazelcastStateTimestampStateStore(runningJobStateTimestamps),
                             Collections.emptyMap());
             JobMaster jobMaster = mock(JobMaster.class);
             CheckpointManager checkpointManager = mock(CheckpointManager.class);
@@ -326,7 +331,7 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
             SeaTunnelServer seaTunnelServer) {
         IMap<Object, Object> runningJobState =
                 nodeEngine.getHazelcastInstance().getMap("restoreJobMasterState-" + jobId);
-        IMap<Object, Object> runningJobStateTimestamps =
+        IMap<Object, Long[]> runningJobStateTimestamps =
                 nodeEngine.getHazelcastInstance().getMap("restoreJobMasterStateTs-" + jobId);
         IMap<Long, JobInfo> runningJobInfo =
                 nodeEngine.getHazelcastInstance().getMap("restoreJobMasterInfo-" + jobId);
@@ -337,10 +342,9 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
                 mock(ExecutorService.class),
                 mock(ResourceManager.class),
                 mock(JobHistoryService.class),
-                runningJobState,
-                runningJobStateTimestamps,
-                ownedSlotProfilesIMap,
-                runningJobInfo,
+                new HazelcastJobStateStore(runningJobState),
+                new HazelcastStateTimestampStateStore(runningJobStateTimestamps),
+                new HazelcastSlotProfileStateStore(ownedSlotProfilesIMap),
                 new EngineConfig(),
                 seaTunnelServer);
     }
@@ -389,16 +393,19 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
         PhysicalPlan physicalPlan =
                 PlanUtils.fromLogicalDAG(
                                 logicalDag,
-                                nodeEngine,
+                                new HazelcastCoordinatorRuntime(nodeEngine, server),
                                 jobImmutableInformation,
                                 System.currentTimeMillis(),
                                 Executors.newCachedThreadPool(),
                                 server.getClassLoaderService(),
-                                instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME),
-                                runningJobState,
-                                runningJobStateTimestamps,
+                                new HazelcastEngineIdGenerator(
+                                        instance.getFlakeIdGenerator(
+                                                Constant.SEATUNNEL_ID_GENERATOR_NAME)),
+                                new HazelcastJobStateStore(runningJobState),
+                                new HazelcastStateTimestampStateStore(runningJobStateTimestamps),
                                 BLOCKINGQUEUE,
-                                new EngineConfig())
+                                new EngineConfig(),
+                                server.getTaskPayloadSerializer())
                         .f0();
 
         return new PlanWithStateMaps(physicalPlan, runningJobState, runningJobStateTimestamps);

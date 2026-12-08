@@ -4,6 +4,25 @@
 
 ## dev
 
+### Zeta：仲裁控制面成为默认后端
+
+- **影响范围**：Zeta 集群模式、`seatunnel.yaml` 以及集群启动脚本。
+- **说明**：`cluster.backend` 的默认值从 `hazelcast` 改为 `raft`（内嵌仲裁控制面）。发行包的
+  `seatunnel.yaml` 已包含单控制器配置（`1@localhost:5803`），首次启动会自动初始化元数据目录；
+  Kubernetes 发行配置显式设置 `backend: hazelcast`。`seatunnel-cluster.sh` 与 `seatunnel.sh`
+  只在选择 Hazelcast 后端时传递 `-Dhazelcast.config`。已有集群如果既没有声明 `backend`，也没有
+  `controller.voters`，启动会明确报错并给出两条迁移路径，而不会静默拆成多个单节点仲裁集群。
+  启动检查还会读取 `seatunnel.yaml` 同目录下的 `hazelcast*.yaml`：如果未声明 `backend`，且成员
+  配置仍使用非发行包默认值的 tcp-ip 成员列表、组播或 Kubernetes 发现，启动同样会被拒绝并提示这
+  两条迁移路径。
+- **影响**：依赖旧默认值、配置中没有 `cluster` 段的部署将无法启动。本地模式（`-m local`）仍使用
+  进程内的 Hazelcast 成员。REST v2 现在也由仲裁控制器提供；REST v1、Worker 标签和集群级健康指标
+  聚合仍只在 Hazelcast 控制面上提供。
+- **迁移方式**：在 `seatunnel.yaml` 中加入 `cluster.backend: hazelcast` 可保持 Hazelcast 控制面不变；
+  或运行 `seatunnel-config-convert.sh --input hazelcast.yaml --metadata-dir <dir>` 把 Hazelcast 成员
+  转换为控制器 voter，再用相同的 `--cluster-id` 初始化每个控制器的元数据目录。详见
+  `docs/zh/engines/zeta/cluster-control-plane.md`。
+
 ### 文件连接器：ORC ZSTD 输出需要兼容的读取器
 
 - **影响组件**：`connector-file-base` 及使用其 ORC 读写实现的文件连接器。

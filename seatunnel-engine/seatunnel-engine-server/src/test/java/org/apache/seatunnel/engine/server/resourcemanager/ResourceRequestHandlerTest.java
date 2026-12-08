@@ -21,6 +21,7 @@ import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.RandomStrategy;
+import org.apache.seatunnel.engine.server.resourcemanager.dedicated.DedicatedWorkerWaitQueue;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.RequestSlotOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.Memory;
@@ -42,6 +43,8 @@ import java.util.Map;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -201,6 +204,66 @@ class ResourceRequestHandlerTest {
         assertEquals(Arrays.asList(initiallyAllocated, dynamicallyAllocated), result);
         assertEquals(1, resourceManager.requestedDynamicResources.size());
         assertSame(missing, resourceManager.requestedDynamicResources.get(0));
+    }
+
+    @Test
+    void waitsForADedicatedReplacementInsteadOfFailingImmediately() throws Exception {
+        Address workerAddress = new Address("localhost", 5801);
+        SlotProfile slot = slot(workerAddress, 1);
+        TestResourceManager resourceManager =
+                new TestResourceManager(slot, CompletableFuture.completedFuture(null), 0);
+        DedicatedWorkerWaitQueue queue = new DedicatedWorkerWaitQueue();
+        try {
+            resourceManager.enableDedicatedWorkerWait(queue, 5000);
+
+            CompletableFuture<List<SlotProfile>> request =
+                    resourceManager.applyResources(
+                            100L,
+                            Collections.singletonList(new ResourceProfile()),
+                            Collections.emptyMap());
+
+            assertFalse(request.isDone(), "request must wait for the replacement worker");
+
+            resourceManager.registerWorker.put(
+                    workerAddress,
+                    new WorkerProfile(
+                            workerAddress,
+                            new ResourceProfile(),
+                            new ResourceProfile(),
+                            false,
+                            new SlotProfile[0],
+                            new SlotProfile[] {slot},
+                            Collections.emptyMap()));
+            queue.workerAvailable(100L);
+
+            assertEquals(Collections.singletonList(slot), request.get(2, TimeUnit.SECONDS));
+        } finally {
+            queue.close();
+        }
+    }
+
+    @Test
+    void dedicatedWaitTimesOutWithNoEnoughResource() throws Exception {
+        Address workerAddress = new Address("localhost", 5801);
+        TestResourceManager resourceManager =
+                new TestResourceManager(
+                        slot(workerAddress, 1), CompletableFuture.completedFuture(null), 0);
+        DedicatedWorkerWaitQueue queue = new DedicatedWorkerWaitQueue();
+        try {
+            resourceManager.enableDedicatedWorkerWait(queue, 50);
+
+            CompletableFuture<List<SlotProfile>> request =
+                    resourceManager.applyResources(
+                            100L,
+                            Collections.singletonList(new ResourceProfile()),
+                            Collections.emptyMap());
+
+            ExecutionException failure =
+                    assertThrows(ExecutionException.class, () -> request.get(2, TimeUnit.SECONDS));
+            assertTrue(failure.getCause() instanceof NoEnoughResourceException);
+        } finally {
+            queue.close();
+        }
     }
 
     private static CompletableFuture<List<SlotProfile>> requestTwoSlots(

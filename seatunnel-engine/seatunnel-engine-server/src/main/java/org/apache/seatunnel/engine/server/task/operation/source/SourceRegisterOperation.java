@@ -17,14 +17,12 @@
 
 package org.apache.seatunnel.engine.server.task.operation.source;
 
-import org.apache.seatunnel.common.utils.RetryUtils;
-import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
-import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
+import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
-import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 
 import com.hazelcast.cluster.Address;
@@ -39,10 +37,11 @@ import java.io.IOException;
  * org.apache.seatunnel.api.source.SourceSplitEnumerator}
  */
 public class SourceRegisterOperation extends TracingOperation
-        implements IdentifiedDataSerializable {
+        implements IdentifiedDataSerializable, RpcOperation {
 
     private TaskLocation readerTaskID;
     private TaskLocation enumeratorTaskID;
+    private Address callerAddress;
 
     public SourceRegisterOperation() {}
 
@@ -54,50 +53,39 @@ public class SourceRegisterOperation extends TracingOperation
     @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
-        Address readerAddress = getCallerAddress();
-        RetryUtils.retryWithException(
-                () -> {
-                    ClassLoader classLoader =
-                            server.getTaskExecutionService()
-                                    .getExecutionContext(enumeratorTaskID.getTaskGroupLocation())
-                                    .getClassLoader(enumeratorTaskID.getTaskID());
-                    ClassLoader oldClassLoader = Thread.currentThread().getContextClassLoader();
-                    SourceSplitEnumeratorTask<?> task =
-                            server.getTaskExecutionService().getTask(enumeratorTaskID);
-                    task.getExecutionContext()
-                            .getTaskExecutionService()
-                            .asyncExecuteFunction(
-                                    enumeratorTaskID.getTaskGroupLocation(),
-                                    () -> {
-                                        try {
-                                            Thread.currentThread()
-                                                    .setContextClassLoader(classLoader);
-                                            task.receivedReader(readerTaskID, readerAddress);
-                                        } catch (Exception e) {
-                                            task.getExecutionContext()
-                                                    .sendToMaster(
-                                                            new CheckpointErrorReportOperation(
-                                                                    enumeratorTaskID, e));
-                                        } finally {
-                                            Thread.currentThread()
-                                                    .setContextClassLoader(oldClassLoader);
-                                        }
-                                    });
-                    return null;
-                },
-                new RetryUtils.RetryMaterial(
-                        Constant.OPERATION_RETRY_TIME,
-                        true,
-                        exception ->
-                                exception instanceof TaskGroupContextNotFoundException
-                                        && !server.taskIsEnded(
-                                                enumeratorTaskID.getTaskGroupLocation()),
-                        Constant.OPERATION_RETRY_SLEEP));
+        Address callerAddress = getCallerAddress();
+        TaskRpc.decodeEmptyResponse(
+                server.getRpcDispatcher()
+                        .invoke(
+                                TaskRpc.SOURCE_REGISTER,
+                                TaskRpc.encodeSourceRegisterRequest(
+                                        readerTaskID, enumeratorTaskID, callerAddress)));
     }
 
     @Override
     public String getServiceName() {
         return SeaTunnelServer.SERVICE_NAME;
+    }
+
+    @Override
+    public void setCallerAddress(Address callerAddress) {
+        this.callerAddress = callerAddress;
+    }
+
+    @Override
+    public RpcMethod rpcMethod() {
+        return TaskRpc.SOURCE_REGISTER;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return TaskRpc.encodeSourceRegisterRequest(readerTaskID, enumeratorTaskID, callerAddress);
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        TaskRpc.decodeEmptyResponse(payload);
+        return null;
     }
 
     @Override

@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.rest.servlet;
 
+import org.apache.seatunnel.engine.server.rest.HazelcastRestNodeContext;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
 import org.apache.seatunnel.engine.server.rest.service.ThreadDumpService;
 
 import com.hazelcast.spi.impl.NodeEngineImpl;
@@ -31,9 +33,18 @@ public class ThreadDumpServlet extends BaseServlet {
 
     private final ThreadDumpService threadDumpService;
 
+    public ThreadDumpServlet(RestNodeContext nodeContext) {
+        super(nodeContext);
+        this.threadDumpService = new ThreadDumpService(nodeContext);
+    }
+
+    /**
+     * Creates the component on a Hazelcast member.
+     *
+     * @param nodeEngine node engine of the member
+     */
     public ThreadDumpServlet(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
-        this.threadDumpService = new ThreadDumpService(nodeEngine);
+        this(HazelcastRestNodeContext.of(nodeEngine));
     }
 
     @Override

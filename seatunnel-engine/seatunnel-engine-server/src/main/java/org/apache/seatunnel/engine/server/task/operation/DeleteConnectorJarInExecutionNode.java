@@ -17,10 +17,12 @@
 
 package org.apache.seatunnel.engine.server.task.operation;
 
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
+import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
-import org.apache.seatunnel.engine.server.service.jar.ServerConnectorPackageClient;
 
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
@@ -30,7 +32,7 @@ import com.hazelcast.spi.impl.operationservice.Operation;
 import java.io.IOException;
 
 public class DeleteConnectorJarInExecutionNode extends Operation
-        implements IdentifiedDataSerializable {
+        implements IdentifiedDataSerializable, RpcOperation {
     private ConnectorJarIdentifier connectorJarIdentifier;
 
     public DeleteConnectorJarInExecutionNode() {}
@@ -52,12 +54,24 @@ public class DeleteConnectorJarInExecutionNode extends Operation
     @Override
     public void run() throws Exception {
         SeaTunnelServer seaTunnelServer = getService();
-        if (seaTunnelServer.getTaskExecutionService() == null) {
-            return;
-        }
-        ServerConnectorPackageClient serverConnectorPackageClient =
-                seaTunnelServer.getTaskExecutionService().getServerConnectorPackageClient();
-        serverConnectorPackageClient.deleteConnectorJar(connectorJarIdentifier);
+        TaskRpc.decodeEmptyResponse(
+                seaTunnelServer.getRpcDispatcher().invoke(rpcMethod(), encodeRequest()));
+    }
+
+    @Override
+    public RpcMethod rpcMethod() {
+        return TaskRpc.DELETE_CONNECTOR_JAR;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return TaskRpc.encodeDeleteConnectorJarRequest(connectorJarIdentifier);
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        TaskRpc.decodeEmptyResponse(payload);
+        return null;
     }
 
     @Override

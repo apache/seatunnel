@@ -18,12 +18,10 @@
 package org.apache.seatunnel.engine.server.rest.service;
 
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.diagnostic.WorkerResourceSnapshot;
-import org.apache.seatunnel.engine.server.resourcemanager.opeartion.GetWorkerResourcesOperation;
-import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
+import org.apache.seatunnel.engine.server.rest.HazelcastRestNodeContext;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
 
-import com.hazelcast.cluster.Address;
 import com.hazelcast.core.HazelcastInstanceNotActiveException;
 import com.hazelcast.core.MemberLeftException;
 import com.hazelcast.spi.exception.TargetDisconnectedException;
@@ -35,22 +33,23 @@ import java.util.Collections;
 /** Resolves the worker resource snapshot locally on the master or forwards the read to it. */
 public class WorkerResourceService extends BaseService {
 
+    public WorkerResourceService(RestNodeContext nodeContext) {
+        super(nodeContext);
+    }
+
+    /**
+     * Creates the component on a Hazelcast member.
+     *
+     * @param nodeEngine node engine of the member
+     */
     public WorkerResourceService(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
+        this(HazelcastRestNodeContext.of(nodeEngine));
     }
 
     /** Returns the local master's snapshot or forwards the request to the current master. */
     public WorkerResourceSnapshot getWorkerResources() {
-        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(true);
-        if (seaTunnelServer != null) {
-            return GetWorkerResourcesOperation.getWorkerResourceSnapshot(seaTunnelServer);
-        }
-        Address masterAddress = nodeEngine.getMasterAddress();
-        if (masterAddress == null) {
-            return unavailableSnapshot();
-        }
         try {
-            return invokeOnMaster(masterAddress);
+            return invokeWorkerResources();
         } catch (RuntimeException e) {
             if (isTransientMasterFailure(e)) {
                 return unavailableSnapshot();
@@ -59,11 +58,9 @@ public class WorkerResourceService extends BaseService {
         }
     }
 
-    protected WorkerResourceSnapshot invokeOnMaster(Address masterAddress) {
-        return (WorkerResourceSnapshot)
-                NodeEngineUtil.sendOperationToMemberNode(
-                                nodeEngine, new GetWorkerResourcesOperation(), masterAddress)
-                        .join();
+    /** Hook for tests to supply the snapshot or the forwarding failure. */
+    protected WorkerResourceSnapshot invokeWorkerResources() {
+        return (WorkerResourceSnapshot) nodeContext.workerResources();
     }
 
     private WorkerResourceSnapshot unavailableSnapshot() {

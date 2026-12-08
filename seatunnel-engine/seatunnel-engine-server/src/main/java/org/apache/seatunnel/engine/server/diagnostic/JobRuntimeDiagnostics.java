@@ -17,17 +17,18 @@
 
 package org.apache.seatunnel.engine.server.diagnostic;
 
-import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
+
+import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.EngineRpcTarget;
+import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 
-import com.hazelcast.internal.json.JsonArray;
-import com.hazelcast.internal.json.JsonObject;
-import com.hazelcast.map.IMap;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.Collections;
@@ -36,10 +37,10 @@ import java.util.List;
 /**
  * Builds the {@code diagnostics} block of the job-info REST response.
  *
- * <p>Only signals the engine already tracks are exposed: the per-state entry timestamps kept in
- * {@link Constant#IMAP_STATE_TIMESTAMPS} (job level and pipeline level) and the pipeline restore
- * counter kept in {@link SubPlan}. Nothing here is recorded on the state transition path, so this
- * is a pure read.
+ * <p>Only signals the engine already tracks are exposed: the per-state entry timestamps kept in the
+ * {@link StateTimestampStateStore} (job level and pipeline level) and the pipeline restore counter
+ * kept in {@link SubPlan}. Nothing here is recorded on the state transition path, so this is a pure
+ * read.
  *
  * <p>The pipeline part is only available where the {@link JobMaster} lives, therefore this must be
  * called on the master node (REST callers on other members go through {@code
@@ -62,46 +63,42 @@ public final class JobRuntimeDiagnostics {
     private JobRuntimeDiagnostics() {}
 
     /** Collects the diagnostics of one job from the state timestamps map and the physical plan. */
-    public static JsonObject build(SeaTunnelServer server, long jobId) {
-        JsonObject root = new JsonObject();
-        root.add(JOB_ID, String.valueOf(jobId));
-        root.add(GENERATED_AT, System.currentTimeMillis());
+    public static ObjectNode build(EngineRpcTarget server, long jobId) {
+        ObjectNode root = JsonUtils.createObjectNode();
+        root.put(JOB_ID, String.valueOf(jobId));
+        root.put(GENERATED_AT, System.currentTimeMillis());
 
-        IMap<Object, Long[]> stateTimestampsMap =
-                server.getNodeEngine()
-                        .getHazelcastInstance()
-                        .getMap(Constant.IMAP_STATE_TIMESTAMPS);
-        root.add(
-                STATE_TIMESTAMPS,
-                toTimestampsJson(stateTimestampsMap.get(jobId), JobStatus.values()));
+        StateTimestampStateStore stateTimestamps =
+                server.getEngineContext().getStateStores().stateTimestampStateStore();
+        root.set(
+                STATE_TIMESTAMPS, toTimestampsJson(stateTimestamps.get(jobId), JobStatus.values()));
 
-        JsonArray pipelines = new JsonArray();
-        root.add(PIPELINES, pipelines);
+        ArrayNode pipelines = JsonUtils.createArrayNode();
+        root.set(PIPELINES, pipelines);
 
         int totalRestoreCount = 0;
         for (SubPlan subPlan : pipelineList(server, jobId)) {
             PipelineStatus pipelineStatus = subPlan.getPipelineState();
             int restoreCount = subPlan.getPipelineRestoreNum();
             totalRestoreCount += restoreCount;
-            pipelines.add(
-                    new JsonObject()
-                            .add(PIPELINE_ID, subPlan.getPipelineId())
-                            .add(
-                                    PIPELINE_STATUS,
-                                    pipelineStatus == null ? null : pipelineStatus.toString())
-                            .add(RESTORE_COUNT, restoreCount)
-                            .add(MAX_RESTORE_COUNT, subPlan.getPipelineMaxRestoreNum())
-                            // restoreCount says a pipeline is restarting; this says why. The
-                            // engine keeps only the current attempt's error, so without this a
-                            // crash loop can be detected but not explained.
-                            .add(RESTORE_CAUSES, toCausesJson(subPlan.getRestoreCauses()))
-                            .add(
-                                    STATE_TIMESTAMPS,
-                                    toTimestampsJson(
-                                            stateTimestampsMap.get(subPlan.getPipelineLocation()),
-                                            PipelineStatus.values())));
+            ObjectNode pipeline = JsonUtils.createObjectNode();
+            pipeline.put(PIPELINE_ID, subPlan.getPipelineId());
+            pipeline.put(
+                    PIPELINE_STATUS, pipelineStatus == null ? null : pipelineStatus.toString());
+            pipeline.put(RESTORE_COUNT, restoreCount);
+            pipeline.put(MAX_RESTORE_COUNT, subPlan.getPipelineMaxRestoreNum());
+            // restoreCount says a pipeline is restarting; this says why. The engine keeps only the
+            // current attempt's error, so without this a crash loop can be detected but not
+            // explained.
+            pipeline.set(RESTORE_CAUSES, toCausesJson(subPlan.getRestoreCauses()));
+            pipeline.set(
+                    STATE_TIMESTAMPS,
+                    toTimestampsJson(
+                            stateTimestamps.get(subPlan.getPipelineLocation()),
+                            PipelineStatus.values()));
+            pipelines.add(pipeline);
         }
-        root.add(TOTAL_PIPELINE_RESTORE_COUNT, totalRestoreCount);
+        root.put(TOTAL_PIPELINE_RESTORE_COUNT, totalRestoreCount);
         return root;
     }
 
@@ -109,7 +106,7 @@ public final class JobRuntimeDiagnostics {
      * Returns the pipelines of a running job, or an empty list when the job is no longer
      * coordinated by this member (finished job, master switch in progress).
      */
-    private static List<SubPlan> pipelineList(SeaTunnelServer server, long jobId) {
+    private static List<SubPlan> pipelineList(EngineRpcTarget server, long jobId) {
         try {
             JobMaster jobMaster = server.getCoordinatorService().getJobMaster(jobId);
             if (jobMaster == null) {
@@ -127,8 +124,8 @@ public final class JobRuntimeDiagnostics {
     }
 
     /** Causes as a JSON array, oldest first. Empty when the pipeline has not restarted. */
-    private static JsonArray toCausesJson(List<String> causes) {
-        JsonArray array = new JsonArray();
+    private static ArrayNode toCausesJson(List<String> causes) {
+        ArrayNode array = JsonUtils.createArrayNode();
         if (causes != null) {
             causes.forEach(array::add);
         }
@@ -139,15 +136,15 @@ public final class JobRuntimeDiagnostics {
      * Renders a {@code stateTimestamps} array as a state name to epoch millis object, skipping
      * states that were never entered.
      */
-    private static JsonObject toTimestampsJson(Long[] stateTimestamps, Enum<?>[] states) {
-        JsonObject json = new JsonObject();
+    private static ObjectNode toTimestampsJson(Long[] stateTimestamps, Enum<?>[] states) {
+        ObjectNode json = JsonUtils.createObjectNode();
         if (stateTimestamps == null) {
             return json;
         }
         for (Enum<?> state : states) {
             int ordinal = state.ordinal();
             if (ordinal < stateTimestamps.length && stateTimestamps[ordinal] != null) {
-                json.add(state.name(), stateTimestamps[ordinal].longValue());
+                json.put(state.name(), stateTimestamps[ordinal].longValue());
             }
         }
         return json;

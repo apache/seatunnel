@@ -18,18 +18,16 @@
 package org.apache.seatunnel.engine.server.rest.service;
 
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
 import org.apache.seatunnel.common.utils.FileUtils;
 import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.server.operation.GetNodeHttpPortOperation;
-import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
+import org.apache.seatunnel.engine.server.rest.HazelcastRestNodeContext;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
 
-import com.hazelcast.cluster.Member;
-import com.hazelcast.internal.json.JsonArray;
-import com.hazelcast.internal.json.JsonObject;
+import com.hazelcast.cluster.Address;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.extern.slf4j.Slf4j;
 import scala.Tuple3;
@@ -44,8 +42,17 @@ import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_LOGS
 
 @Slf4j
 public class LogService extends BaseLogService {
+    public LogService(RestNodeContext nodeContext) {
+        super(nodeContext);
+    }
+
+    /**
+     * Creates the component on a Hazelcast member.
+     *
+     * @param nodeEngine node engine of the member
+     */
     public LogService(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
+        this(HazelcastRestNodeContext.of(nodeEngine));
     }
 
     /**
@@ -53,8 +60,8 @@ public class LogService extends BaseLogService {
      * log-response-max-size-mb}. A value <= 0 means unlimited.
      */
     public long maxLogResponseBytes() {
-        return getSeaTunnelServer(false)
-                .getSeaTunnelConfig()
+        return nodeContext
+                .seaTunnelConfig()
                 .getEngineConfig()
                 .getHttpConfig()
                 .getLogResponseMaxSizeBytes();
@@ -71,26 +78,18 @@ public class LogService extends BaseLogService {
 
     public List<Tuple3<String, String, String>> allLogNameList(String jobId) {
 
-        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(false);
-        HttpConfig httpConfig =
-                seaTunnelServer.getSeaTunnelConfig().getEngineConfig().getHttpConfig();
+        HttpConfig httpConfig = nodeContext.seaTunnelConfig().getEngineConfig().getHttpConfig();
         String contextPath = httpConfig.getContextPath();
 
         List<Tuple3<String, String, String>> allLogNameList = new ArrayList<>();
 
-        for (Member member : nodeEngine.getClusterService().getMembers()) {
-            String host = member.getAddress().getHost();
+        for (Address memberAddress : nodeContext.memberAddresses()) {
+            String host = memberAddress.getHost();
             int nodeHttpPort;
             try {
-                nodeHttpPort =
-                        (int)
-                                NodeEngineUtil.sendOperationToMemberNode(
-                                                nodeEngine,
-                                                new GetNodeHttpPortOperation(),
-                                                member.getAddress())
-                                        .get();
+                nodeHttpPort = nodeContext.nodeHttpPort(memberAddress);
             } catch (Exception e) {
-                log.warn("Failed to get HTTP port from member {}, skip.", member.getAddress(), e);
+                log.warn("Failed to get HTTP port from member {}, skip.", memberAddress, e);
                 continue;
             }
 
@@ -131,18 +130,18 @@ public class LogService extends BaseLogService {
         return allLogNameList;
     }
 
-    public JsonArray allNodeLogFormatJson(String jobId) {
+    public ArrayNode allNodeLogFormatJson(String jobId) {
 
         return allLogNameList(jobId).stream()
                 .map(
                         tuple -> {
-                            JsonObject jsonObject = new JsonObject();
-                            jsonObject.add("node", tuple._1());
-                            jsonObject.add("logLink", tuple._2());
-                            jsonObject.add("logName", tuple._3());
+                            ObjectNode jsonObject = JsonUtils.createObjectNode();
+                            jsonObject.put("node", tuple._1());
+                            jsonObject.put("logLink", tuple._2());
+                            jsonObject.put("logName", tuple._3());
                             return jsonObject;
                         })
-                .collect(JsonArray::new, JsonArray::add, JsonArray::add);
+                .collect(JsonUtils::createArrayNode, ArrayNode::add, ArrayNode::addAll);
     }
 
     public String allNodeLogFormatHtml(String jobId) {

@@ -30,8 +30,9 @@ import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInf
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
-import com.hazelcast.logging.ILogger;
-import com.hazelcast.logging.Logger;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import com.hazelcast.spi.impl.operationservice.Operation;
 import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
@@ -55,7 +56,7 @@ import java.util.concurrent.atomic.AtomicReference;
 /** The slot service of seatunnel server, used for manage slot in worker. */
 public class DefaultSlotService implements SlotService {
 
-    private static final ILogger LOGGER = Logger.getLogger(DefaultSlotService.class);
+    private static final Logger LOGGER = LoggerFactory.getLogger(DefaultSlotService.class);
     private static final long DEFAULT_HEARTBEAT_TIMEOUT = 5000;
     private static final int SYSTEM_LOAD_SEND_INTERVAL = 2;
     private final NodeEngineImpl nodeEngine;
@@ -113,7 +114,7 @@ public class DefaultSlotService implements SlotService {
         scheduledExecutorService.scheduleAtFixedRate(
                 () -> {
                     try {
-                        LOGGER.fine(
+                        LOGGER.debug(
                                 "start send heartbeat to resource manager, this address: "
                                         + nodeEngine.getClusterService().getThisAddress());
                         // Must first obtain SYSTEM_LOAD and then obtain workProfile. If you obtain
@@ -134,7 +135,7 @@ public class DefaultSlotService implements SlotService {
                                                     SystemLoadInfo info = new SystemLoadInfo();
                                                     info.setCpuPercentage(getCpuPercentage());
                                                     info.setMemPercentage(getMemPercentage());
-                                                    LOGGER.fine("send system load info to master");
+                                                    LOGGER.debug("send system load info to master");
                                                     return info;
                                                 })
                                         .orElse(null);
@@ -145,7 +146,7 @@ public class DefaultSlotService implements SlotService {
 
                         sendToMaster(new WorkerHeartbeatOperation(workerProfile)).join();
                     } catch (Exception e) {
-                        LOGGER.warning(
+                        LOGGER.warn(
                                 "failed send heartbeat to resource manager, will retry later. this address: "
                                         + nodeEngine.getClusterService().getThisAddress());
                     }
@@ -185,7 +186,7 @@ public class DefaultSlotService implements SlotService {
                     profile.getSlotID(),
                     p -> new SlotContext(profile.getSlotID(), taskExecutionService));
         }
-        LOGGER.fine(
+        LOGGER.debug(
                 String.format(
                         "received slot request, jobID: %d, resource profile: %s, return: %s",
                         jobId, resourceProfile, profile));

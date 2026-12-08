@@ -37,6 +37,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
+import org.slf4j.Logger;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.cluster.impl.MemberImpl;
@@ -44,7 +45,6 @@ import com.hazelcast.config.Config;
 import com.hazelcast.instance.impl.Node;
 import com.hazelcast.internal.cluster.Versions;
 import com.hazelcast.internal.cluster.impl.ClusterServiceImpl;
-import com.hazelcast.logging.ILogger;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import com.hazelcast.version.Version;
 import io.prometheus.client.Collector;
@@ -61,7 +61,7 @@ public class TelemetryCollectorCoordinatorGuardTest {
     private SeaTunnelServer mockServer;
     private CoordinatorService mockCoordinatorService;
     private ClusterServiceImpl mockClusterService;
-    private ILogger mockLogger;
+    private Logger mockLogger;
 
     @BeforeEach
     void setUp() throws UnknownHostException, NoSuchFieldException, IllegalAccessException {
@@ -69,7 +69,7 @@ public class TelemetryCollectorCoordinatorGuardTest {
         mockServer = Mockito.mock(SeaTunnelServer.class);
         mockCoordinatorService = Mockito.mock(CoordinatorService.class);
         mockClusterService = Mockito.mock(ClusterServiceImpl.class);
-        mockLogger = Mockito.mock(ILogger.class);
+        mockLogger = Mockito.mock(Logger.class);
 
         NodeEngineImpl mockNodeEngine = Mockito.mock(NodeEngineImpl.class);
         MemberImpl mockMember = Mockito.mock(MemberImpl.class);
@@ -80,7 +80,6 @@ public class TelemetryCollectorCoordinatorGuardTest {
                 .thenReturn(mockServer);
         Mockito.when(mockNodeEngine.getLocalMember()).thenReturn(mockMember);
         Mockito.when(mockNode.getClusterService()).thenReturn(mockClusterService);
-        Mockito.when(mockNode.getLogger(Mockito.any(Class.class))).thenReturn(mockLogger);
         Mockito.when(mockNode.getConfig()).thenReturn(mockConfig);
         Mockito.when(mockConfig.getClusterName()).thenReturn("test-cluster");
 
@@ -454,14 +453,21 @@ public class TelemetryCollectorCoordinatorGuardTest {
         Mockito.when(mockAddress.getPort()).thenReturn(5801);
         Mockito.when(mockClusterService.getMasterAddress()).thenReturn(mockAddress);
 
-        List<Collector.MetricFamilySamples> result = new ClusterMetricExports(mockNode).collect();
+        ClusterMetricExports exports =
+                new ClusterMetricExports(mockNode) {
+                    @Override
+                    protected Logger getLogger(Class clazz) {
+                        return mockLogger;
+                    }
+                };
+        List<Collector.MetricFamilySamples> result = exports.collect();
 
         boolean hasClusterInfo = result.stream().anyMatch(s -> "cluster_info".equals(s.name));
         Assertions.assertFalse(
                 hasClusterInfo,
                 "cluster_info must be skipped when master address can't be resolved");
         Mockito.verify(mockLogger)
-                .warning(
+                .warn(
                         Mockito.eq("Skip cluster_info metric: unable to resolve master address"),
                         Mockito.any(UnknownHostException.class));
     }

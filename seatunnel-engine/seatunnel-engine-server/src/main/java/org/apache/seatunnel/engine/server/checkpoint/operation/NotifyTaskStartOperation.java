@@ -17,19 +17,18 @@
 
 package org.apache.seatunnel.engine.server.checkpoint.operation;
 
-import org.apache.seatunnel.common.utils.RetryUtils;
-import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
+import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 import org.apache.seatunnel.engine.server.serializable.CheckpointDataSerializerHook;
-import org.apache.seatunnel.engine.server.task.AbstractTask;
 import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
 
 import lombok.NoArgsConstructor;
 
 @NoArgsConstructor
-public class NotifyTaskStartOperation extends TaskOperation {
+public class NotifyTaskStartOperation extends TaskOperation implements RpcOperation {
 
     public NotifyTaskStartOperation(TaskLocation taskLocation) {
         super(taskLocation);
@@ -48,20 +47,26 @@ public class NotifyTaskStartOperation extends TaskOperation {
     @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
-        RetryUtils.retryWithException(
-                () -> {
-                    AbstractTask task = server.getTaskExecutionService().getTask(taskLocation);
-                    task.startCall();
-                    return null;
-                },
-                new RetryUtils.RetryMaterial(
-                        Constant.OPERATION_RETRY_TIME,
-                        true,
-                        exception ->
-                                exception instanceof TaskGroupContextNotFoundException
-                                        || exception instanceof NullPointerException
-                                                && !server.taskIsEnded(
-                                                        taskLocation.getTaskGroupLocation()),
-                        Constant.OPERATION_RETRY_SLEEP));
+        TaskRpc.decodeEmptyResponse(
+                server.getRpcDispatcher()
+                        .invoke(
+                                TaskRpc.NOTIFY_TASK_START,
+                                TaskRpc.encodeTaskLocationRequest(taskLocation)));
+    }
+
+    @Override
+    public RpcMethod rpcMethod() {
+        return TaskRpc.NOTIFY_TASK_START;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return TaskRpc.encodeTaskLocationRequest(taskLocation);
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        TaskRpc.decodeEmptyResponse(payload);
+        return null;
     }
 }

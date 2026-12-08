@@ -21,19 +21,24 @@ import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskDeployState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.execution.TaskGroupType;
+import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import com.hazelcast.internal.nio.IOUtil;
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.internal.serialization.InternalSerializationService;
 import com.hazelcast.internal.serialization.impl.DefaultSerializationServiceBuilder;
 import com.hazelcast.internal.serialization.impl.defaultserializers.JavaDefaultSerializers.JavaSerializer;
+import com.hazelcast.nio.ObjectDataOutput;
 
 import java.io.ByteArrayInputStream;
 import java.io.ObjectInputStream;
 import java.io.ObjectStreamClass;
 import java.util.Base64;
+import java.util.Collections;
 
 /**
  * Verifies that task state messages exchanged between workers and the master keep the Java
@@ -154,6 +159,41 @@ class TaskStateSerializationTest {
             Assertions.assertFalse(deployFailed.isSuccess());
             Assertions.assertEquals(
                     originalDeployFailed.getThrowableMsg(), deployFailed.getThrowableMsg());
+        } finally {
+            service.dispose();
+        }
+    }
+
+    @Test
+    void testTaskGroupPayloadUsesTheSameFrameAsThePreviousDataWriter() throws Exception {
+        InternalSerializationService service =
+                (InternalSerializationService) new DefaultSerializationServiceBuilder().build();
+        try {
+            Data taskData = service.toData("task-payload");
+            ObjectDataOutput previous = service.createObjectDataOutput(256);
+            IOUtil.writeData(previous, taskData);
+            ObjectDataOutput current = service.createObjectDataOutput(256);
+            current.writeByteArray(taskData.toByteArray());
+            Assertions.assertArrayEquals(
+                    previous.toByteArray(),
+                    current.toByteArray(),
+                    "The byte[] payload must keep the previous IOUtil.writeData frame");
+
+            byte[] payload = new byte[] {1, 2, 3, 4};
+            TaskGroupImmutableInformation group =
+                    new TaskGroupImmutableInformation(
+                            1001L,
+                            2L,
+                            TaskGroupType.DEFAULT,
+                            LOCATION,
+                            "serialized-group",
+                            Collections.singletonList(payload),
+                            Collections.emptyList(),
+                            Collections.emptyList());
+            TaskGroupImmutableInformation decoded = service.toObject(service.toData(group));
+            Assertions.assertArrayEquals(payload, decoded.getTasksData().get(0));
+            Assertions.assertEquals(LOCATION, decoded.getTaskGroupLocation());
+            Assertions.assertEquals("serialized-group", decoded.getTaskGroupName());
         } finally {
             service.dispose();
         }

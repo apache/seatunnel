@@ -32,6 +32,7 @@ import org.apache.seatunnel.engine.server.TestUtils;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import com.hazelcast.config.Config;
 import com.hazelcast.internal.serialization.Data;
@@ -63,7 +64,7 @@ class BaseServletTest extends AbstractSeaTunnelServerTest {
         instance = SeaTunnelServerStarter.createHazelcastInstance(seaTunnelConfig);
         nodeEngine = instance.node.nodeEngine;
         server = nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
-        LOGGER = nodeEngine.getLogger(AbstractSeaTunnelServerTest.class);
+        LOGGER = LoggerFactory.getLogger(AbstractSeaTunnelServerTest.class);
     }
 
     @Test

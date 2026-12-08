@@ -32,11 +32,12 @@ import org.apache.logging.log4j.core.LoggerContext;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.TestInstance;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.hazelcast.config.Config;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import com.hazelcast.internal.serialization.Data;
-import com.hazelcast.logging.ILogger;
 import com.hazelcast.spi.impl.NodeEngine;
 import lombok.extern.slf4j.Slf4j;
 
@@ -57,7 +58,7 @@ public abstract class AbstractSeaTunnelServerTest<T extends AbstractSeaTunnelSer
 
     protected HazelcastInstanceImpl instance;
 
-    protected static ILogger LOGGER;
+    protected static Logger LOGGER;
 
     private final int hazelcastPort = TestUtils.getAvailablePort(HAZELCAST_PORT_COUNT);
 
@@ -73,7 +74,7 @@ public abstract class AbstractSeaTunnelServerTest<T extends AbstractSeaTunnelSer
         instance = SeaTunnelServerStarter.createHazelcastInstance(seaTunnelConfig);
         nodeEngine = instance.node.nodeEngine;
         server = nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
-        LOGGER = nodeEngine.getLogger(AbstractSeaTunnelServerTest.class);
+        LOGGER = LoggerFactory.getLogger(AbstractSeaTunnelServerTest.class);
     }
 
     protected String getHazelcastConfig() {
