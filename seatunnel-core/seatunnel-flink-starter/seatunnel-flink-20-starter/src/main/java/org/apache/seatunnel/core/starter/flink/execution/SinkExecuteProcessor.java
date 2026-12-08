@@ -25,6 +25,7 @@ import org.apache.seatunnel.api.sink.NoOpDirtyRecordCollector;
 import org.apache.seatunnel.api.sink.SeaTunnelSink;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.translation.flink.schema.SchemaEvolutionStreamUtils;
+import org.apache.seatunnel.translation.flink.schema.SchemaOperator;
 import org.apache.seatunnel.translation.flink.sink.FlinkSink;
 
 import org.apache.flink.streaming.api.datastream.DataStream;
@@ -67,7 +68,11 @@ public class SinkExecuteProcessor extends AbstractSinkExecuteProcessor {
         if (SchemaEvolutionRouting.isRequired(isStreaming, stream, sink)) {
             ds =
                     SchemaEvolutionStreamUtils.routeSchemaChanges(
-                                    ds, parallelism, stream.getCatalogTables())
+                                    ds,
+                                    parallelism,
+                                    stream.getCatalogTables(),
+                                    SchemaOperator.resolveBufferMaxRecords(sinkConfig, envConfig),
+                                    SchemaOperator.resolveBufferMaxBytes(sinkConfig, envConfig))
                             .forward();
         }
         return ds.sinkTo(

@@ -20,10 +20,13 @@ package org.apache.seatunnel.translation.flink.source;
 import org.apache.seatunnel.shade.com.google.common.util.concurrent.ThreadFactoryBuilder;
 import org.apache.seatunnel.shade.com.typesafe.config.Config;
 
+import org.apache.seatunnel.api.common.metrics.MetricsContext;
 import org.apache.seatunnel.api.source.SourceSplit;
+import org.apache.seatunnel.api.source.SupportSchemaEvolution;
 import org.apache.seatunnel.api.source.event.ReaderCloseEvent;
 import org.apache.seatunnel.api.source.event.ReaderOpenEvent;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.translation.flink.metric.FlinkMetricContext;
 
 import org.apache.flink.api.connector.source.ReaderOutput;
 import org.apache.flink.api.connector.source.SourceEvent;
@@ -49,7 +52,10 @@ import java.util.stream.Collectors;
 public class FlinkSourceReader<SplitT extends SourceSplit>
         implements SourceReader<SeaTunnelRow, SplitWrapper<SplitT>> {
 
+    public static final String SOURCE_FLOW_CONTROL_CONFIG = "schema-changes.source-flow-control";
+    public static final String METRIC_PENDING_CHECKPOINTS = "schemaEvolutionPendingCheckpoints";
     private static final String SOURCE_KEEP_ALIVE_CONFIG = "schema-changes.source-keep-alive";
+    private static final int CHECKPOINTS_PER_SCHEMA_CHANGE = 2;
 
     private final Logger LOGGER = LoggerFactory.getLogger(FlinkSourceReader.class);
 
@@ -68,7 +74,7 @@ public class FlinkSourceReader<SplitT extends SourceSplit>
     private final boolean sourceKeepAliveEnabled;
 
     private final boolean schemaFlowControlEnabled;
-    private int pendingSchemaCheckpoints;
+    private volatile int pendingSchemaCheckpoints;
     private long schemaSnapshotId = -1L;
     private long lastSchemaCheckpointId = -1L;
 
@@ -78,6 +84,14 @@ public class FlinkSourceReader<SplitT extends SourceSplit>
             org.apache.seatunnel.api.source.SourceReader<SeaTunnelRow, SplitT> sourceReader,
             org.apache.seatunnel.api.source.SourceReader.Context context,
             Config envConfig) {
+        this(sourceReader, context, envConfig, null);
+    }
+
+    public FlinkSourceReader(
+            org.apache.seatunnel.api.source.SourceReader<SeaTunnelRow, SplitT> sourceReader,
+            org.apache.seatunnel.api.source.SourceReader.Context context,
+            Config envConfig,
+            SupportSchemaEvolution schemaEvolutionSource) {
         this.scheduledExecutor =
                 Executors.newSingleThreadScheduledExecutor(
                         new ThreadFactoryBuilder()
@@ -89,13 +103,19 @@ public class FlinkSourceReader<SplitT extends SourceSplit>
                                 .build());
         this.sourceReader = sourceReader;
         this.context = context;
-        this.flinkRowCollector = new FlinkRowCollector(envConfig, context.getMetricsContext());
+        MetricsContext metricsContext = context.getMetricsContext();
+        this.flinkRowCollector =
+                new FlinkRowCollector(envConfig, metricsContext, schemaEvolutionSource);
         this.schemaFlowControlEnabled =
-                envConfig.hasPath("schema-changes.source-flow-control")
-                        && envConfig.getBoolean("schema-changes.source-flow-control");
+                envConfig.hasPath(SOURCE_FLOW_CONTROL_CONFIG)
+                        && envConfig.getBoolean(SOURCE_FLOW_CONTROL_CONFIG);
         this.sourceKeepAliveEnabled =
                 envConfig.hasPath(SOURCE_KEEP_ALIVE_CONFIG)
                         && envConfig.getBoolean(SOURCE_KEEP_ALIVE_CONFIG);
+        if (schemaFlowControlEnabled && metricsContext instanceof FlinkMetricContext) {
+            ((FlinkMetricContext) metricsContext)
+                    .gauge(METRIC_PENDING_CHECKPOINTS, () -> pendingSchemaCheckpoints);
+        }
     }
 
     @Override
@@ -125,8 +145,9 @@ public class FlinkSourceReader<SplitT extends SourceSplit>
         }
 
         sourceReader.pollNext(flinkRowCollector.withReaderOutput(output));
-        if (schemaFlowControlEnabled && flinkRowCollector.hasSchemaChangeThisPollNext()) {
-            pendingSchemaCheckpoints = 2;
+        int maxSameTableSchemaChanges = flinkRowCollector.maxSameTableSchemaChangesThisPollNext();
+        if (schemaFlowControlEnabled && maxSameTableSchemaChanges > 0) {
+            pendingSchemaCheckpoints = CHECKPOINTS_PER_SCHEMA_CHANGE * maxSameTableSchemaChanges;
             schemaSnapshotId = -1L;
             lastSchemaCheckpointId = -1L;
             suspendUntilReactivated();
@@ -143,10 +164,13 @@ public class FlinkSourceReader<SplitT extends SourceSplit>
     public List<SplitWrapper<SplitT>> snapshotState(long checkpointId) {
         try {
             List<SplitT> splitTS = sourceReader.snapshotState(checkpointId);
-            if (pendingSchemaCheckpoints > 0 && schemaSnapshotId < 0) {
+            int pausedCheckpoints = pendingSchemaCheckpoints;
+            if (pausedCheckpoints > 0 && schemaSnapshotId < 0) {
                 schemaSnapshotId = checkpointId;
             }
-            return splitTS.stream().map(SplitWrapper::new).collect(Collectors.toList());
+            return splitTS.stream()
+                    .map(split -> new SplitWrapper<>(split, pausedCheckpoints))
+                    .collect(Collectors.toList());
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
@@ -160,10 +184,22 @@ public class FlinkSourceReader<SplitT extends SourceSplit>
 
     @Override
     public void addSplits(List<SplitWrapper<SplitT>> splits) {
-        if (schemaFlowControlEnabled && !splits.isEmpty()) {
-            pendingSchemaCheckpoints = 2;
-            schemaSnapshotId = -1L;
-            lastSchemaCheckpointId = -1L;
+        if (schemaFlowControlEnabled) {
+            int restoredPending = 0;
+            for (SplitWrapper<SplitT> split : splits) {
+                if (split.getPendingSchemaCheckpoints() > restoredPending) {
+                    restoredPending = split.getPendingSchemaCheckpoints();
+                }
+            }
+            if (restoredPending > 0) {
+                int rearmedCheckpoints =
+                        ((restoredPending + CHECKPOINTS_PER_SCHEMA_CHANGE - 1)
+                                        / CHECKPOINTS_PER_SCHEMA_CHANGE)
+                                * CHECKPOINTS_PER_SCHEMA_CHANGE;
+                pendingSchemaCheckpoints = Math.max(pendingSchemaCheckpoints, rearmedCheckpoints);
+                schemaSnapshotId = -1L;
+                lastSchemaCheckpointId = -1L;
+            }
         }
         if (!splits.isEmpty() && context instanceof FlinkSourceReaderContext) {
             FlinkSourceReaderContext flinkContext = (FlinkSourceReaderContext) context;

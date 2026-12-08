@@ -30,12 +30,31 @@ public class SplitWrapper<T extends org.apache.seatunnel.api.source.SourceSplit>
 
     private final T sourceSplit;
 
+    private final int pendingSchemaCheckpoints;
+
     public SplitWrapper(T sourceSplit) {
+        this(sourceSplit, 0);
+    }
+
+    public SplitWrapper(T sourceSplit, boolean pausedForSchemaChange) {
+        this(sourceSplit, pausedForSchemaChange ? 2 : 0);
+    }
+
+    public SplitWrapper(T sourceSplit, int pendingSchemaCheckpoints) {
         this.sourceSplit = sourceSplit;
+        this.pendingSchemaCheckpoints = Math.max(0, pendingSchemaCheckpoints);
     }
 
     public T getSourceSplit() {
         return sourceSplit;
+    }
+
+    public boolean isPausedForSchemaChange() {
+        return pendingSchemaCheckpoints > 0;
+    }
+
+    public int getPendingSchemaCheckpoints() {
+        return pendingSchemaCheckpoints;
     }
 
     @Override

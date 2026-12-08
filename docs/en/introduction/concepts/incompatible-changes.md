@@ -69,8 +69,10 @@ cutover using a new full snapshot into a separate destination, validate schema a
 switch consumers. If reusing an existing destination, reconcile its data and schema explicitly;
 do not simply discard the old state and resume at the latest source offset.
 
-Incremental source parallelism must be one. Sink parallelism remains available across tables,
-but each source table is assigned to one Flink sink subtask. See
+Incremental source parallelism must be one, and Flink checkpointing must be enabled (Flink
+streaming jobs with schema evolution enabled now fail fast at startup if checkpointing is
+disabled). Sink parallelism remains available across tables, but each source table is assigned to
+one Flink sink subtask. See
 [Flink routing and recovery](../configuration/schema-evolution.md#flink-routing-and-recovery)
 for connector requirements and the restrictions on shared physical destinations.
 

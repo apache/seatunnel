@@ -57,7 +57,8 @@
 校验表结构和数据后再切换消费者。复用已有目标时必须显式对账并协调目标结构；
 不要简单丢弃状态后从最新源端位点继续。
 
-增量读取并行度必须为一。Sink 仍支持表间并行，但每张源表只分配给一个 Flink Sink 子任务。
+增量读取并行度必须为一，且必须开启 Flink checkpointing（启用 schema evolution 的 Flink 流式作业若关闭
+checkpointing，会在启动构图阶段直接报错）。Sink 仍支持表间并行，但每张源表只分配给一个 Flink Sink 子任务。
 连接器要求及共享物理目标表的限制见 [Flink 路由与故障恢复](../configuration/schema-evolution.md#flink-路由与故障恢复)。
 
 ### Http Sink：`array_mode = true` 时每行作为 JSON 对象发送
