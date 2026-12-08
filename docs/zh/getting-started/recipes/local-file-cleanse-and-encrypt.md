@@ -4,11 +4,11 @@ title: 本地 CSV 清洗、校验与加密输出
 
 # 本地 CSV 清洗、校验与加密输出
 
-这条场景教程演示一条零外部数据库、零外部集群依赖的本地批处理链路：使用 `LocalFile` Source 读取本地 CSV 订单文件，通过 `DataValidator` 对每行数据做质量校验并将脏数据路由到错误表，通过 `TableFilter` 将正常流与隔离流拆分，再对正常流执行 `Sql` 规范化清洗和 `FieldEncrypt`（`AES_GCM`）邮箱加密，最终通过两个 `LocalFile` Sink 分别输出按日期分区的 JSON 文件和独立的脏数据隔离区 JSON 文件。
+这条场景教程面向外部合作方或上游每日落盘的订单 CSV 文件在入湖/入仓前的预处理场景，演示一条零外部数据库、零外部集群依赖的本地批处理链路：使用 `LocalFile` Source 读取本地 CSV 订单文件，通过 `DataValidator` 对每行数据做质量校验并将脏数据路由到错误表，通过 `TableFilter` 将正常流与隔离流拆分，再对正常流执行 `Sql` 规范化清洗和 `FieldEncrypt`（`AES_GCM`）邮箱加密，最终通过两个 `LocalFile` Sink 分别输出按日期分区的 JSON 文件和独立的脏数据隔离区 JSON 文件。
 
 ## 前置条件
 
-1. 先使用 **Apache SeaTunnel 3.0.0 及以上版本**完成 [跑第一个任务](../locally/run-your-first-job.md)（早期 2.3.x 版本尚未在 `FieldEncrypt` 中支持 `AES_GCM`；本教程基于 `dev` / `3.1.1-SNAPSHOT` 验证）。本教程适用于 Linux 或 macOS 上的 SeaTunnel Zeta 本地模式。将 `SEATUNNEL_HOME` 设置为 SeaTunnel 发行包的解压目录，不需要检出源码。
+1. 先使用 **Apache SeaTunnel 3.1.0 及以上版本**完成 [跑第一个任务](../locally/run-your-first-job.md)（已基于官方 Apache SeaTunnel `3.1.0` 二进制发行包完成端到端验证；早期 2.3.x 版本尚未在 `FieldEncrypt` 中支持 `AES_GCM`）。本教程适用于 Linux 或 macOS 上的 SeaTunnel Zeta 本地模式。将 `SEATUNNEL_HOME` 设置为 SeaTunnel 发行包的解压目录，不需要检出源码。
 2. 安装与发行包版本一致的 `connector-file-local`。参照 [部署文档](../locally/deployment.md)，在 `config/plugin_config` 中包含以下条目，并保留环境中其他任务需要的连接器：
 
 ```plugin_config

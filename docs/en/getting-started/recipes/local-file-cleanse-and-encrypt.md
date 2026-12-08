@@ -4,11 +4,11 @@ title: Local CSV Cleanse, Validate, and Encrypt
 
 # Local CSV Cleanse, Validate, and Encrypt
 
-Use this recipe to run a self-contained local batch pipeline with no external databases or clusters. It reads customer orders from a local CSV file, validates every row with `DataValidator`, splits valid records from quarantined error records with `TableFilter`, normalizes fields with `Sql`, encrypts the `email` column with `FieldEncrypt` (`AES_GCM`), and writes date-partitioned JSON files alongside a separate JSON quarantine directory using `LocalFile` sinks.
+Use this recipe to standardize daily partner or upstream order CSV drops before downstream lake or warehouse ingestion, using a self-contained local batch pipeline with no external databases or clusters. It reads customer orders from a local CSV file, validates every row with `DataValidator`, splits valid records from quarantined error records with `TableFilter`, normalizes fields with `Sql`, encrypts the `email` column with `FieldEncrypt` (`AES_GCM`), and writes date-partitioned JSON files alongside a separate JSON quarantine directory using `LocalFile` sinks.
 
 ## Prerequisites
 
-1. Finish [Run your first job](../locally/run-your-first-job.md) using **Apache SeaTunnel 3.0.0 or later** (earlier 2.3.x releases do not include `AES_GCM` support in `FieldEncrypt`; this recipe was validated against `dev` / `3.1.1-SNAPSHOT`). This recipe uses SeaTunnel Zeta in local mode on Linux or macOS. Set `SEATUNNEL_HOME` to your extracted SeaTunnel distribution directory; a source checkout is not required.
+1. Finish [Run your first job](../locally/run-your-first-job.md) using **Apache SeaTunnel 3.1.0 or later** (validated end-to-end against the official Apache SeaTunnel `3.1.0` binary distribution; earlier 2.3.x releases do not include `AES_GCM` support in `FieldEncrypt`). This recipe uses SeaTunnel Zeta in local mode on Linux or macOS. Set `SEATUNNEL_HOME` to your extracted SeaTunnel distribution directory; a source checkout is not required.
 2. Install `connector-file-local` for the same SeaTunnel version as the distribution. Follow [Deployment](../locally/deployment.md) and include the following entry in `config/plugin_config` while preserving any other connectors your environment needs:
 
 ```plugin_config
