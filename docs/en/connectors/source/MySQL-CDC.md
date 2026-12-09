@@ -365,6 +365,8 @@ Use these SeaTunnel-owned canonical names:
 | `change.column` | rename a column, optionally re-type                                       |
 | `update.columns`| group alias for all four column-level changes above                        |
 
+The Zeta CLI's `--check` validates `schema-changes.include` event names without connecting to MySQL.
+
 Precedence is deterministic:
 
 1. if `schema-changes.include` is set, only included event types are eligible;

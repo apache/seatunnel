@@ -364,6 +364,8 @@ sink {
 | `change.column`  | 列重命名，可同时改类型                       |
 | `update.columns` | 上述四种列级变更的分组别名                   |
 
+Zeta CLI 的 `--check` 无需连接 MySQL 即可校验 `schema-changes.include` 中的事件名称。
+
 优先级规则（确定性）：
 
 1. 若设置了 `schema-changes.include`，则只有被包含的事件类型才有资格；

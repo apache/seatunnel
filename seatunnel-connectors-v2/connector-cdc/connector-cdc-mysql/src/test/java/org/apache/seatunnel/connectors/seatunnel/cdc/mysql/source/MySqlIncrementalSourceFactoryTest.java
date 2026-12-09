@@ -23,6 +23,9 @@ import org.apache.seatunnel.api.configuration.util.ConfigValidator;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
 import org.apache.seatunnel.api.configuration.util.OptionValidationException;
 import org.apache.seatunnel.api.configuration.util.RequiredOption;
+import org.apache.seatunnel.api.source.SourceSplit;
+import org.apache.seatunnel.api.table.factory.ChangeStreamTableSourceState;
+import org.apache.seatunnel.api.table.factory.TableSourceFactoryContext;
 import org.apache.seatunnel.connectors.cdc.base.option.SourceOptions;
 import org.apache.seatunnel.connectors.cdc.base.option.StartupMode;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.config.MySqlIncrementalSourceOptions;
@@ -30,7 +33,9 @@ import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.config.MySqlIncrement
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.io.Serializable;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -287,6 +292,29 @@ public class MySqlIncrementalSourceFactoryTest {
 
         options.put(SourceOptions.STARTUP_TIMESTAMP.key(), 1L);
         assertValid(options);
+    }
+
+    @Test
+    public void testUnknownSchemaChangeIncludeStillRejectedWhenCreatingAndRestoringSource() {
+        Map<String, Object> options = basicOptions();
+        options.put(SourceOptions.SCHEMA_CHANGES_INCLUDE.key(), Arrays.asList("rename.tabble"));
+        MySqlIncrementalSourceFactory factory = new MySqlIncrementalSourceFactory();
+        TableSourceFactoryContext context =
+                new TableSourceFactoryContext(
+                        ReadonlyConfig.fromMap(options), getClass().getClassLoader());
+        ChangeStreamTableSourceState<Serializable, SourceSplit> state =
+                new ChangeStreamTableSourceState<>(null, Collections.emptyList());
+
+        IllegalArgumentException createError =
+                Assertions.assertThrows(
+                        IllegalArgumentException.class, () -> factory.createSource(context));
+        Assertions.assertTrue(createError.getMessage().contains("schema-changes.include"));
+        Assertions.assertTrue(createError.getMessage().contains("rename.tabble"));
+        IllegalArgumentException restoreError =
+                Assertions.assertThrows(
+                        IllegalArgumentException.class,
+                        () -> factory.restoreSource(context, state));
+        Assertions.assertEquals(createError.getMessage(), restoreError.getMessage());
     }
 
     private static Map<String, Object> snapshotOnlyOptions() {
