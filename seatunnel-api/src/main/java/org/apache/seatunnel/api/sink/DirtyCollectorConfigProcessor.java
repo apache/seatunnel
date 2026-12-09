@@ -242,32 +242,6 @@ public class DirtyCollectorConfigProcessor {
     }
 
     /**
-     * Releases a planning-side policy instance once sink planning completes, skips every output, or
-     * fails. Cleanup preserves any primary planning failure so a secondary close error cannot hide
-     * its actionable cause.
-     *
-     * @param collector the prepared policy, or null when preparation has not completed
-     * @param failure the primary planning failure, or null when planning completed or skipped
-     */
-    public static void closeAfterPlanningFailure(
-            DirtyRecordCollector collector, Throwable failure) {
-        if (collector == null || collector instanceof NoOpDirtyRecordCollector) {
-            return;
-        }
-        try {
-            collector.close();
-        } catch (Throwable closeFailure) {
-            if (failure == null) {
-                throw new IllegalStateException(
-                        "Could not close dirty data handling after sink planning", closeFailure);
-            }
-            if (closeFailure != failure) {
-                failure.addSuppressed(closeFailure);
-            }
-        }
-    }
-
-    /**
      * Initializes an explicitly configured validator, preserving missing and blank type errors.
      * Unknown or broken implementations must not silently disable pre-write validation.
      */

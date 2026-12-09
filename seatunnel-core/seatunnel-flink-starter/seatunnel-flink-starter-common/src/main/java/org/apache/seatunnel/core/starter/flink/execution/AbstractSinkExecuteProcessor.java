@@ -144,16 +144,14 @@ public abstract class AbstractSinkExecuteProcessor
                             envConfig, sinkConfig);
             DataStreamTableInfo stream =
                     fromSourceTable(sinkConfig, upstreamDataStreams).orElse(input);
-            DirtyRecordCollector dirtyCollector =
+            try (DirtyRecordCollector dirtyCollector =
                     createDirtyRecordCollector(
                             envConfig,
                             sinkConfig,
                             stream.getCatalogTables().isEmpty()
                                     ? null
                                     : stream.getCatalogTables().get(0),
-                            stream.getCatalogTables().size());
-            Throwable planningFailure = null;
-            try {
+                            stream.getCatalogTables().size())) {
                 Map<TablePath, SeaTunnelSink> sinks = new HashMap<>();
                 List<MultiTableFailedTable> currentSkippedTables = new ArrayList<>();
 
@@ -232,26 +230,10 @@ public abstract class AbstractSinkExecuteProcessor
                 if (sinkParallelism || envParallelism) {
                     dataStreamSink.setParallelism(parallelism);
                 }
-            } catch (Throwable failure) {
-                if (failure instanceof Error) {
-                    planningFailure = failure;
-                    throw (Error) failure;
-                }
-                if (failure instanceof RuntimeException) {
-                    planningFailure = failure;
-                    throw (RuntimeException) failure;
-                }
-                if (failure instanceof TaskExecuteException) {
-                    planningFailure = failure;
-                    throw (TaskExecuteException) failure;
-                }
-                TaskExecuteException wrapped =
-                        new TaskExecuteException("Execute Flink sink failed", failure);
-                planningFailure = wrapped;
-                throw wrapped;
-            } finally {
-                DirtyCollectorConfigProcessor.closeAfterPlanningFailure(
-                        dirtyCollector, planningFailure);
+            } catch (RuntimeException failure) {
+                throw failure;
+            } catch (Exception failure) {
+                throw new TaskExecuteException("Execute Flink sink failed", failure);
             }
         }
         if (!createdAnySink && !skippedTables.isEmpty()) {

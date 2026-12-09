@@ -17,7 +17,6 @@
 
 package org.apache.seatunnel.translation.spark.sink.writer;
 
-import org.apache.seatunnel.api.sink.DirtyDataAwareSinkWriter;
 import org.apache.seatunnel.api.sink.MultiTableResourceManager;
 import org.apache.seatunnel.api.sink.SinkCommitter;
 import org.apache.seatunnel.api.sink.SinkWriter;
@@ -100,7 +99,7 @@ public class SparkDataWriter<CommitInfoT, StateT> implements DataWriter<Internal
         }
         SparkWriterCommitMessage<CommitInfoT> sparkWriterCommitMessage =
                 new SparkWriterCommitMessage<>(latestCommitInfoT);
-        cleanCommitInfo();
+        latestCommitInfoT = null;
         sinkWriter.close();
         context.getEventListener().onEvent(new WriterCloseEvent());
         try {
@@ -115,65 +114,16 @@ public class SparkDataWriter<CommitInfoT, StateT> implements DataWriter<Internal
 
     @Override
     public void abort() throws IOException {
-        if (!(sinkWriter instanceof DirtyDataAwareSinkWriter)) {
-            sinkWriter.abortPrepare();
-            if (sinkCommitter != null) {
-                if (latestCommitInfoT == null) {
-                    sinkCommitter.abort(Collections.emptyList());
-                } else {
-                    sinkCommitter.abort(Collections.singletonList(latestCommitInfoT));
-                }
-            }
-            cleanCommitInfo();
-            return;
-        }
-        Throwable abortException = null;
         try {
             sinkWriter.abortPrepare();
-        } catch (Throwable e) {
-            abortException = e;
-        }
-        try {
-            if (sinkCommitter != null) {
-                if (latestCommitInfoT == null) {
-                    sinkCommitter.abort(Collections.emptyList());
-                } else {
-                    sinkCommitter.abort(Collections.singletonList(latestCommitInfoT));
-                }
-            }
-        } catch (Throwable e) {
-            if (abortException != null) {
-                abortException.addSuppressed(e);
-            } else {
-                abortException = e;
-            }
         } finally {
-            cleanCommitInfo();
-            try {
-                ((DirtyDataAwareSinkWriter<?, ?, ?>) sinkWriter).closeCollector();
-            } catch (Throwable e) {
-                if (abortException != null) {
-                    abortException.addSuppressed(e);
-                } else {
-                    abortException = e;
-                }
+            if (sinkCommitter != null) {
+                sinkCommitter.abort(
+                        latestCommitInfoT == null
+                                ? Collections.emptyList()
+                                : Collections.singletonList(latestCommitInfoT));
             }
+            latestCommitInfoT = null;
         }
-        if (abortException != null) {
-            if (abortException instanceof IOException) {
-                throw (IOException) abortException;
-            }
-            if (abortException instanceof RuntimeException) {
-                throw (RuntimeException) abortException;
-            }
-            if (abortException instanceof Error) {
-                throw (Error) abortException;
-            }
-            throw new IOException("Failed to abort Spark data writer", abortException);
-        }
-    }
-
-    private void cleanCommitInfo() {
-        latestCommitInfoT = null;
     }
 }

@@ -188,41 +188,6 @@ class DirtyCollectorFactoryTest {
     }
 
     @Test
-    void testPlanningCleanupPreservesPrimaryAndClosesPreparedPolicy() throws Exception {
-        Path marker = temporaryDirectory.resolve("planning-close.txt");
-        RecordingCollector collector = new RecordingCollector();
-        collector.init(
-                ConfigFactory.parseString("fail_close=true")
-                        .withValue("marker", ConfigValueFactory.fromAnyRef(marker.toString())));
-        IllegalArgumentException primary = new IllegalArgumentException("sink-planning");
-        DirtyCollectorConfigProcessor.closeAfterPlanningFailure(collector, primary);
-        Assertions.assertEquals("sink-planning", primary.getMessage());
-        Assertions.assertEquals("collector-close", primary.getSuppressed()[0].getMessage());
-        Assertions.assertEquals(Arrays.asList("collector-close"), Files.readAllLines(marker));
-        DirtyCollectorConfigProcessor.closeAfterPlanningFailure(null, primary);
-        DirtyCollectorConfigProcessor.closeAfterPlanningFailure(
-                NoOpDirtyRecordCollector.INSTANCE, null);
-        Assertions.assertEquals(1, primary.getSuppressed().length);
-    }
-
-    @Test
-    void testSkippedPlanningSurfacesCleanupFailure() throws Exception {
-        Path marker = temporaryDirectory.resolve("skipped-close.txt");
-        RecordingCollector collector = new RecordingCollector();
-        collector.init(
-                ConfigFactory.parseString("fail_close=true")
-                        .withValue("marker", ConfigValueFactory.fromAnyRef(marker.toString())));
-        IllegalStateException failure =
-                Assertions.assertThrows(
-                        IllegalStateException.class,
-                        () ->
-                                DirtyCollectorConfigProcessor.closeAfterPlanningFailure(
-                                        collector, null));
-        Assertions.assertEquals("collector-close", failure.getCause().getMessage());
-        Assertions.assertEquals(Arrays.asList("collector-close"), Files.readAllLines(marker));
-    }
-
-    @Test
     void testPresentCollectorRequiresNonBlankType() {
         for (String config : Arrays.asList("{}", "type=null", "type=\"   \"")) {
             Assertions.assertThrows(

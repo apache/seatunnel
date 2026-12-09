@@ -34,7 +34,6 @@ import org.apache.spark.sql.connector.write.DataWriter;
 import org.apache.spark.sql.connector.write.DataWriterFactory;
 import org.apache.spark.sql.connector.write.streaming.StreamingDataWriterFactory;
 
-import java.io.IOException;
 import java.sql.DriverManager;
 
 public class SeaTunnelSparkDataWriterFactory<CommitInfoT, StateT>
@@ -93,24 +92,13 @@ public class SeaTunnelSparkDataWriterFactory<CommitInfoT, StateT>
         SinkWriter<SeaTunnelRow, CommitInfoT, StateT> writer;
         try {
             writer = sink.createWriter(context);
-        } catch (Throwable failure) {
-            Throwable toThrow =
-                    failure instanceof IOException
-                            ? new RuntimeException("Failed to create SinkWriter.", failure)
-                            : failure;
-            if (!(dirtyRecordCollector instanceof NoOpDirtyRecordCollector)) {
-                try {
-                    dirtyRecordCollector.close();
-                } catch (Throwable closeFailure) {
-                    if (closeFailure != toThrow) {
-                        toThrow.addSuppressed(closeFailure);
-                    }
-                }
+        } catch (Exception failure) {
+            try {
+                dirtyRecordCollector.close();
+            } catch (Exception closeFailure) {
+                failure.addSuppressed(closeFailure);
             }
-            if (toThrow instanceof Error) {
-                throw (Error) toThrow;
-            }
-            throw (RuntimeException) toThrow;
+            throw new RuntimeException("Failed to create SinkWriter.", failure);
         }
         writer =
                 DirtyDataAwareSinkWriter.wrap(
@@ -125,24 +113,13 @@ public class SeaTunnelSparkDataWriterFactory<CommitInfoT, StateT>
             SinkCommitter<CommitInfoT> committer = sink.createCommitter().orElse(null);
             return new SeaTunnelSparkDataWriter<>(
                     writer, committer, new MultiTableManager(catalogTables), 0, context);
-        } catch (Throwable failure) {
-            Throwable toThrow =
-                    failure instanceof IOException
-                            ? new RuntimeException("Failed to create SinkCommitter.", failure)
-                            : failure;
-            if (writer instanceof DirtyDataAwareSinkWriter) {
-                try {
-                    writer.close();
-                } catch (Throwable closeFailure) {
-                    if (closeFailure != toThrow) {
-                        toThrow.addSuppressed(closeFailure);
-                    }
-                }
+        } catch (Exception failure) {
+            try {
+                writer.close();
+            } catch (Exception closeFailure) {
+                failure.addSuppressed(closeFailure);
             }
-            if (toThrow instanceof Error) {
-                throw (Error) toThrow;
-            }
-            throw (RuntimeException) toThrow;
+            throw new RuntimeException("Failed to create SinkCommitter.", failure);
         }
     }
 

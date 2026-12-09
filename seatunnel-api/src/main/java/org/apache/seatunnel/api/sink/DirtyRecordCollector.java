@@ -33,7 +33,7 @@ import java.io.Serializable;
  * to workers, and closed via {@link #close()} on both the planning instance (after planning/sink
  * injection) and each worker instance (on normal close or abort).
  */
-public interface DirtyRecordCollector extends Serializable {
+public interface DirtyRecordCollector extends Serializable, AutoCloseable {
 
     /**
      * Records one dirty record attributed to {@code subTaskIndex}. Invoked on workers when a
@@ -108,6 +108,7 @@ public interface DirtyRecordCollector extends Serializable {
      * sink planning completes or fails, and on each worker instance when the writer closes or
      * aborts.
      */
+    @Override
     default void close() throws Exception {}
 
     /**
