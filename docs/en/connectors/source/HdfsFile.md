@@ -82,6 +82,7 @@ Read data from hdfs file system.
 | compress_codec             | string  | no       | none                        | The compress codec of files                                                                                                                                                                                                                                                                                                                   |
 | archive_compress_codec     | string  | no       | none                        | Which archive compress codec the files used. Supported: `none` `zip` `tar` `tar.gz` `gz`. |
 | encoding                   | string  | no       | UTF-8                       |                                                                                                                                                                                                                                                                                                                                               |
+| parse_error_handle_way     | string  | no       | FAIL                        | How to handle a row that fails to be converted. `FAIL` fails the job, `SKIP` skips the row. Only supported for `text`, `json` and `csv`. |
 | null_format                | string  | no       | -                           | Used when `file_format_type` is `text` or `csv`. Defines which field value represents null. For CSV with a configured `schema.columns[].defaultValue`, a matching `null_format` value or a column absent from the file header uses that default. An empty CSV field still produces null unless it matches `null_format`; columns without a default keep their existing behavior. CSV defaults are converted to the column type when the reader is created. A default that cannot be converted fails the job even if no field needs it. DATE and TIMESTAMP defaults may use a different supported format from the file data. e.g. `\N` |
 | excel_use_header_line      | boolean | no       | false                       | Use the first Excel row as column headers for name-based mapping. Only used when file_format_type is `excel`.                                                                                                                                                                                                                                 |
 | markdown_rag_metadata_enabled | boolean | no    | false                       | Whether to append RAG-oriented metadata columns when reading markdown files. Only valid when file_format_type is `markdown`.                                                                                                                                                                                                                  |
@@ -192,6 +193,25 @@ Only need to be configured when file_format is text
 Row delimiter, used to tell connector how to slice and dice rows
 
 default `\n`
+
+### parse_error_handle_way [string]
+
+How to handle a row that fails to be converted into a `SeaTunnelRow`. Supported values: `FAIL` (default) and `SKIP`.
+
+- `FAIL`: the job fails on the first row that cannot be converted.
+- `SKIP`: the row is skipped and the next row is read. The job does not fail and no retry is triggered.
+
+Only `file_format_type` = `text`, `json` or `csv` supports `SKIP`. Using `SKIP` with any other format is rejected when the job is created.
+
+**Behavior**
+- `SKIP` only applies to converting an already-delimited record (a text line, a JSON line or a CSV record) into a row, for example a value that does not match its column type.
+- The following still fail the job: I/O, charset and decompression errors, configuration and schema errors, CSV parser errors (for example an unterminated quote), and failures after the row is converted (column projection, partition merge, writing to the downstream).
+- For each split, the log contains a `WARN` line for each of the first 10 skipped rows (file name, split start offset, row number in the split and exception class; never the row content or the exception message) and one summary line with the skipped and emitted row counts.
+
+**Limitations**
+- `SKIP` can produce no output. If the schema, the format or the delimiter does not match the data, every row can fail to convert and the job still succeeds with an empty result. Do not use `SKIP` where an empty result would be destructive, for example when the sink overwrites or truncates its target.
+- `SKIP` only skips rows that are detected as failing and is not a data-integrity guarantee. A record cut by a line break inside a value becomes several lines that are not necessarily invalid; for `text`, a missing trailing field is read as `null`. Use a `row_delimiter` that does not occur in the data for such files.
+- The result does not depend on the `enable_file_split` setting.
 
 ### file_filter_pattern [string]
 

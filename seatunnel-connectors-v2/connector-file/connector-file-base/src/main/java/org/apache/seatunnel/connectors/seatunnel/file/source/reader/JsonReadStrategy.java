@@ -117,23 +117,24 @@ public class JsonReadStrategy extends AbstractReadStrategy {
         if (enableSplitFile && split.getLength() > -1) {
             actualInputStream = safeSlice(actualInputStream, split.getStart(), split.getLength());
         }
+        RowParseErrorHandler errorHandler =
+                new RowParseErrorHandler(
+                        parseErrorHandleWay, maskUriUserInfo(currentFileName), split.getStart());
         try (BufferedReader reader = createBomAwareBufferedReader(actualInputStream, encoding)) {
             reader.lines()
                     .forEach(
                             line -> {
+                                errorHandler.recordRead();
+                                SeaTunnelRow seaTunnelRow;
+                                // Only the conversion of the line into a row may be skipped
                                 try {
-                                    SeaTunnelRow seaTunnelRow =
+                                    seaTunnelRow =
                                             deserializationSchema.deserialize(
                                                     line.getBytes(StandardCharsets.UTF_8));
-                                    if (isMergePartition) {
-                                        int index = seaTunnelRowType.getTotalFields();
-                                        for (String value : partitionsMap.values()) {
-                                            seaTunnelRow.setField(index++, value);
-                                        }
-                                    }
-                                    seaTunnelRow.setTableId(split.getTableId());
-                                    output.collect(seaTunnelRow);
                                 } catch (IOException e) {
+                                    if (errorHandler.skip(e)) {
+                                        return;
+                                    }
                                     String errorMsg =
                                             String.format(
                                                     "Deserialize this jsonFile data [%s] failed, please check the origin data",
@@ -142,8 +143,23 @@ public class JsonReadStrategy extends AbstractReadStrategy {
                                             FileConnectorErrorCode.DATA_DESERIALIZE_FAILED,
                                             errorMsg,
                                             e);
+                                } catch (RuntimeException e) {
+                                    if (errorHandler.skip(e)) {
+                                        return;
+                                    }
+                                    throw e;
                                 }
+                                if (isMergePartition) {
+                                    int index = seaTunnelRowType.getTotalFields();
+                                    for (String value : partitionsMap.values()) {
+                                        seaTunnelRow.setField(index++, value);
+                                    }
+                                }
+                                seaTunnelRow.setTableId(split.getTableId());
+                                output.collect(seaTunnelRow);
                             });
+        } finally {
+            errorHandler.logSummary();
         }
     }
 

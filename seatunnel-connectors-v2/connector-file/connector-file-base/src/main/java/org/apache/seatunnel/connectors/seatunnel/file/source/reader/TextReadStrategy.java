@@ -229,12 +229,16 @@ public class TextReadStrategy extends AbstractReadStrategy {
             actualInputStream = countingInputStream;
         }
         lastReadBytes = -1L;
+        RowParseErrorHandler errorHandler =
+                new RowParseErrorHandler(
+                        parseErrorHandleWay, maskUriUserInfo(currentFileName), split.getStart());
         try (BufferedReader reader = createBomAwareBufferedReader(actualInputStream, encoding)) {
 
             LineProcessor lineProcessor =
                     line -> {
                         try {
-                            processLineData(line, split.getTableId(), output, partitionsMap);
+                            processLineData(
+                                    line, split.getTableId(), output, partitionsMap, errorHandler);
                         } catch (FileConnectorException e) {
                             throw new IOException(e);
                         }
@@ -247,6 +251,7 @@ public class TextReadStrategy extends AbstractReadStrategy {
             }
             splitter.processStream(reader);
         } finally {
+            errorHandler.logSummary();
             if (countingInputStream != null) {
                 lastReadBytes = countingInputStream.getByteCount();
             }
@@ -262,40 +267,51 @@ public class TextReadStrategy extends AbstractReadStrategy {
             String line,
             String tableId,
             Collector<SeaTunnelRow> output,
-            Map<String, String> partitionsMap)
+            Map<String, String> partitionsMap,
+            RowParseErrorHandler errorHandler)
             throws FileConnectorException {
+        errorHandler.recordRead();
+        SeaTunnelRow seaTunnelRow;
+        // Only the conversion of the line into a row may be skipped
         try {
-            SeaTunnelRow seaTunnelRow =
-                    deserializationSchema.deserialize(line.getBytes(StandardCharsets.UTF_8));
-            if (!readColumns.isEmpty()) {
-                // need column projection
-                Object[] fields;
-                if (isMergePartition) {
-                    fields = new Object[readColumns.size() + partitionsMap.size()];
-                } else {
-                    fields = new Object[readColumns.size()];
-                }
-                for (int i = 0; i < indexes.length; i++) {
-                    fields[i] = seaTunnelRow.getField(indexes[i]);
-                }
-                seaTunnelRow = new SeaTunnelRow(fields);
-            }
-            if (isMergePartition) {
-                int index = seaTunnelRowType.getTotalFields();
-                for (String value : partitionsMap.values()) {
-                    seaTunnelRow.setField(index++, value);
-                }
-            }
-            seaTunnelRow.setTableId(tableId);
-            output.collect(seaTunnelRow);
+            seaTunnelRow = deserializationSchema.deserialize(line.getBytes(StandardCharsets.UTF_8));
         } catch (IOException e) {
+            if (errorHandler.skip(e)) {
+                return;
+            }
             String errorMsg =
                     String.format(
                             "Deserialize this data [%s] failed, please check the origin data",
                             line);
             throw new FileConnectorException(
                     FileConnectorErrorCode.DATA_DESERIALIZE_FAILED, errorMsg, e);
+        } catch (RuntimeException e) {
+            if (errorHandler.skip(e)) {
+                return;
+            }
+            throw e;
         }
+        if (!readColumns.isEmpty()) {
+            // need column projection
+            Object[] fields;
+            if (isMergePartition) {
+                fields = new Object[readColumns.size() + partitionsMap.size()];
+            } else {
+                fields = new Object[readColumns.size()];
+            }
+            for (int i = 0; i < indexes.length; i++) {
+                fields[i] = seaTunnelRow.getField(indexes[i]);
+            }
+            seaTunnelRow = new SeaTunnelRow(fields);
+        }
+        if (isMergePartition) {
+            int index = seaTunnelRowType.getTotalFields();
+            for (String value : partitionsMap.values()) {
+                seaTunnelRow.setField(index++, value);
+            }
+        }
+        seaTunnelRow.setTableId(tableId);
+        output.collect(seaTunnelRow);
     }
 
     @Override

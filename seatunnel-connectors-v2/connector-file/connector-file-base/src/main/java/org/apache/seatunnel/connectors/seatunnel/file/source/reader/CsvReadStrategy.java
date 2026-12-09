@@ -103,6 +103,9 @@ public class CsvReadStrategy extends AbstractReadStrategy {
                 currentFileName,
                 split.getStart(),
                 split.getLength());
+        RowParseErrorHandler errorHandler =
+                new RowParseErrorHandler(
+                        parseErrorHandleWay, maskUriUserInfo(currentFileName), split.getStart());
         try (BufferedReader reader =
                         createBomAwareBufferedReader(
                                 wrapInputStream(inputStream, split), encoding);
@@ -116,20 +119,31 @@ public class CsvReadStrategy extends AbstractReadStrategy {
                             .map(header -> header.replace("\uFEFF", ""))
                             .collect(Collectors.toList());
             for (CSVRecord csvRecord : csvParser) {
-                HashMap<Integer, String> fieldIdValueMap = new HashMap<>();
-                for (int i = 0; i < cleanedHeaders.size(); i++) {
-                    // the user input schema may not contain all the columns in the csv header
-                    // and may contain columns in a different order with the csv header
-                    int index =
-                            inputCatalogTable
-                                    .getSeaTunnelRowType()
-                                    .indexOf(cleanedHeaders.get(i), false);
-                    if (index == -1) {
+                errorHandler.recordRead();
+                SeaTunnelRow seaTunnelRow;
+                // Only turning one record into a row may be skipped. Failures of the parser
+                // itself (the loop above) stay fatal.
+                try {
+                    HashMap<Integer, String> fieldIdValueMap = new HashMap<>();
+                    for (int i = 0; i < cleanedHeaders.size(); i++) {
+                        // the user input schema may not contain all the columns in the csv header
+                        // and may contain columns in a different order with the csv header
+                        int index =
+                                inputCatalogTable
+                                        .getSeaTunnelRowType()
+                                        .indexOf(cleanedHeaders.get(i), false);
+                        if (index == -1) {
+                            continue;
+                        }
+                        fieldIdValueMap.put(index, csvRecord.get(i));
+                    }
+                    seaTunnelRow = deserializationSchema.getSeaTunnelRow(fieldIdValueMap);
+                } catch (RuntimeException e) {
+                    if (errorHandler.skip(e)) {
                         continue;
                     }
-                    fieldIdValueMap.put(index, csvRecord.get(i));
+                    throw e;
                 }
-                SeaTunnelRow seaTunnelRow = deserializationSchema.getSeaTunnelRow(fieldIdValueMap);
                 if (!readColumns.isEmpty()) {
                     // need column projection
                     Object[] fields;
@@ -159,6 +173,8 @@ public class CsvReadStrategy extends AbstractReadStrategy {
                             currentFileName);
             throw new FileConnectorException(
                     FileConnectorErrorCode.DATA_DESERIALIZE_FAILED, errorMsg, e);
+        } finally {
+            errorHandler.logSummary();
         }
     }
 

@@ -40,6 +40,7 @@ import org.apache.seatunnel.connectors.seatunnel.file.config.FileInfo;
 import org.apache.seatunnel.connectors.seatunnel.file.config.FileSyncMode;
 import org.apache.seatunnel.connectors.seatunnel.file.config.FileUpdateStrategy;
 import org.apache.seatunnel.connectors.seatunnel.file.config.HadoopConf;
+import org.apache.seatunnel.connectors.seatunnel.file.config.ParseErrorHandleWay;
 import org.apache.seatunnel.connectors.seatunnel.file.exception.FileConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.file.hadoop.FileStatusListingSession;
 import org.apache.seatunnel.connectors.seatunnel.file.hadoop.HadoopFileSystemProxy;
@@ -122,6 +123,9 @@ public abstract class AbstractReadStrategy implements ReadStrategy {
     protected String fileBasePath;
 
     protected boolean enableSplitFile;
+
+    protected ParseErrorHandleWay parseErrorHandleWay =
+            FileBaseSourceOptions.PARSE_ERROR_HANDLE_WAY.defaultValue();
 
     protected String sourceRootPath;
     protected boolean enableUpdateSync;
@@ -378,6 +382,7 @@ public abstract class AbstractReadStrategy implements ReadStrategy {
                             pluginConfig.getString(
                                     FileBaseSourceOptions.FILE_FILTER_MODIFIED_END.key()));
         }
+        parseErrorHandleWay = readonlyConfig.get(FileBaseSourceOptions.PARSE_ERROR_HANDLE_WAY);
         if (pluginConfig.hasPath(FileBaseSourceOptions.ENABLE_FILE_SPLIT.key())) {
             enableSplitFile =
                     pluginConfig.getBoolean(FileBaseSourceOptions.ENABLE_FILE_SPLIT.key());
@@ -1067,7 +1072,7 @@ public abstract class AbstractReadStrategy implements ReadStrategy {
         }
     }
 
-    private static String maskUriUserInfo(String rawPath) {
+    static String maskUriUserInfo(String rawPath) {
         if (StringUtils.isBlank(rawPath)) {
             return rawPath;
         }
