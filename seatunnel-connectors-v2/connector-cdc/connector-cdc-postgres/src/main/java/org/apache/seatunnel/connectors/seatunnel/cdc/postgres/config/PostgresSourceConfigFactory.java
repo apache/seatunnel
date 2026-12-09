@@ -30,6 +30,7 @@ import java.util.Properties;
  */
 public class PostgresSourceConfigFactory extends PgBaseSourceConfigFactory<PostgresSourceConfig> {
 
+    // Temporary SeaTunnel Review Policy live probe.
     private static final long serialVersionUID = 1L;
 
     private static final String DATABASE_SERVER_NAME = "postgres_cdc_source";
