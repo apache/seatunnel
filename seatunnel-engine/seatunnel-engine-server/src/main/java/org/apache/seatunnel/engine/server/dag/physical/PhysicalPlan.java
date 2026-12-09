@@ -41,6 +41,7 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -83,13 +84,23 @@ public class PhysicalPlan {
     private EngineConfig engineConfig;
 
     /**
-     * Task-group slot futures of the current execution attempt. Written by the admission thread,
-     * the {@code ResourceMatcher} thread and per-pipeline restore monitors, hence concurrent. The
-     * check-grant-publish sequence of one pipeline's allocation is serialized by {@link
-     * #getAllocationLock()}, so a slot set is never written twice for one attempt.
+     * Pre-applied slot futures for this job, keyed by task group.
+     *
+     * <p>Concurrent by contract. {@code stateProcess()} is synchronized per {@link SubPlan}, but
+     * each pipeline is a different {@code SubPlan} instance, so two pipelines of the same job can
+     * restore at the same time and replace their own entries from their own threads, while {@link
+     * ResourceUtils} reads an entry for a third pipeline and {@code PendingDiagnosticsCollector}
+     * copies the whole map from a REST thread.
+     *
+     * <p>The keys are installed by the whole-job pre-apply before the job runs, and the slot
+     * release paths remove the futures whose slots they returned to the pool, so a restoring
+     * pipeline both replaces and finds absent entries. That makes the hazard visibility <em>and</em>
+     * structure, which the concurrent map covers; the check-grant-publish sequence itself is
+     * serialized by {@link #getAllocationLock()}, so a slot set is never written twice for one
+     * attempt.
      */
     private Map<TaskGroupLocation, CompletableFuture<SlotProfile>> preApplyResourceFutures =
-            new java.util.concurrent.ConcurrentHashMap<>();
+            new ConcurrentHashMap<>();
 
     /**
      * Guards one pipeline's check-grant-publish allocation sequence inside this plan: the whole-job
@@ -468,7 +479,15 @@ public class PhysicalPlan {
 
     public void setPreApplyResourceFutures(
             Map<TaskGroupLocation, CompletableFuture<SlotProfile>> preApplyResourceFutures) {
-        this.preApplyResourceFutures = preApplyResourceFutures;
+        // Copied into a concurrent map rather than stored as handed over.
+        // Callers build this locally with a plain HashMap, and a pipeline that
+        // restores later merges into whatever map is stored here, from its own
+        // thread. Storing the caller's map as-is would silently put a
+        // HashMap back in place and undo the concurrency contract above.
+        this.preApplyResourceFutures =
+                preApplyResourceFutures == null
+                        ? new ConcurrentHashMap<>()
+                        : new ConcurrentHashMap<>(preApplyResourceFutures);
     }
 
     /** Monitor serializing one pipeline's check-grant-publish allocation inside this plan. */
