@@ -1012,6 +1012,28 @@ public class JdbcPostgresIT extends TestSuiteBase implements TestResource {
         }
     }
 
+    /** Verifies a supplementary character spanning the JDBC driver's COPY read boundary. */
+    @TestTemplate
+    public void testCopyPreservesSupplementaryCharacters(TestContainer container)
+            throws IOException, InterruptedException {
+        String payload = "repeat('x', 65534) || chr(128578) || 'tail'";
+        try {
+            executeSQL("CREATE TABLE copy_unicode_source (payload text)");
+            executeSQL("CREATE TABLE copy_unicode_target (payload text)");
+            executeSQL("INSERT INTO copy_unicode_source VALUES (" + payload + ")");
+            Container.ExecResult result = container.executeJob("/jdbc_postgres_copy_unicode.conf");
+            Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
+            Assertions.assertEquals(
+                    List.of(List.of(65539, true)),
+                    querySql(
+                            "SELECT char_length(payload), payload = ("
+                                    + payload
+                                    + ") FROM copy_unicode_target"));
+        } finally {
+            executeSQL("DROP TABLE IF EXISTS copy_unicode_source, copy_unicode_target");
+        }
+    }
+
     /**
      * Verifies that the numeric special values NaN, Infinity and -Infinity are read as null when
      * numeric_special_value_as_null is enabled, in the default (text) transfer mode.

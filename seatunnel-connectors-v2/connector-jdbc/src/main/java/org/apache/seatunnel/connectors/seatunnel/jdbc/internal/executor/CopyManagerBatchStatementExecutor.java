@@ -29,7 +29,7 @@ import org.apache.commons.csv.CSVFormat;
 import org.apache.commons.csv.CSVPrinter;
 
 import java.io.IOException;
-import java.io.StringReader;
+import java.io.Reader;
 import java.lang.reflect.InvocationTargetException;
 import java.math.BigDecimal;
 import java.sql.Connection;
@@ -40,6 +40,7 @@ import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 public class CopyManagerBatchStatementExecutor implements JdbcBatchStatementExecutor<SeaTunnelRow> {
 
@@ -177,10 +178,9 @@ public class CopyManagerBatchStatementExecutor implements JdbcBatchStatementExec
 
     @Override
     public void executeBatch() throws SQLException {
-        try {
+        try (Reader reader = new CopyBatchReader((StringBuilder) this.csvPrinter.getOut())) {
             this.csvPrinter.flush();
-            this.copyManagerProxy.doCopy(
-                    copySql, new StringReader(this.csvPrinter.getOut().toString()));
+            this.copyManagerProxy.doCopy(copySql, reader);
         } catch (InvocationTargetException | IllegalAccessException | IOException e) {
             throw new JdbcConnectorException(
                     CommonErrorCodeDeprecated.SQL_OPERATION_FAILED, "Sql command: " + copySql);
@@ -200,6 +200,47 @@ public class CopyManagerBatchStatementExecutor implements JdbcBatchStatementExec
             this.csvPrinter.close();
             this.csvPrinter = null;
         } catch (Exception ignore) {
+        }
+    }
+
+    /** Supplies complete surrogate pairs to drivers that encode each COPY chunk independently. */
+    static final class CopyBatchReader extends Reader {
+        private StringBuilder buffer;
+        private int position;
+
+        CopyBatchReader(StringBuilder buffer) {
+            this.buffer = buffer;
+        }
+
+        @Override
+        public synchronized int read(char[] destination, int offset, int length)
+                throws IOException {
+            Objects.checkFromIndexSize(offset, length, destination.length);
+            if (buffer == null) {
+                throw new IOException("COPY batch reader is closed");
+            }
+            if (length == 0) {
+                return 0;
+            }
+            if (position == buffer.length()) {
+                return -1;
+            }
+            int count = Math.min(length, buffer.length() - position);
+            int end = position + count;
+            if (count > 1
+                    && end < buffer.length()
+                    && Character.isSurrogatePair(buffer.charAt(end - 1), buffer.charAt(end))) {
+                end--;
+            }
+            buffer.getChars(position, end, destination, offset);
+            count = end - position;
+            position = end;
+            return count;
+        }
+
+        @Override
+        public synchronized void close() {
+            buffer = null;
         }
     }
 }
