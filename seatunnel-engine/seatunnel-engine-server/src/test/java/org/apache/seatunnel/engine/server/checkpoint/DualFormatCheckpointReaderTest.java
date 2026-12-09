@@ -474,6 +474,50 @@ public class DualFormatCheckpointReaderTest {
         assertTypedFailsClosed(RestoreMode.CHECKPOINT, "v1 checkpoint 5");
     }
 
+    /**
+     * The order across formats: v1 files in write order, v2 checkpoints by id, and the two lists
+     * merged by checkpoint id, v2 first on a tie. Write time is not compared across formats: a v1
+     * file written after a v2 checkpoint with a higher id is ordered after it.
+     */
+    @ParameterizedTest
+    @EnumSource(Backend.class)
+    public void testMixedFormatOrderMergesByCheckpointId(Backend backend) throws Exception {
+        use(backend);
+        storeV2Typed(4, SAVEPOINT);
+        storeV1Typed(5, SAVEPOINT);
+        Assertions.assertEquals("v1-5", latestSavepoint());
+
+        // a tie on the id: v2 first
+        storeV2Typed(6, SAVEPOINT);
+        storeV1Typed(6, SAVEPOINT);
+        Assertions.assertEquals("v2-6", latestSavepoint());
+        Assertions.assertEquals(
+                "v2-6",
+                text(DualFormatCheckpointReader.getLatestCheckpoint(storage, JOB_ID, PIPELINE_ID)));
+
+        // a v1 file written later with a lower id does not win over the higher v2 id
+        storeV2Typed(8, SAVEPOINT);
+        storeV1Typed(7, SAVEPOINT);
+        Assertions.assertEquals("v2-8", latestSavepoint());
+        Assertions.assertEquals(
+                "v2-8",
+                text(DualFormatCheckpointReader.getLatestCheckpoint(storage, JOB_ID, PIPELINE_ID)));
+    }
+
+    private String latestSavepoint() throws Exception {
+        return text(
+                DualFormatCheckpointReader.getLatestCheckpointOfType(
+                        storage, JOB_ID, PIPELINE_ID, RestoreMode.SAVEPOINT));
+    }
+
+    private void storeV2Typed(long checkpointId, CheckpointType type) throws Exception {
+        storage.writeMetadata(
+                JOB_ID,
+                PIPELINE_ID,
+                checkpointId,
+                MetadataEnvelope.of(payload(JOB_ID, 1, checkpointId, type)));
+    }
+
     /** A newer corrupt file reusing the id of a valid older one fails a typed restore. */
     @ParameterizedTest
     @EnumSource(Backend.class)
