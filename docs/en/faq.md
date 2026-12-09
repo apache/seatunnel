@@ -19,6 +19,24 @@ SeaTunnel supports both batch and streaming processing modes. You can select the
 ## Is it necessary to install engines like Spark or Flink when using SeaTunnel?
 Spark and Flink are not mandatory. SeaTunnel supports Zeta, Spark, and Flink as integration engines, allowing you to choose one based on your needs. The community highly recommends Zeta, a new generation high-performance integration engine specifically designed for integration scenarios. Zeta is affectionately called "Ultraman Zeta" by community users! The community offers extensive support for Zeta, making it the most feature-rich option.
 
+## Can I create jobs in the Web UI?
+
+SeaTunnel Engine (Zeta) includes a Web UI for inspecting running and finished jobs, job
+details, and cluster health. To create a job, write a job configuration and submit it
+with the CLI or REST API. Use the same interfaces for stop, savepoint, and restore
+operations.
+
+| SeaTunnel version | Built-in Web UI |
+| --- | --- |
+| [2.3.13](https://seatunnel.apache.org/docs/2.3.13/engines/zeta/web-ui/) | Inspect running and finished jobs, job configuration and logs, and master and worker status. Enable the engine HTTP service and open `/#/overview`. |
+| [3.0.0](https://seatunnel.apache.org/docs/3.0.0/engines/zeta/web-ui/) | Inspect the job DAG, configuration, exceptions, logs, and available realtime metrics. |
+| [3.1.0](https://seatunnel.apache.org/docs/3.1.0/engines/zeta/web-ui/) | Provides the inspection features above and redirects encoded Web UI fragment paths such as `/%23/overview` back to the UI route. |
+
+Use the address of the Zeta engine's HTTP service, including its configured context path
+if present. See [REST API and Web UI](./engines/zeta/rest-api-and-web-ui.md) for connection and
+job management instructions. The separately installed Apache SeaTunnel Web subproject
+has been [retired](https://mail-archive.com/dev@seatunnel.apache.org/msg01327.html).
+
 ## What data transformation functions does SeaTunnel provide?
 SeaTunnel supports multiple data transformation functions, including field mapping, data filtering, data format conversion, and more. You can implement data transformations through the `transform` module in the configuration file. For more details, refer to the SeaTunnel [Transform Documentation](./transforms).
 
