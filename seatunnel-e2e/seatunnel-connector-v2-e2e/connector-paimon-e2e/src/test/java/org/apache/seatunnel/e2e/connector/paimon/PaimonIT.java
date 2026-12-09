@@ -179,12 +179,30 @@ public class PaimonIT extends TestSuiteBase implements TestResource {
                                     .option("file.format", "avro")
                                     .build(),
                             false);
-                    Container.ExecResult result =
-                            container.executeJob(
-                                    "/paimon_parallel_split_assignment.conf",
-                                    Arrays.asList(
-                                            "reader_parallelism=" + parallelism,
-                                            "spark_master=local[" + parallelism + "]"));
+                    Container.ExecResult result;
+                    try {
+                        result =
+                                container.executeJob(
+                                        "/paimon_parallel_split_assignment.conf",
+                                        Arrays.asList(
+                                                "reader_parallelism=" + parallelism,
+                                                "spark_master=local[" + parallelism + "]"));
+                    } finally {
+                        // Spark writes as root inside the bind mount; the host must delete its
+                        // files.
+                        container.executeExtraCommands(
+                                spark -> {
+                                    Container.ExecResult permissions =
+                                            spark.execInContainer(
+                                                    "chmod",
+                                                    "-R",
+                                                    "a+rwX",
+                                                    CONTAINER_VOLUME_MOUNT_PATH
+                                                            + "/paimon/default.db/spark_split_output");
+                                    Assertions.assertEquals(
+                                            0, permissions.getExitCode(), permissions.getStderr());
+                                });
+                    }
                     Assertions.assertEquals(
                             0, result.getExitCode(), result.getStdout() + result.getStderr());
 
@@ -207,6 +225,8 @@ public class PaimonIT extends TestSuiteBase implements TestResource {
                         Assertions.assertEquals(id, ids.get(id).intValue());
                     }
                     catalog.dropTable(output, false);
+                    Assertions.assertThrows(
+                            Catalog.TableNotExistException.class, () -> catalog.getTable(output));
                 }
             } finally {
                 catalog.dropTable(output, true);
