@@ -289,6 +289,27 @@ hadoop fs -du -s -h <fs-uri>/<namespace>   # for HDFS or object-store backed Map
 
 ## 7. Troubleshooting
 
+### Decide how to recover a CDC job
+
+Record the original job ID and check its current status, master and worker logs, and checkpoint
+history. The [REST job lifecycle guide](rest-api-job-lifecycle.md) covers status and log queries.
+Use the [Zeta CLI](user-command.md) to inspect checkpoint history. Confirm the selected state is
+readable in the configured store before submitting a replacement job.
+
+| Situation | What to check and do |
+| --- | --- |
+| The job failed | Check the first failure in the logs and confirm the previous run has ended. If a completed checkpoint is still readable and the source retains the log position it refers to, use [checkpoint restore](#restoring-from-the-latest-completed-checkpoint). |
+| You are planning a stop | Use [stop with savepoint](#triggering-a-savepoint). Wait for `SAVEPOINT_DONE` before restoring from the new savepoint. |
+| Checkpoints keep timing out | Find the tasks that did not acknowledge, then correlate the time window with [busyness and backpressure](busyness-and-backpressure.md), external system latency, and storage or worker errors. Check the timeout setting after identifying the bottleneck. Keep the last usable recovery state. |
+| The job stays in `DOING_SAVEPOINT` | Check checkpoint history and compare the master's logs with the affected workers' logs. If you need to abandon the attempt, check that an earlier recovery point will remain available before using the force-cancel procedure in the [REST job lifecycle guide](rest-api-job-lifecycle.md). Cancellation may clean up checkpoints depending on the retention setting. |
+| The job stays in `CANCELING` | Check which worker or task is still closing and look for delayed connector shutdown in its logs. Wait for a terminal state before resubmitting. Two active runs can write to the same target. |
+| Restore cannot find or read the state | Verify the original job ID, the selected restore mode, and the storage backend, namespace, permissions, and files. If the state is present, check compatibility with the job configuration and whether the source still retains the required offset. |
+
+After restore, verify the source makes progress from the recovery point and reconcile the affected
+target data. Check for duplicates or missing changes according to the source and sink guarantees.
+
+---
+
 ### Checkpoint directory growing unboundedly
 
 **Symptom**: HDFS / S3 usage grows continuously even after jobs complete.
@@ -316,7 +337,9 @@ state is rotated out.
    curl "http://<master>:8080/finished-jobs/SAVEPOINT_DONE?page=1&rows=100"
    curl "http://<master>:8080/finished-jobs/UNKNOWABLE?page=1&rows=100"
    ```
-2. For job IDs not in the response, their checkpoint directories are orphaned and safe to delete.
+2. Check all relevant pages and job states before deciding whether a directory can be removed.
+   Finished-job history can expire while recovery state still exists. Apply the
+   [safe cleanup checklist](#safe-cleanup-checklist) to the specific job.
 
 ---
 
@@ -349,14 +372,17 @@ namespace, which discards the IMap state of all jobs.
 **Symptom**: Job fails immediately on restart with `checkpoint state not found` or
 `restore pipeline state failed`.
 
-**Cause**: The checkpoint directory was deleted or the storage path was changed.
+**Possible causes**: The restore refers to the wrong job or state type, the state is no longer
+readable, or the storage configuration changed.
 
 **Fix**:
 
-1. Verify the checkpoint path in `seatunnel.yaml` matches the actual storage location.
-2. If the checkpoint is gone, submit the job fresh (no `--restore` flag). For CDC jobs, decide
-   whether to restart from `startup.mode=initial` (re-snapshot) or `startup.mode=latest` (skip
-   missed data).
+1. Verify the original job ID, restore mode, and storage path. Check the files and permissions
+   from the engine nodes that read the state.
+2. If no usable recovery state remains, choose a fresh start based on the connector's startup
+   modes and the target reconciliation plan. For connectors that support these modes,
+   `startup.mode=initial` takes a new snapshot and `startup.mode=latest` starts at the current
+   log position, skipping changes before that position.
 
 ---
 

@@ -128,6 +128,91 @@ This is especially useful when:
 
 If a job has only one upstream path, SeaTunnel can often follow the default convention without requiring both fields. Explicit naming is still recommended for readability.
 
+### Route two sources to two sinks
+
+This Apache SeaTunnel 3.1.0 Zeta example gives each source a distinct output name. Each sink
+subscribes to one name, so the two datasets follow independent paths in the same batch job.
+
+```text
+Orders FakeSource     -- orders_rows --> LocalFile /orders
+Customers FakeSource  -- customers_rows --> LocalFile /customers
+```
+
+Install `connector-fake` and `connector-file-local` using the
+[connector installation instructions](./locally/deployment.md#download-the-connector-plugins).
+Save the following as `config/route-orders-and-customers.conf`.
+
+```hocon
+env {
+  job.mode = "BATCH"
+  parallelism = 1
+}
+
+source {
+  FakeSource {
+    plugin_output = "orders_rows"
+    row.num = 2
+    schema {
+      fields {
+        order_id = int
+      }
+    }
+    rows = [
+      { kind = INSERT, fields = [101] },
+      { kind = INSERT, fields = [102] }
+    ]
+  }
+  FakeSource {
+    plugin_output = "customers_rows"
+    row.num = 1
+    schema {
+      fields {
+        customer_id = int
+      }
+    }
+    rows = [
+      { kind = INSERT, fields = [201] }
+    ]
+  }
+}
+
+sink {
+  LocalFile {
+    plugin_input = ["orders_rows"]
+    path = "${route_dir}/orders"
+    tmp_path = "${route_dir}/tmp-orders"
+    file_format_type = "json"
+  }
+  LocalFile {
+    plugin_input = ["customers_rows"]
+    path = "${route_dir}/customers"
+    tmp_path = "${route_dir}/tmp-customers"
+    file_format_type = "json"
+  }
+}
+```
+
+From the SeaTunnel installation directory, run the job with a fresh output directory and inspect
+both targets.
+
+```bash
+route_dir=$(mktemp -d "${TMPDIR:-/tmp}/seatunnel-routing.XXXXXX")
+./bin/seatunnel.sh --config ./config/route-orders-and-customers.conf -m local -i "route_dir=$route_dir"
+find "$route_dir/orders" -type f -name '*.json' -exec cat {} +
+find "$route_dir/customers" -type f -name '*.json' -exec cat {} +
+```
+
+| Target | Expected JSON records |
+| --- | --- |
+| `orders` | `{"order_id":101}` and `{"order_id":102}` |
+| `customers` | `{"customer_id":201}` |
+
+The [Sink Common Options](../connectors/common-options/sink-common-options.md) reference
+explains list syntax and how multiple input names combine rows into one sink. For a job running
+on 2.3.13, follow its [versioned Sink Common Options](https://seatunnel.apache.org/docs/2.3.13/connectors/common-options/sink-common-options/),
+which illustrates a single input with a string. For row matching by key, see the
+[multi-table and cross-source join limitations](../transforms/multi-table-transform-and-join-boundary.md).
+
 ## Supported Configuration Formats
 
 SeaTunnel supports three formats out of the box, selected by the config file extension:
