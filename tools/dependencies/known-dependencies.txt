@@ -9,11 +9,8 @@ config-1.3.3.jar
 disruptor-3.4.4.jar
 guava-27.0-jre.jar
 hazelcast-5.1.7.jar
-httpasyncclient-4.1.5.jar
 httpclient-4.5.13.jar
-httpcore-4.4.15.jar
 httpcore-4.4.16.jar
-httpcore-nio-4.4.15.jar
 jackson-annotations-2.15.4.jar
 jackson-core-2.15.4.jar
 jackson-databind-2.15.4.jar
