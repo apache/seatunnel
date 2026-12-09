@@ -80,6 +80,7 @@ The explicit `service_account_key_file` option takes precedence over the corresp
 | archive_compress_codec | string | no | `none` | Archive compression codec. |
 | enable_file_split | boolean | no | `false` | Enables logical splitting for uncompressed text, CSV, JSON, and Parquet files. |
 | file_split_size | long | conditional | `134217728` | Split size in bytes when `enable_file_split=true`. |
+| parse_error_handle_way | string | no | `FAIL`      | How to handle a row that fails to be converted. `FAIL` fails the job, `SKIP` skips the row. Only supported for `text`, `json` and `csv`. |
 | null_format | string | no | - | Text representation of null values. |
 | binary_chunk_size | int | no | 1024 | Only used when file_format_type is binary. The chunk size (in bytes) for reading binary files. Larger values may improve performance for large files but use more memory. |
 | binary_complete_file_mode | boolean | no | false | Only used when file_format_type is binary. Whether to read the complete file as a single chunk instead of splitting into chunks. |
@@ -107,6 +108,25 @@ The explicit `service_account_key_file` option takes precedence over the corresp
 | retention_check_interval | string | no | `1H` | Backup retention scan interval. |
 | metalake_type | string | no | `gravitino` | The type of metalake service, currently supports `gravitino`. |
 | common-options | | no | - | See [Source Common Options](../common-options/source-common-options.md). |
+
+### parse_error_handle_way [string]
+
+How to handle a row that fails to be converted into a `SeaTunnelRow`. Supported values: `FAIL` (default) and `SKIP`.
+
+- `FAIL`: the job fails on the first row that cannot be converted.
+- `SKIP`: the row is skipped and the next row is read. The job does not fail and no retry is triggered.
+
+Only `file_format_type` = `text`, `json` or `csv` supports `SKIP`. Using `SKIP` with any other format is rejected when the job is created.
+
+**Behavior**
+- `SKIP` only applies to converting an already-delimited record (a text line, a JSON line or a CSV record) into a row, for example a value that does not match its column type.
+- The following still fail the job: I/O, charset and decompression errors, configuration and schema errors, CSV parser errors (for example an unterminated quote), and failures after the row is converted (column projection, partition merge, writing to the downstream).
+- For each split, the log contains a `WARN` line for each of the first 10 skipped rows (file name, split start offset, row number in the split and exception class; never the row content or the exception message) and one summary line with the skipped and emitted row counts.
+
+**Limitations**
+- `SKIP` can produce no output. If the schema, the format or the delimiter does not match the data, every row can fail to convert and the job still succeeds with an empty result. Do not use `SKIP` where an empty result would be destructive, for example when the sink overwrites or truncates its target.
+- `SKIP` only skips rows that are detected as failing and is not a data-integrity guarantee. A record cut by a line break inside a value becomes several lines that are not necessarily invalid; for `text`, a missing trailing field is read as `null`. Use a `row_delimiter` that does not occur in the data for such files.
+- The result does not depend on the `enable_file_split` setting.
 
 ## Example
 

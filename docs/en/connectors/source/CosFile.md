@@ -67,6 +67,7 @@ To use this connector you need put hadoop-cos-{hadoop.version}-{version}.jar and
 | row_delimiter              | string  | no       | \n                          | Row delimiter for text files, default `\n`. |
 | parse_partition_from_path  | boolean | no       | true                        | Whether to parse partition keys and values from the file path. |
 | skip_header_row_number     | long    | no       | 0                           | Number of header lines to skip, only for txt and csv. |
+| parse_error_handle_way     | string  | no       | FAIL                        | How to handle a row that fails to be converted. `FAIL` fails the job, `SKIP` skips the row. Only supported for `text`, `json` and `csv`. |
 | null_format                | string  | no       | -                           | Only used when file_format_type is text or csv. Defines which string is read as `null`, e.g. `\N`. |
 | date_format                | string  | no       | yyyy-MM-dd                  | Date format for string-to-date conversion, supports `yyyy-MM-dd` `yyyy.MM.dd` `yyyy/MM/dd`. |
 | datetime_format            | string  | no       | yyyy-MM-dd HH:mm:ss         | Datetime format for string-to-datetime conversion, supports `yyyy-MM-dd HH:mm:ss` `yyyy.MM.dd HH:mm:ss` `yyyy/MM/dd HH:mm:ss` `yyyyMMddHHmmss`. |
@@ -396,6 +397,25 @@ For security reasons (XXE hardening), XML files (`file_format_type = xml`) conta
 ### csv_use_header_line [boolean]
 
 Whether to use the header line to parse the file, only used when the file_format is `csv` and the file contains the header line that match RFC 4180
+
+### parse_error_handle_way [string]
+
+How to handle a row that fails to be converted into a `SeaTunnelRow`. Supported values: `FAIL` (default) and `SKIP`.
+
+- `FAIL`: the job fails on the first row that cannot be converted.
+- `SKIP`: the row is skipped and the next row is read. The job does not fail and no retry is triggered.
+
+Only `file_format_type` = `text`, `json` or `csv` supports `SKIP`. Using `SKIP` with any other format is rejected when the job is created.
+
+**Behavior**
+- `SKIP` only applies to converting an already-delimited record (a text line, a JSON line or a CSV record) into a row, for example a value that does not match its column type.
+- The following still fail the job: I/O, charset and decompression errors, configuration and schema errors, CSV parser errors (for example an unterminated quote), and failures after the row is converted (column projection, partition merge, writing to the downstream).
+- For each split, the log contains a `WARN` line for each of the first 10 skipped rows (file name, split start offset, row number in the split and exception class; never the row content or the exception message) and one summary line with the skipped and emitted row counts.
+
+**Limitations**
+- `SKIP` can produce no output. If the schema, the format or the delimiter does not match the data, every row can fail to convert and the job still succeeds with an empty result. Do not use `SKIP` where an empty result would be destructive, for example when the sink overwrites or truncates its target.
+- `SKIP` only skips rows that are detected as failing and is not a data-integrity guarantee. A record cut by a line break inside a value becomes several lines that are not necessarily invalid; for `text`, a missing trailing field is read as `null`. Use a `row_delimiter` that does not occur in the data for such files.
+- The result does not depend on the `enable_file_split` setting.
 
 ### file_filter_pattern [string]
 

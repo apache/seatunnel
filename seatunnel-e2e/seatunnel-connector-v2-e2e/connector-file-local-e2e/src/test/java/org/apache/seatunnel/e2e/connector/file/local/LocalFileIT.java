@@ -365,6 +365,13 @@ public class LocalFileIT extends TestSuiteBase {
                         "/seatunnel/read/e2e_null_format/e2e_null_format.txt",
                         container);
 
+                for (String format : new String[] {"text", "json", "csv"}) {
+                    ContainerUtil.copyFileIntoContainers(
+                            "/parse_error/bad_rows." + ("text".equals(format) ? "txt" : format),
+                            "/seatunnel/read/parse_error/" + format + "/bad_rows." + format,
+                            container);
+                }
+
                 container.execInContainer(
                         "sh",
                         "-c",
@@ -444,6 +451,18 @@ public class LocalFileIT extends TestSuiteBase {
         helper.execute("/text/fake_to_local_file_with_encoding.conf");
         helper.execute("/text/local_file_text_to_console_with_encoding.conf");
         helper.execute("/text/local_file_null_format_assert.conf");
+    }
+
+    @TestTemplate
+    public void testLocalFileParseErrorHandleWay(TestContainer container)
+            throws IOException, InterruptedException {
+        TestHelper helper = new TestHelper(container);
+        for (String format : new String[] {"text", "json", "csv"}) {
+            // SKIP drops only the row that fails to convert and keeps its neighbours
+            helper.execute("/parse_error/" + format + "_skip_to_assert.conf");
+            // the default (FAIL) still fails the job on the same input
+            helper.execute(1, "/parse_error/" + format + "_fail_default.conf");
+        }
     }
 
     @TestTemplate
