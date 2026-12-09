@@ -39,8 +39,10 @@ import org.apache.seatunnel.engine.server.rest.RestConstant;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 import org.apache.seatunnel.engine.server.utils.RestUtil;
 
+import com.hazelcast.internal.json.Json;
 import com.hazelcast.internal.json.JsonArray;
 import com.hazelcast.internal.json.JsonObject;
+import com.hazelcast.internal.json.JsonValue;
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.internal.serialization.InternalSerializationService;
 import com.hazelcast.map.IMap;
@@ -284,6 +286,10 @@ public class JobInfoService extends BaseService {
                             : DateTimeUtils.toString(
                                     basicInfo.createTime,
                                     DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS);
+            // Same instant in epoch milliseconds, so the UI can render durations correctly even
+            // when the browser and the server run in different time zones.
+            JsonValue createTimeMillis =
+                    basicInfo == null ? Json.value("") : Json.value(basicInfo.createTime);
 
             String jobStatus = JobStatus.UNKNOWABLE.toString();
             try {
@@ -302,7 +308,8 @@ public class JobInfoService extends BaseService {
                             .add(RestConstant.JOB_ID, String.valueOf(jobId))
                             .add(RestConstant.JOB_NAME, jobName)
                             .add(RestConstant.JOB_STATUS, jobStatus)
-                            .add(RestConstant.CREATE_TIME, createTime));
+                            .add(RestConstant.CREATE_TIME, createTime)
+                            .add(RestConstant.CREATE_TIME_MILLIS, createTimeMillis));
         }
 
         if (!runningJobBasicInfoCache.isEmpty() && !jobIds.isEmpty()) {

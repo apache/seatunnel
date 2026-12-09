@@ -447,6 +447,10 @@ public abstract class BaseService {
                                 jobImmutableInformation.getCreateTime(),
                                 DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS))
                 .add(RestConstant.START_TIME, getJobStartTime(jobId))
+                .add(
+                        RestConstant.CREATE_TIME_MILLIS,
+                        millisToJson(jobImmutableInformation.getCreateTime()))
+                .add(RestConstant.START_TIME_MILLIS, millisToJson(getJobStartTimeMillis(jobId)))
                 .add(RestConstant.JOB_DAG, jobDagJson)
                 .add(
                         RestConstant.PLUGIN_JARS_URLS,
@@ -540,17 +544,37 @@ public abstract class BaseService {
     }
 
     private String getJobStartTime(long jobId) {
+        Long startTimestamp = getJobStartTimeMillis(jobId);
+        if (startTimestamp != null) {
+            return DateTimeUtils.toString(
+                    startTimestamp, DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS);
+        }
+        return "";
+    }
+
+    /**
+     * Returns the epoch milliseconds at which the job reached {@link JobStatus#SCHEDULED}, or
+     * {@code null} when the timestamp is not recorded yet.
+     *
+     * <p>Clients should compute durations from this value instead of the zone-less {@code
+     * startTime} string, which only carries the server's local wall clock.
+     */
+    private Long getJobStartTimeMillis(long jobId) {
         IMap<Object, Long[]> stateTimestamps =
                 nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_STATE_TIMESTAMPS);
         Long[] jobStateTimestamps = stateTimestamps.get(jobId);
-        if (jobStateTimestamps != null) {
-            Long startTimestamp = jobStateTimestamps[JobStatus.SCHEDULED.ordinal()];
-            if (startTimestamp != null) {
-                return DateTimeUtils.toString(
-                        startTimestamp, DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS);
-            }
+        if (jobStateTimestamps == null) {
+            return null;
         }
-        return "";
+        return jobStateTimestamps[JobStatus.SCHEDULED.ordinal()];
+    }
+
+    /**
+     * Builds an epoch-millisecond timestamp field. Absent timestamps stay an empty string so the
+     * additive fields follow the same convention as the string timestamps next to them.
+     */
+    private static JsonValue millisToJson(Long timestamp) {
+        return timestamp == null ? Json.value("") : Json.value(timestamp);
     }
 
     protected JsonObject getJobInfoJson(
@@ -579,6 +603,9 @@ public abstract class BaseService {
                                 : DateTimeUtils.toString(
                                         jobState.getFinishTime(),
                                         DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS))
+                .add(RestConstant.CREATE_TIME_MILLIS, millisToJson(jobState.getSubmitTime()))
+                .add(RestConstant.START_TIME_MILLIS, millisToJson(jobState.getStartTime()))
+                .add(RestConstant.FINISH_TIME_MILLIS, millisToJson(jobState.getFinishTime()))
                 .add(
                         RestConstant.JOB_DAG,
                         jobDAGInfo != null ? jobDAGInfo.toJsonObject() : new JsonObject())

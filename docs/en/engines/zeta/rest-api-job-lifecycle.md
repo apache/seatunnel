@@ -151,7 +151,8 @@ Response fields:
 | `jobName` | Human-readable job name |
 | `jobStatus` | `RUNNING`, `FINISHED`, `FAILED`, `CANCELED` |
 | `envOptions` | Env configuration applied |
-| `createTime` | Job creation timestamp |
+| `createTime` | Job creation timestamp (server local time, no offset) |
+| `createTimeMillis` | Same instant as `createTime`, in epoch milliseconds. Use it for durations. |
 | `jobDag` | DAG structure |
 | `metrics` | Source/sink throughput counters |
 

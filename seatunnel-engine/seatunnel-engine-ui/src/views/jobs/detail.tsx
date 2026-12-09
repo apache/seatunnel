@@ -123,8 +123,13 @@ export default defineComponent({
         loadError.value = ''
         Object.assign(job, res)
         clearInterval(timer)
-        const d = parse(res.createTime, 'yyyy-MM-dd HH:mm:ss', new Date())
-        duration.value = getRemainTime(Math.abs(Date.now() - d.getTime()))
+        // Prefer the server's epoch milliseconds: createTime is a zone-less wall clock string,
+        // so parsing it in a browser with another time zone yields a wrong duration.
+        const createdAt =
+          typeof res.createTimeMillis === 'number'
+            ? res.createTimeMillis
+            : parse(res.createTime, 'yyyy-MM-dd HH:mm:ss', new Date()).getTime()
+        duration.value = getRemainTime(Math.abs(Date.now() - createdAt))
         if (isTerminalState(job.jobStatus)) {
           clearTimeout(fetchTimer)
           pinStore.clear()
@@ -133,7 +138,7 @@ export default defineComponent({
         fetchTimer = setTimeout(fetch, 5000)
         if (isRunningState(job.jobStatus)) {
           timer = setInterval(() => {
-            duration.value = getRemainTime(Math.abs(Date.now() - d.getTime()))
+            duration.value = getRemainTime(Math.abs(Date.now() - createdAt))
           }, 1000)
         }
       } catch (e) {

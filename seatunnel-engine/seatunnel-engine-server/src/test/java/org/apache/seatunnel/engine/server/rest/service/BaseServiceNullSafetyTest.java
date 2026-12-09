@@ -112,6 +112,28 @@ public class BaseServiceNullSafetyTest {
     }
 
     @Test
+    public void testGetJobInfoJsonExposesEpochMillis() {
+        JobHistoryService.JobState jobState = buildJobState(1000L, 2000L);
+
+        JsonObject result = jobInfoService.getJobInfoJson(jobState, "{}", null);
+
+        Assertions.assertTrue(result.get(RestConstant.CREATE_TIME_MILLIS).isNumber());
+        Assertions.assertEquals(1000L, result.get(RestConstant.START_TIME_MILLIS).asLong());
+        Assertions.assertEquals(2000L, result.get(RestConstant.FINISH_TIME_MILLIS).asLong());
+    }
+
+    @Test
+    public void testGetJobInfoJsonWithNullTimestampsKeepsMillisEmpty() {
+        JobHistoryService.JobState jobState = buildJobState(null, null);
+
+        JsonObject result = jobInfoService.getJobInfoJson(jobState, "{}", null);
+
+        Assertions.assertTrue(result.get(RestConstant.CREATE_TIME_MILLIS).isNumber());
+        Assertions.assertEquals("", result.get(RestConstant.START_TIME_MILLIS).asString());
+        Assertions.assertEquals("", result.get(RestConstant.FINISH_TIME_MILLIS).asString());
+    }
+
+    @Test
     public void testMetricsToJsonObjectWithNonFiniteFloats() {
         // 1. We create an anonymous subclass of BaseService if it's abstract,
         // or just instantiate it if it's concrete.

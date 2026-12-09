@@ -159,6 +159,83 @@ describe('detail', () => {
     expect(wrapper.text()).not.toContain('NaN')
   })
 
+  test('should compute the duration from the server epoch millis', async () => {
+    vi.useFakeTimers()
+    const createdAt = new Date(2026, 4, 21, 12, 0, 0).getTime()
+    vi.setSystemTime(createdAt + 65_000)
+    vi.mocked(getJobInfo).mockClear()
+    const runningJob = {
+      jobId: '123456789',
+      jobName: 'Timezone Aware',
+      jobStatus: 'RUNNING',
+      errorMsg: '',
+      // A zone-less wall clock that is deliberately far away from createdAt, so parsing it
+      // in the browser instead of using the epoch millis would produce a huge duration.
+      createTime: '2026-05-21 03:00:00',
+      createTimeMillis: createdAt,
+      metrics: {},
+      jobDag: { jobId: '123456789', pipelineEdges: {}, vertexInfoMap: [] },
+      pluginJarsUrls: []
+    } as unknown as Job
+    vi.mocked(getJobInfo).mockResolvedValue(runningJob)
+
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const wrapper = mount(
+      {
+        setup() {
+          return () => h(NMessageProvider, null, { default: () => h(detail) })
+        }
+      },
+      {
+        global: {
+          plugins: [i18n, pinia]
+        }
+      }
+    )
+
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('1m 5s')
+  })
+
+  test('should fall back to the createTime string when the server sends no epoch millis', async () => {
+    vi.useFakeTimers()
+    const createdAt = new Date(2026, 4, 21, 12, 0, 0)
+    vi.setSystemTime(new Date(createdAt.getTime() + 65_000))
+    vi.mocked(getJobInfo).mockClear()
+    const runningJob = {
+      jobId: '123456789',
+      jobName: 'Legacy Server',
+      jobStatus: 'RUNNING',
+      errorMsg: '',
+      createTime: '2026-05-21 12:00:00',
+      metrics: {},
+      jobDag: { jobId: '123456789', pipelineEdges: {}, vertexInfoMap: [] },
+      pluginJarsUrls: []
+    } as unknown as Job
+    vi.mocked(getJobInfo).mockResolvedValue(runningJob)
+
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const wrapper = mount(
+      {
+        setup() {
+          return () => h(NMessageProvider, null, { default: () => h(detail) })
+        }
+      },
+      {
+        global: {
+          plugins: [i18n, pinia]
+        }
+      }
+    )
+
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('1m 5s')
+  })
+
   test('should show a missing-job state and stop polling for found:false', async () => {
     vi.useFakeTimers()
     vi.mocked(getJobInfo).mockClear()
