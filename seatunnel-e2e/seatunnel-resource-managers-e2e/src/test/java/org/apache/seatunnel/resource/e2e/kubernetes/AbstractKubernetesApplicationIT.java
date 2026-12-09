@@ -492,9 +492,7 @@ public abstract class AbstractKubernetesApplicationIT implements TestResource {
                             null,
                             null,
                             false);
-            // The API client can decode an empty response as null while the container starts.
-            // Keep it equivalent to unavailable logs so bounded readiness assertions retry;
-            // do not hide API errors or terminal application states.
+            // The API client can return null for an empty successful log response.
             return logs == null ? "" : logs;
         } catch (ApiException failure) {
             // Pod phase can become Running before kubelet makes its container log available.
