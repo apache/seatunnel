@@ -56,6 +56,10 @@ Usage: seatunnel.sh [options]
 sh bin/seatunnel.sh --config $SEATUNNEL_HOME/config/v2.batch.config.template
 ```
 
+The `--config` file can be HOCON (`.conf`), JSON (`.json`) or SQL (`.sql`); the file extension
+selects the parser. See
+[Supported Formats And Custom Adapters](../../introduction/concepts/config.md#supported-formats-and-custom-adapters).
+
 Without `--async`, the client waits for the final job result. If a job keeps failing during
 task startup or automatic recovery, for example because a Paimon source lacks `SELECT` permission, the job
 returns `FAILED` after exhausting the configured retries and the client exits with a nonzero
