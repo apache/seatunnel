@@ -118,8 +118,6 @@ public class LogDirtyRecordCollector implements DirtyRecordCollector {
     private String logLevel = LOG_LEVEL.defaultValue();
     private long logFirstNRecords = LOG_FIRST_N_RECORDS.defaultValue();
     private long logEveryNRecords = LOG_EVERY_N_RECORDS.defaultValue();
-    // Local observations bound diagnostics independently of potentially shared counter reads.
-    private final AtomicLong observedRecords = new AtomicLong();
     private final AtomicLong loggedRecords = new AtomicLong();
     // Repeated writer cleanup must not emit duplicate close summaries.
     private final AtomicBoolean summaryLogged = new AtomicBoolean();
@@ -219,7 +217,7 @@ public class LogDirtyRecordCollector implements DirtyRecordCollector {
             String errorMessage,
             CatalogTable catalogTable) {
         long currentCount = dirtyRecordCount.incrementAndGet();
-        if (shouldLogRecord()) {
+        if (shouldLogRecord(currentCount)) {
             String messageText =
                     !maskFields.isEmpty()
                             ? "<redacted>"
@@ -253,7 +251,7 @@ public class LogDirtyRecordCollector implements DirtyRecordCollector {
             String errorMessage,
             CatalogTable catalogTable) {
         long currentCount = dirtyRecordCount.incrementAndGet();
-        if (shouldLogRecord()) {
+        if (shouldLogRecord(currentCount)) {
             String reasonText =
                     !maskFields.isEmpty()
                             ? "<redacted>"
@@ -285,7 +283,7 @@ public class LogDirtyRecordCollector implements DirtyRecordCollector {
      */
     @Override
     public void close() {
-        long observed = observedRecords.get();
+        long observed = dirtyRecordCount.get();
         if (observed > 0 && summaryLogged.compareAndSet(false, true) && isLogEnabled()) {
             long logged = loggedRecords.get();
             doLog(
@@ -315,11 +313,10 @@ public class LogDirtyRecordCollector implements DirtyRecordCollector {
     }
 
     /**
-     * Selects diagnostics using an instance-local sequence independent of shared counter reads.
-     * Check the configured level before any payload or exception formatting on the hot path.
+     * Selects diagnostics using the sequence assigned when the record was counted. Check the
+     * configured level before any payload or exception formatting on the hot path.
      */
-    private boolean shouldLogRecord() {
-        long sequence = observedRecords.incrementAndGet();
+    private boolean shouldLogRecord(long sequence) {
         return (sequence <= logFirstNRecords || sequence % logEveryNRecords == 0) && isLogEnabled();
     }
 

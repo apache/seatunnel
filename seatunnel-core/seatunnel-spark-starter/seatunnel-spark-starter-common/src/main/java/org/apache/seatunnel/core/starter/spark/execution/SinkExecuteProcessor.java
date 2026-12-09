@@ -129,12 +129,10 @@ public class SinkExecuteProcessor
             CatalogTable[] catalogTables =
                     datasetTableInfo.getCatalogTables().toArray(new CatalogTable[0]);
             CatalogTable firstCatalogTable = catalogTables.length > 0 ? catalogTables[0] : null;
-            DirtyRecordCollector dirtyCollector =
-                    DirtyCollectorConfigProcessor.processConfig(
-                            envConfig, sinkConfig, firstCatalogTable, catalogTables.length);
             DataFrameWriter<Row> dataFrameWriter;
-            Throwable planningFailure = null;
-            try {
+            try (DirtyRecordCollector dirtyCollector =
+                    DirtyCollectorConfigProcessor.processConfig(
+                            envConfig, sinkConfig, firstCatalogTable, catalogTables.length)) {
                 Dataset<Row> dataset = datasetTableInfo.getDataset();
                 int parallelism;
                 if (sinkConfig.hasPath(EnvCommonOptions.PARALLELISM.key())) {
@@ -223,26 +221,10 @@ public class SinkExecuteProcessor
                                         dirtyCollector)
                                 .option("checkpointLocation", "/tmp")
                                 .mode(SaveMode.Append);
-            } catch (Throwable failure) {
-                if (failure instanceof Error) {
-                    planningFailure = failure;
-                    throw (Error) failure;
-                }
-                if (failure instanceof RuntimeException) {
-                    planningFailure = failure;
-                    throw (RuntimeException) failure;
-                }
-                if (failure instanceof TaskExecuteException) {
-                    planningFailure = failure;
-                    throw (TaskExecuteException) failure;
-                }
-                TaskExecuteException wrapped =
-                        new TaskExecuteException("Execute Spark sink failed", failure);
-                planningFailure = wrapped;
-                throw wrapped;
-            } finally {
-                DirtyCollectorConfigProcessor.closeAfterPlanningFailure(
-                        dirtyCollector, planningFailure);
+            } catch (RuntimeException failure) {
+                throw failure;
+            } catch (Exception failure) {
+                throw new TaskExecuteException("Execute Spark sink failed", failure);
             }
             dataFrameWriter.save();
         }
