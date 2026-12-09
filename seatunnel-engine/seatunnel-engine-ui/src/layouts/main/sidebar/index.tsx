@@ -24,7 +24,7 @@ import {
   ListOutline,
   PeopleOutline,
   PersonOutline,
-  SettingsOutline
+  PulseOutline
 } from '@vicons/ionicons5'
 
 const Sidebar = defineComponent({
@@ -91,7 +91,7 @@ const Sidebar = defineComponent({
             { default: () => t('menu.operations') }
           ),
         key: 'operations',
-        icon: renderIcon(SettingsOutline)
+        icon: renderIcon(PulseOutline)
       },
       {
         label: () =>

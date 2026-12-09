@@ -16,6 +16,36 @@
  */
 
 export default {
+  diagnostics: 'Diagnostics',
+  snapshot: {
+    title: 'Live Metrics',
+    refresh: 'Refresh metrics',
+    lastRefresh: 'Last refreshed: {time}',
+    partial: 'Unavailable: {sources}',
+    cluster: 'Job counts',
+    resources: 'Worker resources',
+    nodes: 'Node metrics',
+    reporting: 'Nodes reporting',
+    master: 'Active master',
+    running: 'Running jobs',
+    pending: 'Pending jobs',
+    fixedSlots: 'Fixed slots used / capacity',
+    dynamicSlots: 'Dynamic slots in use',
+    maxHeap: 'Highest reported heap usage',
+    maxPending: 'Most pending calls on one node',
+    address: 'Node',
+    status: 'Metrics status',
+    reported: 'Reported',
+    timeout: 'Timed out',
+    unavailable: 'Unavailable',
+    heap: 'Heap used / max',
+    cpu: 'Process CPU',
+    slots: 'Slots',
+    dynamic: '{count} in use (dynamic)',
+    pendingCalls: 'Pending calls',
+    operationQueue: 'Hazelcast operation queue',
+    threads: 'JVM threads'
+  },
   optionRules: {
     title: 'Connector Option Rules',
     pluginType: 'Plugin Type',

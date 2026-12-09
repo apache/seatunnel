@@ -57,7 +57,7 @@ The Web UI combines visual inspection with common operational actions. It suppor
 | Overview   | View cluster version, slot usage, worker count, and job counts                                                                                                     |
 | Jobs       | Submit jobs from configuration text or uploaded files, restore jobs from checkpoint or savepoint state, view running and finished jobs, paginate job lists, and open job details |
 | Job Detail | View DAG, job metrics, exception text, job configuration, checkpoint overview and history, logs, and realtime observability data                                   |
-| Operations | Browse connector OptionRule metadata and view safe HTTP, HTTPS, authentication, and mTLS status                                                                    |
+| Monitoring | Refresh live job, slot, and node metrics; browse connector OptionRule metadata and HTTP service status                                                            |
 | Workers    | View worker-node system monitoring information and update tags on the current node                                                                                 |
 | Master     | View master-node system monitoring information                                                                                                                     |
 
@@ -176,9 +176,18 @@ so use only non-secret scheduling metadata.
 several masters, only the member that happens to serve the request is editable, and tag updates for
 every other member are rejected. Reach the target member directly when editing tags.
 
-## Operations
+## Monitoring
 
-The "Operations" page provides read-only and metadata-driven operational helpers:
+**Live Metrics** loads a snapshot on entry and on **Refresh metrics**. It lists the active master,
+nodes that reported metrics, running and pending jobs, fixed-slot usage, and dynamic slots in use.
+The node table shows process CPU, JVM heap, slots, pending invocations, the Hazelcast operation
+queue, and JVM threads. Dynamic slots are not included in fixed capacity.
+
+The snapshot reads `/overview`, `/system-monitoring-information`, and `/resource/workers`.
+Responses are sampled separately. An unavailable response or timed-out node is shown as unavailable
+instead of zero. The page does not poll in the background or retain metric history.
+
+**Diagnostics** retains the read-only operational helpers:
 
 - Connector OptionRule metadata lookup for `source`, `sink`, and `transform` plugins, including required options, optional options, condition rules, and value constraints.
 - Safe HTTP service status, including HTTP, HTTPS, context path, dynamic port, basic authentication, and mutual TLS flags.

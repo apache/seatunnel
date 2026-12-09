@@ -22,6 +22,7 @@ export interface Overview {
   unassignedSlot: string
   workers: string
   runningJobs: string
+  pendingJobs?: string
   finishedJobs: string
   failedJobs: string
   cancelledJobs: string

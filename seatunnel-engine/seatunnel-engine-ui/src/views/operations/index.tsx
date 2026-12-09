@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-import { defineComponent, onMounted, ref } from 'vue'
+import { defineComponent, ref } from 'vue'
 import {
   NAlert,
   NButton,
@@ -29,11 +29,14 @@ import {
   NLayoutContent,
   NSelect,
   NSpace,
+  NTabPane,
+  NTabs,
   NTag,
   type DataTableColumns
 } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
 import { operationsService } from '@/service/operations'
+import MetricsSnapshot from './metrics-snapshot'
 import type {
   ConditionRule,
   HttpServiceStatus,
@@ -165,10 +168,13 @@ export default defineComponent({
       }
     }
 
-    onMounted(() => {
+    let diagnosticsLoaded = false
+    const onTabChange = (tab: string) => {
+      if (tab !== 'diagnostics' || diagnosticsLoaded) return
+      diagnosticsLoaded = true
       fetchOptionRules()
       fetchHttpStatus()
-    })
+    }
 
     const optionColumns: DataTableColumns<OptionRow> = [
       { title: t('operations.optionRules.section'), key: 'section' },
@@ -230,7 +236,7 @@ export default defineComponent({
       </NTag>
     )
 
-    return () => (
+    const renderDiagnostics = () => (
       <NLayout>
         <NLayoutContent>
           <NSpace vertical size="large">
@@ -337,6 +343,17 @@ export default defineComponent({
           </NSpace>
         </NLayoutContent>
       </NLayout>
+    )
+
+    return () => (
+      <NTabs type="line" defaultValue="metrics" onUpdateValue={onTabChange}>
+        <NTabPane name="metrics" tab={t('operations.snapshot.title')} displayDirective="show">
+          <MetricsSnapshot />
+        </NTabPane>
+        <NTabPane name="diagnostics" tab={t('operations.diagnostics')} displayDirective="show:lazy">
+          {renderDiagnostics()}
+        </NTabPane>
+      </NTabs>
     )
   }
 })

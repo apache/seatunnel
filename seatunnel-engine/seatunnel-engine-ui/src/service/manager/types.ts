@@ -18,6 +18,7 @@
 export interface Monitor {
   uuid?: string
   localMember?: boolean
+  error?: string
   tags?: Record<string, string>
   isMaster: 'true' | 'false'
   processors: string

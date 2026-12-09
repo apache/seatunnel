@@ -16,6 +16,36 @@
  */
 
 export default {
+  diagnostics: '诊断工具',
+  snapshot: {
+    title: '即时指标',
+    refresh: '刷新指标',
+    lastRefresh: '最近刷新：{time}',
+    partial: '未能获取：{sources}',
+    cluster: '作业数',
+    resources: '工作节点资源',
+    nodes: '节点指标',
+    reporting: '上报节点数 / 节点总数',
+    master: '当前主节点',
+    running: '运行中作业',
+    pending: '等待中作业',
+    fixedSlots: '固定槽位已用 / 总量',
+    dynamicSlots: '已用动态槽位',
+    maxHeap: '已上报的最高堆内存使用率',
+    maxPending: '单节点最大待处理调用数',
+    address: '节点',
+    status: '采集状态',
+    reported: '已上报',
+    timeout: '超时',
+    unavailable: '不可用',
+    heap: '堆内存已用 / 上限',
+    cpu: '进程 CPU',
+    slots: '槽位',
+    dynamic: '已用 {count}（动态）',
+    pendingCalls: '待处理调用',
+    operationQueue: 'Hazelcast 操作队列',
+    threads: 'JVM 线程'
+  },
   optionRules: {
     title: 'Connector OptionRule',
     pluginType: '插件类型',

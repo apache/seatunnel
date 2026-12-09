@@ -18,7 +18,7 @@
 export default {
   overview: 'Overview',
   jobs: 'Jobs',
-  operations: 'Operations',
+  operations: 'Monitoring',
   managers: {
     workers: 'Workers',
     master: 'Master'

@@ -55,7 +55,7 @@ Web UI 在可视化巡检之外，也提供常用运维操作：可以提交和�
 | Overview   | 查看集群版本、slot 使用、worker 数量和作业数量                                                                        |
 | Jobs       | 通过配置文本或上传文件提交作业、从 checkpoint 或 savepoint 状态恢复启动作业、查看运行中和已完成作业、分页浏览作业列表、进入作业详情 |
 | Job Detail | 查看 DAG、作业指标、异常文本、作业配置、checkpoint 概览与历史、日志，以及开启后的实时可观测指标                       |
-| Operations | 浏览 Connector OptionRule 元数据，并查看安全过滤后的 HTTP、HTTPS、认证和 mTLS 状态                                    |
+| 监控 | 刷新作业、槽位和节点的即时指标，并可查询连接器配置规则与 HTTP 服务状态 |
 | Workers    | 查看 worker 节点系统监控信息，并更新当前节点 tags                                                                     |
 | Master     | 查看 master 节点系统监控信息                                                                                          |
 
@@ -162,9 +162,16 @@ UUID，因此只有当 Web UI 正是由被更新的成员提供服务时请求�
 **限制：** 如果通过负载均衡或反向代理访问 Web UI，且其后端有多个 master，那么只有实际响应本次
 请求的成员可以编辑，对其他成员的 tag 更新都会被拒绝。编辑 tags 时请直接访问目标成员。
 
-## 运维
+## 监控
 
-“Operations” 页面提供只读和元数据驱动的运维辅助能力：
+**即时指标**在进入页面或点击「刷新指标」时取一次快照。概览展示当前主节点、节点上报数、运行中和等待中作业、
+固定槽位用量和已用动态槽位。节点表展示进程 CPU、JVM 堆内存、槽位、待处理调用、Hazelcast 操作队列和
+JVM 线程。动态槽位不计入固定容量。
+
+页面读取 `/overview`、`/system-monitoring-information` 和 `/resource/workers`，各接口独立采样。
+接口不可用或节点采集超时时，不把缺失指标显示为零。页面不会在后台轮询，也不会保存指标历史。
+
+**诊断工具**保留原有只读功能：
 
 - 查询 `source`、`sink` 和 `transform` 插件的 Connector OptionRule 元数据，包括必填项、可选项、条件规则和值约束。
 - 查看安全过滤后的 HTTP 服务状态，包括 HTTP、HTTPS、context path、动态端口、basic authentication 和 mutual TLS 开关。

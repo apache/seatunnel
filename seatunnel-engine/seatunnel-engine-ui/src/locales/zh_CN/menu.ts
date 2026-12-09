@@ -18,7 +18,7 @@
 export default {
   overview: '概览',
   jobs: '任务',
-  operations: '运维',
+  operations: '监控',
   managers: {
     workers: '工作节点',
     master: '主节点'
