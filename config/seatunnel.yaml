@@ -48,3 +48,5 @@ seatunnel:
       # enable-basic-auth: true
       # basic-auth-username: admin
       # basic-auth-password: admin
+
+# Temporary SeaTunnel Review Policy live probe.
