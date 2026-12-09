@@ -193,7 +193,7 @@ cd "${SEATUNNEL_HOME}"
 ./bin/seatunnel.sh --config ./config/local-file-cleanse-and-encrypt.conf -m local
 ```
 
-Wait for the job summary to report `Total Read Count : 6`, `Total Write Count : 6`, and `Total Failed Count : 0`.
+Wait for the job summary to report `Total Read Count : 6`, `Total Write Count : 6` (`4` valid records written to `valid_orders` across two date partitions and `2` quarantined records written to `quarantine_orders`), and `Total Failed Count : 0`.
 
 :::caution Repeated runs append data
 

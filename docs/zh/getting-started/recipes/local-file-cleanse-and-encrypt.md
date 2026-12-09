@@ -193,7 +193,7 @@ cd "${SEATUNNEL_HOME}"
 ./bin/seatunnel.sh --config ./config/local-file-cleanse-and-encrypt.conf -m local
 ```
 
-等待任务完成，统计摘要应显示 `Total Read Count : 6`、`Total Write Count : 6`、`Total Failed Count : 0`。
+等待任务完成，统计摘要应显示 `Total Read Count : 6`、`Total Write Count : 6`（其中 `4` 条正常记录分两个日期分区写入 `valid_orders`，`2` 条异常记录写入 `quarantine_orders`）、`Total Failed Count : 0`。
 
 :::caution 重复运行会追加数据
 
