@@ -94,10 +94,10 @@ public class PhysicalPlan {
      *
      * <p>The keys are installed by the whole-job pre-apply before the job runs, and the slot
      * release paths remove the futures whose slots they returned to the pool, so a restoring
-     * pipeline both replaces and finds absent entries. That makes the hazard visibility <em>and</em>
-     * structure, which the concurrent map covers; the check-grant-publish sequence itself is
-     * serialized by {@link #getAllocationLock()}, so a slot set is never written twice for one
-     * attempt.
+     * pipeline both replaces and finds absent entries. That makes the hazard visibility
+     * <em>and</em> structure, which the concurrent map covers; the check-grant-publish sequence
+     * itself is serialized by {@link #getAllocationLock()}, so a slot set is never written twice
+     * for one attempt.
      */
     private Map<TaskGroupLocation, CompletableFuture<SlotProfile>> preApplyResourceFutures =
             new ConcurrentHashMap<>();

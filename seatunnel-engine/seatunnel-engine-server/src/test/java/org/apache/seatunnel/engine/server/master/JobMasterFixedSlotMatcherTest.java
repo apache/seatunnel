@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.master;
 
+import org.apache.seatunnel.api.options.EnvCommonOptions;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
@@ -66,7 +67,9 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
@@ -528,11 +531,17 @@ public class JobMasterFixedSlotMatcherTest
      * whose eligible workers can never hold its demand would otherwise be classified as placeable
      * as a whole because the cluster-wide total is large enough, and would then wait forever
      * instead of being admitted pipeline by pipeline.
+     *
+     * <p>The mock answers by the filter it is handed: only the job's own tag map sees the eligible
+     * pool, while any other filter — an empty one, a different one, or none at all — sees the
+     * cluster-wide total. The first assertion therefore fails if the tag filter stops being
+     * forwarded, which is the regression this case exists to catch.
      */
     @Test
     void wholeJobCapacityCountsOnlyEligibleWorkers() throws Exception {
         long jobId = instance.getFlakeIdGenerator("fixed-slot-eligible-capacity").newId();
         ResourceManager resourceManager = mock(ResourceManager.class);
+        Map<String, String> jobTags = Collections.singletonMap("group", "eligible");
 
         // The cluster as a whole reports five fixed slots, but only two are on workers this job may
         // use. The fixture pipeline needs three task groups.
@@ -542,24 +551,43 @@ public class JobMasterFixedSlotMatcherTest
         ConcurrentMap<Address, WorkerProfile> registry = new ConcurrentHashMap<>();
         registry.put(unrelatedWorker.getAddress(), unrelatedWorker);
         when(resourceManager.getRegisterWorker()).thenReturn(registry);
-        when(resourceManager.getAssignedSlots(any())).thenReturn(Collections.emptyList());
-        when(resourceManager.getUnassignedSlots(any()))
+        when(resourceManager.getAssignedSlots(eq(jobTags))).thenReturn(Collections.emptyList());
+        when(resourceManager.getUnassignedSlots(eq(jobTags)))
                 .thenReturn(slotProfiles(2), slotProfiles(3));
+        when(resourceManager.getAssignedSlots(notJobTags(jobTags)))
+                .thenReturn(Collections.emptyList());
+        when(resourceManager.getUnassignedSlots(notJobTags(jobTags)))
+                .thenReturn(slotProfiles(SLOT_NUM));
 
         JobMaster jobMaster =
                 newJobMaster(
                         jobId,
                         resourceManager,
                         "stream_fake_to_inmemory_with_sleep.conf",
-                        loadSeaTunnelConfig().getEngineConfig());
+                        loadSeaTunnelConfig().getEngineConfig(),
+                        jobTags);
         jobMaster.init(System.currentTimeMillis(), false);
+        Assertions.assertEquals(
+                jobTags,
+                jobMaster.getPhysicalPlan().getPipelineList().get(0).getTags(),
+                "the fixture must give the job the tag filter this case relies on");
 
         Assertions.assertFalse(
                 jobMaster.canBeAdmittedAtomically(),
                 "the job may not count slots on workers its tags exclude");
+        verify(resourceManager, atLeastOnce()).getUnassignedSlots(eq(jobTags));
         Assertions.assertTrue(
                 jobMaster.canBeAdmittedAtomically(),
                 "an eligible pool that can hold the whole job keeps whole-job admission");
+    }
+
+    /**
+     * Matches any tag filter other than the job's own, including an empty or absent one. Mocked as
+     * a separate answer so the eligible-capacity case can only pass while the job's filter reaches
+     * the resource manager unchanged.
+     */
+    private static Map<String, String> notJobTags(Map<String, String> jobTags) {
+        return argThat(tags -> !jobTags.equals(tags));
     }
 
     private static List<SlotProfile> slotProfiles(int count) {
@@ -642,9 +670,20 @@ public class JobMasterFixedSlotMatcherTest
     }
 
     private Data createJobImmutableInformationData(long jobId, String jobConfigFile) {
+        return createJobImmutableInformationData(jobId, jobConfigFile, null);
+    }
+
+    private Data createJobImmutableInformationData(
+            long jobId, String jobConfigFile, Map<String, String> tagFilter) {
         LogicalDag logicalDag =
                 TestUtils.createTestLogicalPlan(
                         jobConfigFile, "fixed_slot_matcher_deployment", jobId);
+        if (tagFilter != null) {
+            logicalDag
+                    .getJobConfig()
+                    .getEnvOptions()
+                    .put(EnvCommonOptions.NODE_TAG_FILTER.key(), tagFilter);
+        }
         JobImmutableInformation jobImmutableInformation =
                 new JobImmutableInformation(
                         jobId,
@@ -669,6 +708,31 @@ public class JobMasterFixedSlotMatcherTest
             ResourceManager resourceManager,
             String jobConfigFile,
             EngineConfig engineConfig) {
+        return newJobMaster(
+                jobId,
+                resourceManager,
+                createJobImmutableInformationData(jobId, jobConfigFile),
+                engineConfig);
+    }
+
+    private JobMaster newJobMaster(
+            long jobId,
+            ResourceManager resourceManager,
+            String jobConfigFile,
+            EngineConfig engineConfig,
+            Map<String, String> tagFilter) {
+        return newJobMaster(
+                jobId,
+                resourceManager,
+                createJobImmutableInformationData(jobId, jobConfigFile, tagFilter),
+                engineConfig);
+    }
+
+    private JobMaster newJobMaster(
+            long jobId,
+            ResourceManager resourceManager,
+            Data jobImmutableInformation,
+            EngineConfig engineConfig) {
         IMap<Object, Object> runningJobStateIMap =
                 nodeEngine.getHazelcastInstance().getMap("runningJobState");
         IMap<Object, Long[]> runningJobStateTimestampsIMap =
@@ -679,7 +743,7 @@ public class JobMasterFixedSlotMatcherTest
 
         return new JobMaster(
                 jobId,
-                createJobImmutableInformationData(jobId, jobConfigFile),
+                jobImmutableInformation,
                 nodeEngine,
                 ForkJoinPool.commonPool(),
                 resourceManager,
