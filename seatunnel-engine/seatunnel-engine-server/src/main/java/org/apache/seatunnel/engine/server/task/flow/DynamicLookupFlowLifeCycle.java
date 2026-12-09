@@ -97,16 +97,23 @@ public final class DynamicLookupFlowLifeCycle extends ActionFlowLifeCycle
     /** Standalone serialized bytes per dimension entry, used to avoid full-map walks per row. */
     private final Map<LookupKey, Long> dimensionStateEntryBytes = new HashMap<>();
 
+    // Both maps are owned by the current execution attempt and guarded by checkpointStateLock.
     private final Map<Long, BarrierAlignment> barrierAlignments = new HashMap<>();
     private final Map<Integer, Long> blockedPorts = new HashMap<>();
     /** Coordinates task-thread barrier alignment with checkpoint callback release/open events. */
     private final Object checkpointStateLock = new Object();
+    // The coordinator allocates increasing IDs with at most one checkpoint pending. A watermark
+    // fences queued barriers without retaining one tombstone per abort. Prepare-close uses a
+    // reserved ID outside that sequence and must not advance the watermark.
+    private long lastAbortedCheckpointId = -1L;
+    private boolean prepareCloseBarrierAborted;
 
     private LookupKey pendingDimensionUpdateBeforeKey;
 
     private transient BlockingQueue<Record<?>> factQueue;
     private transient BlockingQueue<Record<?>> dimensionQueue;
     private transient BlockingQueue<SourceGateCommand> factGateCommandQueue;
+    // Under checkpointStateLock: only completion of this ready snapshot can enqueue OPEN.
     private transient long pendingFactGateOpenCheckpointId = -1L;
     private transient boolean factGateOpened;
     /** Prevents duplicate OPEN commands while open and abort callbacks race on the same gate. */
@@ -275,6 +282,10 @@ public final class DynamicLookupFlowLifeCycle extends ActionFlowLifeCycle
         }
     }
 
+    /**
+     * Applies one CDC row on the task thread. The update-pair and size-accounting state stays
+     * thread-confined so a checkpoint never snapshots an unmatched update pair.
+     */
     private void applyDimension(SeaTunnelRow row) throws IOException {
         LookupKey key =
                 LookupKey.from(row, action.getDescriptor().getDimension().getKeyFieldIndexes());
@@ -357,10 +368,17 @@ public final class DynamicLookupFlowLifeCycle extends ActionFlowLifeCycle
         return outputRow;
     }
 
+    /**
+     * Holds each port at its barrier until both arrive or the coordinator aborts. A barrier queued
+     * before an abort must not recreate a wait after the peer barrier has been discarded.
+     */
     private void alignBarrier(int inputPort, Barrier barrier, Collector<Record<?>> collector)
             throws IOException {
         boolean aligned;
         synchronized (checkpointStateLock) {
+            if (isAbortedBarrierLocked(barrier.getId())) {
+                return;
+            }
             BarrierAlignment alignment =
                     barrierAlignments.computeIfAbsent(
                             barrier.getId(), ignored -> new BarrierAlignment());
@@ -389,15 +407,18 @@ public final class DynamicLookupFlowLifeCycle extends ActionFlowLifeCycle
             throw new TaskRuntimeException(
                     "Dynamic lookup M0 requires dimension update pairs before checkpoint barrier");
         }
-        if (barrier.prepareClose(runningTask.getTaskLocation())) {
-            prepareClose = true;
-        }
-        if (barrier.snapshot()) {
-            runningTask.addState(
-                    barrier,
-                    ActionStateKey.of(action),
-                    Collections.singletonList(snapshotDimensionState()));
-            synchronized (checkpointStateLock) {
+        byte[] snapshot = barrier.snapshot() ? snapshotDimensionState() : null;
+        synchronized (checkpointStateLock) {
+            // The coordinator can abort while the task serializes the in-memory snapshot.
+            if (isAbortedBarrierLocked(barrier.getId())) {
+                return;
+            }
+            if (barrier.prepareClose(runningTask.getTaskLocation())) {
+                prepareClose = true;
+            }
+            if (snapshot != null) {
+                runningTask.addState(
+                        barrier, ActionStateKey.of(action), Collections.singletonList(snapshot));
                 if (dimensionBootstrapComplete
                         && !factGateOpened
                         && !factGateOpening
@@ -436,6 +457,11 @@ public final class DynamicLookupFlowLifeCycle extends ActionFlowLifeCycle
     @Override
     public void notifyCheckpointAborted(long checkpointId) {
         synchronized (checkpointStateLock) {
+            if (checkpointId == Barrier.PREPARE_CLOSE_BARRIER_ID) {
+                prepareCloseBarrierAborted = true;
+            } else {
+                lastAbortedCheckpointId = Math.max(lastAbortedCheckpointId, checkpointId);
+            }
             if (pendingFactGateOpenCheckpointId == checkpointId) {
                 pendingFactGateOpenCheckpointId = -1L;
             }
@@ -457,6 +483,12 @@ public final class DynamicLookupFlowLifeCycle extends ActionFlowLifeCycle
     private void releaseAbortedBarrierLocked(long checkpointId) {
         barrierAlignments.remove(checkpointId);
         blockedPorts.entrySet().removeIf(entry -> entry.getValue() == checkpointId);
+    }
+
+    private boolean isAbortedBarrierLocked(long checkpointId) {
+        return checkpointId == Barrier.PREPARE_CLOSE_BARRIER_ID
+                ? prepareCloseBarrierAborted
+                : checkpointId <= lastAbortedCheckpointId;
     }
 
     /** Sends at most one OPEN command to the fact gate for the current runtime instance. */
@@ -508,6 +540,8 @@ public final class DynamicLookupFlowLifeCycle extends ActionFlowLifeCycle
         synchronized (checkpointStateLock) {
             barrierAlignments.clear();
             blockedPorts.clear();
+            lastAbortedCheckpointId = -1L;
+            prepareCloseBarrierAborted = false;
             pendingFactGateOpenCheckpointId = -1L;
             factGateOpened = false;
             factGateOpening = false;
@@ -627,6 +661,10 @@ public final class DynamicLookupFlowLifeCycle extends ActionFlowLifeCycle
         dimensionBootstrapComplete = false;
     }
 
+    /**
+     * Rebuilds rows and admission accounting before polling starts. Invalid payloads fail restore
+     * before the task can open the fact gate.
+     */
     private void restoreDimensionState(byte[] stateBytes)
             throws IOException, ClassNotFoundException {
         if (stateBytes == null || stateBytes.length == 0) {

@@ -5,6 +5,18 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Zeta: experimental dynamic lookup checkpoint compatibility
+
+Only jobs using `dynamic_lookup` write port-aware lookup plans and lookup-specific checkpoint
+state. Older runtimes cannot restore these lookup checkpoints. Restore them on a runtime that
+supports the same lookup state format, with the same source bindings, operator name and UID,
+topology, and parallelism of one. Changing parallelism across restore is not supported.
+
+Before adopting lookup, keep the original job configuration, engine artifacts, and a separately
+recoverable pre-lookup checkpoint or savepoint. To roll back, resume the original job from that
+recovery point and reconcile any writes made after it. Do not restore a lookup checkpoint on
+the older runtime. Ordinary jobs do not need to migrate their checkpoint format for this feature.
+
 ### HBase sink: DELETE rows remove mapped data
 
 `DELETE` rows now remove all cell versions up to the mutation timestamp in the column families

@@ -244,6 +244,75 @@ public class DynamicLookupFlowLifeCycleDataPlaneTest {
                 Collections.singletonList(SourceGateCommand.OPEN), new ArrayList<>(durable.gate));
     }
 
+    @Test
+    void lateAbortedBarriersMustNotBlockRowsOrTheNextCheckpoint() throws Exception {
+        for (boolean alignDimensionBeforeAbort : new boolean[] {false, true}) {
+            Fixture fixture =
+                    newFlow(DynamicLookupDescriptor.JoinType.LEFT, Long.MAX_VALUE, Long.MAX_VALUE);
+            fixture.dimension.add(new Record<>(new SeaTunnelRow(new Object[] {1, "Alice"})));
+            fixture.dimension.add(new Record<>(DynamicLookupBootstrapReader.Status.COMPLETE));
+            Barrier aborted = Mockito.mock(Barrier.class);
+            Mockito.when(aborted.getId()).thenReturn(21L);
+            Mockito.when(aborted.snapshot()).thenReturn(true);
+            if (alignDimensionBeforeAbort) {
+                fixture.dimension.add(new Record<>(aborted));
+                fixture.collect();
+            }
+            fixture.flow.notifyCheckpointAborted(21L);
+            if (!alignDimensionBeforeAbort) {
+                fixture.dimension.add(new Record<>(aborted));
+            }
+            fixture.fact.add(new Record<>(aborted));
+            fixture.fact.add(new Record<>(factRow(1, "order-1")));
+            fixture.collect();
+            fixture.flow.notifyCheckpointComplete(21L);
+            Assertions.assertEquals(1, fixture.output.size());
+            Assertions.assertArrayEquals(
+                    new Object[] {"order-1", "Alice"},
+                    ((SeaTunnelRow) fixture.output.get(0).getData()).getFields());
+            Assertions.assertTrue(fixture.gate.isEmpty());
+            Mockito.verify(fixture.task, Mockito.never()).ack(aborted);
+
+            List<byte[]> ready = snapshot(fixture, 22L);
+            Assertions.assertTrue(DynamicLookupStateEnvelope.hasCompletedBootstrap(ready.get(0)));
+            fixture.flow.notifyCheckpointComplete(22L);
+            Assertions.assertEquals(
+                    Collections.singletonList(SourceGateCommand.OPEN),
+                    new ArrayList<>(fixture.gate));
+        }
+    }
+
+    @Test
+    void abortAfterAlignmentMustNotPublishSnapshotOrOpenFactGate() throws Exception {
+        Fixture fixture =
+                newFlow(DynamicLookupDescriptor.JoinType.LEFT, Long.MAX_VALUE, Long.MAX_VALUE);
+        fixture.dimension.add(new Record<>(DynamicLookupBootstrapReader.Status.COMPLETE));
+        Barrier aborting = Mockito.mock(Barrier.class);
+        Mockito.when(aborting.getId()).thenReturn(21L);
+        Mockito.when(aborting.snapshot())
+                .thenAnswer(
+                        call -> {
+                            // Both ports have aligned; snapshot registration has not started.
+                            fixture.flow.notifyCheckpointAborted(21L);
+                            return true;
+                        });
+        fixture.dimension.add(new Record<>(aborting));
+        fixture.fact.add(new Record<>(aborting));
+        fixture.collect();
+        fixture.flow.notifyCheckpointComplete(21L);
+        Mockito.verify(fixture.task, Mockito.never())
+                .addState(
+                        Mockito.eq(aborting), Mockito.any(ActionStateKey.class), Mockito.anyList());
+        Mockito.verify(fixture.task, Mockito.never()).ack(aborting);
+        Assertions.assertTrue(fixture.output.isEmpty());
+        Assertions.assertTrue(fixture.gate.isEmpty());
+        Assertions.assertTrue(
+                DynamicLookupStateEnvelope.hasCompletedBootstrap(snapshot(fixture, 22L).get(0)));
+        fixture.flow.notifyCheckpointComplete(22L);
+        Assertions.assertEquals(
+                Collections.singletonList(SourceGateCommand.OPEN), new ArrayList<>(fixture.gate));
+    }
+
     private static List<byte[]> snapshot(Fixture fixture, long checkpointId) throws Exception {
         Barrier barrier = Mockito.mock(Barrier.class);
         Mockito.when(barrier.getId()).thenReturn(checkpointId);

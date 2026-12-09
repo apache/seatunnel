@@ -73,9 +73,12 @@ public class KafkaSourceReader
 
     private final ConcurrentMap<TopicPartition, OffsetAndMetadata> offsetsOfFinishedSplits;
     private final Object gateLock = new Object();
+    // Closed-gate assignments belong to this reader until activation transfers them to the fetcher.
     private final Map<String, KafkaSourceSplit> stagedSplits = new LinkedHashMap<>();
+    // Gate transitions are serialized under gateLock; pollNext also reads gateOpen without it.
     private volatile boolean gateOpen = true;
     private volatile boolean stagedNoMoreSplits;
+    // An open checkpoint restored before reader startup defers activation until open().
     private volatile boolean readerOpened;
     private volatile boolean activateOnOpen;
 
@@ -146,6 +149,10 @@ public class KafkaSourceReader
         }
     }
 
+    /**
+     * Copies the split owner and no-more-splits flag in one cut with gateLock held. Only the
+     * activated reader's offsets may be registered for Kafka commits.
+     */
     private GateSnapshot snapshotStateUnderGateLock(long checkpointId) {
         boolean snapshotGateOpen = gateOpen;
         boolean snapshotNoMoreSplits =
@@ -206,6 +213,10 @@ public class KafkaSourceReader
         super.handleNoMoreSplits();
     }
 
+    /**
+     * Establishes staged ownership before the engine delivers assignments to a gated reader.
+     * Startup must call this before any split is handed to the fetcher.
+     */
     @Override
     public void prepareClosedGate() {
         synchronized (gateLock) {
@@ -216,6 +227,10 @@ public class KafkaSourceReader
         }
     }
 
+    /**
+     * Serializes copies outside gateLock so encoding cannot delay assignment or activation while
+     * holding the lock. All copies and flags come from the same checkpoint cut.
+     */
     @Override
     public SourceGateState snapshotGate(long checkpointId) throws Exception {
         GateSnapshot snapshot;
@@ -234,6 +249,10 @@ public class KafkaSourceReader
                 snapshot.isGateOpen(), snapshot.isNoMoreSplits(), preparedSplits);
     }
 
+    /**
+     * Validates and decodes all prepared splits before replacing staged state under gateLock.
+     * Activation of a restored open gate waits for reader startup if it has not opened yet.
+     */
     @Override
     public void restoreGateState(SourceGateState gateState) throws Exception {
         List<KafkaSourceSplit> restoredSplits = new ArrayList<>();
@@ -259,6 +278,10 @@ public class KafkaSourceReader
         }
     }
 
+    /**
+     * Applies the engine's gate command on the reader lifecycle thread. OPEN is idempotent after
+     * activation; CLOSE cannot reverse fetcher ownership, and ABORT discards staging.
+     */
     @Override
     public void applyGateCommand(SourceGateCommand command) {
         switch (command) {
@@ -332,6 +355,10 @@ public class KafkaSourceReader
         }
     }
 
+    /**
+     * Transfers staged splits and the assignment-complete marker under gateLock before publishing
+     * OPEN to polling. Delivery failures propagate to the source lifecycle.
+     */
     private void activateStagedSplits() {
         synchronized (gateLock) {
             if (gateOpen) {

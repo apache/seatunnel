@@ -32,6 +32,8 @@ import org.apache.seatunnel.api.common.PluginIdentifier;
 import org.apache.seatunnel.api.common.multitable.MultiTableFailedTable;
 import org.apache.seatunnel.api.common.multitable.MultiTableFailureHelper;
 import org.apache.seatunnel.api.common.multitable.MultiTableFailurePhase;
+import org.apache.seatunnel.api.configuration.Option;
+import org.apache.seatunnel.api.configuration.Options;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.configuration.util.ConfigValidator;
 import org.apache.seatunnel.api.metadata.MetadataConfig;
@@ -129,6 +131,96 @@ public class MultipleTableJobConfigParser {
     private static final long GIB = MIB * 1024L;
     private static final long DYNAMIC_LOOKUP_M0_MAX_LOGICAL_STATE_BYTES = 512L * MIB;
     private static final long DYNAMIC_LOOKUP_M0_MAX_RESIDENT_STATE_BYTES = 512L * MIB;
+
+    // Side options are read relative to the fact or dimension sub-object.
+    private static final Option<String> LOOKUP_SIDE_INPUT =
+            Options.key("input")
+                    .stringType()
+                    .noDefaultValue()
+                    .withDescription(
+                            "Required output identifier of the source for this lookup input.");
+    private static final Option<List<String>> LOOKUP_SIDE_KEY =
+            Options.key("key")
+                    .listType()
+                    .noDefaultValue()
+                    .withDescription("Required ordered key fields on this lookup input.");
+    private static final Option<String> LOOKUP_FACT_CHANGELOG =
+            Options.key("changelog-mode")
+                    .stringType()
+                    .noDefaultValue()
+                    .withDescription("Required fact changelog mode; M0 accepts APPEND_ONLY only.");
+    private static final Option<String> LOOKUP_DIMENSION_PK_UPDATE =
+            Options.key("primary-key-update")
+                    .stringType()
+                    .noDefaultValue()
+                    .withDescription(
+                            "Required dimension primary-key update policy; M0 accepts FAIL only.");
+    private static final Option<Object> LOOKUP_SIDE_CAPABILITIES =
+            Options.key("required-capability")
+                    .objectType(Object.class)
+                    .noDefaultValue()
+                    .withDescription(
+                            "Required capability name or nonempty list of names for this input.");
+    private static final Option<String> LOOKUP_DIMENSION_TABLE =
+            Options.key("table")
+                    .stringType()
+                    .noDefaultValue()
+                    .withDescription("Optional exact identifier of the dimension input table.");
+    private static final Option<String> LOOKUP_UID =
+            Options.key("uid")
+                    .stringType()
+                    .noDefaultValue()
+                    .withDescription(
+                            "Optional operator identity; defaults to the lookup block name when absent.");
+
+    // Option keys describe nested DSL paths; read them through the shaded HOCON navigator below.
+    private static final Option<String> LOOKUP_JOIN_TYPE =
+            Options.key("join.type")
+                    .stringType()
+                    .noDefaultValue()
+                    .withDescription("Required join mode: LEFT or INNER.");
+    private static final Option<List<String>> LOOKUP_JOIN_FIELDS =
+            Options.key("join.fields")
+                    .listType()
+                    .noDefaultValue()
+                    .withDescription("Required ordered projection of fact or dimension fields.");
+    private static final Option<String> LOOKUP_SCHEMA_CHANGE =
+            Options.key("schema-change.behavior")
+                    .stringType()
+                    .noDefaultValue()
+                    .withDescription("Required schema-change policy; M0 accepts FAIL only.");
+    private static final Option<String> LOOKUP_STATE_BACKEND =
+            Options.key("state.backend")
+                    .stringType()
+                    .noDefaultValue()
+                    .withDescription("Required state backend; M0 accepts IN_MEMORY only.");
+    private static final Option<String> LOOKUP_STATE_TTL =
+            Options.key("state.ttl")
+                    .stringType()
+                    .noDefaultValue()
+                    .withDescription("Required state expiration policy; M0 accepts NONE only.");
+    private static final Option<Integer> LOOKUP_STATE_SNAPSHOTS =
+            Options.key("state.max-concurrent-snapshots")
+                    .intType()
+                    .noDefaultValue()
+                    .withDescription("Required state snapshot concurrency; M0 accepts 1 only.");
+    private static final Option<Integer> LOOKUP_RESOURCE_SNAPSHOTS =
+            Options.key("resource.max-concurrent-snapshots")
+                    .intType()
+                    .noDefaultValue()
+                    .withDescription("Required resource snapshot concurrency; M0 accepts 1 only.");
+    private static final Option<String> LOOKUP_LOGICAL_BYTES =
+            Options.key("resource.max-logical-state-bytes-per-subtask")
+                    .stringType()
+                    .noDefaultValue()
+                    .withDescription(
+                            "Required logical state limit per subtask, as bytes or a sized string.");
+    private static final Option<String> LOOKUP_RESIDENT_BYTES =
+            Options.key("resource.max-resident-state-bytes-per-subtask")
+                    .stringType()
+                    .noDefaultValue()
+                    .withDescription(
+                            "Required estimated resident state limit per subtask, as bytes or a sized string.");
 
     static {
         // Load DriverManager first to avoid deadlock between DriverManager's
@@ -366,8 +458,11 @@ public class MultipleTableJobConfigParser {
     private static Config toGraphConfig(NamedDynamicLookupConfig namedConfig) {
         List<String> inputIds =
                 Arrays.asList(
-                        namedConfig.config.getConfig("fact").getString("input"),
-                        namedConfig.config.getConfig("dimension").getString("input"));
+                        namedConfig.config.getConfig("fact").getString(LOOKUP_SIDE_INPUT.key()),
+                        namedConfig
+                                .config
+                                .getConfig("dimension")
+                                .getString(LOOKUP_SIDE_INPUT.key()));
         return ConfigFactory.empty()
                 .withValue("plugin_name", ConfigValueFactory.fromAnyRef("DynamicLookup"))
                 .withValue(
@@ -377,7 +472,7 @@ public class MultipleTableJobConfigParser {
     }
 
     private static String getLookupOutputId(Config config) {
-        return config.getString("plugin_output");
+        return config.getString(ConnectorCommonOptions.PLUGIN_OUTPUT.key());
     }
 
     private ClassLoader getClassLoader(
@@ -677,6 +772,10 @@ public class MultipleTableJobConfigParser {
         }
     }
 
+    /**
+     * Validates the lookup DSL and resolves the two upstream source owners before publishing the
+     * produced action. Physical planning applies the execution-specific port and queue bindings.
+     */
     private void parseDynamicLookup(
             NamedDynamicLookupConfig namedConfig,
             LinkedHashMap<String, List<Tuple2<CatalogTable, Action>>> tableWithActionMap) {
@@ -685,8 +784,8 @@ public class MultipleTableJobConfigParser {
         Config dimensionConfig = config.getConfig("dimension");
         validateDynamicLookupModeConfig(config, factConfig, dimensionConfig);
         validateDynamicLookupResourceConfig(config);
-        String factInputId = factConfig.getString("input");
-        String dimensionInputId = dimensionConfig.getString("input");
+        String factInputId = factConfig.getString(LOOKUP_SIDE_INPUT.key());
+        String dimensionInputId = dimensionConfig.getString(LOOKUP_SIDE_INPUT.key());
         Tuple2<CatalogTable, Action> factInput =
                 getSingleLookupInput(namedConfig, tableWithActionMap, factInputId, "fact");
         Tuple2<CatalogTable, Action> dimensionInput =
@@ -696,12 +795,10 @@ public class MultipleTableJobConfigParser {
         validateRequiredCapabilities(
                 namedConfig, dimensionConfig, dimensionInput._2(), "dimension");
         validateDimensionTableBinding(namedConfig, dimensionConfig, dimensionInput._1());
+        List<String> factKey = factConfig.getStringList(LOOKUP_SIDE_KEY.key());
+        List<String> dimensionKey = dimensionConfig.getStringList(LOOKUP_SIDE_KEY.key());
         validateJoinKeyCompatibility(
-                namedConfig,
-                factInput._1(),
-                factConfig.getStringList("key"),
-                dimensionInput._1(),
-                dimensionConfig.getStringList("key"));
+                namedConfig, factInput._1(), factKey, dimensionInput._1(), dimensionKey);
         // FORWARD does not co-locate keys from independently partitioned sources. Until a keyed
         // exchange exists, a single reader on each side is required for correct lookup results.
         if (factInput._2().getParallelism() != 1 || dimensionInput._2().getParallelism() != 1) {
@@ -712,14 +809,17 @@ public class MultipleTableJobConfigParser {
                             + dimensionInput._2().getParallelism());
         }
 
-        String operatorUid = config.hasPath("uid") ? config.getString("uid") : namedConfig.name;
+        String operatorUid =
+                config.hasPath(LOOKUP_UID.key())
+                        ? config.getString(LOOKUP_UID.key())
+                        : namedConfig.name;
         String actionName = namedConfig.name;
         String outputId = getLookupOutputId(config);
         DynamicLookupDescriptor.JoinType joinType =
-                parseJoinType(getDynamicLookupString(config, "join.type"));
+                parseJoinType(getDynamicLookupString(config, LOOKUP_JOIN_TYPE));
         List<DynamicLookupProjectionField> projectionFields =
                 parseProjectionFields(
-                        getDynamicLookupStringList(config, "join.fields"),
+                        getDynamicLookupStringList(config, LOOKUP_JOIN_FIELDS),
                         factInput._1(),
                         dimensionInput._1());
         CatalogTable producedCatalogTable =
@@ -731,15 +831,13 @@ public class MultipleTableJobConfigParser {
                         new DynamicLookupSideSpec(
                                 factInputId,
                                 factInput._1().getTablePath().getFullName(),
-                                factConfig.getStringList("key"),
-                                resolveFieldIndexes(
-                                        factInput._1(), factConfig.getStringList("key"))),
+                                factKey,
+                                resolveFieldIndexes(factInput._1(), factKey)),
                         new DynamicLookupSideSpec(
                                 dimensionInputId,
                                 dimensionInput._1().getTablePath().getFullName(),
-                                dimensionConfig.getStringList("key"),
-                                resolveFieldIndexes(
-                                        dimensionInput._1(), dimensionConfig.getStringList("key"))),
+                                dimensionKey,
+                                resolveFieldIndexes(dimensionInput._1(), dimensionKey)),
                         joinType,
                         projectionFields);
         Set<URL> jarUrls = new HashSet<>();
@@ -759,10 +857,8 @@ public class MultipleTableJobConfigParser {
                         stableSourceUid(dimensionInputId, dimensionInput._2()),
                         descriptor,
                         producedCatalogTable,
-                        getDynamicLookupBytes(
-                                config, "resource.max-logical-state-bytes-per-subtask"),
-                        getDynamicLookupBytes(
-                                config, "resource.max-resident-state-bytes-per-subtask"),
+                        getDynamicLookupBytes(config, LOOKUP_LOGICAL_BYTES),
+                        getDynamicLookupBytes(config, LOOKUP_RESIDENT_BYTES),
                         jarUrls,
                         connectorJarIdentifiers);
         action.setParallelism(factInput._2().getParallelism());
@@ -848,16 +944,16 @@ public class MultipleTableJobConfigParser {
     }
 
     private static List<String> getRequiredCapabilities(Config sideConfig) {
-        if (!sideConfig.hasPath("required-capability")) {
+        String capabilityKey = LOOKUP_SIDE_CAPABILITIES.key();
+        if (!sideConfig.hasPath(capabilityKey)) {
             return Collections.emptyList();
         }
         List<String> requiredCapabilities;
-        ConfigValue capabilityValue = sideConfig.getValue("required-capability");
+        ConfigValue capabilityValue = sideConfig.getValue(capabilityKey);
         if (capabilityValue.valueType() == ConfigValueType.STRING) {
-            requiredCapabilities =
-                    Collections.singletonList(sideConfig.getString("required-capability"));
+            requiredCapabilities = Collections.singletonList(sideConfig.getString(capabilityKey));
         } else {
-            requiredCapabilities = sideConfig.getStringList("required-capability");
+            requiredCapabilities = sideConfig.getStringList(capabilityKey);
         }
         List<String> normalizedCapabilities =
                 requiredCapabilities.stream()
@@ -875,10 +971,10 @@ public class MultipleTableJobConfigParser {
             NamedDynamicLookupConfig namedConfig,
             Config dimensionConfig,
             CatalogTable dimensionCatalogTable) {
-        if (!dimensionConfig.hasPath("table")) {
+        if (!dimensionConfig.hasPath(LOOKUP_DIMENSION_TABLE.key())) {
             return;
         }
-        String expectedTable = dimensionConfig.getString("table");
+        String expectedTable = dimensionConfig.getString(LOOKUP_DIMENSION_TABLE.key());
         String actualTable = dimensionCatalogTable.getTablePath().getFullName();
         if (!expectedTable.equals(actualTable)) {
             throw new JobDefineCheckException(
@@ -1005,19 +1101,20 @@ public class MultipleTableJobConfigParser {
 
     private static void validateDynamicLookupModeConfig(
             Config lookupConfig, Config factConfig, Config dimensionConfig) {
-        requireDynamicLookupPaths(factConfig, "changelog-mode", "required-capability");
-        requireDynamicLookupPaths(dimensionConfig, "primary-key-update", "required-capability");
-        requireDynamicLookupPaths(lookupConfig, "schema-change.behavior");
-        if (!"APPEND_ONLY".equalsIgnoreCase(factConfig.getString("changelog-mode"))) {
+        requireDynamicLookupPaths(
+                factConfig, LOOKUP_FACT_CHANGELOG.key(), LOOKUP_SIDE_CAPABILITIES.key());
+        requireDynamicLookupPaths(
+                dimensionConfig, LOOKUP_DIMENSION_PK_UPDATE.key(), LOOKUP_SIDE_CAPABILITIES.key());
+        requireDynamicLookupPaths(lookupConfig, LOOKUP_SCHEMA_CHANGE.key());
+        if (!"APPEND_ONLY".equalsIgnoreCase(factConfig.getString(LOOKUP_FACT_CHANGELOG.key()))) {
             throw new JobDefineCheckException(
                     "Dynamic lookup M0 requires fact.changelog-mode=APPEND_ONLY");
         }
-        if (!"FAIL".equalsIgnoreCase(dimensionConfig.getString("primary-key-update"))) {
+        if (!"FAIL".equalsIgnoreCase(dimensionConfig.getString(LOOKUP_DIMENSION_PK_UPDATE.key()))) {
             throw new JobDefineCheckException(
                     "Dynamic lookup M0 requires dimension.primary-key-update=FAIL");
         }
-        if (!"FAIL"
-                .equalsIgnoreCase(getDynamicLookupString(lookupConfig, "schema-change.behavior"))) {
+        if (!"FAIL".equalsIgnoreCase(getDynamicLookupString(lookupConfig, LOOKUP_SCHEMA_CHANGE))) {
             throw new JobDefineCheckException(
                     "Dynamic lookup M0 requires schema-change.behavior=FAIL");
         }
@@ -1026,36 +1123,34 @@ public class MultipleTableJobConfigParser {
     private static void validateDynamicLookupResourceConfig(Config lookupConfig) {
         requireDynamicLookupPaths(
                 lookupConfig,
-                "state.max-concurrent-snapshots",
-                "resource.max-concurrent-snapshots",
-                "state.backend",
-                "state.ttl",
-                "resource.max-logical-state-bytes-per-subtask",
-                "resource.max-resident-state-bytes-per-subtask");
-        if (getDynamicLookupInt(lookupConfig, "state.max-concurrent-snapshots") != 1) {
+                LOOKUP_STATE_SNAPSHOTS.key(),
+                LOOKUP_RESOURCE_SNAPSHOTS.key(),
+                LOOKUP_STATE_BACKEND.key(),
+                LOOKUP_STATE_TTL.key(),
+                LOOKUP_LOGICAL_BYTES.key(),
+                LOOKUP_RESIDENT_BYTES.key());
+        if (getDynamicLookupInt(lookupConfig, LOOKUP_STATE_SNAPSHOTS) != 1) {
             throw new JobDefineCheckException(
                     "Dynamic lookup M0 requires state.max-concurrent-snapshots=1");
         }
-        if (getDynamicLookupInt(lookupConfig, "resource.max-concurrent-snapshots") != 1) {
+        if (getDynamicLookupInt(lookupConfig, LOOKUP_RESOURCE_SNAPSHOTS) != 1) {
             throw new JobDefineCheckException(
                     "Dynamic lookup M0 requires resource.max-concurrent-snapshots=1");
         }
-        if (!"IN_MEMORY".equalsIgnoreCase(getDynamicLookupString(lookupConfig, "state.backend"))) {
+        if (!"IN_MEMORY"
+                .equalsIgnoreCase(getDynamicLookupString(lookupConfig, LOOKUP_STATE_BACKEND))) {
             throw new JobDefineCheckException("Dynamic lookup M0 requires state.backend=IN_MEMORY");
         }
-        if (!"NONE".equalsIgnoreCase(getDynamicLookupString(lookupConfig, "state.ttl"))) {
+        if (!"NONE".equalsIgnoreCase(getDynamicLookupString(lookupConfig, LOOKUP_STATE_TTL))) {
             throw new JobDefineCheckException("Dynamic lookup M0 requires state.ttl=NONE");
         }
-        long logicalStateBytes =
-                getDynamicLookupBytes(lookupConfig, "resource.max-logical-state-bytes-per-subtask");
+        long logicalStateBytes = getDynamicLookupBytes(lookupConfig, LOOKUP_LOGICAL_BYTES);
         if (logicalStateBytes > DYNAMIC_LOOKUP_M0_MAX_LOGICAL_STATE_BYTES) {
             throw new JobDefineCheckException(
                     "Dynamic lookup M0 in-memory runtime supports at most 512 MiB logical state"
                             + " per subtask");
         }
-        long residentStateBytes =
-                getDynamicLookupBytes(
-                        lookupConfig, "resource.max-resident-state-bytes-per-subtask");
+        long residentStateBytes = getDynamicLookupBytes(lookupConfig, LOOKUP_RESIDENT_BYTES);
         if (residentStateBytes > DYNAMIC_LOOKUP_M0_MAX_RESIDENT_STATE_BYTES) {
             throw new JobDefineCheckException(
                     "Dynamic lookup M0 supports at most 512 MiB resident state per subtask");
@@ -1123,22 +1218,27 @@ public class MultipleTableJobConfigParser {
         }
     }
 
-    private static String getDynamicLookupString(Config config, String dottedPath) {
+    private static String getDynamicLookupString(Config config, Option<String> option) {
+        String dottedPath = option.key();
         return navigateDynamicLookupParent(config, dottedPath)
                 .getString(dynamicLookupLeafKey(dottedPath));
     }
 
-    private static List<String> getDynamicLookupStringList(Config config, String dottedPath) {
+    private static List<String> getDynamicLookupStringList(
+            Config config, Option<List<String>> option) {
+        String dottedPath = option.key();
         return navigateDynamicLookupParent(config, dottedPath)
                 .getStringList(dynamicLookupLeafKey(dottedPath));
     }
 
-    private static int getDynamicLookupInt(Config config, String dottedPath) {
+    private static int getDynamicLookupInt(Config config, Option<Integer> option) {
+        String dottedPath = option.key();
         return navigateDynamicLookupParent(config, dottedPath)
                 .getInt(dynamicLookupLeafKey(dottedPath));
     }
 
-    private static long getDynamicLookupBytes(Config config, String path) {
+    private static long getDynamicLookupBytes(Config config, Option<String> option) {
+        String path = option.key();
         String value = getDynamicLookupScalar(config, path);
         return parseDynamicLookupBytes(value, path);
     }

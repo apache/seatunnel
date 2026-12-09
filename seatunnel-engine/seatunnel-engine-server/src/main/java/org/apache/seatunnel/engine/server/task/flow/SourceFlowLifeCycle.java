@@ -168,6 +168,32 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
     private transient BlockingQueue<SourceGateCommand> gateCommandQueue;
     private transient FactSourceGateCapability factGateCapability;
 
+    /**
+     * Constructs an ordinary source lifecycle for callers without lookup roles.
+     *
+     * <p>Keep this signature so ordinary sources continue to use native split snapshot state.
+     */
+    public SourceFlowLifeCycle(
+            SourceAction<T, SplitT, ?> sourceAction,
+            int indexID,
+            TaskLocation enumeratorTaskLocation,
+            SeaTunnelTask runningTask,
+            TaskLocation currentTaskLocation,
+            CompletableFuture<Void> completableFuture,
+            MetricsContext metricsContext,
+            long flushIntervalMs) {
+        this(
+                sourceAction,
+                new SourceConfig(),
+                indexID,
+                enumeratorTaskLocation,
+                runningTask,
+                currentTaskLocation,
+                completableFuture,
+                metricsContext,
+                flushIntervalMs);
+    }
+
     public SourceFlowLifeCycle(
             SourceAction<T, SplitT, ?> sourceAction,
             SourceConfig sourceConfig,
