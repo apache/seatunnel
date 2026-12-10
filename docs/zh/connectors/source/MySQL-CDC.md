@@ -193,7 +193,7 @@ show variables where variable_name in ('log_bin', 'binlog_format', 'binlog_row_i
 | table-names                               | List     | 条件必填 | -       | 要监控的表名，每个表名都需要包含库名，例如：`database_name.table_name`。`table-names` 和 `table-pattern` 二选一配置。                                                                                                                                                                                             |
 | table-pattern                             | String   | 条件必填 | -       | 要捕获的表名正则表达式，匹配到的表名需要包含库名，例如：`database.*\\.table_.*`。`table-names` 和 `table-pattern` 二选一配置。                                                                                                                                                                                         |
 | scan.newly-added-table.enabled | Boolean | 否 | true | 是否在 checkpoint/savepoint 恢复时为新匹配的表做快照。默认保留既有恢复发现行为；设置为 `false` 时仅保留 checkpoint 中的表集合。 |
-| scan.binlog.newly-added-table.enabled     | Boolean  | 否    | false   | 在 binlog 读取阶段，是否注册并读取运行期新建的表。该选项从 `CREATE TABLE` binlog 位置开始读取，不会为这些表补历史数据。新表必须匹配已配置的捕获规则，并使用至少包含一个字母、下划线或美元符号的普通未加引号 MySQL 标识符。下游 Sink 也必须能够路由或创建对应目标表。                                                                                                                       |
+| scan.binlog.newly-added-table.enabled | Boolean | 否 | false | 在 binlog 读取阶段注册运行期新建的表，不补历史快照。需要使用模式匹配捕获及兼容的 Sink。配置固定 `table-names` 时，任务启动会拒绝启用此选项。 |
 | table-names-config                        | List     | 否    | -       | 按表单独配置。例如：`[{"table": "db1.table1","primaryKeys": ["key1"],"snapshotSplitColumn": "key2"}]`。当表没有主键、需要自定义主键，或需要指定快照拆分列时使用。`snapshotSplitColumn` 应该是主键或唯一键；如果指定了非唯一列，SeaTunnel 会忽略该配置并自动选择合适的拆分列。                                                                                                                                                                                         |
 | startup.mode                              | Enum     | 否    | INITIAL | MySQL CDC 消费者的可选启动模式, 有效枚举值为 `initial`, `earliest`, `latest` , `specific`, `timestamp` 和 `snapshot-only`. <br/> `initial`: 启动时同步历史数据, 然后同步增量数据.<br/> `earliest`: 从尽可能最早的偏移量开始启动.<br/> `latest`: 从最近的偏移量启动.<br/> `specific`: 从用户提供的特定偏移量开始启动.<br/> `timestamp`: 从用户提供的特定时间戳开始启动.<br/> `snapshot-only`: 仅读取快照数据，读取完成后任务有界结束，不会在快照完成后进入持续 binlog 流式读取。适用于一次性回填或初始化引导场景。该模式支持使用 `exactly_once` 在快照阶段执行有界回填，但不能与除 `never` 外的 `stop.mode` 或 binlog 相关的 `startup.specific-offset.*`、`startup.timestamp` 同时使用。<br/>不支持在从 checkpoint 恢复时更改 `startup.mode`。在 `snapshot-only` 与其他启动模式之间切换时，请提交新作业。                 |
 | startup.specific-offset.file              | String   | 否    | -       | 从指定的binlog日志文件名开始. **注意, 当使用 `startup.mode` 选项为 `specific` 时，此选项为必填项.** 当 `startup.mode` 为 `snapshot-only` 时不允许配置此选项.                                                                                                                                                                      |
@@ -235,7 +235,11 @@ show variables where variable_name in ('log_bin', 'binlog_format', 'binlog_row_i
 
 `scan.binlog.newly-added-table.enabled` 在任务已经读取 binlog 时生效。它会根据 `CREATE TABLE` schema record 注册新表结构，然后读取该表之后的 DML 记录。它不会补齐 `CREATE TABLE` binlog 位置之前已经存在的数据。运行期注册的表及其 writer state 会被写入 checkpoint，并在恢复时直接重建，不会重新做快照：恢复时即使提交的 catalog 早于该表，checkpoint 中的表结构也会被重新接纳，该表会加入捕获集合以恢复其 binlog schema history，并在其第一条恢复数据行之前重新发送 `CREATE` 事件（JDBC 按不存在才创建处理）。任务停止期间被删除或不再匹配捕获规则的运行期表不会被重新接纳。以 `scan.binlog.newly-added-table.enabled = false` 恢复时，运行期注册的表会再次从产出 schema 中移除。
 
-`schema-changes.include` / `schema-changes.exclude` 不作用于运行期新表注册。被接纳表的 `CREATE` 事件总是发送到下游，因为该表的数据行紧随其后；这两个列表只过滤已捕获表的列级 DDL。
+请使用模式匹配捕获。启用 `scan.binlog.newly-added-table.enabled` 时，如果配置了固定的 `table-names`，任务会在启动时拒绝该配置。
+
+运行期发现强制设置 Debezium 的 `include.schema.changes = true`，即使用户将其设为 `false`。启用运行期发现后，即使 `schema-changes.enabled = false`，连接器仍能收到 MySQL schema record。行读取器仍可处理支持的 ALTER 记录，下游能否应用这些变更取决于引擎和 Sink。`schema-changes.include` / `schema-changes.exclude` 仅过滤已捕获表的列级 DDL；已接纳表的 CREATE 会在其数据行之前发送到下游。
+
+运行期新表路由在 Zeta 上实现。SeaTunnel 的 Flink 适配器要求在启动时确定 Sink 表路由，Spark 不支持运行期新表注册。
 
 JDBC 运行期新表要求 `is_exactly_once = false`、`generate_sink_sql = true`，且不配置自定义 `query`。未声明支持该能力的 Sink 会使任务失败，不会静默丢弃 CREATE 事件。目标由 Sink 配置的 database/table 模板决定，源端 CREATE 不能覆盖这些选项；账号仅应授予目标所需权限。
 
@@ -245,7 +249,9 @@ JDBC 运行期新表要求 `is_exactly_once = false`、`generate_sink_sql = true
 
 旧格式 `MultiTableState` checkpoint 恢复时，运行期表列表为空。新 checkpoint 保存运行期表元数据及 writer state；含这些状态的 checkpoint 不支持降级到未实现该能力的版本。回退前应保留升级前 checkpoint，并规划 binlog 保留与重放。
 
-每张接纳的表会按 Sink replica 数增加 writer，并增加 checkpoint 元数据。目前不支持 DROP/RENAME 清理，也没有表数量上限。请限定捕获范围并监控表数、内存和 checkpoint 大小，不要用于无界创建临时表的场景。
+等价的 CREATE 重放会复用已有的运行期新表路由。如果运行期接纳的表收到后续 CREATE，但表结构不同或不受支持，任务会在旧转换器和 Sink writer 处理新表数据前失败。DROP 和 RENAME 不会注销已有路由，也不会移除目标表的数据。
+
+每张接纳的表会按 Sink replica 数增加 writer，并增加 checkpoint 元数据。目前没有表数量上限。请限定捕获范围并监控表数、内存和 checkpoint 大小。
 
 下面的配置会在任务运行后捕获 `source` 中新建的表，并在 `sink` 中创建对应的目标表：
 

@@ -20,6 +20,7 @@ package org.apache.seatunnel.connectors.cdc.debezium.row;
 import org.apache.seatunnel.api.event.EventType;
 import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.catalog.PrimaryKey;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.schema.event.AlterTableColumnEvent;
@@ -28,6 +29,7 @@ import org.apache.seatunnel.api.table.schema.event.AlterTableCommentEvent;
 import org.apache.seatunnel.api.table.schema.event.CreateTableEvent;
 import org.apache.seatunnel.api.table.schema.event.RestoreTableSchemaEvent;
 import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
+import org.apache.seatunnel.api.table.schema.exception.SchemaEvolutionErrorCode;
 import org.apache.seatunnel.api.table.schema.exception.SchemaEvolutionException;
 import org.apache.seatunnel.api.table.schema.handler.TableSchemaChangeEventDispatcher;
 import org.apache.seatunnel.api.table.schema.handler.TableSchemaChangeEventHandler;
@@ -63,7 +65,10 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.apache.seatunnel.connectors.cdc.base.source.split.wartermark.WatermarkEvent.isSchemaChangeAfterWatermarkEvent;
 import static org.apache.seatunnel.connectors.cdc.base.source.split.wartermark.WatermarkEvent.isSchemaChangeBeforeWatermarkEvent;
@@ -99,6 +104,9 @@ public final class SeaTunnelRowDebeziumDeserializeSchema
     // Two-part runtime IDs are catalog/table in MySQL and schema/table by default.
     private final boolean runtimeTableIdCatalogFirst;
 
+    /** The initial catalog owns these routes even when their CREATE is replayed from binlog. */
+    private final Set<TablePath> startupTablePaths;
+
     private List<CatalogTable> tables;
     private Map<String, SeaTunnelRowDebeziumDeserializationConverters> tableRowConverters;
     /** Tables discovered from CREATE TABLE records that still need create-table events emitted. */
@@ -128,6 +136,8 @@ public final class SeaTunnelRowDebeziumDeserializeSchema
         this.serverTimeZone = serverTimeZone;
         this.userDefinedConverterFactory = userDefinedConverterFactory;
         this.tables = checkNotNull(tables);
+        this.startupTablePaths =
+                tables.stream().map(CatalogTable::getTablePath).collect(Collectors.toSet());
         this.schemaChangeResolver = schemaChangeResolver;
         this.schemaChangeEventFilter = schemaChangeEventFilter;
         this.scanBinlogNewlyAddedTableEnabled = scanBinlogNewlyAddedTableEnabled;
@@ -154,10 +164,30 @@ public final class SeaTunnelRowDebeziumDeserializeSchema
                     if (tableChange.getType() != TableChanges.TableChangeType.CREATE) {
                         return;
                     }
+                    TableId id = tableChange.getId();
+                    TablePath path = TablePath.of(id.catalog(), id.schema(), id.table());
+                    // Startup tables may have user-supplied metadata and use the JDBC catalog
+                    // representation. Only routes admitted by this reader use the binlog schema.
+                    if (startupTablePaths.contains(path)) {
+                        return;
+                    }
+                    CatalogTable registered =
+                            Stream.concat(tables.stream(), pendingCreateTables.stream())
+                                    .filter(table -> table.getTablePath().equals(path))
+                                    .findFirst()
+                                    .orElse(null);
                     CatalogTable catalogTable;
                     try {
                         catalogTable = tableChangeCatalogTableConverter.convert(tableChange);
                     } catch (IllegalArgumentException e) {
+                        if (registered != null) {
+                            throw new SchemaEvolutionException(
+                                    SchemaEvolutionErrorCode.INVALID_SCHEMA_STRUCTURE,
+                                    "Cannot reuse the registered CDC schema for CREATE TABLE "
+                                            + path
+                                            + ": the incoming schema is unsupported",
+                                    e);
+                        }
                         log.warn(
                                 "Skip newly added CDC table {} because its identifier or schema is unsupported",
                                 tableChange.getId(),
@@ -167,36 +197,45 @@ public final class SeaTunnelRowDebeziumDeserializeSchema
                     if (catalogTable == null) {
                         return;
                     }
-                    if (containsTable(catalogTable.getTablePath())) {
+                    if (registered != null) {
+                        // A compatible replay can reuse the route. Re-creating a table with a
+                        // different schema requires replacing both the converter and sink writer.
+                        if (!hasCompatibleCreateSchema(registered, catalogTable)) {
+                            throw new SchemaEvolutionException(
+                                    SchemaEvolutionErrorCode.INVALID_SCHEMA_STRUCTURE,
+                                    "Cannot reuse the registered CDC schema for CREATE TABLE "
+                                            + path
+                                            + ": the incoming schema differs");
+                        }
                         return;
                     }
-                    tables.add(catalogTable);
                     pendingCreateTables.add(catalogTable);
-                    tableRowConverters =
-                            createTableRowConverters(
-                                    tables,
-                                    metadataConverters,
-                                    serverTimeZone,
-                                    userDefinedConverterFactory);
-                    log.info("Registered newly added CDC table {}", catalogTable.getTablePath());
                 });
     }
 
-    /**
-     * Checks whether the current deserializer has already built converters for the given table.
-     *
-     * <p>This protects repeated CREATE TABLE schema records from rebuilding converters
-     * unnecessarily.
-     */
-    private boolean containsTable(TablePath tablePath) {
-        return tables.stream().anyMatch(table -> table.getTablePath().equals(tablePath));
+    private static boolean hasCompatibleCreateSchema(
+            CatalogTable registered, CatalogTable incoming) {
+        TableSchema current = registered.getTableSchema();
+        TableSchema next = incoming.getTableSchema();
+        // JDBC metadata and the binlog converter can use different names for the same key.
+        return current.getColumns().equals(next.getColumns())
+                && Objects.equals(primaryKeyColumns(current), primaryKeyColumns(next));
+    }
+
+    private static List<String> primaryKeyColumns(TableSchema schema) {
+        PrimaryKey primaryKey = schema.getPrimaryKey();
+        return primaryKey == null ? Collections.emptyList() : primaryKey.getColumnNames();
     }
 
     @Override
     public void deserialize(SourceRecord record, Collector<SeaTunnelRow> collector)
             throws Exception {
         emitPendingRestoreSchemaEvents(collector);
-        super.deserialize(record, collector);
+        try {
+            super.deserialize(record, collector);
+        } finally {
+            pendingCreateTables.clear();
+        }
 
         if (isSchemaChangeBeforeWatermarkEvent(record)) {
             collector.markSchemaChangeBeforeCheckpoint();
@@ -207,7 +246,6 @@ public final class SeaTunnelRowDebeziumDeserializeSchema
             return;
         }
         if (isSchemaChangeEvent(record)) {
-            deserializeSchemaChangeRecord(record, collector);
             return;
         }
 
@@ -219,7 +257,8 @@ public final class SeaTunnelRowDebeziumDeserializeSchema
         log.debug("Unsupported record {}, just skip.", record);
     }
 
-    private void deserializeSchemaChangeRecord(
+    @Override
+    protected void handleSchemaChangeRecord(
             SourceRecord record, Collector<SeaTunnelRow> collector) {
         if (emitPendingCreateTableEvents(record, collector)) {
             return;
@@ -255,6 +294,7 @@ public final class SeaTunnelRowDebeziumDeserializeSchema
         }
 
         boolean tableExist = false;
+        List<CatalogTable> updatedTables = new ArrayList<>(tables);
         for (int i = 0; i < tables.size(); i++) {
             CatalogTable changeBefore = tables.get(i);
             if (!schemaChangeEvent.tablePath().equals(changeBefore.getTablePath())) {
@@ -300,7 +340,7 @@ public final class SeaTunnelRowDebeziumDeserializeSchema
                                 changeBefore.getPartitionKeys(),
                                 getChangeAfterTableComment(changeBefore, schemaChangeEvent));
             }
-            tables.set(i, changeAfter);
+            updatedTables.set(i, changeAfter);
             schemaChangeEvent.setChangeAfter(changeAfter);
             log.debug(
                     "Table[{}] change after: {}",
@@ -313,10 +353,15 @@ public final class SeaTunnelRowDebeziumDeserializeSchema
                     "Not found table {}, skip schema change event {}",
                     schemaChangeEvent.tablePath());
         }
-        tableRowConverters =
+        Map<String, SeaTunnelRowDebeziumDeserializationConverters> updatedConverters =
                 createTableRowConverters(
-                        tables, metadataConverters, serverTimeZone, userDefinedConverterFactory);
+                        updatedTables,
+                        metadataConverters,
+                        serverTimeZone,
+                        userDefinedConverterFactory);
         collector.collect(schemaChangeEvent);
+        tables = updatedTables;
+        tableRowConverters = updatedConverters;
     }
 
     /**
@@ -329,19 +374,28 @@ public final class SeaTunnelRowDebeziumDeserializeSchema
             return false;
         }
         String ddl = SourceRecordUtils.getDdl(record);
-        List<CatalogTable> createTables = new ArrayList<>(pendingCreateTables);
-        pendingCreateTables.clear();
-        for (CatalogTable catalogTable : createTables) {
+        List<CatalogTable> updatedTables = new ArrayList<>(tables);
+        updatedTables.addAll(pendingCreateTables);
+        Map<String, SeaTunnelRowDebeziumDeserializationConverters> updatedConverters =
+                createTableRowConverters(
+                        updatedTables,
+                        metadataConverters,
+                        serverTimeZone,
+                        userDefinedConverterFactory);
+        for (CatalogTable catalogTable : pendingCreateTables) {
             // Runtime table registration is a control event, not a filterable schema change. The
-            // table and its row converter were already admitted in handleTableChangeStruct, and
-            // every following DML record of the table depends on the downstream row type and sink
+            // table and its row converter have been validated, and every following DML record
+            // depends on the downstream row type and sink
             // writer this event creates. Applying schema-changes.include/exclude here (a nonempty
             // include list has no canonical name for CREATE) would keep the rows but drop the
             // event, and the engine would then dereference a missing row type on the first row.
             // The filter only governs column-level DDL of captured tables; see
             // SchemaChangeEventFilter.
             emitCreateTableEvent(catalogTable, ddl, collector);
+            log.info("Registered newly added CDC table {}", catalogTable.getTablePath());
         }
+        tables = updatedTables;
+        tableRowConverters = updatedConverters;
         return true;
     }
 

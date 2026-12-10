@@ -17,7 +17,9 @@
 
 package org.apache.seatunnel.connectors.seatunnel.cdc.mysql.utils;
 
+import org.apache.seatunnel.api.common.metrics.MetricsContext;
 import org.apache.seatunnel.api.source.Collector;
+import org.apache.seatunnel.api.source.SourceReader;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
 import org.apache.seatunnel.api.table.catalog.PrimaryKey;
@@ -26,17 +28,24 @@ import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.schema.event.CreateTableEvent;
 import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
+import org.apache.seatunnel.api.table.schema.exception.SchemaEvolutionException;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.LocalTimeType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.common.exception.CommonErrorCode;
 import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.connectors.cdc.base.config.JdbcSourceTableConfig;
+import org.apache.seatunnel.connectors.cdc.base.source.reader.IncrementalSourceRecordEmitter;
+import org.apache.seatunnel.connectors.cdc.base.source.split.IncrementalSplit;
+import org.apache.seatunnel.connectors.cdc.base.source.split.SourceRecords;
+import org.apache.seatunnel.connectors.cdc.base.source.split.state.IncrementalSplitState;
 import org.apache.seatunnel.connectors.cdc.base.utils.CatalogTableUtils;
 import org.apache.seatunnel.connectors.cdc.debezium.ConnectTableChangeSerializer;
 import org.apache.seatunnel.connectors.cdc.debezium.row.SeaTunnelRowDebeziumDeserializeSchema;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.config.MySqlSourceConfig;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.config.MySqlSourceConfigFactory;
+import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.source.offset.BinlogOffset;
+import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.source.offset.BinlogOffsetFactory;
 
 import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.SchemaBuilder;
@@ -116,7 +125,8 @@ public class MySqlSchemaTest {
 
     /**
      * Real MySQL identifier/type conversion must reject only the offending runtime table, before
-     * emitting its CREATE or data, and leave existing and subsequent valid tables usable.
+     * emitting its CREATE or data. A valid table must accept equivalent CREATE replay but reject a
+     * different schema after DROP and re-CREATE.
      */
     @Test
     public void testRuntimeAdmissionUsesRealConverterBeforeEmittingEvents() throws Exception {
@@ -181,8 +191,11 @@ public class MySqlSchemaTest {
         Assertions.assertEquals(Collections.singletonList(oldTable), schema.getProducedType());
         Assertions.assertTrue(events.isEmpty());
 
+        schema.deserialize(runtimeCreateRecord(runtimeTable("old_table", "INT")), collector);
         schema.deserialize(runtimeRowRecord("old_table", 11), collector);
-        schema.deserialize(runtimeCreateRecord(runtimeTable("2024_orders", "INT")), collector);
+        Table admitted = runtimeTable("2024_orders", "INT");
+        schema.deserialize(runtimeCreateRecord(admitted), collector);
+        schema.deserialize(runtimeCreateRecord(admitted), collector);
         schema.deserialize(runtimeRowRecord("2024_orders", 22), collector);
         Assertions.assertEquals(1, events.size());
         Assertions.assertTrue(events.get(0) instanceof CreateTableEvent);
@@ -192,6 +205,53 @@ public class MySqlSchemaTest {
         Assertions.assertEquals(11, rows.get(0).getField(0));
         Assertions.assertEquals("db1.2024_orders", rows.get(1).getTableId());
         Assertions.assertEquals(22, rows.get(1).getField(0));
+
+        schema.deserialize(runtimeTableChangeRecord(admitted, true), collector);
+        Map<TableId, byte[]> historyBeforeRecreate = schema.getHistoryTableChanges();
+        Table recreated =
+                Table.editor()
+                        .tableId(admitted.id())
+                        .addColumns(admitted.columns().toArray(new Column[0]))
+                        .addColumns(
+                                Column.editor()
+                                        .name("amount")
+                                        .jdbcType(Types.INTEGER)
+                                        .type("INT")
+                                        .create())
+                        .setPrimaryKeyNames(admitted.primaryKeyColumnNames())
+                        .create();
+        BinlogOffset previousOffset = new BinlogOffset("mysql-bin.000001", 100L);
+        IncrementalSplitState splitState =
+                new IncrementalSplitState(
+                        new IncrementalSplit(
+                                "binlog",
+                                Collections.singletonList(admitted.id()),
+                                previousOffset,
+                                BinlogOffset.NO_STOPPING_OFFSET,
+                                Collections.emptyList()));
+        SourceReader.Context context = Mockito.mock(SourceReader.Context.class);
+        Mockito.when(context.getMetricsContext()).thenReturn(Mockito.mock(MetricsContext.class));
+        IncrementalSourceRecordEmitter<SeaTunnelRow> emitter =
+                new IncrementalSourceRecordEmitter<>(
+                        schema, new BinlogOffsetFactory(factory, null), context);
+        SchemaEvolutionException failure =
+                Assertions.assertThrows(
+                        SchemaEvolutionException.class,
+                        () ->
+                                emitter.emitRecord(
+                                        new SourceRecords(
+                                                Collections.singletonList(
+                                                        runtimeCreateRecord(recreated))),
+                                        collector,
+                                        splitState));
+        Assertions.assertTrue(failure.getMessage().contains("db1.2024_orders"));
+        Assertions.assertEquals(previousOffset, splitState.toSourceSplit().getStartupOffset());
+        Assertions.assertEquals(historyBeforeRecreate, schema.getHistoryTableChanges());
+        Assertions.assertEquals(1, events.size());
+        Assertions.assertEquals(2, rows.size());
+        Assertions.assertArrayEquals(
+                new String[] {"id"},
+                schema.getProducedType().get(1).getTableSchema().getFieldNames());
     }
 
     /**
@@ -250,8 +310,16 @@ public class MySqlSchemaTest {
     }
 
     private static SourceRecord runtimeCreateRecord(Table table) {
+        return runtimeTableChangeRecord(table, false);
+    }
+
+    private static SourceRecord runtimeTableChangeRecord(Table table, boolean drop) {
         TableChanges changes = new TableChanges();
-        changes.create(table);
+        if (drop) {
+            changes.drop(table);
+        } else {
+            changes.create(table);
+        }
         List<Struct> structs = new ConnectTableChangeSerializer().serialize(changes);
         Schema valueSchema =
                 SchemaBuilder.struct()
@@ -265,11 +333,13 @@ public class MySqlSchemaTest {
                 new Struct(valueSchema)
                         .put(
                                 HistoryRecord.Fields.DDL_STATEMENTS,
-                                "CREATE TABLE runtime_table (id INT)")
+                                drop
+                                        ? "DROP TABLE runtime_table"
+                                        : "CREATE TABLE runtime_table (id INT)")
                         .put(HistoryRecord.Fields.TABLE_CHANGES, structs);
         return new SourceRecord(
                 Collections.emptyMap(),
-                Collections.emptyMap(),
+                new BinlogOffset("mysql-bin.000001", 200L).getOffset(),
                 "mysql-schema-changes",
                 SchemaBuilder.struct().name("io.debezium.connector.mysql.SchemaChangeKey").build(),
                 null,

@@ -17,12 +17,21 @@
 
 package org.apache.seatunnel.connectors.cdc.debezium;
 
+import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
+
+import org.apache.kafka.connect.data.Schema;
+import org.apache.kafka.connect.data.SchemaBuilder;
+import org.apache.kafka.connect.data.Struct;
+import org.apache.kafka.connect.source.SourceRecord;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import io.debezium.relational.Table;
 import io.debezium.relational.TableId;
+import io.debezium.relational.history.HistoryRecord;
+import io.debezium.relational.history.TableChanges;
 
 import java.util.Collections;
 import java.util.HashMap;
@@ -59,6 +68,51 @@ class AbstractDebeziumDeserializationSchemaTest {
         schema.restoreCheckpointHistoryTableChanges(Collections.emptyMap());
 
         Assertions.assertArrayEquals(new byte[] {1}, schema.getHistoryTableChanges().get(tableId));
+    }
+
+    @Test
+    void failedSchemaRecordDoesNotPublishAnyOfItsTableHistory() {
+        TableId existing = new TableId("catalog", "database", "existing_table");
+        TableId added = new TableId("catalog", "database", "added_table");
+        TestingDebeziumDeserializationSchema schema =
+                new TestingDebeziumDeserializationSchema() {
+                    @Override
+                    protected void handleSchemaChangeRecord(
+                            SourceRecord record, Collector<Object> out) {
+                        throw new IllegalStateException("Schema processing failed");
+                    }
+                };
+        schema.restoreCheckpointHistoryTableChanges(
+                Collections.singletonMap(existing, new byte[] {1}));
+        TableChanges changes = new TableChanges();
+        changes.create(Table.editor().tableId(existing).create());
+        changes.create(Table.editor().tableId(added).create());
+        List<Struct> entries = new ConnectTableChangeSerializer().serialize(changes);
+        Schema valueSchema =
+                SchemaBuilder.struct()
+                        .field(
+                                HistoryRecord.Fields.TABLE_CHANGES,
+                                SchemaBuilder.array(ConnectTableChangeSerializer.CHANGE_SCHEMA)
+                                        .build())
+                        .build();
+        SourceRecord record =
+                new SourceRecord(
+                        Collections.emptyMap(),
+                        Collections.emptyMap(),
+                        "mysql-schema-changes",
+                        SchemaBuilder.struct()
+                                .name("io.debezium.connector.mysql.SchemaChangeKey")
+                                .build(),
+                        null,
+                        valueSchema,
+                        new Struct(valueSchema).put(HistoryRecord.Fields.TABLE_CHANGES, entries));
+
+        Assertions.assertThrows(
+                IllegalStateException.class, () -> schema.deserialize(record, null));
+
+        Map<TableId, byte[]> history = schema.getHistoryTableChanges();
+        Assertions.assertEquals(Collections.singleton(existing), history.keySet());
+        Assertions.assertArrayEquals(new byte[] {1}, history.get(existing));
     }
 
     private static class TestingDebeziumDeserializationSchema

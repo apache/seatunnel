@@ -1298,7 +1298,8 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
 
     /**
      * Verifies wildcard capture can register a table created after the CDC job has entered the
-     * binlog phase and can create the matching JDBC sink table without manual intervention.
+     * binlog phase and create the matching JDBC sink table. On Zeta, also verifies that a changed
+     * schema after DROP and re-CREATE fails the job without changing the existing sink table.
      */
     @TestTemplate
     @DisabledOnContainer(
@@ -1306,20 +1307,22 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
             type = {EngineType.SPARK},
             disabledReason = "Currently SPARK do not support cdc")
     public void testMysqlCdcByWildcardsConfigWithNewlyAddedTable(TestContainer container)
-            throws IOException, InterruptedException {
+            throws Exception {
         String newlyAddedWildcardSourceTable = buildNewlyAddedWildcardSourceTableName();
         String newlyAddedWildcardSinkTable = "source_" + newlyAddedWildcardSourceTable;
         inventoryDatabase.setTemplateName("wildcards").createAndInitialize();
         resetWildcardRuntimeTableState(newlyAddedWildcardSourceTable, newlyAddedWildcardSinkTable);
-        CompletableFuture.runAsync(
-                () -> {
-                    try {
-                        container.executeJob("/mysqlcdc_wildcards_with_newly_added_table.conf");
-                    } catch (Exception e) {
-                        log.error("Commit task exception :" + e.getMessage());
-                        throw new RuntimeException(e);
-                    }
-                });
+        CompletableFuture<Container.ExecResult> job =
+                CompletableFuture.supplyAsync(
+                        () -> {
+                            try {
+                                return container.executeJob(
+                                        "/mysqlcdc_wildcards_with_newly_added_table.conf");
+                            } catch (Exception e) {
+                                log.error("Commit task exception :" + e.getMessage());
+                                throw new RuntimeException(e);
+                            }
+                        });
         assertWildcardTablesSynced();
         // Observe a post-snapshot mutation before testing runtime discovery, rather than sleeping
         // for an assumed transition time between the snapshot and binlog phases.
@@ -1385,11 +1388,33 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
                                                             newlyAddedWildcardSourceTable)),
                                             queryNewlyAddedWildcardSinkTable(
                                                     newlyAddedWildcardSinkTable)));
+
+            if (container.identifier().getEngineType() == EngineType.SEATUNNEL) {
+                String sourceTable = "source." + newlyAddedWildcardSourceTable;
+                executeSql("DROP TABLE " + sourceTable);
+                executeSql("CREATE TABLE " + sourceTable + " (id INT PRIMARY KEY, amount INT)");
+
+                Container.ExecResult result = job.get(120, TimeUnit.SECONDS);
+                Assertions.assertNotEquals(0, result.getExitCode());
+                String expected =
+                        "Cannot reuse the registered CDC schema for CREATE TABLE " + sourceTable;
+                Assertions.assertTrue(
+                        result.getStdout().contains(expected)
+                                || result.getStderr().contains(expected),
+                        "The job must fail at schema admission for the re-created table");
+                Assertions.assertEquals(
+                        Collections.singletonList(Arrays.asList(2002, 10002, 4200, "SETTLED")),
+                        queryNewlyAddedWildcardSinkTable(newlyAddedWildcardSinkTable));
+            }
         } finally {
             // Later wildcard tests must not discover these deliberately rejected source tables.
             for (String name : rejectedNames) {
                 executeSql("DROP TABLE IF EXISTS source.`" + name.replace("`", "``") + "`");
                 executeSql("DROP TABLE IF EXISTS sink.`source_" + name.replace("`", "``") + "`");
+            }
+            if (container.identifier().getEngineType() == EngineType.SEATUNNEL && job.isDone()) {
+                resetWildcardRuntimeTableState(
+                        newlyAddedWildcardSourceTable, newlyAddedWildcardSinkTable);
             }
         }
     }

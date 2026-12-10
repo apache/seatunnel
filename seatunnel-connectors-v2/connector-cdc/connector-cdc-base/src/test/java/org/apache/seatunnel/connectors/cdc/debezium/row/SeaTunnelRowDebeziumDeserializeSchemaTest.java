@@ -25,6 +25,7 @@ import org.apache.seatunnel.api.table.catalog.PrimaryKey;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.schema.event.AlterTableAddColumnEvent;
 import org.apache.seatunnel.api.table.schema.event.CreateTableEvent;
 import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
 import org.apache.seatunnel.api.table.type.BasicType;
@@ -111,6 +112,36 @@ public class SeaTunnelRowDebeziumDeserializeSchemaTest {
                                                 .equals(catalogTable.getTablePath())));
         Assertions.assertEquals(1, collector.getSchemaEvents().size());
         Assertions.assertTrue(collector.getSchemaEvents().get(0) instanceof CreateTableEvent);
+    }
+
+    @Test
+    public void testRejectedSchemaEventKeepsCheckpointedRowSchema() throws Exception {
+        TableId table = TableId.parse("db1.old_table");
+        SourceRecord record = schemaChangeRecord(table);
+        SchemaChangeResolver resolver = Mockito.mock(SchemaChangeResolver.class);
+        CatalogTable catalog = catalogTable(table);
+        Mockito.when(resolver.resolve(Mockito.eq(record), Mockito.anyList()))
+                .thenReturn(
+                        AlterTableAddColumnEvent.add(
+                                catalog.getTableId(),
+                                PhysicalColumn.builder()
+                                        .name("amount")
+                                        .dataType(BasicType.INT_TYPE)
+                                        .build()));
+        SeaTunnelRowDebeziumDeserializeSchema schema =
+                builder(false).setSchemaChangeResolver(resolver).build();
+        Collector<SeaTunnelRow> collector = Mockito.mock(Collector.class);
+        Mockito.doThrow(new IllegalStateException("Downstream schema rejected"))
+                .when(collector)
+                .collect(Mockito.any(SchemaChangeEvent.class));
+
+        Assertions.assertThrows(
+                IllegalStateException.class, () -> schema.deserialize(record, collector));
+        Assertions.assertEquals(Collections.emptyMap(), schema.getHistoryTableChanges());
+        Assertions.assertEquals(1, schema.getProducedType().size());
+        Assertions.assertEquals(catalog.getTableId(), schema.getProducedType().get(0).getTableId());
+        Assertions.assertEquals(
+                catalog.getTableSchema(), schema.getProducedType().get(0).getTableSchema());
     }
 
     /** Verifies that an unsafe runtime identifier skips only that table instead of the CDC task. */
