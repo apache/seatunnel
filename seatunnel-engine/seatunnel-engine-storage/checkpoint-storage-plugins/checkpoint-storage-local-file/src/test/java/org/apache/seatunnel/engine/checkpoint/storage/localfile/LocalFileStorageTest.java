@@ -666,6 +666,68 @@ public class LocalFileStorageTest {
         }
     }
 
+    /**
+     * A reader that enumerates the namespace while a writer publishes checkpoints must keep
+     * working. The temporary file of a publication only lives in the job directory until the
+     * checkpoint name is published, so an enumeration that reads the attributes of every entry can
+     * observe a file that is already gone and fail the whole call, which loses the checkpoints that
+     * are really there.
+     */
+    @Test
+    public void testReaderSurvivesConcurrentPublications() throws Exception {
+        String jobId = "concurrent-publication-" + System.nanoTime();
+        LocalFileStorage storage = new LocalFileStorage(null);
+        File jobDir = new File(storage.getStorageParentDirectory() + jobId);
+        FileUtils.forceMkdir(jobDir);
+        int publications = 300;
+        AtomicBoolean writerDone = new AtomicBoolean(false);
+        AtomicReference<Throwable> writerFailure = new AtomicReference<>();
+        Thread writer =
+                new Thread(
+                        () -> {
+                            try {
+                                for (int checkpointId = 1;
+                                        checkpointId <= publications;
+                                        checkpointId++) {
+                                    storage.storeCheckPoint(
+                                            PipelineState.builder()
+                                                    .jobId(jobId)
+                                                    .pipelineId(1)
+                                                    .checkpointId(checkpointId)
+                                                    .states(new byte[0])
+                                                    .build());
+                                }
+                            } catch (Throwable t) {
+                                writerFailure.set(t);
+                            } finally {
+                                writerDone.set(true);
+                            }
+                        },
+                        "concurrent-publication-writer");
+        writer.setDaemon(true);
+        writer.start();
+        try {
+            int reads = 0;
+            while (!writerDone.get()) {
+                storage.getAllCheckpoints(jobId);
+                storage.getLatestCheckpoint(jobId);
+                reads++;
+            }
+            Assertions.assertTrue(
+                    reads > 0, "the reader must have enumerated while the writer ran");
+            writer.join(TimeUnit.SECONDS.toMillis(30));
+            if (writerFailure.get() != null) {
+                throw new AssertionError("the writer failed", writerFailure.get());
+            }
+            Assertions.assertFalse(
+                    storage.getAllCheckpoints(jobId).isEmpty(),
+                    "the published checkpoints must stay readable");
+        } finally {
+            writerDone.set(true);
+            storage.deleteCheckpoint(jobId);
+        }
+    }
+
     @AfterAll
     public static void teardown() {
         STORAGE.deleteCheckpoint(JOB_ID);

@@ -36,7 +36,6 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
-import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
@@ -70,7 +69,7 @@ import static org.apache.seatunnel.engine.checkpoint.storage.constants.StorageCo
 @Slf4j
 public class LocalFileStorage extends AbstractCheckpointStorage {
 
-    private static final String[] FILE_EXTENSIONS = new String[] {FILE_FORMAT};
+    private static final String CHECKPOINT_FILE_SUFFIX = "." + FILE_FORMAT;
 
     private static final String DEFAULT_WINDOWS_OS_NAME_SPACE =
             "C:\\ProgramData\\seatunnel\\checkpoint\\";
@@ -280,6 +279,40 @@ public class LocalFileStorage extends AbstractCheckpointStorage {
         }
     }
 
+    /**
+     * Lists the checkpoint files of a job directory.
+     *
+     * <p>Only the directory entries are read and matched against the checkpoint extension; the
+     * attributes of an entry are never read. A tree walk that stats every entry aborts with an
+     * {@link java.io.UncheckedIOException} as soon as one entry disappears while it walks, and this
+     * storage makes that a normal event: the temporary file of a publication lives in the job
+     * directory only until the checkpoint name is published, and a retention cycle deletes the
+     * checkpoints it no longer keeps. Enumerating by name keeps such an entry out of the result
+     * instead of failing the whole call, so a reader never loses the checkpoints that are really
+     * there. A file that disappears after it was listed is handled by the caller, which already
+     * skips a checkpoint it cannot read.
+     *
+     * @param directory the job directory of the namespace
+     * @param recursive whether the sub directories are searched as well
+     * @return the checkpoint files whose names were read from the directory
+     */
+    private static Collection<File> listCheckpointFiles(File directory, boolean recursive) {
+        Collection<File> checkpointFiles = new ArrayList<>();
+        File[] entries = directory.listFiles();
+        if (entries == null) {
+            // The namespace does not exist or cannot be read, so it holds no checkpoint.
+            return checkpointFiles;
+        }
+        for (File entry : entries) {
+            if (entry.getName().endsWith(CHECKPOINT_FILE_SUFFIX)) {
+                checkpointFiles.add(entry);
+            } else if (recursive && entry.isDirectory()) {
+                checkpointFiles.addAll(listCheckpointFiles(entry, true));
+            }
+        }
+        return checkpointFiles;
+    }
+
     @Override
     public List<PipelineState> getAllCheckpoints(String jobId) throws CheckpointStorageException {
         File filePath = new File(getStorageParentDirectory() + jobId);
@@ -287,13 +320,7 @@ public class LocalFileStorage extends AbstractCheckpointStorage {
             return new ArrayList<>();
         }
 
-        Collection<File> fileList;
-        try {
-            fileList = FileUtils.listFiles(filePath, FILE_EXTENSIONS, true);
-        } catch (Exception e) {
-            throw new CheckpointStorageException(
-                    "Failed to get all checkpoints for job " + jobId, e);
-        }
+        Collection<File> fileList = listCheckpointFiles(filePath, true);
         if (fileList.isEmpty()) {
             log.info("No checkpoint found for this job, the job id is: " + jobId);
             return new ArrayList<>();
@@ -317,14 +344,7 @@ public class LocalFileStorage extends AbstractCheckpointStorage {
     @Override
     public List<PipelineState> getLatestCheckpoint(String jobId) throws CheckpointStorageException {
         String parentPath = getStorageParentDirectory() + jobId;
-        Collection<File> fileList = new ArrayList<>();
-        try {
-            fileList = FileUtils.listFiles(new File(parentPath), FILE_EXTENSIONS, false);
-        } catch (Exception e) {
-            if (!(e.getCause() instanceof NoSuchFileException)) {
-                throw new CheckpointStorageException(ExceptionUtils.getMessage(e));
-            }
-        }
+        Collection<File> fileList = listCheckpointFiles(new File(parentPath), false);
         if (fileList.isEmpty()) {
             log.info("No checkpoint found for this  job, the job id is: " + jobId);
             return new ArrayList<>();
@@ -360,14 +380,7 @@ public class LocalFileStorage extends AbstractCheckpointStorage {
             throws CheckpointStorageException {
 
         String parentPath = getStorageParentDirectory() + jobId;
-        Collection<File> fileList = new ArrayList<>();
-        try {
-            fileList = FileUtils.listFiles(new File(parentPath), FILE_EXTENSIONS, false);
-        } catch (Exception e) {
-            if (!(e.getCause() instanceof NoSuchFileException)) {
-                throw new CheckpointStorageException(ExceptionUtils.getMessage(e));
-            }
-        }
+        Collection<File> fileList = listCheckpointFiles(new File(parentPath), false);
         if (fileList.isEmpty()) {
             log.info("No checkpoint found for job, job id is: " + jobId);
             return null;
@@ -407,14 +420,7 @@ public class LocalFileStorage extends AbstractCheckpointStorage {
     public List<PipelineState> getCheckpointsByJobIdAndPipelineId(String jobId, String pipelineId)
             throws CheckpointStorageException {
         String parentPath = getStorageParentDirectory() + jobId;
-        Collection<File> fileList = new ArrayList<>();
-        try {
-            fileList = FileUtils.listFiles(new File(parentPath), FILE_EXTENSIONS, false);
-        } catch (Exception e) {
-            if (!(e.getCause() instanceof NoSuchFileException)) {
-                throw new CheckpointStorageException(ExceptionUtils.getMessage(e));
-            }
-        }
+        Collection<File> fileList = listCheckpointFiles(new File(parentPath), false);
         if (fileList.isEmpty()) {
             log.info("No checkpoint found for this job, the job id is: " + jobId);
             return new ArrayList<>();
@@ -454,14 +460,7 @@ public class LocalFileStorage extends AbstractCheckpointStorage {
     public PipelineState getCheckpoint(String jobId, String pipelineId, String checkpointId)
             throws CheckpointStorageException {
         String parentPath = getStorageParentDirectory() + jobId;
-        Collection<File> fileList = new ArrayList<>();
-        try {
-            fileList = FileUtils.listFiles(new File(parentPath), FILE_EXTENSIONS, false);
-        } catch (Exception e) {
-            if (!(e.getCause() instanceof NoSuchFileException)) {
-                throw new CheckpointStorageException(ExceptionUtils.getMessage(e));
-            }
-        }
+        Collection<File> fileList = listCheckpointFiles(new File(parentPath), false);
         if (fileList.isEmpty()) {
             log.info("No checkpoint found for this job,  the job id is: " + jobId);
             return null;
@@ -493,14 +492,7 @@ public class LocalFileStorage extends AbstractCheckpointStorage {
     public synchronized void deleteCheckpoint(String jobId, String pipelineId, String checkpointId)
             throws CheckpointStorageException {
         String parentPath = getStorageParentDirectory() + jobId;
-        Collection<File> fileList = new ArrayList<>();
-        try {
-            fileList = FileUtils.listFiles(new File(parentPath), FILE_EXTENSIONS, false);
-        } catch (Exception e) {
-            if (!(e.getCause() instanceof NoSuchFileException)) {
-                throw new CheckpointStorageException(ExceptionUtils.getMessage(e));
-            }
-        }
+        Collection<File> fileList = listCheckpointFiles(new File(parentPath), false);
         if (fileList.isEmpty()) {
             throw new CheckpointStorageException("No checkpoint found for job " + jobId);
         }
@@ -527,14 +519,7 @@ public class LocalFileStorage extends AbstractCheckpointStorage {
     public void deleteCheckpoint(String jobId, String pipelineId, List<String> checkpointIdList)
             throws CheckpointStorageException {
         String parentPath = getStorageParentDirectory() + jobId;
-        Collection<File> fileList = new ArrayList<>();
-        try {
-            fileList = FileUtils.listFiles(new File(parentPath), FILE_EXTENSIONS, false);
-        } catch (Exception e) {
-            if (!(e.getCause() instanceof NoSuchFileException)) {
-                throw new CheckpointStorageException(ExceptionUtils.getMessage(e));
-            }
-        }
+        Collection<File> fileList = listCheckpointFiles(new File(parentPath), false);
         // A requested checkpoint that is already absent counts as deleted: the retention ledger
         // keeps its ids until a delete cycle succeeds, so a retry after a partially successful
         // cycle must not fail on the files that cycle already removed. An empty namespace
