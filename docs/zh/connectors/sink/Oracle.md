@@ -54,7 +54,7 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 | FLOAT                                                                                | DECIMAL(38, 18)     |
 | NUMBER(precision == 1, scale == 0)                                                   | `decimal_type_narrowing` 为 `true`（默认）时为 BOOLEAN；否则为 `DECIMAL(1, 0)` |
 | NUMBER(2 <= precision <= 9, scale == 0)                                              | `decimal_type_narrowing` 为 `true`（默认）时为 INT；否则为 `DECIMAL(precision, 0)` |
-| NUMBER(9 < precision <= 18, scale == 0)                                              | BIGINT              |
+| NUMBER(9 < precision <= 18, scale == 0)                                              | `decimal_type_narrowing` 为 `true`（默认）时为 BIGINT；否则为 `DECIMAL(precision, 0)` |
 | NUMBER(18 < precision < 38, scale == 0)                                              | DECIMAL(precision, 0) |
 | NUMBER(precision >= 38, scale == 0)                                                  | DECIMAL(38, 0)      |
 | NUMBER(scale > 0)                                                                    | DECIMAL(precision, min(scale, 18)) |

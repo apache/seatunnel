@@ -35,12 +35,12 @@ errors. The `maxwell_json.database.include` / `maxwell_json.table.include` filte
 
 ## Kafka Uses Example
 
-MaxWell provides a unified format for changelog, here is a simple example for an update operation captured from a MySQL products table:
+MaxWell provides a unified format for changelog, here is a simple example for an insert operation captured from a MySQL products table:
 
 ```bash
 {
     "database":"test",
-    "table":"product",
+    "table":"products",
     "type":"insert",
     "ts":1596684904,
     "xid":7201,

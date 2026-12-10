@@ -91,7 +91,7 @@ Sink 对这些字段使用显式 UTC 转换，包括更新和删除条件。包�
 | password                              | String  | 是   | -     | `ClickHouse` 用户密码。 |
 | clickhouse.config                     | Map     | 否   | -     | 除了上述必填参数外，还可以指定 `clickhouse-jdbc` 支持的其他[参数](https://github.com/ClickHouse/clickhouse-jdbc/tree/master/clickhouse-client#configuration)。 |
 | bulk_size                             | int     | 否   | 20000 | 每次通过 [Clickhouse-jdbc](https://github.com/ClickHouse/clickhouse-jdbc) 写入的行数。 |
-| split_mode                            | Boolean | 否   | false | 仅当目标 ClickHouse 表使用 `Distributed` 引擎时生效。SeaTunnel 会拆分分布式表写入，并直接写入每个分片中 `replica_num = 1` 的分片本地表。连接器不会校验表结构：分片本地表必须是复制表（例如 `ReplicatedMergeTree`），直写的数据才能同步到该分片的其它副本。`internal_replication` 只控制 `Distributed` 引擎自身的写入转发，在 `split_mode` 下不生效，也不会让直写分片本地表的数据被复制；若分片本地表不是复制表，请不要开启 `split_mode`。 |
+| split_mode                            | Boolean | 否   | false | 仅当目标 ClickHouse 表使用 `Distributed` 引擎时生效。SeaTunnel 会拆分分布式表写入，并直接写入每个分片中 `replica_num = 1` 的分片本地表。连接器不会校验表结构：当某个分片有多个副本且需要保持一致时，分片本地表必须是复制表（例如 `ReplicatedMergeTree`），直写的数据才能同步到该分片的其它副本。`internal_replication` 只控制 `Distributed` 引擎自身的写入转发，在 `split_mode` 下不生效，也不会让直写分片本地表的数据被复制；若某个分片有多个副本但分片本地表不是复制表，请不要开启 `split_mode`；只有一个副本的分片不需要复制。 |
 | sharding_key                          | String  | 否   | -     | `split_mode=true` 时用于分片算法的字段。不配置时会随机选择目标分片。 |
 | primary_key                           | String  | 否   | -     | 用于处理 INSERT/UPDATE/DELETE 变更数据的主键列。多列用英文逗号分隔，例如 `id,name`。 |
 | support_upsert                        | Boolean | 否   | false | 是否按 `primary_key` 查询后再写入，从而实现类似 upsert 的写入效果。 |

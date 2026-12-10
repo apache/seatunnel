@@ -39,7 +39,7 @@ Maxwell 为变更日志提供了一种统一的格式，以下是一个从 MySQL
 ```bash
 {
     "database":"test",
-    "table":"product",
+    "table":"products",
     "type":"insert",
     "ts":1596684904,
     "xid":7201,
