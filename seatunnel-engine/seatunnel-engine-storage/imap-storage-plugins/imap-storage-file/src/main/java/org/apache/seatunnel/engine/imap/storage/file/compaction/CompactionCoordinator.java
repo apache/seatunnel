@@ -230,14 +230,14 @@ public final class CompactionCoordinator {
                     planner.deferred(plan);
                 }
             } catch (Exception e) {
+                // The failure may be transient, so the inputs stay selected for the next run.
+                // The planner bounds what it holds without a report from here, because a run
+                // that never returns could not deliver one.
                 if (!closed) {
                     log.warn(
                             "IMap WAL compaction failed under {}; retained inputs will be retried",
                             plan == null ? planner : plan.getOutputDirectory(),
                             e);
-                    // The failure may be transient, so the inputs stay selected. Report it so
-                    // that the planner can bound what it retains while no run commits.
-                    planner.runFailed();
                 }
             } catch (Error e) {
                 // Continuing after an OOM or another VM error is not a safe retry policy. Make the
@@ -248,8 +248,6 @@ public final class CompactionCoordinator {
                                 + "retained. Reinitialize the storage after resolving the failure",
                         plan == null ? planner : plan.getOutputDirectory(),
                         e);
-                // No later run of this task commits, so the planner must not keep collecting.
-                planner.runFailed();
                 throw e;
             } finally {
                 synchronized (lifecycle) {

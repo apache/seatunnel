@@ -271,9 +271,12 @@ An unresolved segment write/close failure retains that file and disables compact
 region, so later snapshots cannot move records ahead of it. Subsequent writes open another segment;
 failed writes are reported to Hazelcast. Restart creates a fresh region and still replays the old one.
 A compaction run that fails for another reason, for example because an input cannot be read or a
-replaced input cannot be deleted, is retried at the next interval. If the region seals 1024 more
-segments before a run completes a compaction again, it is paused as well, so a region that cannot
-compact does not keep accumulating segments to track and reread.
+replaced input cannot be deleted, is retried at the next interval. A region holds at most 1024
+closed segments for compaction. Closing another segment while that many still wait, whether because
+runs keep failing or because the shared compaction thread is busy with other regions, pauses
+compaction for that region as well, so the segments a region tracks and rereads stay bounded.
+Choose `wal.segment-size` and `compaction.interval-seconds` so that a region closes far fewer than
+1024 segments between two of its compactions.
 Ordinary stop requests cancellation and waits at most five seconds for the current compaction;
 uninterruptible filesystem I/O may outlive that wait. If close cannot confirm completion, destruction
 fails and does not delete the storage directory. A fatal compaction error is logged and disables

@@ -142,7 +142,6 @@ class CompactionCoordinatorTest {
             await().atMost(5, TimeUnit.SECONDS)
                     .untilAsserted(() -> storage.assertPaths(SNAPSHOT, THIRD));
             Assertions.assertFalse(failOnce.get());
-            Assertions.assertEquals(1, planner.failedRuns.get());
             Assertions.assertEquals(SNAPSHOT, planner.committedSnapshot.get());
             storage.assertContents(SNAPSHOT, mutation(2, 100L));
             storage.assertContents(THIRD, mutation(3, null));
@@ -186,35 +185,13 @@ class CompactionCoordinatorTest {
     void shouldPauseARegionAfterACapacityLimitWithoutRereadingIt() throws Exception {
         RegionCompactionPlanner region = new RegionCompactionPlanner(DIRECTORY);
         AtomicInteger selections = new AtomicInteger();
-        CompactionPlanner planner =
-                new CompactionPlanner() {
-                    @Override
-                    public Optional<CompactionPlan> plan() {
-                        selections.incrementAndGet();
-                        return region.plan();
-                    }
-
-                    @Override
-                    public void committed(CompactionPlan plan, Path snapshot) {
-                        region.committed(plan, snapshot);
-                    }
-
-                    @Override
-                    public void deferred(CompactionPlan plan) {
-                        region.deferred(plan);
-                    }
-
-                    @Override
-                    public void runFailed() {
-                        region.runFailed();
-                    }
-                };
         Storage storage = new Storage();
         // Two distinct keys exceed a key limit of one.
         storage.put(INPUT, mutation((byte) 1, 1, null), mutation((byte) 2, 2, null));
         region.sealed(INPUT);
         try (Closeable ignored =
-                CompactionCoordinator.register(planner, storage, 1, MAX_BYTES, 1, 1000)) {
+                CompactionCoordinator.register(
+                        counting(region, selections), storage, 1, MAX_BYTES, 1, 1000)) {
             await().atMost(5, TimeUnit.SECONDS)
                     .untilAsserted(() -> Assertions.assertFalse(region.plan().isPresent()));
             Assertions.assertEquals(1, storage.reads.get());
@@ -250,18 +227,18 @@ class CompactionCoordinatorTest {
         storage.put(INPUT, mutation(1, null));
         region.sealed(INPUT);
         try (Closeable ignored = register(region, storage, 1000)) {
-            // The snapshot is published and committed, but its input cannot be deleted. A second
-            // attempt shows that the first failed run has already been reported.
+            // The snapshot is published and committed, but its input cannot be deleted. Every
+            // later run fails at that deletion before it selects anything.
             await().atMost(5, TimeUnit.SECONDS)
                     .untilAsserted(() -> Assertions.assertTrue(deletions.get() >= 2));
             storage.assertPaths(INPUT, SNAPSHOT);
 
-            for (int i = 0; i < RegionCompactionPlanner.MAX_SEGMENTS_AFTER_FAILED_RUN; i++) {
+            for (int i = 0; i < RegionCompactionPlanner.MAX_SEALED_SEGMENTS; i++) {
                 region.sealed(new Path(DIRECTORY, "segment-later-" + i + "-wal.txt"));
             }
-            // The snapshot and every segment sealed since the failure: the plan stops growing here.
+            // The snapshot and as many segments as a region may hold: the plan stops growing here.
             Assertions.assertEquals(
-                    1 + RegionCompactionPlanner.MAX_SEGMENTS_AFTER_FAILED_RUN,
+                    1 + RegionCompactionPlanner.MAX_SEALED_SEGMENTS,
                     region.plan().get().getInputs().size());
 
             region.sealed(new Path(DIRECTORY, "segment-one-too-many-wal.txt"));
@@ -273,19 +250,79 @@ class CompactionCoordinatorTest {
     }
 
     @Test
-    void shouldLiftTheSealedSegmentLimitWhenARunCommitsAgain() {
+    void shouldPauseARegionThatSealsPastTheLimitWhileAnotherRegionHoldsTheCompactionThread()
+            throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Planner busyPlanner = new Planner(plan(INPUT));
+        Storage busyStorage =
+                new Storage() {
+                    @Override
+                    public void read(Path input, RecordConsumer<IMapFileData> consumer)
+                            throws IOException {
+                        entered.countDown();
+                        awaitUninterruptibly(release);
+                        super.read(input, consumer);
+                    }
+                };
+        busyStorage.put(INPUT, mutation(1, null));
         RegionCompactionPlanner region = new RegionCompactionPlanner(DIRECTORY);
-        region.sealed(INPUT);
-        region.runFailed();
-        // The failure was transient: the next run compacts the same input and commits.
+        AtomicInteger selections = new AtomicInteger();
+        Storage storage = new Storage();
+        Closeable busy = register(busyPlanner, busyStorage, 1000);
+        try {
+            // From here on the only compaction thread stays inside the other region's read.
+            Assertions.assertTrue(entered.await(5, TimeUnit.SECONDS));
+            try (Closeable ignored = register(counting(region, selections), storage, 1000)) {
+                List<Path> sealed = new ArrayList<>();
+                for (int i = 0; i < RegionCompactionPlanner.MAX_SEALED_SEGMENTS; i++) {
+                    Path segment = new Path(DIRECTORY, "segment-held-" + i + "-wal.txt");
+                    storage.put(segment, mutation(1, null));
+                    region.sealed(segment);
+                    sealed.add(segment);
+                }
+                Assertions.assertEquals(sealed, region.plan().get().getInputs());
+
+                Path oneTooMany = new Path(DIRECTORY, "segment-one-too-many-wal.txt");
+                storage.put(oneTooMany, mutation(2, null));
+                region.sealed(oneTooMany);
+                sealed.add(oneTooMany);
+                // The region paused although none of its runs has started, let alone failed.
+                Assertions.assertFalse(region.plan().isPresent());
+                Assertions.assertEquals(0, selections.get());
+
+                release.countDown();
+                // Once the thread is free, the region is asked, selects nothing and leaves every
+                // segment in place for replay.
+                await().atMost(5, TimeUnit.SECONDS)
+                        .untilAsserted(() -> Assertions.assertTrue(selections.get() >= 1));
+                Assertions.assertEquals(0, storage.reads.get());
+                storage.assertPaths(sealed.toArray(new Path[0]));
+                storage.assertContents(sealed.get(0), mutation(1, null));
+                storage.assertContents(oneTooMany, mutation(2, null));
+            }
+        } finally {
+            release.countDown();
+            await().atMost(5, TimeUnit.SECONDS)
+                    .untilAsserted(() -> Assertions.assertDoesNotThrow(busy::close));
+        }
+    }
+
+    @Test
+    void shouldCountOnlySegmentsThatStillWaitForCompaction() {
+        RegionCompactionPlanner region = new RegionCompactionPlanner(DIRECTORY);
+        for (int i = 0; i < RegionCompactionPlanner.MAX_SEALED_SEGMENTS; i++) {
+            region.sealed(new Path(DIRECTORY, "segment-" + i + "-wal.txt"));
+        }
+        // The commit replaces every sealed segment, so none of them counts any longer.
         region.committed(region.plan().get(), SNAPSHOT);
 
-        // More segments than the limit of the failed run would have allowed.
-        int sealedAfterCommit = RegionCompactionPlanner.MAX_SEGMENTS_AFTER_FAILED_RUN + 2;
-        for (int i = 0; i < sealedAfterCommit; i++) {
+        for (int i = 0; i < RegionCompactionPlanner.MAX_SEALED_SEGMENTS; i++) {
             region.sealed(new Path(DIRECTORY, "segment-later-" + i + "-wal.txt"));
         }
-        Assertions.assertEquals(1 + sealedAfterCommit, region.plan().get().getInputs().size());
+        Assertions.assertEquals(
+                1 + RegionCompactionPlanner.MAX_SEALED_SEGMENTS,
+                region.plan().get().getInputs().size());
     }
 
     @Test
@@ -320,7 +357,6 @@ class CompactionCoordinatorTest {
             await().atMost(6, TimeUnit.SECONDS)
                     .untilAsserted(() -> Assertions.assertTrue(otherAttempts.get() >= 3));
             Assertions.assertEquals(1, failedReads.get());
-            Assertions.assertEquals(1, failedPlanner.failedRuns.get());
             Assertions.assertNull(failedPlanner.committedSnapshot.get());
             failedStorage.assertPaths(INPUT);
             failedStorage.assertContents(INPUT, mutation(1, null));
@@ -331,6 +367,28 @@ class CompactionCoordinatorTest {
             CompactionPlanner planner, CompactionStorage storage, long stopTimeoutMillis) {
         return CompactionCoordinator.register(
                 planner, storage, 1, MAX_BYTES, MAX_KEYS, stopTimeoutMillis);
+    }
+
+    /** Counts the runs that reach the region's planner. */
+    private static CompactionPlanner counting(
+            RegionCompactionPlanner region, AtomicInteger selections) {
+        return new CompactionPlanner() {
+            @Override
+            public Optional<CompactionPlan> plan() {
+                selections.incrementAndGet();
+                return region.plan();
+            }
+
+            @Override
+            public void committed(CompactionPlan plan, Path snapshot) {
+                region.committed(plan, snapshot);
+            }
+
+            @Override
+            public void deferred(CompactionPlan plan) {
+                region.deferred(plan);
+            }
+        };
     }
 
     private static CompactionPlan plan(Path... inputs) {
@@ -369,7 +427,6 @@ class CompactionCoordinatorTest {
         private final AtomicInteger selections = new AtomicInteger();
         private final AtomicReference<Path> committedSnapshot = new AtomicReference<>();
         private final AtomicReference<CompactionPlan> deferred = new AtomicReference<>();
-        private final AtomicInteger failedRuns = new AtomicInteger();
 
         private Planner(CompactionPlan plan) {
             selected = new AtomicReference<>(plan);
@@ -390,11 +447,6 @@ class CompactionCoordinatorTest {
         @Override
         public void deferred(CompactionPlan plan) {
             deferred.set(plan);
-        }
-
-        @Override
-        public void runFailed() {
-            failedRuns.incrementAndGet();
         }
     }
 

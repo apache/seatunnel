@@ -30,28 +30,27 @@ import java.util.Set;
 /** Selects the sealed prefix of one writer's region, including its previous snapshot. */
 @Slf4j
 public final class RegionCompactionPlanner implements CompactionPlanner {
-    // How many more segments a region may seal after a failed run and before its next commit. The
-    // failure may be transient, so the region keeps its inputs and retries them. The cap bounds
-    // the paths it holds, and the plan it rereads, when no run commits again.
-    static final int MAX_SEGMENTS_AFTER_FAILED_RUN = 1024;
+    // How many sealed segments a region may hold for compaction. The writer seals without waiting
+    // for the compaction thread, which every region shares: that thread may be busy in another
+    // region or fail every run of this one. The limit therefore applies from the first segment
+    // and needs no report from a run. It bounds the paths a region holds and the plan a run reads.
+    static final int MAX_SEALED_SEGMENTS = 1024;
 
     private final Path directory;
     private final Set<Path> sealedFiles = new LinkedHashSet<>();
     private Path snapshot;
-    // Set by a failed seal, a deferred plan, or too many segments sealed after a failed run.
-    // Nothing in this region is selected again; a restarted writer opens a new region with its
-    // own planner.
+    // Set by a failed seal, a deferred plan, or a segment sealed past the limit. Nothing in this
+    // region is selected again; a restarted writer opens a new region with its own planner.
     private boolean paused;
-    // The size sealedFiles may reach. Unlimited until a run fails; the next commit lifts it again.
-    private long sealedLimit = Long.MAX_VALUE;
 
     public RegionCompactionPlanner(Path directory) {
         this.directory = directory;
     }
 
     /**
-     * Called only after the writer has successfully closed the segment. A segment sealed past the
-     * limit that a failed run set pauses the region instead of being retained.
+     * Called only after the writer has successfully closed the segment. A segment sealed while
+     * {@code MAX_SEALED_SEGMENTS} others still wait for a commit pauses the region instead of being
+     * retained.
      */
     public synchronized void sealed(Path path) {
         if (!directory.equals(path.getParent())) {
@@ -61,11 +60,11 @@ public final class RegionCompactionPlanner implements CompactionPlanner {
         if (paused) {
             return;
         }
-        if (sealedFiles.size() >= sealedLimit) {
+        if (sealedFiles.size() >= MAX_SEALED_SEGMENTS) {
             pause(
-                    "after "
-                            + MAX_SEGMENTS_AFTER_FAILED_RUN
-                            + " more segments were sealed while no compaction run committed");
+                    "after more than "
+                            + MAX_SEALED_SEGMENTS
+                            + " sealed segments waited for compaction");
             return;
         }
         sealedFiles.add(path);
@@ -97,17 +96,6 @@ public final class RegionCompactionPlanner implements CompactionPlanner {
         }
     }
 
-    /**
-     * Starts counting the segments sealed from here on. The selected inputs stay, because the next
-     * run may succeed; only a region that keeps sealing without a commit reaches the limit.
-     */
-    @Override
-    public synchronized void runFailed() {
-        if (!paused && sealedLimit == Long.MAX_VALUE) {
-            sealedLimit = sealedFiles.size() + (long) MAX_SEGMENTS_AFTER_FAILED_RUN;
-        }
-    }
-
     @Override
     public synchronized Optional<CompactionPlan> plan() {
         if (paused || sealedFiles.isEmpty()) {
@@ -125,7 +113,6 @@ public final class RegionCompactionPlanner implements CompactionPlanner {
     public synchronized void committed(CompactionPlan plan, Path snapshot) {
         sealedFiles.removeAll(plan.getInputs());
         this.snapshot = snapshot;
-        sealedLimit = Long.MAX_VALUE;
     }
 
     /** Drops the sealed paths because nothing selects them again; the files stay on disk. */

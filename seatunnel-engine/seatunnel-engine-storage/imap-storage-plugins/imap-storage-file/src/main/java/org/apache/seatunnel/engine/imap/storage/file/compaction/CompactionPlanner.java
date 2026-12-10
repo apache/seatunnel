@@ -38,11 +38,4 @@ public interface CompactionPlanner {
      * would select them again may stop selecting instead of repeating the read.
      */
     default void deferred(CompactionPlan plan) {}
-
-    /**
-     * Reports a run that failed without committing, including one that failed before it selected a
-     * plan. The failure may be transient, so the inputs stay selectable; a planner may limit how
-     * many more it retains until a run commits.
-     */
-    default void runFailed() {}
 }
