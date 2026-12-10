@@ -120,7 +120,11 @@ public class CheckpointableSequenceSource
 
     @Override
     public Boundedness getBoundedness() {
-        return Boundedness.UNBOUNDED;
+        // Streaming restore fixtures keep the historical unbounded behaviour; a batch job can only
+        // accept this fixture when it is asked to report BOUNDED.
+        return config.get(CheckpointableSequenceSourceFactory.BOUNDED)
+                ? Boundedness.BOUNDED
+                : Boundedness.UNBOUNDED;
     }
 
     private List<CheckpointableSequenceSplit> createInitialSplits() {

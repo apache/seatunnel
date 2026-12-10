@@ -118,6 +118,23 @@ curl -X POST http://<master>:8080/stop-job \
 $SEATUNNEL_HOME/bin/seatunnel.sh --config job.conf --restore <job-id>
 ```
 
+An explicit savepoint is restorable even when a BATCH job omits `env.checkpoint.interval`. The
+manual request is a user-triggered checkpoint, so the restore path still loads the stored state;
+only periodic checkpoints are tied to that interval, and they stay disabled for the job.
+
+An explicit savepoint is retained until it is removed, including after the restored run finishes.
+Job-end cleanup only deletes the checkpoint data of a job with periodic checkpointing enabled, so a
+savepoint of an interval-less BATCH job stays in storage and remains the restore base for the same
+job id. Restoring that job id again resumes from the same offset, which re-emits the rows written
+after it. Submit the job without `--restore` when a full re-run is intended, and delete the job
+directory `<namespace>/<job-id>/` from the checkpoint storage to remove the savepoint.
+
+Before this behaviour was introduced, `--restore <job-id>` on an interval-less BATCH job always
+replayed the whole source: the restore path required periodic checkpointing to be enabled, so the
+stored savepoint was ignored. Any savepoint that such a job left in storage, including one written
+before the upgrade, is now loaded and resumed from. Jobs that relied on the replay must be
+submitted without `--restore` after the upgrade.
+
 ### Restoring from the latest completed checkpoint
 
 ```bash

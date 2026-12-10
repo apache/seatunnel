@@ -94,6 +94,21 @@ public class CheckpointableSequenceSourceFactory implements TableSourceFactory {
                     .withDescription(
                             "File whose creation releases a reader paused by pause_after_offsets_per_split");
 
+    /**
+     * Boundedness reported by the fixture.
+     *
+     * <p>The historical default keeps the fixture {@code UNBOUNDED}, which is what the streaming
+     * restore fixtures rely on. A BATCH job rejects an unbounded source ({@code
+     * FactoryUtil#ensureJobModeMatch}), so a batch test that needs the source to end on its own,
+     * instead of being stopped, sets this to {@code true} and keeps owning the end of the run.
+     */
+    public static final Option<Boolean> BOUNDED =
+            Options.key("bounded")
+                    .booleanType()
+                    .defaultValue(false)
+                    .withDescription(
+                            "Report BOUNDED instead of UNBOUNDED so the fixture is accepted by a BATCH job");
+
     @Override
     public String factoryIdentifier() {
         return "CheckpointableSequenceSource";
@@ -110,7 +125,8 @@ public class CheckpointableSequenceSourceFactory implements TableSourceFactory {
                         EMIT_INTERVAL_MS,
                         ONE_SPLIT_PER_READER,
                         PAUSE_AFTER_OFFSETS_PER_SPLIT,
-                        RESUME_FILE)
+                        RESUME_FILE,
+                        BOUNDED)
                 .build();
     }
 
