@@ -64,6 +64,9 @@ public class BaseServiceNullSafetyTest {
         JsonObject result = jobInfoService.getJobInfoJson(jobState, "{}", null);
 
         Assertions.assertNotNull(result);
+        Assertions.assertEquals(
+                jobState.getSubmitTime(), result.getLong(RestConstant.CREATE_TIME_MILLIS, -1));
+        Assertions.assertEquals(2000L, result.getLong(RestConstant.FINISH_TIME_MILLIS, -1));
         Assertions.assertNotNull(result.get(RestConstant.JOB_DAG));
         Assertions.assertEquals("{}", result.get(RestConstant.JOB_DAG).toString());
     }
@@ -98,6 +101,7 @@ public class BaseServiceNullSafetyTest {
 
         Assertions.assertNotNull(result);
         Assertions.assertEquals("", result.getString(RestConstant.FINISH_TIME, null));
+        Assertions.assertNull(result.get(RestConstant.FINISH_TIME_MILLIS));
     }
 
     @Test

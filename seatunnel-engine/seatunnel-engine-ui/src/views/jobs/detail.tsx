@@ -92,9 +92,14 @@ export default defineComponent({
     let fetchTimer: NodeJS.Timeout
     let statusLessSeen = false
     let lastRefreshError = ''
-    const fetch = async () => {
+    let unmounted = false
+    const fetch = async (refreshingHistory = false) => {
       try {
         const res = await getJobInfo(jobId)
+        if (unmounted) return
+
+        const terminal = isTerminalState(res.jobStatus)
+        if (refreshingHistory && (res.found === false || !terminal)) return
         if (res.found === false) {
           missing.value = true
           loadError.value = ''
@@ -123,20 +128,32 @@ export default defineComponent({
         loadError.value = ''
         Object.assign(job, res)
         clearInterval(timer)
-        const d = parse(res.createTime, 'yyyy-MM-dd HH:mm:ss', new Date())
-        duration.value = getRemainTime(Math.abs(Date.now() - d.getTime()))
-        if (isTerminalState(job.jobStatus)) {
+        // Fall back to the formatted timestamp when the response omits epoch milliseconds.
+        const timeMillis = (millis: number | undefined, text: string) =>
+          millis ?? parse(text || '', 'yyyy-MM-dd HH:mm:ss', new Date()).getTime()
+        const created = timeMillis(res.createTimeMillis, res.createTime)
+        const finished = terminal ? timeMillis(res.finishTimeMillis, res.finishTime) : undefined
+        const updateDuration = () => {
+          const elapsed = (finished ?? Date.now()) - created
+          duration.value = Number.isFinite(elapsed) ? getRemainTime(Math.max(0, elapsed)) : ''
+        }
+        updateDuration()
+        if (terminal) {
           clearTimeout(fetchTimer)
           pinStore.clear()
+          // The terminal status can be visible before the history record.
+          if (!refreshingHistory && !Number.isFinite(finished)) {
+            fetchTimer = setTimeout(() => fetch(true), 5000)
+          }
           return
         }
         fetchTimer = setTimeout(fetch, 5000)
         if (isRunningState(job.jobStatus)) {
-          timer = setInterval(() => {
-            duration.value = getRemainTime(Math.abs(Date.now() - d.getTime()))
-          }, 1000)
+          timer = setInterval(updateDuration, 1000)
         }
       } catch (e) {
+        if (unmounted) return
+
         const error = e instanceof Error ? e.message : String(e)
         clearInterval(timer)
         clearTimeout(fetchTimer)
@@ -150,7 +167,9 @@ export default defineComponent({
           lastRefreshError = error
           message.warning(t('detail.loadError.refresh', { jobId, error }))
         }
-        fetchTimer = setTimeout(fetch, 5000)
+        if (!refreshingHistory) {
+          fetchTimer = setTimeout(fetch, 5000)
+        }
       }
     }
 
@@ -162,8 +181,8 @@ export default defineComponent({
     }
     watch(() => select.value, change)
 
-    // Clear the timer when the component is uninstalled
     onUnmounted(() => {
+      unmounted = true
       clearInterval(timer)
       clearTimeout(fetchTimer)
       clearInterval(realtimeTimer)

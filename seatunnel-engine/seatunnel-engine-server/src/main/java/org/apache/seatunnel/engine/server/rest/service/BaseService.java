@@ -434,6 +434,14 @@ public abstract class BaseService {
         }
         maybeCleanupRunningJobDagCacheOnAccess(nowMs);
 
+        IMap<Object, Long[]> stateTimestamps =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_STATE_TIMESTAMPS);
+        Long[] jobStateTimestamps = stateTimestamps.get(jobId);
+        Long startTimestamp =
+                jobStateTimestamps == null
+                        ? null
+                        : jobStateTimestamps[JobStatus.SCHEDULED.ordinal()];
+
         jobInfoJson
                 .add(RestConstant.JOB_ID, String.valueOf(jobId))
                 .add(RestConstant.JOB_NAME, logicalDag.getJobConfig().getName())
@@ -446,7 +454,8 @@ public abstract class BaseService {
                         DateTimeUtils.toString(
                                 jobImmutableInformation.getCreateTime(),
                                 DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS))
-                .add(RestConstant.START_TIME, getJobStartTime(jobId))
+                .add(RestConstant.CREATE_TIME_MILLIS, jobImmutableInformation.getCreateTime())
+                .add(RestConstant.START_TIME, formatJobTimestamp(startTimestamp))
                 .add(RestConstant.JOB_DAG, jobDagJson)
                 .add(
                         RestConstant.PLUGIN_JARS_URLS,
@@ -475,6 +484,12 @@ public abstract class BaseService {
         }
 
         if (jobStatus != null && jobStatus.isEndState()) {
+            // Job details can still use the running record until delayed cleanup removes it.
+            Long finishTimestamp =
+                    jobStateTimestamps == null ? null : jobStateTimestamps[jobStatus.ordinal()];
+            if (finishTimestamp != null) {
+                jobInfoJson.add(RestConstant.FINISH_TIME_MILLIS, finishTimestamp);
+            }
             RUNNING_JOB_DAG_JSON_CACHE.remove(jobId);
         }
 
@@ -539,24 +554,19 @@ public abstract class BaseService {
         }
     }
 
-    private String getJobStartTime(long jobId) {
-        IMap<Object, Long[]> stateTimestamps =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_STATE_TIMESTAMPS);
-        Long[] jobStateTimestamps = stateTimestamps.get(jobId);
-        if (jobStateTimestamps != null) {
-            Long startTimestamp = jobStateTimestamps[JobStatus.SCHEDULED.ordinal()];
-            if (startTimestamp != null) {
-                return DateTimeUtils.toString(
-                        startTimestamp, DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS);
-            }
-        }
-        return "";
+    private static String formatJobTimestamp(Long timestamp) {
+        return timestamp == null
+                ? ""
+                : DateTimeUtils.toString(timestamp, DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS);
     }
 
     protected JsonObject getJobInfoJson(
             JobHistoryService.JobState jobState, String jobMetrics, JobDAGInfo jobDAGInfo) {
-        return new JsonObject()
-                .add(RestConstant.JOB_ID, String.valueOf(jobState.getJobId()))
+        JsonObject result = new JsonObject();
+        if (jobState.getFinishTime() != null) {
+            result.add(RestConstant.FINISH_TIME_MILLIS, jobState.getFinishTime());
+        }
+        return result.add(RestConstant.JOB_ID, String.valueOf(jobState.getJobId()))
                 .add(RestConstant.JOB_NAME, jobState.getJobName())
                 .add(RestConstant.JOB_STATUS, jobState.getJobStatus().toString())
                 .add(RestConstant.ERROR_MSG, jobState.getErrorMessage())
@@ -565,20 +575,9 @@ public abstract class BaseService {
                         DateTimeUtils.toString(
                                 jobState.getSubmitTime(),
                                 DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS))
-                .add(
-                        RestConstant.START_TIME,
-                        jobState.getStartTime() == null
-                                ? ""
-                                : DateTimeUtils.toString(
-                                        jobState.getStartTime(),
-                                        DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS))
-                .add(
-                        RestConstant.FINISH_TIME,
-                        jobState.getFinishTime() == null
-                                ? ""
-                                : DateTimeUtils.toString(
-                                        jobState.getFinishTime(),
-                                        DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS))
+                .add(RestConstant.CREATE_TIME_MILLIS, jobState.getSubmitTime())
+                .add(RestConstant.START_TIME, formatJobTimestamp(jobState.getStartTime()))
+                .add(RestConstant.FINISH_TIME, formatJobTimestamp(jobState.getFinishTime()))
                 .add(
                         RestConstant.JOB_DAG,
                         jobDAGInfo != null ? jobDAGInfo.toJsonObject() : new JsonObject())
