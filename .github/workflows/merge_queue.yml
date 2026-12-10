@@ -48,6 +48,9 @@ jobs:
           ./mvnw -B -T 1C -Pci clean install -DskipTests \
             -D"license.skipAddThirdParty"=true -D"skip.ui"=true \
             --no-snapshot-updates
+      # The reactor build above has already produced the classes and run Maven Enforcer.
+      - name: Run architecture checks
+        run: bash tools/architecture/check_architecture.sh --skip-build
       # Build the opt-in seatunnel-benchmarks module with its dedicated profile.
       - name: Compile benchmark main and test sources
         run: |

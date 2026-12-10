@@ -29,6 +29,26 @@
 
 检查点的超时时间(毫秒)。如果检查点在超时之前没有完成，作业将失败。在Zeta中，默认值为30000毫秒。
 
+### min-pause
+
+两次连续检查点之间的最小间隔（毫秒）。即使 `checkpoint.interval` 配置得更短，上一个检查点完成后也必须等待该间隔才会触发下一个检查点。设置为 `-1`（默认值）表示不启用最小间隔。仅适用于 Zeta 引擎。它是 `seatunnel.yaml` 中 `seatunnel.engine.checkpoint.min-pause` 的作业级别对应项。
+
+### checkpoint.retain-after-job-cancelled
+
+作业被取消后是否保留已完成的检查点数据，以便后续可以从检查点恢复。配置后将覆盖集群级默认值 `retain-after-job-cancelled`（位于 `seatunnel.yaml` 的 `seatunnel.engine.checkpoint` 下）。仅适用于 Zeta 引擎。集群级默认值与恢复行为详见 [State Storage and Recovery](../../engines/zeta/state-storage-and-recovery.md)。
+
+### metalake_enabled
+
+是否开启元数据湖，默认 `false`。开启后，引擎会在运行时从元数据湖获取数据源凭据，并替换作业配置中的 `${}` 占位符。详见 [METALAKE](./metalake.md)。
+
+### metalake_type
+
+元数据湖类型，例如 `gravitino`（默认值）。仅在 `metalake_enabled` 为 `true` 时生效。
+
+### metalake_url
+
+元数据湖的 HTTP 路径，例如 `http://localhost:8090/api/metalakes/laowang_test/catalogs/`。`metalake_enabled` 为 `true` 时必须配置。
+
 ### parallelism
 
 该参数配置source和sink的并行度。
@@ -89,6 +109,10 @@ env {
 每次定时触发均按指定时区的本地时间判断。夏令时开始时，被跳过的本地时间不会触发刷写。夏令时结束时，重复出现的本地时间分别按窗口判断。窗口外，源端会在获取检查点锁之前跳过本次定时触发，之后也不会补发。窗口内已开始的定时刷写可以在窗口结束后完成。
 
 未配置窗口时，定时器全天按设定间隔运行。间隔小于或等于零时，无论是否配置窗口，均禁用定时器。检查点、连接器达到批量大小以及关闭写入器时，仍可在任意时间刷写。
+
+### tag_filter
+
+以 Map 形式配置 worker 标签，限制作业的任务只能调度到匹配的 Zeta worker 上，例如 `tag_filter = { region = "us-west", env = "prod" }`。只有当 worker 注册的标签属性对每一个配置的 key 都存在且值完全相等时才算匹配；如果没有任何 worker 匹配，资源申请会抛出 `NoEnoughResourceException`。不配置（默认）表示所有已注册 worker 均可参与调度。仅适用于 Zeta 引擎。如何为 worker 打标签以及与集群标签策略配合使用，详见 [Resource Isolation](../../engines/zeta/resource-isolation.md)。
 
 ## Flink 引擎参数
 
