@@ -282,6 +282,34 @@ In separated mode, master nodes only handle cluster coordination and job schedul
 | Worker (separated) | 8–16 | 4–12 (reserve 2–4 cores for connectors) |
 | Worker (separated) | 16–32 | 8–16 (reserve 4–8 cores for connectors) |
 
+### 3.1 Worker data queue type and task thread sharing
+
+Two `seatunnel.yaml` options under `seatunnel.engine` control how a worker runs the tasks of a
+pipeline. Both are read at worker startup, so changing them requires a restart:
+
+```yaml
+seatunnel:
+  engine:
+    # Internal data cache queue between the tasks of a task group.
+    # BLOCKINGQUEUE (default) or DISRUPTOR
+    queue-type: blockingqueue
+    # Whether tasks share an execution thread:
+    # ALL (always share), OFF (never share, default), PART (share only tasks
+    # that declare support for sharing)
+    task_execution_thread_share_mode: OFF
+```
+
+- `queue-type` selects the implementation of the intermediate data queue that connects the tasks
+  inside one task group on a worker. `BLOCKINGQUEUE` is the default and the most conservative
+  choice. `DISRUPTOR` can reduce queueing overhead for pipelines with many small records, but it
+  is rarely the bottleneck compared with connectors themselves — measure before switching.
+- `task_execution_thread_share_mode` decides whether the tasks of one task group run on one shared
+  thread (`ALL`) or on dedicated threads (`OFF`). `OFF` gives each task its own thread and is the
+  safest default; `ALL` trades isolation for fewer threads on workers with many small task groups;
+  `PART` shares the thread only for tasks that explicitly declare support for sharing
+  (`Task#isThreadsShare`). No built-in task declares it today, so `PART` currently behaves like
+  `OFF`.
+
 ### 4. Metrics and Logs to Collect Before Tuning
 
 Before making any configuration changes, collect the following data to establish a baseline.

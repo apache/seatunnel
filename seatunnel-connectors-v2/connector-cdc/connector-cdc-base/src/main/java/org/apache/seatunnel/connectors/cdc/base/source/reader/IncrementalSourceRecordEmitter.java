@@ -82,6 +82,16 @@ public class IncrementalSourceRecordEmitter<T>
     private Long messageTimestamp;
     private boolean metricsTimestampAvailable;
 
+    /**
+     * The record whose offset is already resolved for the emission in progress, and the resolved
+     * offset itself. Both the split state update and the pure increment phase check need the
+     * position of the same record, and resolving a position copies the Debezium offset map and
+     * rebuilds the dialect specific {@link Offset} instance, so it is resolved only once.
+     */
+    private SourceRecord resolvedPositionRecord;
+
+    private Offset resolvedPosition;
+
     public IncrementalSourceRecordEmitter(
             DebeziumDeserializationSchema<T> debeziumDeserializationSchema,
             OffsetFactory offsetFactory,
@@ -109,25 +119,33 @@ public class IncrementalSourceRecordEmitter<T>
         final Iterator<SourceRecord> elementIterator = sourceRecords.iterator();
         while (elementIterator.hasNext()) {
             SourceRecord next = elementIterator.next();
-            metricsTimestampAvailable = false;
-            reportMetrics(next);
-            processElement(next, collector, splitState);
-            markEnterPureIncrementPhase(next, splitState);
-            if (cdcProgressTracker != null) {
-                try {
-                    if (cdcProgressTracker.shouldRecordEmission(splitState)) {
-                        cdcProgressTracker.recordEmission(
-                                splitState,
-                                metricsTimestampAvailable
-                                        ? messageTimestamp
-                                        : getMessageTimestamp(next),
-                                System.currentTimeMillis());
+            try {
+                metricsTimestampAvailable = false;
+                reportMetrics(next);
+                resolvedPositionRecord = null;
+                resolvedPosition = null;
+                processElement(next, collector, splitState);
+                markEnterPureIncrementPhase(next, splitState);
+                if (cdcProgressTracker != null) {
+                    try {
+                        if (cdcProgressTracker.shouldRecordEmission(splitState)) {
+                            cdcProgressTracker.recordEmission(
+                                    splitState,
+                                    metricsTimestampAvailable
+                                            ? messageTimestamp
+                                            : getMessageTimestamp(next),
+                                    System.currentTimeMillis());
+                        }
+                    } catch (RuntimeException failure) {
+                        log.debug(
+                                "Unable to publish CDC reader progress: {}",
+                                failure.getClass().getName());
                     }
-                } catch (RuntimeException failure) {
-                    log.debug(
-                            "Unable to publish CDC reader progress: {}",
-                            failure.getClass().getName());
                 }
+            } finally {
+                // Release cached row and offset references on both success and downstream failure.
+                resolvedPositionRecord = null;
+                resolvedPosition = null;
             }
         }
     }
@@ -160,23 +178,22 @@ public class IncrementalSourceRecordEmitter<T>
             SourceRecord element, Collector<T> output, SourceSplitStateBase splitState)
             throws Exception {
         if (isWatermarkEvent(element)) {
-            Offset watermark = getWatermark(element);
             if (isLowWatermarkEvent(element) && splitState.isSnapshotSplitState()) {
-                splitState.asSnapshotSplitState().setLowWatermark(watermark);
+                splitState.asSnapshotSplitState().setLowWatermark(getWatermark(element));
             } else if (isHighWatermarkEvent(element) && splitState.isSnapshotSplitState()) {
-                splitState.asSnapshotSplitState().setHighWatermark(watermark);
+                splitState.asSnapshotSplitState().setHighWatermark(getWatermark(element));
             } else if ((isSchemaChangeBeforeWatermarkEvent(element)
                             || isSchemaChangeAfterWatermarkEvent(element))
                     && splitState.isIncrementalSplitState()) {
                 emitElement(element, output);
             }
         } else if (isSchemaChangeEvent(element) && splitState.isIncrementalSplitState()) {
-            Offset position = getOffsetPosition(element);
+            Offset position = resolvePosition(element);
             splitState.asIncrementalSplitState().setStartupOffset(position);
             emitElement(element, output);
         } else if (isDataChangeRecord(element) || isHeartbeatRecord(element)) {
             if (splitState.isIncrementalSplitState()) {
-                Offset position = getOffsetPosition(element);
+                Offset position = resolvePosition(element);
                 splitState.asIncrementalSplitState().setStartupOffset(position);
             }
             emitElement(element, output);
@@ -192,7 +209,7 @@ public class IncrementalSourceRecordEmitter<T>
             if (incrementalSplitState.isEnterPureIncrementPhase()) {
                 return;
             }
-            Offset position = getOffsetPosition(element);
+            Offset position = resolvePosition(element);
             if (incrementalSplitState.markEnterPureIncrementPhaseIfNeed(position)) {
                 log.info(
                         "The current record position {} is after the maxSnapshotSplitsHighWatermark {}, "
@@ -208,6 +225,14 @@ public class IncrementalSourceRecordEmitter<T>
         }
     }
 
+    /**
+     * Resolves the {@link Offset} of a snapshot low or high watermark from its Debezium offset map.
+     *
+     * <p>A watermark signal carries no row fields: its value only holds the split id and the
+     * watermark kind. It must therefore keep the offset-map dispatch instead of going through the
+     * overridable {@link #getOffsetPosition(SourceRecord)}, which a custom emitter may implement by
+     * reading ordinary row fields the watermark does not have.
+     */
     private Offset getWatermark(SourceRecord watermarkEvent) {
         return getOffsetPosition(watermarkEvent.sourceOffset());
     }
@@ -223,6 +248,20 @@ public class IncrementalSourceRecordEmitter<T>
                     entry.getKey(), entry.getValue() == null ? null : entry.getValue().toString());
         }
         return offsetFactory.specific(offsetStrMap);
+    }
+
+    /**
+     * Resolves the {@link Offset} of a record, reusing the value already resolved for the record
+     * that is currently being emitted. The split state update and the pure increment phase check
+     * run for the same record, so they share a single resolution instead of rebuilding an identical
+     * offset for every record read before the split enters the pure increment phase.
+     */
+    private Offset resolvePosition(SourceRecord element) {
+        if (resolvedPositionRecord != element) {
+            resolvedPosition = getOffsetPosition(element);
+            resolvedPositionRecord = element;
+        }
+        return resolvedPosition;
     }
 
     protected void emitElement(SourceRecord element, Collector<T> output) throws Exception {
