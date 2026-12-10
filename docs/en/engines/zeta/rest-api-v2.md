@@ -612,6 +612,10 @@ This endpoint helps troubleshoot why jobs stay in `PENDING` by showing the pendi
 
 #### Responses
 
+`createTimeMillis` is the creation time in Unix epoch milliseconds. Terminal jobs also include `finishTimeMillis` when a finish time is available, including while their runtime state is retained for delayed cleanup. Use these fields to calculate elapsed time across time zones.
+
+A detail response can report a terminal status without a finish time during the transition to job history. The Engine UI refreshes the details after five seconds. If the request fails, it retries once after another five seconds. The duration stays blank until a finish time is available.
+
 ```json
 {
   "jobId": "",

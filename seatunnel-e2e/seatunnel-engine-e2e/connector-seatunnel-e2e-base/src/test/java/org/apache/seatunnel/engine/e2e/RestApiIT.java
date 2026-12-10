@@ -49,6 +49,7 @@ import com.hazelcast.config.MemberAttributeConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import com.hazelcast.instance.impl.Node;
 import io.restassured.common.mapper.TypeRef;
+import io.restassured.path.json.JsonPath;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
@@ -938,6 +939,45 @@ public class RestApiIT {
                                                 .body("jobStatus", equalTo("FINISHED"));
                                     });
                         });
+    }
+
+    @Test
+    public void testJobInfoTimestamps() {
+        long runningId = clientJobProxy.getJobId();
+        long finishedId = batchJobProxy.getJobId();
+        // Compare both REST versions with the instants recorded by the engine, not formatted dates.
+        JsonPath running = JsonPath.from(engineClient.getJobClient().getJobDetailStatus(runningId));
+        JsonPath finished =
+                JsonPath.from(engineClient.getJobClient().getJobDetailStatus(finishedId));
+        long runningSubmitTime = running.getLong("submitTime");
+        long finishedSubmitTime = finished.getLong("submitTime");
+        long finishTime = finished.getLong("finishTime");
+        Assertions.assertTrue(runningSubmitTime > 0);
+        Assertions.assertTrue(finishedSubmitTime > 0 && finishTime >= finishedSubmitTime);
+
+        for (Map.Entry<Integer, Integer> port : ports.entrySet()) {
+            for (String baseUrl :
+                    Arrays.asList(
+                            HOST + port.getKey() + CONTEXT_PATH,
+                            buildHttpBaseUrl(port.getValue()))) {
+                String jobInfo = baseUrl + RestConstant.REST_URL_JOB_INFO + "/";
+                given().get(jobInfo + runningId)
+                        .then()
+                        .statusCode(200)
+                        .body(RestConstant.JOB_STATUS, equalTo("RUNNING"))
+                        .body(RestConstant.CREATE_TIME, notNullValue())
+                        .body(RestConstant.CREATE_TIME_MILLIS, equalTo(runningSubmitTime))
+                        .body("$", not(hasKey(RestConstant.FINISH_TIME_MILLIS)));
+
+                given().get(jobInfo + finishedId)
+                        .then()
+                        .statusCode(200)
+                        .body(RestConstant.JOB_STATUS, equalTo("FINISHED"))
+                        .body(RestConstant.CREATE_TIME, notNullValue())
+                        .body(RestConstant.CREATE_TIME_MILLIS, equalTo(finishedSubmitTime))
+                        .body(RestConstant.FINISH_TIME_MILLIS, equalTo(finishTime));
+            }
+        }
     }
 
     @Test
