@@ -71,9 +71,12 @@ connector-graphql
 connector-hive
 connector-http-base
 connector-mem0
+connector-http-aws-cloudtrail
 connector-http-asana
+connector-http-datadog
 connector-http-intercom
 connector-http-typeform
+connector-http-matomo
 connector-http-mailchimp
 connector-http-amplitude
 connector-http-aha
@@ -99,7 +102,6 @@ connector-http-wechat
 connector-http-airtable
 connector-http-zendesk
 connector-http-posthog
-connector-http-zendesk
 connector-hudi
 connector-iceberg
 connector-influxdb
@@ -122,6 +124,7 @@ connector-s3-redshift
 connector-sentry
 connector-slack
 connector-socket
+connector-udp
 connector-syslog
 connector-edge-socket
 connector-starrocks

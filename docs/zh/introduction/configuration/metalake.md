@@ -18,6 +18,22 @@
 http://host:port/api/metalakes/your_metalake_name/catalogs/
 ```
 
+### 作业 env 块配置方式
+
+除了 shell 环境变量，也可以在作业配置的 `env` 块中使用小写键 `metalake_enabled`、`metalake_type` 和 `metalake_url` 完成同样的配置：
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+  metalake_enabled = true
+  metalake_type = "gravitino"
+  metalake_url = "http://localhost:8090/api/metalakes/test_metalake/catalogs/"
+}
+```
+
+作业 env 块优先：每个配置项先从作业 `env` 块读取，未配置时引擎才回退到对应的大写环境变量（`METALAKE_ENABLED`、`METALAKE_TYPE`、`METALAKE_URL`）。完整选项说明见 [Job Env Config](./JobEnvConfig.md)。
+
 ---
 
 ## 使用示例：
