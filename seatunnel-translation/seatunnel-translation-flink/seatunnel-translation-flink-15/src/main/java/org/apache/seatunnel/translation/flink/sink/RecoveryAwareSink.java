@@ -17,9 +17,6 @@
 
 package org.apache.seatunnel.translation.flink.sink;
 
-import org.apache.seatunnel.api.sink.SeaTunnelSink;
-import org.apache.seatunnel.api.sink.multitablesink.MultiTableSink;
-
 import org.apache.flink.api.common.eventtime.Watermark;
 import org.apache.flink.api.connector.sink2.Committer;
 import org.apache.flink.api.connector.sink2.Sink;
@@ -34,7 +31,6 @@ import org.apache.flink.streaming.api.transformations.SinkV1Adapter;
 
 import java.io.IOException;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 
@@ -58,7 +54,6 @@ public final class RecoveryAwareSink<InputT, CommT, StateT>
             }
             // SinkV1Adapter exposes aggregate-only sinks without StatefulSink, even when the
             // legacy sink offers writer state. Preserve that capability and operator-state shape.
-            // RecoverableLegacySink#createCommitter keeps Kafka and Doris out of this branch.
             return new CommittingRecoveryAwareSink<>(
                     (WithPostCommitTopology<I, CommitWrapper<C>>) delegate);
         }
@@ -171,36 +166,9 @@ public final class RecoveryAwareSink<InputT, CommT, StateT>
             return delegate.createWriter(context, states);
         }
 
-        /**
-         * SinkV1Adapter drops the writer state of a sink that has a global committer but no local
-         * committer. Kafka and Doris need that state on restore, so they get the same no-op local
-         * committer SinkV1Adapter would add itself, which keeps the operators unchanged.
-         *
-         * <p>Other sinks stay without it. The global committer commits one checkpoint late, so a
-         * restored job can have the commits of two checkpoints pending. Kafka and Doris writers
-         * only abort transactions newer than their state. Writers such as JDBC and File also roll
-         * back older ones their state does not name, which would include a pending commit.
-         */
         public Optional<org.apache.flink.api.connector.sink.Committer<CommitWrapper<C>>>
                 createCommitter() throws IOException {
-            Optional<org.apache.flink.api.connector.sink.Committer<CommitWrapper<C>>> committer =
-                    delegate.createCommitter();
-            if (!committer.isPresent()
-                    && needsWriterState(delegate.getSink())
-                    && getWriterStateSerializer().isPresent()
-                    && getGlobalCommittableSerializer().isPresent()) {
-                return Optional.of(new NoopCommitter<>());
-            }
-            return committer;
-        }
-
-        private static boolean needsWriterState(SeaTunnelSink<?, ?, ?, ?> sink) {
-            if (sink instanceof MultiTableSink) {
-                return ((MultiTableSink) sink)
-                        .getSinks().values().stream()
-                                .allMatch(RecoverableLegacySink::needsWriterState);
-            }
-            return "Kafka".equals(sink.getPluginName()) || "Doris".equals(sink.getPluginName());
+            return delegate.createCommitter();
         }
 
         public Optional<org.apache.flink.api.connector.sink.GlobalCommitter<CommitWrapper<C>, G>>
@@ -220,17 +188,6 @@ public final class RecoveryAwareSink<InputT, CommT, StateT>
         public Optional<SimpleVersionedSerializer<FlinkWriterState<S>>> getWriterStateSerializer() {
             return delegate.getWriterStateSerializer();
         }
-    }
-
-    private static final class NoopCommitter<C>
-            implements org.apache.flink.api.connector.sink.Committer<C> {
-        @Override
-        public List<C> commit(List<C> committables) {
-            return Collections.emptyList();
-        }
-
-        @Override
-        public void close() {}
     }
 
     public static final class Writer<I, C, S>

@@ -188,8 +188,8 @@ public class KafkaRestoreCommitIT extends TestSuiteBase implements TestResource 
 
     @Test
     public void testRestoredWriterKeepsTwoPendingCheckpoints() throws Exception {
-        // Flink 1.15 to 1.18 commit one checkpoint late, so a job restored from checkpoint 3 can
-        // have the commits of checkpoints 2 and 3 pending. Transaction 4 belongs to no checkpoint.
+        // Flink 1.13 commits restored transactions with the next checkpoint, so checkpoint 3 can
+        // hold the pending commits of 2 and 3. Transaction 4 belongs to no checkpoint.
         OpenTransaction second = writeOpenTransaction("restore-pending-2", 2, 60000);
         OpenTransaction third = writeOpenTransaction("restore-pending-3", 3, 60000);
         OpenTransaction fourth = writeOpenTransaction("restore-pending-4", 1, 60000);

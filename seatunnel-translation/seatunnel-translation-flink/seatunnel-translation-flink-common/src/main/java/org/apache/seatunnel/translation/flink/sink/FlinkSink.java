@@ -17,13 +17,12 @@
 
 package org.apache.seatunnel.translation.flink.sink;
 
-import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.sink.DirtyDataAwareSinkWriter;
 import org.apache.seatunnel.api.sink.DirtyRecordCollector;
 import org.apache.seatunnel.api.sink.NoOpDirtyRecordCollector;
 import org.apache.seatunnel.api.sink.SeaTunnelSink;
-import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
 import org.apache.seatunnel.api.sink.SupportSchemaEvolutionSink;
+import org.apache.seatunnel.api.sink.multitablesink.MultiTableSink;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.schema.SchemaChangeType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
@@ -40,7 +39,6 @@ import org.apache.flink.core.io.SimpleVersionedSerializer;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
-import java.nio.ByteBuffer;
 import java.sql.DriverManager;
 import java.util.Collections;
 import java.util.List;
@@ -134,10 +132,6 @@ public class FlinkSink<InputT, CommT, WriterStateT, GlobalCommT>
         }
     }
 
-    SeaTunnelSink<SeaTunnelRow, WriterStateT, CommT, GlobalCommT> getSink() {
-        return sink;
-    }
-
     private List<SchemaChangeType> resolveSinkSupportedTypes() {
         if (sink instanceof SupportSchemaEvolutionSink) {
             List<SchemaChangeType> supportedTypes = ((SupportSchemaEvolutionSink) sink).supports();
@@ -149,17 +143,39 @@ public class FlinkSink<InputT, CommT, WriterStateT, GlobalCommT>
 
     @Override
     public Optional<Committer<CommitWrapper<CommT>>> createCommitter() throws IOException {
+        if (commitsInSinkSubtasks(sink)) {
+            return sink.createAggregatedCommitter().map(FlinkAggregatedCommitter::new);
+        }
         return sink.createCommitter().map(FlinkCommitter::new);
+    }
+
+    /**
+     * Kafka and Doris had a local committer up to 3.1.0, so they keep one. With a global committer
+     * their savepoints would not match on Flink 1.13 when the sink parallelism is above 1, because
+     * the operator ids change, and Flink 1.15 to 1.18 would drop the writer state.
+     */
+    private static boolean commitsInSinkSubtasks(SeaTunnelSink<?, ?, ?, ?> sink) {
+        if (sink instanceof MultiTableSink) {
+            return ((MultiTableSink) sink)
+                    .getSinks().values().stream().allMatch(FlinkSink::commitsInSinkSubtasks);
+        }
+        return "Kafka".equals(sink.getPluginName()) || "Doris".equals(sink.getPluginName());
     }
 
     @Override
     public Optional<GlobalCommitter<CommitWrapper<CommT>, GlobalCommT>> createGlobalCommitter()
             throws IOException {
+        if (commitsInSinkSubtasks(sink)) {
+            return Optional.empty();
+        }
         return sink.createAggregatedCommitter().map(FlinkGlobalCommitter::new);
     }
 
     Optional<GlobalCommitter<CommitWrapper<CommT>, GlobalCommT>> createRecoverableGlobalCommitter(
             RecoveredCommitTracker tracker) throws IOException {
+        if (commitsInSinkSubtasks(sink)) {
+            return Optional.empty();
+        }
         return sink.createAggregatedCommitter()
                 .map(committer -> new FlinkGlobalCommitter<>(committer, tracker));
     }
@@ -181,58 +197,14 @@ public class FlinkSink<InputT, CommT, WriterStateT, GlobalCommT>
     @Override
     public Optional<SimpleVersionedSerializer<GlobalCommT>> getGlobalCommittableSerializer() {
         try {
-            if (sink.createAggregatedCommitter().isPresent()) {
+            if (!commitsInSinkSubtasks(sink) && sink.createAggregatedCommitter().isPresent()) {
                 return sink.getAggregatedCommitInfoSerializer()
-                        .map(GlobalCommittableSerializer::new);
+                        .map(FlinkSimpleVersionedSerializer::new);
             } else {
                 return Optional.empty();
             }
         } catch (IOException e) {
             throw new RuntimeException("Failed to create AggregatedCommitter", e);
-        }
-    }
-
-    /**
-     * Reads the state of the global committer. On Flink 1.13 it can also be handed the state of the
-     * local committer of a release where the sink committed through {@link #createCommitter()}: the
-     * global committer then takes the place of that committer in the operator chain, gets its
-     * operator id and restores its state. Both serializers report version 0, so such a commit info
-     * is recognized by the length prefix {@link CommitWrapperSerializer} writes, and is turned into
-     * a global committable with {@link SinkAggregatedCommitter#combine}.
-     */
-    private final class GlobalCommittableSerializer
-            extends FlinkSimpleVersionedSerializer<GlobalCommT> {
-
-        private SinkAggregatedCommitter<CommT, GlobalCommT> combiner;
-
-        private GlobalCommittableSerializer(Serializer<GlobalCommT> serializer) {
-            super(serializer);
-        }
-
-        @Override
-        public GlobalCommT deserialize(int version, byte[] serialized) throws IOException {
-            try {
-                return super.deserialize(version, serialized);
-            } catch (IOException | RuntimeException e) {
-                Optional<Serializer<CommT>> commitInfoSerializer = sink.getCommitInfoSerializer();
-                if (!commitInfoSerializer.isPresent()
-                        || serialized.length < Integer.BYTES
-                        || ByteBuffer.wrap(serialized).getInt()
-                                != serialized.length - Integer.BYTES) {
-                    throw e;
-                }
-                CommT commitInfo =
-                        new CommitWrapperSerializer<>(commitInfoSerializer.get())
-                                .deserialize(version, serialized)
-                                .getCommit();
-                if (combiner == null) {
-                    // combine only groups commit infos, so the committer is not initialized
-                    combiner = sink.createAggregatedCommitter().get();
-                }
-                log.info(
-                        "Restored a commit info of the sink committer into the aggregated committer");
-                return combiner.combine(Collections.singletonList(commitInfo));
-            }
         }
     }
 
