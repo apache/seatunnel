@@ -460,8 +460,18 @@ public class LocalFileIT extends TestSuiteBase {
         for (String format : new String[] {"text", "json", "csv"}) {
             // SKIP drops only the row that fails to convert and keeps its neighbours
             helper.execute("/parse_error/" + format + "_skip_to_assert.conf");
-            // the default (FAIL) still fails the job on the same input
-            helper.execute(1, "/parse_error/" + format + "_fail_default.conf");
+            // the default (FAIL) still fails the job on the same input, and the failure must come
+            // from converting the bad row rather than from an unrelated startup or read error
+            Container.ExecResult failed =
+                    container.executeJob("/parse_error/" + format + "_fail_default.conf");
+            String output = failed.getStdout() + failed.getStderr();
+            Assertions.assertEquals(1, failed.getExitCode(), output);
+            Assertions.assertTrue(
+                    output.contains("ErrorCode:[FILE-08]"),
+                    format + ": expected a file read failure, got: " + output);
+            Assertions.assertTrue(
+                    output.contains("For input string: \"bad\""),
+                    format + ": expected the bad row to fail conversion, got: " + output);
         }
     }
 
