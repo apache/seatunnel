@@ -196,7 +196,51 @@ describe('detail', () => {
 
     await flushPromises()
 
-    expect(wrapper.text()).toContain('1m 5s')
+    // Compare the Duration field itself: a substring match in the whole page also accepts the
+    // 9h 1m 5s that the old createTime parsing produces, so it would not catch the regression.
+    expect(wrapper.get('[data-testid="job-duration"]').text()).toBe('1m 5s')
+  })
+
+  test('should keep the recorded interval for a finished job reopened later', async () => {
+    vi.useFakeTimers()
+    const createdAt = new Date(2026, 4, 21, 12, 0, 0)
+    const finishAt = createdAt.getTime() + 65_000
+    // Reopen the job one day later: measuring against the browser clock would report 24h 1m 5s.
+    vi.setSystemTime(new Date(finishAt + 24 * 60 * 60 * 1000))
+    vi.mocked(getJobInfo).mockClear()
+    const finishedJob = {
+      jobId: '123456789',
+      jobName: 'Terminal Duration',
+      jobStatus: 'FINISHED',
+      errorMsg: '',
+      createTime: '2026-05-21 03:00:00',
+      finishTime: '2026-05-21 03:01:05',
+      createTimeMillis: createdAt.getTime(),
+      finishTimeMillis: finishAt,
+      metrics: {},
+      jobDag: { jobId: '123456789', pipelineEdges: {}, vertexInfoMap: [] },
+      pluginJarsUrls: []
+    } as unknown as Job
+    vi.mocked(getJobInfo).mockResolvedValue(finishedJob)
+
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const wrapper = mount(
+      {
+        setup() {
+          return () => h(NMessageProvider, null, { default: () => h(detail) })
+        }
+      },
+      {
+        global: {
+          plugins: [i18n, pinia]
+        }
+      }
+    )
+
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="job-duration"]').text()).toBe('1m 5s')
   })
 
   test('should fall back to the createTime string when the server sends no epoch millis', async () => {
@@ -233,7 +277,7 @@ describe('detail', () => {
 
     await flushPromises()
 
-    expect(wrapper.text()).toContain('1m 5s')
+    expect(wrapper.get('[data-testid="job-duration"]').text()).toBe('1m 5s')
   })
 
   test('should show a missing-job state and stop polling for found:false', async () => {

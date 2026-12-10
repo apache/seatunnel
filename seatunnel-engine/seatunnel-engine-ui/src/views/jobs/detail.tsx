@@ -75,6 +75,16 @@ import {
   vertexSeriesId
 } from './detail-live-metrics'
 
+/** Reads an additive epoch-millisecond field; older servers send '' or nothing. */
+const epochMillis = (value?: number | '') => (typeof value === 'number' ? value : undefined)
+
+/** Parses the legacy zone-less wall clock string, keeping the old fallback behavior. */
+const parseLegacy = (value?: string) => {
+  if (!value) return undefined
+  const parsed = parse(value, 'yyyy-MM-dd HH:mm:ss', new Date()).getTime()
+  return Number.isNaN(parsed) ? undefined : parsed
+}
+
 export default defineComponent({
   setup() {
     const { t } = useI18n()
@@ -125,18 +135,24 @@ export default defineComponent({
         clearInterval(timer)
         // Prefer the server's epoch milliseconds: createTime is a zone-less wall clock string,
         // so parsing it in a browser with another time zone yields a wrong duration.
-        const createdAt =
-          typeof res.createTimeMillis === 'number'
-            ? res.createTimeMillis
-            : parse(res.createTime, 'yyyy-MM-dd HH:mm:ss', new Date()).getTime()
-        duration.value = getRemainTime(Math.abs(Date.now() - createdAt))
+        const createdAt = epochMillis(res.createTimeMillis) ?? parseLegacy(res.createTime)
+        // A finished job keeps the instant it actually ended. Measuring from the browser clock
+        // instead makes a reopened job report a longer duration every day it stays closed.
+        const finishedAt = epochMillis(res.finishTimeMillis) ?? parseLegacy(res.finishTime)
         if (isTerminalState(job.jobStatus)) {
+          // Terminal: the recorded interval is fixed, so render it once and stop polling.
+          if (createdAt !== undefined) {
+            duration.value = getRemainTime(Math.abs((finishedAt ?? Date.now()) - createdAt))
+          }
           clearTimeout(fetchTimer)
           pinStore.clear()
           return
         }
+        if (createdAt !== undefined) {
+          duration.value = getRemainTime(Math.abs(Date.now() - createdAt))
+        }
         fetchTimer = setTimeout(fetch, 5000)
-        if (isRunningState(job.jobStatus)) {
+        if (isRunningState(job.jobStatus) && createdAt !== undefined) {
           timer = setInterval(() => {
             duration.value = getRemainTime(Math.abs(Date.now() - createdAt))
           }, 1000)
@@ -653,7 +669,9 @@ export default defineComponent({
           <NDivider class="job-detail-meta-divider" vertical />
           <div class="job-detail-meta-item">
             <span>{t('detail.duration')}:</span>
-            <span class="font-bold">{duration.value}</span>
+            <span class="font-bold" data-testid="job-duration">
+              {duration.value}
+            </span>
           </div>
         </div>
         <div class="tab-wrap relative">

@@ -434,6 +434,10 @@ public abstract class BaseService {
         }
         maybeCleanupRunningJobDagCacheOnAccess(nowMs);
 
+        // Resolve the start instant once: each read is an IMap lookup, and reading it twice
+        // would let a scheduling transition expose two different versions of the same fact.
+        Long startTimeMillis = getJobStartTimeMillis(jobId);
+
         jobInfoJson
                 .add(RestConstant.JOB_ID, String.valueOf(jobId))
                 .add(RestConstant.JOB_NAME, logicalDag.getJobConfig().getName())
@@ -446,11 +450,11 @@ public abstract class BaseService {
                         DateTimeUtils.toString(
                                 jobImmutableInformation.getCreateTime(),
                                 DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS))
-                .add(RestConstant.START_TIME, getJobStartTime(jobId))
+                .add(RestConstant.START_TIME, formatMillis(startTimeMillis))
                 .add(
                         RestConstant.CREATE_TIME_MILLIS,
                         millisToJson(jobImmutableInformation.getCreateTime()))
-                .add(RestConstant.START_TIME_MILLIS, millisToJson(getJobStartTimeMillis(jobId)))
+                .add(RestConstant.START_TIME_MILLIS, millisToJson(startTimeMillis))
                 .add(RestConstant.JOB_DAG, jobDagJson)
                 .add(
                         RestConstant.PLUGIN_JARS_URLS,
@@ -543,11 +547,10 @@ public abstract class BaseService {
         }
     }
 
-    private String getJobStartTime(long jobId) {
-        Long startTimestamp = getJobStartTimeMillis(jobId);
-        if (startTimestamp != null) {
+    private static String formatMillis(Long timestamp) {
+        if (timestamp != null) {
             return DateTimeUtils.toString(
-                    startTimestamp, DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS);
+                    timestamp, DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS);
         }
         return "";
     }
