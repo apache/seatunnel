@@ -1065,7 +1065,14 @@ class SeaTunnelCLI:
                 self.console.print()
                 self.console.print(
                     Panel(
-                        validation_failure,
+                        # The diagnostic is data, not markup -- it can come from a
+                        # config option/path name or quoted invalid input and may
+                        # contain brackets. Rendered as a plain str, Console would
+                        # parse it as Rich markup: a lowercase tag like [endpoint]
+                        # is silently dropped, and an unmatched closing tag like
+                        # [/opt/seatunnel/conf] raises MarkupError, so the panel
+                        # built to show the failure could hide it or crash instead.
+                        Text(validation_failure),
                         title="⚠ Unresolved validation failure",
                         border_style="yellow",
                         padding=(1, 2),

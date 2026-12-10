@@ -249,6 +249,39 @@ class UnvalidatedConfigReachesTheTerminalTest(unittest.TestCase):
         self.assertNotIn("did not pass validation", out)
         self.assertNotIn("Unresolved validation failure", out)
 
+    def test_a_bracketed_option_name_in_the_failure_is_not_dropped(self):
+        # A lowercase tag-shaped substring like [endpoint] is data here, not
+        # markup. Passed to Panel as a raw str, Console parses it as Rich
+        # markup and silently removes it -- the option name the user most
+        # needs to see would vanish from the very panel meant to show it.
+        out = self._render(
+            {
+                "type": "config",
+                "content": "Config generated, but validation did not pass",
+                "config": CONFIG_A,
+                "explanation": "",
+                "validation_failure": "FAIL: option [endpoint] is required",
+            }
+        )
+
+        self.assertIn("option [endpoint] is required", out)
+
+    def test_an_unmatched_closing_tag_in_the_failure_does_not_crash(self):
+        # A path like [/opt/seatunnel/conf] looks like an unmatched Rich
+        # closing tag. Passed to Panel as a raw str this raises MarkupError,
+        # so the panel built to show the failure would fail to render at all.
+        out = self._render(
+            {
+                "type": "config",
+                "content": "Config generated, but validation did not pass",
+                "config": CONFIG_A,
+                "explanation": "",
+                "validation_failure": "FAIL: cannot read path [/opt/seatunnel/conf]",
+            }
+        )
+
+        self.assertIn("cannot read path [/opt/seatunnel/conf]", out)
+
 
 if __name__ == "__main__":
     unittest.main()
