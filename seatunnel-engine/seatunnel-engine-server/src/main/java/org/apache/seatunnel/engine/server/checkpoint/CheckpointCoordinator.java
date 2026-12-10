@@ -1384,7 +1384,9 @@ public class CheckpointCoordinator {
                 completedCheckpoint.getCheckpointTimestamp(),
                 completedCheckpoint.getCompletedTimestamp());
         final long checkpointId = completedCheckpoint.getCheckpointId();
-        completedCheckpointIds.addLast(String.valueOf(completedCheckpoint.getCheckpointId()));
+        if (coordinatorConfig.getStorage().getMaxRetainedCheckpoints() > 0) {
+            completedCheckpointIds.addLast(String.valueOf(checkpointId));
+        }
         try {
             if (completedCheckpoint.getCheckpointType().notCompletedCheckpoint()) {
                 byte[] states = serializer.serialize(completedCheckpoint);

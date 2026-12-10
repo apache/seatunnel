@@ -1303,6 +1303,59 @@ public class CheckpointCoordinatorTest
         }
     }
 
+    @Test
+    void testDisabledRetentionDoesNotTrackCompletedCheckpointIds() throws Exception {
+        ExecutorService executor = Executors.newCachedThreadPool();
+        try {
+            CheckpointStorage storage = Mockito.mock(CheckpointStorage.class);
+            CheckpointCoordinator spy = retentionCoordinator(0, storage, executor);
+            for (long id = 1; id <= 16; id++) {
+                spy.completePendingCheckpoint(completedCheckpoint(id));
+            }
+            Mockito.verify(storage, Mockito.times(16)).storeCheckPoint(Mockito.any());
+            Mockito.verify(spy, Mockito.times(16)).notifyCompleted(Mockito.any());
+            Mockito.verify(storage, Mockito.never())
+                    .deleteCheckpoint(Mockito.eq("1"), Mockito.eq("1"), Mockito.anyList());
+            Assertions.assertEquals(
+                    0, completedCheckpointIds(spy).size(), "disabled retention must not track ids");
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static CheckpointCoordinator retentionCoordinator(
+            int maxRetained, CheckpointStorage storage, ExecutorService executor) {
+        CheckpointStorageConfig storageConfig = new CheckpointStorageConfig();
+        storageConfig.setMaxRetainedCheckpoints(maxRetained);
+        CheckpointConfig config = new CheckpointConfig();
+        config.setStorage(storageConfig);
+        TaskLocation task = new TaskLocation(new TaskGroupLocation(1L, 1, 1), 1, 1);
+        CheckpointPlan plan =
+                CheckpointPlan.builder()
+                        .pipelineId(1)
+                        .pipelineSubtasks(Collections.singleton(task))
+                        .startingSubtasks(Collections.singleton(task))
+                        .build();
+        IMap<Object, Object> state = Mockito.mock(IMap.class);
+        CheckpointCoordinator spy =
+                Mockito.spy(
+                        new CheckpointCoordinator(
+                                Mockito.mock(CheckpointManager.class),
+                                storage,
+                                config,
+                                1L,
+                                plan,
+                                Mockito.mock(CheckpointIDCounter.class),
+                                null,
+                                executor,
+                                state,
+                                false,
+                                null));
+        Mockito.doReturn(true).when(spy).notifyCompleted(Mockito.any());
+        return spy;
+    }
+
     private static CompletedCheckpoint completedCheckpoint(long checkpointId) {
         return new CompletedCheckpoint(
                 1L,
