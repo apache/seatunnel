@@ -18,7 +18,10 @@
 package org.apache.seatunnel.connectors.seatunnel.cdc.postgres.source;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.configuration.util.ConditionExtension;
+import org.apache.seatunnel.api.configuration.util.Conditions;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
+import org.apache.seatunnel.api.configuration.util.OptionValidationException;
 import org.apache.seatunnel.api.options.ConnectorCommonOptions;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
 import org.apache.seatunnel.api.source.SourceSplit;
@@ -35,6 +38,7 @@ import org.apache.seatunnel.connectors.cdc.base.option.StartupMode;
 import org.apache.seatunnel.connectors.cdc.base.source.BaseChangeStreamTableSourceFactory;
 import org.apache.seatunnel.connectors.cdc.base.utils.CatalogTableUtils;
 import org.apache.seatunnel.connectors.seatunnel.cdc.postgres.config.PostgresIncrementalSourceOptions;
+import org.apache.seatunnel.connectors.seatunnel.cdc.postgres.config.PostgresSourceConfigFactory;
 import org.apache.seatunnel.connectors.seatunnel.cdc.postgres.utils.PostgresPublishedColumns;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcCommonOptions;
 
@@ -44,6 +48,7 @@ import lombok.extern.slf4j.Slf4j;
 import java.io.Serializable;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 
 import static org.apache.seatunnel.api.configuration.util.Conditions.notBlank;
@@ -53,6 +58,51 @@ import static org.apache.seatunnel.api.configuration.util.Conditions.notBlank;
 public class PostgresIncrementalSourceFactory extends BaseChangeStreamTableSourceFactory {
 
     private static final String PGOUTPUT = "pgoutput";
+
+    private static final ConditionExtension<String> SSL_MODE_VALIDATOR =
+            new ConditionExtension<String>() {
+                @Override
+                public String description() {
+                    return "must be one of [disable, require, verify-ca, verify-full] (case-insensitive)";
+                }
+
+                @Override
+                public boolean evaluate(ReadonlyConfig config, String value) {
+                    if (value == null) {
+                        return false;
+                    }
+                    String normalized = value.trim().toLowerCase(Locale.ROOT);
+                    if (!PostgresSourceConfigFactory.isSupportedSslMode(normalized)) {
+                        throw new OptionValidationException(
+                                "Invalid sslmode '%s'. Valid values: disable, require, verify-ca, verify-full.",
+                                value);
+                    }
+                    return true;
+                }
+            };
+
+    private static final ConditionExtension<String> PUBLICATION_AUTOCREATE_MODE_VALIDATOR =
+            new ConditionExtension<String>() {
+                @Override
+                public String description() {
+                    return "must be one of [disabled, filtered, all_tables] (case-insensitive)";
+                }
+
+                @Override
+                public boolean evaluate(ReadonlyConfig config, String value) {
+                    if (value == null) {
+                        return false;
+                    }
+                    String normalized = value.trim().toLowerCase(Locale.ROOT);
+                    if (!PostgresSourceConfigFactory.isSupportedPublicationAutocreateMode(
+                            normalized)) {
+                        throw new OptionValidationException(
+                                "Invalid publication.autocreate.mode '%s'. Valid values: disabled, filtered, all_tables.",
+                                value);
+                    }
+                    return true;
+                }
+            };
 
     @Override
     public String factoryIdentifier() {
@@ -74,9 +124,6 @@ public class PostgresIncrementalSourceFactory extends BaseChangeStreamTableSourc
                         JdbcSourceOptions.CONNECTION_POOL_SIZE,
                         PostgresIncrementalSourceOptions.DECODING_PLUGIN_NAME,
                         PostgresIncrementalSourceOptions.SLOT_NAME,
-                        PostgresIncrementalSourceOptions.SSL_MODE,
-                        PostgresIncrementalSourceOptions.PUBLICATION_NAME,
-                        PostgresIncrementalSourceOptions.PUBLICATION_AUTOCREATE_MODE,
                         PostgresIncrementalSourceOptions.REQUIRE_REPLICA_IDENTITY_FULL,
                         JdbcSourceOptions.CHUNK_KEY_EVEN_DISTRIBUTION_FACTOR_LOWER_BOUND,
                         JdbcSourceOptions.CHUNK_KEY_EVEN_DISTRIBUTION_FACTOR_UPPER_BOUND,
@@ -87,6 +134,18 @@ public class PostgresIncrementalSourceFactory extends BaseChangeStreamTableSourc
                         SourceOptions.SCHEMA_CHANGES_ENABLED,
                         SourceOptions.SCHEMA_CHANGES_INCLUDE,
                         SourceOptions.SCHEMA_CHANGES_EXCLUDE)
+                .optional(
+                        PostgresIncrementalSourceOptions.SSL_MODE,
+                        Conditions.extension(
+                                PostgresIncrementalSourceOptions.SSL_MODE, SSL_MODE_VALIDATOR))
+                .optional(
+                        PostgresIncrementalSourceOptions.PUBLICATION_NAME,
+                        notBlank(PostgresIncrementalSourceOptions.PUBLICATION_NAME))
+                .optional(
+                        PostgresIncrementalSourceOptions.PUBLICATION_AUTOCREATE_MODE,
+                        Conditions.extension(
+                                PostgresIncrementalSourceOptions.PUBLICATION_AUTOCREATE_MODE,
+                                PUBLICATION_AUTOCREATE_MODE_VALIDATOR))
                 .optional(PostgresSourceOptions.STARTUP_MODE, PostgresSourceOptions.STOP_MODE)
                 .conditional(
                         PostgresSourceOptions.STARTUP_MODE,

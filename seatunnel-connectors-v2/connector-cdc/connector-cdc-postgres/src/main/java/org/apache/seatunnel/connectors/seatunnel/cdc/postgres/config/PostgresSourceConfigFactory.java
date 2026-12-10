@@ -58,10 +58,26 @@ public class PostgresSourceConfigFactory extends PgBaseSourceConfigFactory<Postg
 
     private List<String> schemaList;
 
+    /**
+     * Explicit normalized {@code sslmode} override, or {@code null} when unset (including blank
+     * input). When non-null, {@link #applyAuthoritativeConnectorProperties(Properties)} writes
+     * {@code database.sslmode} after {@code debezium{}} is merged; when {@code null}, {@code
+     * database.sslmode} is left untouched so {@code debezium.database.sslmode} or Debezium's
+     * default applies.
+     */
     private String sslmode;
 
+    /**
+     * Explicit trimmed {@code publication.name} override, or {@code null} when unset (including
+     * blank input). When non-null, takes precedence over {@code debezium.publication.name}.
+     */
     private String publicationName;
 
+    /**
+     * Explicit normalized {@code publication.autocreate.mode} override, or {@code null} when unset
+     * (including blank input). When non-null, takes precedence over {@code
+     * debezium.publication.autocreate.mode}.
+     */
     private String publicationAutocreateMode;
 
     @Override
@@ -133,12 +149,38 @@ public class PostgresSourceConfigFactory extends PgBaseSourceConfigFactory<Postg
         }
     }
 
+    /**
+     * Returns whether a trimmed, lowercased {@code sslmode} value is supported by Debezium
+     * PostgreSQL. Shared with {@code PostgresIncrementalSourceFactory}'s declarative {@code
+     * Conditions} validator.
+     */
+    public static boolean isSupportedSslMode(String normalizedSslMode) {
+        return normalizedSslMode != null && SSL_MODES.contains(normalizedSslMode);
+    }
+
+    /**
+     * Returns whether a trimmed, lowercased {@code publication.autocreate.mode} value is supported
+     * by Debezium PostgreSQL. Shared with {@code PostgresIncrementalSourceFactory}'s declarative
+     * {@code Conditions} validator.
+     */
+    public static boolean isSupportedPublicationAutocreateMode(String normalizedMode) {
+        return normalizedMode != null && PUBLICATION_AUTOCREATE_MODES.contains(normalizedMode);
+    }
+
+    /**
+     * Normalizes and validates an explicit {@code sslmode} value.
+     *
+     * <p>Blank or {@code null} inputs are treated as unset ({@code null}) for programmatic callers;
+     * explicit supported modes are trimmed and lowercased; unrecognized explicit values are
+     * rejected with {@link IllegalArgumentException}. Declarative submission-time validation is
+     * additionally enforced in {@code PostgresIncrementalSourceFactory#optionRule()}.
+     */
     private static String validateSslMode(String sslMode) {
         String normalized = sslMode == null ? null : sslMode.trim().toLowerCase(Locale.ROOT);
         if (StringUtils.isEmpty(normalized)) {
             return null;
         }
-        if (!SSL_MODES.contains(normalized)) {
+        if (!isSupportedSslMode(normalized)) {
             throw new IllegalArgumentException(
                     "Invalid sslmode '"
                             + sslMode
@@ -147,12 +189,20 @@ public class PostgresSourceConfigFactory extends PgBaseSourceConfigFactory<Postg
         return normalized;
     }
 
+    /**
+     * Normalizes and validates an explicit {@code publication.autocreate.mode} value.
+     *
+     * <p>Blank or {@code null} inputs are treated as unset ({@code null}) for programmatic callers;
+     * explicit supported modes are trimmed and lowercased; unrecognized explicit values are
+     * rejected with {@link IllegalArgumentException}. Declarative submission-time validation is
+     * additionally enforced in {@code PostgresIncrementalSourceFactory#optionRule()}.
+     */
     private static String validatePublicationAutocreateMode(String mode) {
         String normalized = mode == null ? null : mode.trim().toLowerCase(Locale.ROOT);
         if (StringUtils.isEmpty(normalized)) {
             return null;
         }
-        if (!PUBLICATION_AUTOCREATE_MODES.contains(normalized)) {
+        if (!isSupportedPublicationAutocreateMode(normalized)) {
             throw new IllegalArgumentException(
                     "Invalid publication.autocreate.mode '"
                             + mode

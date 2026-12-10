@@ -83,9 +83,11 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -1245,6 +1247,262 @@ public class PostgresCDCIT extends TestSuiteBase implements TestResource {
                         + " FROM pg_catalog.pg_attribute WHERE attrelid = '"
                         + table
                         + "'::regclass AND attnum > 0 AND NOT attisdropped ORDER BY attnum");
+    }
+
+    /**
+     * Verifies that terminating the Debezium JDBC data session during steady-state WAL streaming
+     * triggers an in-place reconnect on the next probe without restarting the job ({@code
+     * job.retry.times = 0}) or interrupting the independent {@code walsender} replication
+     * connection, and that subsequent DML events are delivered exactly once.
+     */
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.SPARK, EngineType.FLINK},
+            disabledReason =
+                    "Requires Zeta job.retry.times = 0 and explicit job lifecycle assertions")
+    public void testPostgresCdcWalDataConnectionResetRecovery(TestContainer container) {
+        String sourceTable = POSTGRESQL_SCHEMA + ".wal_probe_reset_source";
+        String sinkTable = POSTGRESQL_SCHEMA + ".wal_probe_reset_sink";
+        String slotName = createSlotName();
+        Long jobId = JobIdGenerator.newJobId();
+        String suffix = Long.toHexString(jobId);
+        String publicationName = "pub_wal_probe_reset_" + suffix;
+        String dataAppName = "wal_probe_reset_" + suffix;
+        try {
+            executeSql("DROP PUBLICATION IF EXISTS " + publicationName);
+            executeSql("DROP TABLE IF EXISTS " + sourceTable + ", " + sinkTable);
+            executeSql("CREATE TABLE " + sourceTable + " (id INT PRIMARY KEY, name TEXT)");
+            executeSql("ALTER TABLE " + sourceTable + " REPLICA IDENTITY FULL");
+            executeSql("CREATE TABLE " + sinkTable + " (id INT PRIMARY KEY, name TEXT)");
+            executeSql("CREATE PUBLICATION " + publicationName + " FOR TABLE " + sourceTable);
+            executeSql("INSERT INTO " + sourceTable + " VALUES (1, 'snapshot')");
+
+            CompletableFuture<Void> job =
+                    CompletableFuture.runAsync(
+                            () -> {
+                                try {
+                                    container.executeJob(
+                                            "/postgrescdc_to_postgres_wal_probe_reset.conf",
+                                            String.valueOf(jobId),
+                                            toSlotVariable(slotName),
+                                            "publication_name=" + publicationName,
+                                            "data_app_name=" + dataAppName);
+                                } catch (Exception e) {
+                                    log.error("Commit task exception :" + e.getMessage());
+                                    throw new RuntimeException(e);
+                                }
+                            });
+
+            // Wait for snapshot completion before triggering a WAL event.
+            given().ignoreExceptions()
+                    .await()
+                    .atMost(120, TimeUnit.SECONDS)
+                    .failFast("The job ended before the snapshot reached the sink", job::isDone)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertIterableEquals(
+                                            query(
+                                                    "SELECT id, name FROM "
+                                                            + sourceTable
+                                                            + " ORDER BY id"),
+                                            query(
+                                                    "SELECT id, name FROM "
+                                                            + sinkTable
+                                                            + " ORDER BY id")));
+
+            // Confirm WAL streaming is active by delivering a pre-reset incremental row.
+            executeSql("INSERT INTO " + sourceTable + " VALUES (2, 'before_reset')");
+            given().ignoreExceptions()
+                    .await()
+                    .atMost(120, TimeUnit.SECONDS)
+                    .failFast(
+                            "The job ended before the pre-reset WAL row reached the sink",
+                            job::isDone)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertIterableEquals(
+                                            query(
+                                                    "SELECT id, name FROM "
+                                                            + sourceTable
+                                                            + " ORDER BY id"),
+                                            query(
+                                                    "SELECT id, name FROM "
+                                                            + sinkTable
+                                                            + " ORDER BY id")));
+
+            // Capture the active walsender PID and the Debezium JDBC data-connection PID(s).
+            AtomicReference<Integer> walsenderPidBefore = new AtomicReference<>();
+            AtomicReference<Set<Integer>> dataPidsBefore = new AtomicReference<>();
+            await().atMost(60, TimeUnit.SECONDS)
+                    .failFast(
+                            "The job ended before the streaming connections were observed",
+                            job::isDone)
+                    .untilAsserted(
+                            () -> {
+                                Integer activePid = getReplicationSlotActivePid(slotName);
+                                Set<Integer> clientPids =
+                                        getClientBackendPidsByApplicationName(dataAppName);
+                                Assertions.assertNotNull(
+                                        activePid,
+                                        "Expected active walsender for slot " + slotName);
+                                Assertions.assertFalse(
+                                        clientPids.isEmpty(),
+                                        "Expected active JDBC data connection with application_name="
+                                                + dataAppName);
+                                walsenderPidBefore.set(activePid);
+                                dataPidsBefore.set(clientPids);
+                            });
+
+            // Terminate only the JDBC data backend(s), leaving the walsender untouched.
+            boolean terminatedAny = false;
+            for (Integer pid : dataPidsBefore.get()) {
+                terminatedAny |= terminatePostgresBackend(pid);
+            }
+            Assertions.assertTrue(
+                    terminatedAny,
+                    "Expected pg_terminate_backend to terminate at least one data backend in "
+                            + dataPidsBefore.get());
+
+            // Wait for probeConnectionIfNeeded to detect the broken data session and open a new
+            // JDBC backend (re-running database.initial.statements to restore dataAppName).
+            await().atMost(60, TimeUnit.SECONDS)
+                    .failFast(
+                            "The job failed instead of reconnecting the JDBC data connection in place",
+                            job::isDone)
+                    .untilAsserted(
+                            () -> {
+                                Set<Integer> currentPids =
+                                        getClientBackendPidsByApplicationName(dataAppName);
+                                boolean reconnected =
+                                        currentPids.stream()
+                                                .anyMatch(
+                                                        pid -> !dataPidsBefore.get().contains(pid));
+                                Assertions.assertTrue(
+                                        reconnected,
+                                        "Expected a new JDBC data backend PID after reset; before="
+                                                + dataPidsBefore.get()
+                                                + ", current="
+                                                + currentPids);
+                            });
+
+            // Verify neither the job nor the walsender replication connection was restarted.
+            Assertions.assertEquals("RUNNING", container.getJobStatus(String.valueOf(jobId)));
+            Assertions.assertEquals(
+                    walsenderPidBefore.get(),
+                    getReplicationSlotActivePid(slotName),
+                    "Replication walsender PID should remain unchanged across data-connection probe recovery");
+
+            // Emit post-recovery INSERT, UPDATE, and DELETE events and assert exact sink state.
+            executeSql(
+                    "INSERT INTO "
+                            + sourceTable
+                            + " VALUES (3, 'after_reset_1'), (4, 'after_reset_2')");
+            executeSql(
+                    "UPDATE " + sourceTable + " SET name = 'after_reset_1_updated' WHERE id = 3");
+            executeSql("DELETE FROM " + sourceTable + " WHERE id = 2");
+
+            given().ignoreExceptions()
+                    .await()
+                    .atMost(120, TimeUnit.SECONDS)
+                    .failFast(
+                            "The job ended before post-reset WAL events reached the sink",
+                            job::isDone)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertAll(
+                                            () ->
+                                                    Assertions.assertIterableEquals(
+                                                            query(
+                                                                    "SELECT id, name FROM "
+                                                                            + sourceTable
+                                                                            + " ORDER BY id"),
+                                                            query(
+                                                                    "SELECT id, name FROM "
+                                                                            + sinkTable
+                                                                            + " ORDER BY id")),
+                                            () ->
+                                                    Assertions.assertEquals(
+                                                            Collections.singletonList(
+                                                                    Collections.singletonList(3L)),
+                                                            query(
+                                                                    "SELECT count(*) FROM "
+                                                                            + sinkTable))));
+
+            Assertions.assertEquals("RUNNING", container.getJobStatus(String.valueOf(jobId)));
+            Assertions.assertEquals(
+                    walsenderPidBefore.get(),
+                    getReplicationSlotActivePid(slotName),
+                    "Replication walsender PID should remain unchanged after post-recovery WAL delivery");
+        } finally {
+            try {
+                container.cancelJob(String.valueOf(jobId));
+                await().atMost(30, TimeUnit.SECONDS)
+                        .until(() -> !isReplicationSlotActive(slotName));
+            } catch (Exception e) {
+                log.warn("Failed to cancel job " + jobId, e);
+            }
+            try {
+                executeSql("DROP PUBLICATION IF EXISTS " + publicationName);
+                executeSql("DROP TABLE IF EXISTS " + sourceTable + ", " + sinkTable);
+            } catch (RuntimeException e) {
+                log.warn("Failed to clean up WAL probe reset test fixtures", e);
+            }
+        }
+    }
+
+    private Integer getReplicationSlotActivePid(String slotName) {
+        try (Connection connection = getJdbcConnection();
+                PreparedStatement statement =
+                        connection.prepareStatement(
+                                "SELECT active_pid FROM pg_replication_slots WHERE slot_name = ?")) {
+            statement.setString(1, slotName);
+            try (ResultSet resultSet = statement.executeQuery()) {
+                if (!resultSet.next()) {
+                    return null;
+                }
+                int pid = resultSet.getInt("active_pid");
+                return resultSet.wasNull() ? null : pid;
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to query active_pid for slot " + slotName, e);
+        }
+    }
+
+    private Set<Integer> getClientBackendPidsByApplicationName(String applicationName) {
+        Set<Integer> pids = new HashSet<>();
+        try (Connection connection = getJdbcConnection();
+                PreparedStatement statement =
+                        connection.prepareStatement(
+                                "SELECT pid FROM pg_stat_activity "
+                                        + "WHERE datname = ? AND application_name = ? "
+                                        + "AND backend_type = 'client backend' "
+                                        + "AND pid <> pg_backend_pid()")) {
+            statement.setString(1, POSTGRESQL_DATABASE);
+            statement.setString(2, applicationName);
+            try (ResultSet resultSet = statement.executeQuery()) {
+                while (resultSet.next()) {
+                    pids.add(resultSet.getInt("pid"));
+                }
+            }
+            return pids;
+        } catch (SQLException e) {
+            throw new RuntimeException(
+                    "Failed to query client backends for application_name=" + applicationName, e);
+        }
+    }
+
+    private boolean terminatePostgresBackend(int pid) {
+        try (Connection connection = getJdbcConnection();
+                PreparedStatement statement =
+                        connection.prepareStatement("SELECT pg_terminate_backend(?)")) {
+            statement.setInt(1, pid);
+            try (ResultSet resultSet = statement.executeQuery()) {
+                return resultSet.next() && resultSet.getBoolean(1);
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to terminate PostgreSQL backend pid=" + pid, e);
+        }
     }
 
     @TestTemplate

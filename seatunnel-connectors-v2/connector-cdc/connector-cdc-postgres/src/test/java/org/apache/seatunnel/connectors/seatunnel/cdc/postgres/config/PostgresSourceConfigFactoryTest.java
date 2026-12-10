@@ -514,6 +514,103 @@ public class PostgresSourceConfigFactoryTest {
                 factory.create(0).getDbzConfiguration().getString("publication.autocreate.mode"));
     }
 
+    @Test
+    public void shouldTreatBlankOptionsAsUnsetInFromReadonlyConfig() {
+        Map<String, Object> options = new HashMap<>();
+        options.put(PostgresIncrementalSourceOptions.SSL_MODE.key(), "   ");
+        options.put(PostgresIncrementalSourceOptions.PUBLICATION_NAME.key(), "  ");
+        options.put(PostgresIncrementalSourceOptions.PUBLICATION_AUTOCREATE_MODE.key(), "");
+        PostgresSourceConfigFactory factory = factoryFromReadonlyConfig(options);
+
+        Assertions.assertNull(
+                factory.create(0).getDbzConfiguration().getString("database.sslmode"));
+        Assertions.assertNull(
+                factory.create(0).getDbzConfiguration().getString("publication.name"));
+        Assertions.assertNull(
+                factory.create(0).getDbzConfiguration().getString("publication.autocreate.mode"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "disable",
+                "require",
+                "verify-ca",
+                "verify-full",
+                "Require",
+                " verify-full "
+            })
+    public void shouldAcceptValidSslModeInFactoryOptionRule(String sslMode) {
+        Map<String, Object> config = validFactoryConfig();
+        config.put(PostgresIncrementalSourceOptions.SSL_MODE.key(), sslMode);
+
+        Assertions.assertDoesNotThrow(() -> validateFactoryConfig(config));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"foo", "allow", "prefer", "", "   "})
+    public void shouldRejectInvalidSslModeInFactoryOptionRule(String sslMode) {
+        Map<String, Object> config = validFactoryConfig();
+        config.put(PostgresIncrementalSourceOptions.SSL_MODE.key(), sslMode);
+
+        OptionValidationException error =
+                Assertions.assertThrows(
+                        OptionValidationException.class, () -> validateFactoryConfig(config));
+
+        Assertions.assertTrue(error.getMessage().contains("sslmode"), error.getMessage());
+        Assertions.assertTrue(
+                error.getMessage()
+                        .contains("Valid values: disable, require, verify-ca, verify-full."),
+                error.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"disabled", "filtered", "all_tables", "Disabled", " filtered "})
+    public void shouldAcceptValidPublicationAutocreateModeInFactoryOptionRule(String mode) {
+        Map<String, Object> config = validFactoryConfig();
+        config.put(PostgresIncrementalSourceOptions.PUBLICATION_AUTOCREATE_MODE.key(), mode);
+
+        Assertions.assertDoesNotThrow(() -> validateFactoryConfig(config));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"foo", "", "   "})
+    public void shouldRejectInvalidPublicationAutocreateModeInFactoryOptionRule(String mode) {
+        Map<String, Object> config = validFactoryConfig();
+        config.put(PostgresIncrementalSourceOptions.PUBLICATION_AUTOCREATE_MODE.key(), mode);
+
+        OptionValidationException error =
+                Assertions.assertThrows(
+                        OptionValidationException.class, () -> validateFactoryConfig(config));
+
+        Assertions.assertTrue(
+                error.getMessage().contains("publication.autocreate.mode"), error.getMessage());
+        Assertions.assertTrue(
+                error.getMessage().contains("Valid values: disabled, filtered, all_tables."),
+                error.getMessage());
+    }
+
+    @Test
+    public void shouldAcceptNonBlankPublicationNameInFactoryOptionRule() {
+        Map<String, Object> config = validFactoryConfig();
+        config.put(PostgresIncrementalSourceOptions.PUBLICATION_NAME.key(), "seatunnel_pub");
+
+        Assertions.assertDoesNotThrow(() -> validateFactoryConfig(config));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", " ", "\t"})
+    public void shouldRejectBlankPublicationNameInFactoryOptionRule(String publicationName) {
+        Map<String, Object> config = validFactoryConfig();
+        config.put(PostgresIncrementalSourceOptions.PUBLICATION_NAME.key(), publicationName);
+
+        OptionValidationException error =
+                Assertions.assertThrows(
+                        OptionValidationException.class, () -> validateFactoryConfig(config));
+
+        Assertions.assertTrue(error.getMessage().contains("publication.name"), error.getMessage());
+    }
+
     private PostgresSourceConfigFactory factoryFromReadonlyConfig(Map<String, Object> extra) {
         Map<String, Object> options = new HashMap<>();
         options.put(JdbcSourceOptions.USERNAME.key(), "user");
