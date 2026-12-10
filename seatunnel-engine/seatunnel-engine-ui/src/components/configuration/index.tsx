@@ -18,6 +18,7 @@
 import { NCard, NDescriptions, NDescriptionsItem, NSpace } from 'naive-ui'
 import { defineComponent, type PropType } from 'vue'
 import { formatPercentFromRatio } from '@/utils/format'
+import './index.scss'
 
 export default defineComponent({
   props: {
@@ -41,7 +42,7 @@ export default defineComponent({
       return value || ''
     }
     return () => (
-      <NDescriptions label-placement="left" bordered column={1}>
+      <NDescriptions class="configuration-descriptions" label-placement="left" bordered column={1}>
         {props.data &&
           Object.entries(props.data).map(([key, value]) => (
             <NDescriptionsItem label={key}>{format(key, value)}</NDescriptionsItem>
