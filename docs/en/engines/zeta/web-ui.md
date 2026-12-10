@@ -209,6 +209,7 @@ Notes:
 
 - The whole file is checked before anything is applied. If one supported key is invalid, for example `fontUrls` is not a list of URLs, nothing from `branding.json` is used, the default look stays, and the reason is written to the browser console.
 - Without a `config/branding/` folder or a `branding.json`, the Web UI keeps its default look.
+- While custom branding is active, the Web UI footer always shows "Powered by Apache SeaTunnel", linking to https://seatunnel.apache.org/, so users can still identify the underlying project. It cannot be turned off.
 - The branding files are served without caching. Edit them and reload the page; no engine restart is needed. Creating the `config/branding/` folder for the first time also works without a restart.
 - Only `branding.json` and image files (PNG, JPEG, GIF, WebP, ICO, SVG, also in sub folders) are served from `config/branding/`. Anything else, such as HTML or scripts, hidden files, other JSON files and directory listings, answers 404, and other files in `config/` cannot be reached. Responses carry `X-Content-Type-Options: nosniff` and a restrictive `Content-Security-Policy`, so an image opened directly cannot run scripts.
 - The route honours the configured `context-path`, and when [basic authentication](./security.md) is enabled the branding files are protected by it like the rest of the Web UI.

@@ -198,6 +198,7 @@ config/
 
 - 应用任何配置之前会先检查整个文件。只要有一个受支持的键无效(例如 `fontUrls` 不是地址列表),就不会使用 `branding.json` 中的任何内容,保持默认外观,原因会输出到浏览器控制台。
 - 没有 `config/branding/` 目录或 `branding.json` 时,Web UI 保持默认外观。
+- 启用自定义品牌后,Web UI 页脚始终显示 "Powered by Apache SeaTunnel",并链接到 https://seatunnel.apache.org/,以便用户仍能识别底层项目。该页脚无法关闭。
 - 品牌文件不会被缓存,修改后刷新页面即可生效,无需重启引擎;首次创建 `config/branding/` 目录同样无需重启。
 - `config/branding/` 中只提供 `branding.json` 和图片文件(PNG、JPEG、GIF、WebP、ICO、SVG,也可放在子目录中)。其他内容,如 HTML 或脚本、隐藏文件、其他 JSON 文件和目录列表,都会返回 404,`config/` 下的其他文件无法访问。响应带有 `X-Content-Type-Options: nosniff` 和严格的 `Content-Security-Policy`,因此直接打开图片也无法执行脚本。
 - 该路由遵循配置的 `context-path`;启用[基本认证](./security.md)后,品牌文件与 Web UI 的其他部分一样受其保护。

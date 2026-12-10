@@ -17,9 +17,11 @@
 
 import { defineComponent, watch, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { NLayout, NLayoutHeader, NLayoutContent, NSpace } from 'naive-ui'
+import { NLayout, NLayoutHeader, NLayoutContent, NLayoutFooter, NSpace } from 'naive-ui'
 import Header from './header'
 import Sidebar from './sidebar'
+import PoweredBy from './footer'
+import { isBrandingActive } from '@/utils/branding'
 
 const Main = defineComponent({
   setup() {
@@ -48,12 +50,13 @@ const Main = defineComponent({
     }
   },
   render() {
+    const branded = isBrandingActive()
     return (
       <NLayout>
         <NLayoutHeader bordered>
           <Header />
         </NLayoutHeader>
-        <NLayoutContent style={{ height: 'calc(100vh - 69px)' }}>
+        <NLayoutContent style={{ height: branded ? 'calc(100vh - 97px)' : 'calc(100vh - 69px)' }}>
           <NLayout has-sider position="absolute">
             {this.showSide && <Sidebar sideKey={this.menuKey} />}
             <NLayoutContent native-scrollbar={false}>
@@ -68,6 +71,11 @@ const Main = defineComponent({
             </NLayoutContent>
           </NLayout>
         </NLayoutContent>
+        {branded && (
+          <NLayoutFooter bordered>
+            <PoweredBy />
+          </NLayoutFooter>
+        )}
       </NLayout>
     )
   }

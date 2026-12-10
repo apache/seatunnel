@@ -39,6 +39,9 @@ export interface BrandingToken {
 // Without a valid branding.json the UI keeps its default look.
 export const branding = reactive<{ token: BrandingToken }>({ token: {} })
 
+/** Whether a branding.json with at least one setting is in effect. */
+export const isBrandingActive = () => Object.keys(branding.token).length > 0
+
 const COLOR = /^(#[0-9a-f]{3,8}|rgba?\([\d\s.,%/]+\))$/i
 const FONT_FAMILY = /^[\w\s,'"-]+$/
 const CSS_LENGTH = /^[\w\s.%-]+$/
