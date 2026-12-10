@@ -56,8 +56,8 @@ final class IMapDataComparator {
         // portable, atomic global sequence across HDFS, S3, and OSS writers. These remaining
         // comparisons therefore provide a deterministic total order for timestamp collisions;
         // they do not claim general last-write-wins ordering across independently active writers.
-        // Replay does not use them for two records of one WAL file, whose order is their position
-        // in the file (see LatestMutationAccumulator).
+        // Replay does not use them for two records of one writer, whose order is the order in which
+        // the writer wrote them (see LatestMutationAccumulator).
         int deleteCompare = Boolean.compare(rightDeleted, leftDeleted);
         if (deleteCompare != 0) {
             return deleteCompare;

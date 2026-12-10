@@ -38,9 +38,9 @@ public interface IFileReader<R> {
      * Passes records to the consumer.
      *
      * <p>Implementations should override this method to stream records without retaining the
-     * complete history in memory, and announce every file with {@link
-     * RecordConsumer#startFile(Path)}. The default implementation preserves compatibility with
-     * readers that only implement {@link #readAllData(Path)}; it cannot tell the files apart and
+     * complete history in memory, and announce every writer with {@link
+     * RecordConsumer#startWriter(Path)}. The default implementation preserves compatibility with
+     * readers that only implement {@link #readAllData(Path)}; it cannot tell the writers apart and
      * announces none.
      */
     default void forEachData(Path parentPath, RecordConsumer<R> consumer) throws IOException {
@@ -54,9 +54,10 @@ public interface IFileReader<R> {
         void accept(R record) throws IOException;
 
         /**
-         * Called before the records of a file are passed. The records up to the next call come from
-         * this file, in the order in which they were appended to it.
+         * Called before the records of a writer are passed. The records up to the next call were
+         * written by the writer that owns this directory, and are passed in the order in which it
+         * wrote them, across all of its files.
          */
-        default void startFile(Path file) throws IOException {}
+        default void startWriter(Path directory) throws IOException {}
     }
 }

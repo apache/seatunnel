@@ -39,10 +39,12 @@ import java.util.Set;
  * resolved in two steps:
  *
  * <ul>
- *   <li>Within one file the mutation that was appended last is kept. One writer appends to a file
- *       in the order in which the map store was called, so this is the latest write.
- *   <li>The mutations that different files kept are compared by {@link IMapFileData#compareTo}. It
- *       cannot tell in which order two writers wrote, and only keeps the outcome deterministic.
+ *   <li>Of the mutations of one writer the one that it wrote last is kept. A writer writes in the
+ *       order in which the map store was called, so this is the latest write. The reader passes the
+ *       files of a writer in the order in which they were written, so this also holds when the two
+ *       mutations are in different files of the writer.
+ *   <li>The mutations that different writers kept are compared by {@link IMapFileData#compareTo}.
+ *       It cannot tell in which order two writers wrote, and only keeps the outcome deterministic.
  * </ul>
  */
 class LatestMutationAccumulator implements IFileReader.RecordConsumer<IMapFileData> {
@@ -50,28 +52,28 @@ class LatestMutationAccumulator implements IFileReader.RecordConsumer<IMapFileDa
     private final Map<SerializedKey, Retained> latestMutations = new HashMap<>();
 
     /**
-     * Mutations that earlier files retained for a key, set aside when the file being read wrote the
-     * key with the same timestamp. They are compared with what this file retains once it ends,
-     * because only then it is known which mutation the file appended last.
+     * Mutations that earlier writers retained for a key, set aside when the writer being read wrote
+     * the key with the same timestamp. They are compared with what this writer retains once it
+     * ends, because only then it is known which mutation the writer wrote last.
      */
-    private final Map<SerializedKey, IMapFileData> collisionsWithEarlierFiles = new HashMap<>();
+    private final Map<SerializedKey, IMapFileData> collisionsWithEarlierWriters = new HashMap<>();
 
     private final Set<SerializedKey> searchKeys;
 
-    /** Tells the mutations of the file being read apart from those of the files read before. */
-    private int currentFile;
+    /** Tells the mutations of the writer being read apart from those of the writers before. */
+    private int currentWriter;
 
     LatestMutationAccumulator(Set<SerializedKey> searchKeys) {
         this.searchKeys = searchKeys;
     }
 
     /**
-     * Starts a new file. The mutations accepted until the next call are taken as appended to one
-     * file in this order, which also holds for mutations accepted before the first call.
+     * Starts a new writer. The mutations accepted until the next call are taken as written by one
+     * writer in this order, which also holds for mutations accepted before the first call.
      */
     @Override
-    public void startFile(Path file) {
-        endCurrentFile();
+    public void startWriter(Path directory) {
+        endCurrentWriter();
     }
 
     @Override
@@ -84,30 +86,30 @@ class LatestMutationAccumulator implements IFileReader.RecordConsumer<IMapFileDa
 
         Retained retained = latestMutations.get(serializedKey);
         if (retained == null) {
-            latestMutations.put(serializedKey, new Retained(mutation, currentFile));
+            latestMutations.put(serializedKey, new Retained(mutation, currentWriter));
             return;
         }
         long retainedTimestamp = retained.mutation.getTimestamp();
         if (mutation.getTimestamp() < retainedTimestamp) {
             return;
         }
-        if (mutation.getTimestamp() == retainedTimestamp && retained.file != currentFile) {
-            // Another file wrote the key with this timestamp. Its mutation is compared with the
-            // one that this file appended last for the key, which is known when the file ends.
-            collisionsWithEarlierFiles.put(serializedKey, retained.mutation);
+        if (mutation.getTimestamp() == retainedTimestamp && retained.writer != currentWriter) {
+            // Another writer wrote the key with this timestamp. Its mutation is compared with the
+            // one that this writer wrote last for the key, which is known when the writer ends.
+            collisionsWithEarlierWriters.put(serializedKey, retained.mutation);
         }
-        // The mutation is newer, or was appended later to the same file with the same timestamp.
+        // The mutation is newer, or was written later by the same writer with the same timestamp.
         retained.mutation = mutation;
-        retained.file = currentFile;
+        retained.writer = currentWriter;
     }
 
     int size() {
-        endCurrentFile();
+        endCurrentWriter();
         return latestMutations.size();
     }
 
     Collection<IMapFileData> values() {
-        endCurrentFile();
+        endCurrentWriter();
         return new AbstractCollection<IMapFileData>() {
             @Override
             public Iterator<IMapFileData> iterator() {
@@ -122,7 +124,7 @@ class LatestMutationAccumulator implements IFileReader.RecordConsumer<IMapFileDa
     }
 
     Iterator<IMapFileData> iterator() {
-        endCurrentFile();
+        endCurrentWriter();
         return mutations();
     }
 
@@ -147,30 +149,31 @@ class LatestMutationAccumulator implements IFileReader.RecordConsumer<IMapFileDa
     }
 
     /**
-     * Resolves the timestamp collisions between the file read last and the files before it. Also
-     * called before the result is read, so mutations accepted after that count as another file.
+     * Resolves the timestamp collisions between the writer read last and the writers before it.
+     * Also called before the result is read, so mutations accepted after that count as another
+     * writer.
      */
-    private void endCurrentFile() {
+    private void endCurrentWriter() {
         for (Map.Entry<SerializedKey, IMapFileData> collision :
-                collisionsWithEarlierFiles.entrySet()) {
+                collisionsWithEarlierWriters.entrySet()) {
             Retained retained = latestMutations.get(collision.getKey());
-            // The file read first keeps the key when compareTo sees no difference, as before.
+            // The writer read first keeps the key when compareTo sees no difference, as before.
             if (collision.getValue().compareTo(retained.mutation) <= 0) {
                 retained.mutation = collision.getValue();
             }
         }
-        collisionsWithEarlierFiles.clear();
-        currentFile++;
+        collisionsWithEarlierWriters.clear();
+        currentWriter++;
     }
 
-    /** The mutation retained for a key, and the file it was read from. */
+    /** The mutation retained for a key, and the writer it was read from. */
     private static final class Retained {
         private IMapFileData mutation;
-        private int file;
+        private int writer;
 
-        private Retained(IMapFileData mutation, int file) {
+        private Retained(IMapFileData mutation, int writer) {
             this.mutation = mutation;
-            this.file = file;
+            this.writer = writer;
         }
     }
 

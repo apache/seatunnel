@@ -80,9 +80,9 @@ import static org.junit.jupiter.api.condition.OS.MAC;
  * Hadoop filesystems (HDFS, S3, OSS) -- deleted-before-not-deleted, then value class name, then
  * value bytes. Equal records now correctly compare as {@code 0}.
  *
- * <p>Replay applies this tie-breaker only between records of different WAL files. Within one file
- * the order in which the records were appended is known, so of the records of a key that share a
- * timestamp the one appended last is kept (see {@code LatestMutationAccumulator}).
+ * <p>Replay applies this tie-breaker only between records of different writers. The order in which
+ * one writer wrote its records is known, so of its records of a key that share a timestamp the one
+ * written last is kept (see {@code LatestMutationAccumulator}).
  *
  * <p>This class proves both consequences are closed, at a scale and through the exact call paths
  * the issue describes, without duplicating the direct comparator-unit coverage already added by the

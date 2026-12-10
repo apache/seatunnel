@@ -27,13 +27,17 @@ import org.apache.seatunnel.engine.imap.storage.api.ExpirableValue;
 import org.apache.seatunnel.engine.imap.storage.api.exception.IMapStorageException;
 import org.apache.seatunnel.engine.imap.storage.file.bean.IMapFileData;
 import org.apache.seatunnel.engine.imap.storage.file.config.FileConfiguration;
+import org.apache.seatunnel.engine.imap.storage.file.wal.writer.IFileWriter;
 import org.apache.seatunnel.engine.serializer.api.Serializer;
 import org.apache.seatunnel.engine.serializer.protobuf.ProtoStuffSerializer;
 
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.FSDataOutputStream;
 import org.apache.hadoop.fs.FileSystem;
+import org.apache.hadoop.fs.FilterFileSystem;
+import org.apache.hadoop.fs.LocatedFileStatus;
 import org.apache.hadoop.fs.Path;
+import org.apache.hadoop.fs.RemoteIterator;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
@@ -43,10 +47,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -72,6 +80,13 @@ public class WALReaderAndWriterTest {
     private static final Path UNKNOWN_CLASS_NAME_PATH =
             new Path("/tmp/imap-wal-unknown-class-name/");
     private static final Serializer SERIALIZER = new ProtoStuffSerializer();
+
+    /** A file system may list the files of a directory tree in any order. */
+    private static final List<Comparator<Path>> LISTING_ORDERS =
+            Arrays.asList(
+                    Comparator.comparing(Path::toString),
+                    Comparator.comparing(Path::toString, Comparator.reverseOrder()),
+                    Comparator.comparing(Path::getName).thenComparing(Path::toString));
 
     @BeforeAll
     public static void init() throws IOException {
@@ -190,13 +205,85 @@ public class WALReaderAndWriterTest {
     }
 
     /**
-     * Two files are written by two writers, and nothing in the WAL tells which of them wrote first.
-     * A timestamp collision between them is still resolved by {@link IMapFileData#compareTo},
-     * whichever file is listed first.
+     * A cloud writer continues in a new file when the block size is exceeded, so two mutations of
+     * one key that carry the same timestamp can be in two files of one writer. They are replayed in
+     * the order in which the writer wrote them, in whichever order the files are listed.
      */
     @Test
-    void shouldResolveSameTimestampMutationsOfTwoFilesByTheirFields() throws IOException {
-        Path path = new Path(PARENT_PATH, "same-timestamp-two-files");
+    void shouldReplaySameTimestampMutationsOfOneWriterInFileOrder() throws IOException {
+        Path path = new Path(PARENT_PATH, "same-timestamp-one-writer");
+        writeWalFile(
+                new Path(path, "region/1_wal.txt"),
+                // "value-a" sorts before "value-b" and a tombstone before a value, which is what
+                // would be kept if these files came from two writers.
+                mutation("overwritten", "value-a", 10, false),
+                mutation("recreated", null, 10, true),
+                mutation("removed", "value-a", 10, false));
+        writeWalFile(
+                new Path(path, "region/2_wal.txt"),
+                mutation("overwritten", "value-b", 10, false),
+                mutation("recreated", "value-a", 10, false),
+                mutation("removed", null, 10, true),
+                mutation("overwritten-later", "value-a", 10, false));
+        // Written after 2_wal.txt, although its name sorts before it.
+        writeWalFile(
+                new Path(path, "region/10_wal.txt"),
+                mutation("overwritten-later", "value-b", 10, false));
+
+        Map<Object, Object> expected = new HashMap<>();
+        expected.put("overwritten", "value-b");
+        expected.put("recreated", "value-a");
+        expected.put("overwritten-later", "value-b");
+        assertReplayed(FileConfiguration.HDFS, path, expected);
+    }
+
+    /**
+     * Writes one key through a cloud writer until the writer has continued in a new file several
+     * times, every time with the same timestamp, and verifies that the last write is replayed.
+     */
+    @Test
+    void shouldReplaySameTimestampMutationsAcrossFilesOfCloudWriter() throws Exception {
+        Path path = new Path(PARENT_PATH, "same-timestamp-cloud-writer");
+        Path region = new Path(path, "region");
+        long blockSize =
+                Math.max(
+                        IFileWriter.DEFAULT_BLOCK_SIZE,
+                        FileConfiguration.S3.getConfiguration().getBlockSize());
+        // A record with a value of the block size exceeds it, so the writer continues in a new
+        // file after writing it.
+        char[] blockSizedValue = new char[(int) blockSize];
+        Arrays.fill(blockSizedValue, 'x');
+        IMapFileData lastOfFile = mutation("filler", new String(blockSizedValue), 10, false);
+        // More than 9, so that the names of the files are not in the order of their numbers.
+        int fileCount = 12;
+
+        try (WALWriter writer = new WALWriter(FS, FileConfiguration.S3, region, SERIALIZER)) {
+            for (int file = 1; file <= fileCount; file++) {
+                // Compared by their fields, "value-01" and the tombstones would be kept. The
+                // writer wrote "value-12", the put of "recreated" and the delete of "removed" last.
+                writer.write(mutation("overwritten", String.format("value-%02d", file), 10, false));
+                writer.write(mutation("recreated", "value", 10, file % 2 == 1));
+                writer.write(mutation("removed", "value", 10, file % 2 == 0));
+                writer.write(lastOfFile);
+            }
+            writer.write(mutation("filler", null, 11, true));
+        }
+        Assertions.assertTrue(FS.exists(new Path(region, fileCount + "_wal.txt")));
+
+        Map<Object, Object> expected = new HashMap<>();
+        expected.put("overwritten", String.format("value-%02d", fileCount));
+        expected.put("recreated", "value");
+        assertReplayed(FileConfiguration.S3, path, expected);
+    }
+
+    /**
+     * The files of two directories are written by two writers, and nothing in the WAL tells which
+     * of them wrote first. A timestamp collision between them is still resolved by {@link
+     * IMapFileData#compareTo}, whichever file is listed first.
+     */
+    @Test
+    void shouldResolveSameTimestampMutationsOfTwoWritersByTheirFields() throws IOException {
+        Path path = new Path(PARENT_PATH, "same-timestamp-two-writers");
         writeWalFile(
                 new Path(path, "region-a/same-timestamp-wal.txt"),
                 mutation("removed-in-b", "value", 10, false),
@@ -208,12 +295,36 @@ public class WALReaderAndWriterTest {
                 mutation("removed-in-a", "value", 10, false),
                 mutation("updated", "value-a", 10, false));
 
-        WALReader reader = new WALReader(FS, FileConfiguration.HDFS, SERIALIZER);
+        assertReplayed(
+                FileConfiguration.HDFS, path, Collections.singletonMap("updated", "value-a"));
+    }
 
-        Assertions.assertEquals(
-                Collections.singletonMap("updated", "value-a"),
-                reader.loadAllData(path, Collections.emptySet()));
-        Assertions.assertEquals(Collections.singleton("updated"), reader.loadAllKeys(path));
+    /**
+     * What two writers wrote with the same timestamp is compared between the mutations that each of
+     * them wrote last, also when a writer wrote the key to several of its files.
+     */
+    @Test
+    void shouldCompareOnlyTheLastSameTimestampMutationOfEachWriter() throws IOException {
+        Path path = new Path(PARENT_PATH, "same-timestamp-two-writers-several-files");
+        writeWalFile(
+                new Path(path, "region-a/1_wal.txt"),
+                mutation("updated", "value-a", 10, false),
+                mutation("recreated", null, 10, true));
+        writeWalFile(
+                new Path(path, "region-a/2_wal.txt"),
+                mutation("updated", "value-c", 10, false),
+                mutation("recreated", "value-a", 10, false));
+        writeWalFile(
+                new Path(path, "region-b/1_wal.txt"),
+                mutation("updated", "value-b", 10, false),
+                mutation("recreated", "value-b", 10, false));
+
+        // region-a overwrote "value-a" and the tombstone itself, so they are not compared with
+        // what region-b wrote, although they sort first.
+        Map<Object, Object> expected = new HashMap<>();
+        expected.put("updated", "value-b");
+        expected.put("recreated", "value-a");
+        assertReplayed(FileConfiguration.HDFS, path, expected);
     }
 
     @Test
@@ -363,6 +474,46 @@ public class WALReaderAndWriterTest {
 
     private static byte[] wrapped(IMapFileData mutation) throws IOException {
         return WALDataUtils.wrapperBytes(SERIALIZER.serialize(mutation));
+    }
+
+    /** Verifies what is replayed from the path, in whichever order its files are listed. */
+    private static void assertReplayed(
+            FileConfiguration configuration, Path path, Map<Object, Object> expected)
+            throws IOException {
+        for (Comparator<Path> listingOrder : LISTING_ORDERS) {
+            WALReader reader = new WALReader(listingIn(listingOrder), configuration, SERIALIZER);
+
+            Assertions.assertEquals(expected, reader.loadAllData(path, Collections.emptySet()));
+            Assertions.assertEquals(expected.keySet(), reader.loadAllKeys(path));
+        }
+    }
+
+    /** Returns the local file system, listing files in the given order instead of its own. */
+    private static FileSystem listingIn(Comparator<Path> order) {
+        return new FilterFileSystem(FS) {
+            @Override
+            public RemoteIterator<LocatedFileStatus> listFiles(Path path, boolean recursive)
+                    throws IOException {
+                List<LocatedFileStatus> files = new ArrayList<>();
+                RemoteIterator<LocatedFileStatus> listed = FS.listFiles(path, recursive);
+                while (listed.hasNext()) {
+                    files.add(listed.next());
+                }
+                files.sort(Comparator.comparing(LocatedFileStatus::getPath, order));
+                Iterator<LocatedFileStatus> ordered = files.iterator();
+                return new RemoteIterator<LocatedFileStatus>() {
+                    @Override
+                    public boolean hasNext() {
+                        return ordered.hasNext();
+                    }
+
+                    @Override
+                    public LocatedFileStatus next() {
+                        return ordered.next();
+                    }
+                };
+            }
+        };
     }
 
     private static PreExpirationTimeIMapFileData preExpirationTimeRecord(

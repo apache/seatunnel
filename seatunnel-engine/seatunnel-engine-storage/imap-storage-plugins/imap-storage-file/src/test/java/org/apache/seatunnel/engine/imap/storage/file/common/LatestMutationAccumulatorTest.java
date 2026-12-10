@@ -55,10 +55,10 @@ class LatestMutationAccumulatorTest {
     }
 
     @Test
-    void shouldKeepLastAppendedMutationWhenTimestampsCollideWithinOneFile() {
+    void shouldKeepLastWrittenMutationWhenTimestampsCollideWithinOneWriter() {
         LatestMutationAccumulator accumulator = new LatestMutationAccumulator(null);
 
-        accumulator.startFile(new Path("region/wal.txt"));
+        accumulator.startWriter(new Path("region"));
         // IMapFileData#compareTo would keep "a" for the first key and the tombstone for the second.
         accumulator.accept(mutation("overwritten", "a", 10, false));
         accumulator.accept(mutation("overwritten", "b", 10, false));
@@ -74,7 +74,7 @@ class LatestMutationAccumulatorTest {
     }
 
     @Test
-    void shouldTakeMutationsAsOneFileWhenNoFileIsAnnounced() {
+    void shouldTakeMutationsAsOneWriterWhenNoWriterIsAnnounced() {
         LatestMutationAccumulator accumulator = new LatestMutationAccumulator(null);
 
         accumulator.accept(mutation("key", "a", 10, false));
@@ -84,7 +84,7 @@ class LatestMutationAccumulatorTest {
     }
 
     @Test
-    void shouldCompareFilesByFieldsWhenTimestampsCollideBetweenThem() {
+    void shouldCompareWritersByFieldsWhenTimestampsCollideBetweenThem() {
         IMapFileData[] first = {
             mutation("overwritten", "a", 10, false),
             mutation("overwritten", "c", 10, false),
@@ -98,18 +98,18 @@ class LatestMutationAccumulatorTest {
             mutation("updated", "c", 11, false)
         };
 
-        // The order in which the files are listed must not change the result.
-        for (IMapFileData[][] files : new IMapFileData[][][] {{first, second}, {second, first}}) {
+        // The order in which the writers are read must not change the result.
+        for (IMapFileData[][] writers : new IMapFileData[][][] {{first, second}, {second, first}}) {
             LatestMutationAccumulator accumulator = new LatestMutationAccumulator(null);
-            for (IMapFileData[] file : files) {
-                accumulator.startFile(new Path(file == first ? "region-a" : "region-b", "wal.txt"));
-                for (IMapFileData mutation : file) {
+            for (IMapFileData[] writer : writers) {
+                accumulator.startWriter(new Path(writer == first ? "region-a" : "region-b"));
+                for (IMapFileData mutation : writer) {
                     accumulator.accept(mutation);
                 }
             }
 
             Assertions.assertEquals(3, accumulator.size());
-            // "a" was overwritten in its own file, so only "c" is compared with "b".
+            // "a" was overwritten by its own writer, so only "c" is compared with "b".
             Assertions.assertEquals("b", value(latest(accumulator, "overwritten")));
             Assertions.assertTrue(latest(accumulator, "removed").isDeleted());
             Assertions.assertEquals("c", value(latest(accumulator, "updated")));
