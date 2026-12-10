@@ -672,6 +672,9 @@ public class LocalFileStorageTest {
      * checkpoint name is published, so an enumeration that reads the attributes of every entry can
      * observe a file that is already gone and fail the whole call, which loses the checkpoints that
      * are really there.
+     *
+     * <p>Both workers terminate: the reader loop has a deadline, and the writer is gated on the
+     * first enumeration so the loop cannot end without a single read.
      */
     @Test
     public void testReaderSurvivesConcurrentPublications() throws Exception {
@@ -680,12 +683,16 @@ public class LocalFileStorageTest {
         File jobDir = new File(storage.getStorageParentDirectory() + jobId);
         FileUtils.forceMkdir(jobDir);
         int publications = 300;
+        CountDownLatch readerEnumerated = new CountDownLatch(1);
         AtomicBoolean writerDone = new AtomicBoolean(false);
         AtomicReference<Throwable> writerFailure = new AtomicReference<>();
         Thread writer =
                 new Thread(
                         () -> {
                             try {
+                                Assertions.assertTrue(
+                                        readerEnumerated.await(30, TimeUnit.SECONDS),
+                                        "the reader must enumerate before the first publication");
                                 for (int checkpointId = 1;
                                         checkpointId <= publications;
                                         checkpointId++) {
@@ -708,14 +715,17 @@ public class LocalFileStorageTest {
         writer.start();
         try {
             int reads = 0;
-            while (!writerDone.get()) {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+            do {
                 storage.getAllCheckpoints(jobId);
                 storage.getLatestCheckpoint(jobId);
                 reads++;
-            }
+                readerEnumerated.countDown();
+            } while (!writerDone.get() && System.nanoTime() < deadline);
+            writer.join(TimeUnit.SECONDS.toMillis(30));
+            Assertions.assertFalse(writer.isAlive(), "the writer must terminate");
             Assertions.assertTrue(
                     reads > 0, "the reader must have enumerated while the writer ran");
-            writer.join(TimeUnit.SECONDS.toMillis(30));
             if (writerFailure.get() != null) {
                 throw new AssertionError("the writer failed", writerFailure.get());
             }
@@ -723,9 +733,150 @@ public class LocalFileStorageTest {
                     storage.getAllCheckpoints(jobId).isEmpty(),
                     "the published checkpoints must stay readable");
         } finally {
+            readerEnumerated.countDown();
             writerDone.set(true);
             storage.deleteCheckpoint(jobId);
         }
+    }
+
+    /**
+     * An entry that is listed and gone before the caller reads it must not fail the enumeration.
+     * The seam drives that interleaving deterministically instead of leaving it to the scheduler
+     * and the disk, and the committed checkpoints have to stay readable.
+     */
+    @Test
+    public void testEntryRemovedAfterDiscoveryKeepsTheCommittedCheckpoints() throws Exception {
+        String jobId = "vanished-entry-" + System.nanoTime();
+        AtomicBoolean injected = new AtomicBoolean(false);
+        LocalFileStorage storage =
+                new LocalFileStorage(null) {
+                    @Override
+                    File[] listDirectoryEntries(File directory) throws IOException {
+                        File[] entries = super.listDirectoryEntries(directory);
+                        if (!injected.compareAndSet(false, true)) {
+                            return entries;
+                        }
+                        // A checkpoint of another pipeline that a retention cycle removes right
+                        // after the directory was read.
+                        File vanished =
+                                new File(
+                                        directory,
+                                        System.currentTimeMillis()
+                                                + "-1-2-99."
+                                                + LocalFileStorage.FILE_FORMAT);
+                        FileUtils.touch(vanished);
+                        FileUtils.forceDelete(vanished);
+                        File[] withVanished = Arrays.copyOf(entries, entries.length + 1);
+                        withVanished[entries.length] = vanished;
+                        return withVanished;
+                    }
+                };
+        File jobDir = new File(storage.getStorageParentDirectory() + jobId);
+        FileUtils.forceMkdir(jobDir);
+        try {
+            for (int checkpointId = 1; checkpointId <= 2; checkpointId++) {
+                storage.storeCheckPoint(
+                        PipelineState.builder()
+                                .jobId(jobId)
+                                .pipelineId(1)
+                                .checkpointId(checkpointId)
+                                .states(new byte[0])
+                                .build());
+            }
+
+            Assertions.assertEquals(
+                    2,
+                    storage.getAllCheckpoints(jobId).size(),
+                    "an entry that disappeared after it was listed must not lose the committed"
+                            + " checkpoints");
+            Assertions.assertTrue(injected.get(), "the controlled removal must have been driven");
+            Assertions.assertEquals(
+                    1,
+                    storage.getLatestCheckpoint(jobId).size(),
+                    "the latest checkpoint of the committed pipeline must stay readable");
+            Assertions.assertEquals(
+                    2,
+                    storage.getLatestCheckpointByJobIdAndPipelineId(jobId, "1").getCheckpointId(),
+                    "the newest committed checkpoint must stay readable");
+        } finally {
+            storage.deleteCheckpoint(jobId);
+        }
+    }
+
+    /**
+     * A namespace that exists but cannot be enumerated must fail instead of reading as an empty
+     * history: a restore must not silently fall back to another source or start without the stored
+     * state, and a retention cycle must not report a deletion of checkpoints it never saw.
+     */
+    @Test
+    public void testUnreadableNamespaceIsNotAnEmptyHistory() throws Exception {
+        String jobId = "unreadable-namespace-" + System.nanoTime();
+        LocalFileStorage storage = new LocalFileStorage(null);
+        File jobDir = new File(storage.getStorageParentDirectory() + jobId);
+        FileUtils.forceMkdir(jobDir);
+        try {
+            for (int checkpointId = 1; checkpointId <= 2; checkpointId++) {
+                storage.storeCheckPoint(
+                        PipelineState.builder()
+                                .jobId(jobId)
+                                .pipelineId(1)
+                                .checkpointId(checkpointId)
+                                .states(new byte[0])
+                                .build());
+            }
+
+            // Probe that this environment really refuses to enumerate a directory; a privileged
+            // user would make the failure impossible to produce.
+            Assertions.assertTrue(jobDir.setReadable(false, false));
+            boolean listingRefused;
+            try {
+                listingRefused = jobDir.list() == null;
+            } finally {
+                jobDir.setReadable(true, false);
+            }
+            Assumptions.assumeTrue(
+                    listingRefused, "this environment cannot produce a real listing failure");
+
+            Assertions.assertTrue(jobDir.setReadable(false, false));
+            Assertions.assertThrows(
+                    CheckpointStorageException.class, () -> storage.getAllCheckpoints(jobId));
+            Assertions.assertThrows(
+                    CheckpointStorageException.class, () -> storage.getLatestCheckpoint(jobId));
+            Assertions.assertThrows(
+                    CheckpointStorageException.class,
+                    () -> storage.getLatestCheckpointByJobIdAndPipelineId(jobId, "1"));
+            Assertions.assertThrows(
+                    CheckpointStorageException.class,
+                    () -> storage.getCheckpointsByJobIdAndPipelineId(jobId, "1"));
+            // The retention ledger may only drop the ids of a deletion that really happened.
+            Assertions.assertThrows(
+                    CheckpointStorageException.class,
+                    () -> storage.deleteCheckpoint(jobId, "1", Arrays.asList("1", "2")));
+
+            Assertions.assertTrue(jobDir.setReadable(true, false));
+            Assertions.assertEquals(
+                    2,
+                    storage.getCheckpointsByJobIdAndPipelineId(jobId, "1").size(),
+                    "a failed enumeration must neither delete nor hide the checkpoints");
+        } finally {
+            jobDir.setReadable(true, false);
+            storage.deleteCheckpoint(jobId);
+        }
+    }
+
+    /** A namespace that does not exist holds no checkpoint and still reads as an empty history. */
+    @Test
+    public void testMissingNamespaceStillReadsAsAnEmptyHistory() throws Exception {
+        String jobId = "missing-namespace-" + System.nanoTime();
+        LocalFileStorage storage = new LocalFileStorage(null);
+        Assertions.assertFalse(new File(storage.getStorageParentDirectory() + jobId).exists());
+
+        Assertions.assertTrue(storage.getAllCheckpoints(jobId).isEmpty());
+        Assertions.assertTrue(storage.getLatestCheckpoint(jobId).isEmpty());
+        Assertions.assertNull(storage.getLatestCheckpointByJobIdAndPipelineId(jobId, "1"));
+        Assertions.assertTrue(storage.getCheckpointsByJobIdAndPipelineId(jobId, "1").isEmpty());
+        // A retention retry whose files are already gone must stay idempotent.
+        storage.deleteCheckpoint(jobId, "1", Collections.singletonList("1"));
     }
 
     @AfterAll

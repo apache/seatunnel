@@ -54,6 +54,15 @@ writers of *different* processes can still replace each other's checkpoint name,
 behaviour `localfile` had before the temporary file was introduced; use a namespace that supports
 hard links, or the `hdfs` plugin, when that guarantee matters.
 
+#### How `localfile` reads a namespace it cannot enumerate
+
+A job directory that does not exist holds no checkpoint and reads as an empty history. A job
+directory that exists but cannot be enumerated is a different situation: every read of it fails with
+a `CheckpointStorageException` instead of returning an empty history, so a restore never silently
+falls back to another restore source or starts without the stored state, and a retention cycle keeps
+the checkpoint ids it could not verify for the next cycle instead of reporting a deletion that never
+happened.
+
 #### Credentials from environment variables
 
 Object storage credentials can be supplied by the cloud SDK from environment variables. Set

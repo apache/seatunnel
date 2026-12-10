@@ -34,8 +34,11 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.DirectoryIteratorException;
+import java.nio.file.DirectoryStream;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
@@ -292,16 +295,30 @@ public class LocalFileStorage extends AbstractCheckpointStorage {
      * there. A file that disappears after it was listed is handled by the caller, which already
      * skips a checkpoint it cannot read.
      *
+     * <p>Only a namespace that does not exist holds no checkpoint and reads as an empty result. A
+     * namespace that exists but cannot be enumerated is a different situation and is propagated as
+     * a {@link CheckpointStorageException}: an empty result would let a restore silently fall back
+     * to another source or start without the stored state, and it would let a retention cycle
+     * report a successful deletion of checkpoints it never saw, so the coordinator would forget the
+     * ids it has to retry.
+     *
      * @param directory the job directory of the namespace
      * @param recursive whether the sub directories are searched as well
      * @return the checkpoint files whose names were read from the directory
+     * @throws CheckpointStorageException if the directory exists but cannot be enumerated
      */
-    private static Collection<File> listCheckpointFiles(File directory, boolean recursive) {
+    private Collection<File> listCheckpointFiles(File directory, boolean recursive)
+            throws CheckpointStorageException {
         Collection<File> checkpointFiles = new ArrayList<>();
-        File[] entries = directory.listFiles();
-        if (entries == null) {
-            // The namespace does not exist or cannot be read, so it holds no checkpoint.
+        File[] entries;
+        try {
+            entries = listDirectoryEntries(directory);
+        } catch (NoSuchFileException e) {
+            // The namespace does not exist, so it holds no checkpoint.
             return checkpointFiles;
+        } catch (IOException e) {
+            throw new CheckpointStorageException(
+                    "Failed to list the checkpoint directory " + directory.getAbsolutePath(), e);
         }
         for (File entry : entries) {
             if (entry.getName().endsWith(CHECKPOINT_FILE_SUFFIX)) {
@@ -311,6 +328,31 @@ public class LocalFileStorage extends AbstractCheckpointStorage {
             }
         }
         return checkpointFiles;
+    }
+
+    /**
+     * Reads the entry names of a directory without reading the attributes of an entry, so an entry
+     * that disappears while the directory is read cannot fail the enumeration. A directory that
+     * cannot be opened or read fails with an {@link IOException}, which keeps a namespace that
+     * exists but is unreadable distinguishable from a namespace that does not exist.
+     *
+     * <p>Kept package-private and overridable so a test can drive the interleaving of a publication
+     * and an enumeration.
+     *
+     * @param directory the directory whose entries are read
+     * @return the entries of the directory
+     * @throws IOException if the directory cannot be opened or read
+     */
+    File[] listDirectoryEntries(File directory) throws IOException {
+        List<File> entries = new ArrayList<>();
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(directory.toPath())) {
+            for (Path entry : stream) {
+                entries.add(entry.toFile());
+            }
+        } catch (DirectoryIteratorException e) {
+            throw e.getCause();
+        }
+        return entries.toArray(new File[0]);
     }
 
     @Override
