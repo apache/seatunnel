@@ -53,6 +53,14 @@ The HTTP path of the metadata lake, for example `http://localhost:8090/api/metal
 
 This parameter configures the parallelism of source and sink.
 
+### read_limit.rows_per_second
+
+The per-parallelism row limit per second for reading data from the source. When set in `env`, each source reader emits at most this many rows per second, throttling the whole pipeline's read rate. Not set (default) means no row-rate limit.
+
+### read_limit.bytes_per_second
+
+The per-parallelism bytes limit per second for reading data from the source. When set in `env`, each source reader emits at most this many bytes per second, throttling the whole pipeline's read rate. Not set (default) means no bytes-rate limit.
+
 ### shade.identifier
 
 Specify the method of encryption, if you didn't have the requirement for encrypting or decrypting config files, this option can be ignored.

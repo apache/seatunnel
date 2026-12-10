@@ -18,11 +18,21 @@ The old configuration name `source_table_name` is deprecated, please migrate to 
 | Name          | Type   | Required | Default | Description                                                                                                                                                                                                                                                                                                                                  |
 |---------------|--------|----------|---------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | plugin_input | list | Required for complex Zeta jobs | - | Upstream dataset name or list of names. |
+| multi_table_sink_replica | Int | No       | 1       | The replica number of the multi-table sink writer: when a sink writes multiple tables, each table is handled by this many writer replicas concurrently. Must be at least 1. |
+| table_options | Map | No       | -       | Sink-specific table options applied when the target table is auto-created during SaveMode. Allowed keys and semantics are defined and validated by each sink connector (and its database dialect); see the connector documentation for supported options. |
 | metadata_datasource_id | String | No       | -       | The data source ID for retrieving connection configuration from Metadata Center. When specified, the connector will fetch connection details (e.g., URL, username, password) from the external metadata service instead of using direct configuration. See [Metadata SPI](../../introduction/concepts/metadata-spi.md) for more information. |
 
 ### plugin_input [list]
 
 Set `plugin_input` to a dataset name (a string) or an array of names declared by upstream sources or transforms using `plugin_output`. Zeta unions compatible inputs when several datasets are selected.
+
+### multi_table_sink_replica [int]
+
+The replica number of the multi-table sink writer. When the sink writes multiple tables, each table is handled by this many writer replicas concurrently. Must be at least `1`; smaller values fail validation. Larger values increase per-table write parallelism but also increase resource usage, and can hit writer-side write conflicts on systems that only tolerate a single writer per table.
+
+### table_options [map]
+
+Sink-specific table options passed to the target table when it is auto-created during SaveMode (the DDL phase, e.g. `schema_save_mode = CREATE_SCHEMA_WHEN_NOT_EXIST`). They do not affect runtime INSERT/UPSERT statements and do not run `ALTER TABLE` on existing tables. Which keys are accepted and how they are applied is decided by each sink connector and its database dialect; unsupported keys are rejected early via option-rule validation at job submission. See the connector documentation for supported options (for example, the JDBC sink's `table_options` section).
 
 ### metadata_datasource_id [string]
 
