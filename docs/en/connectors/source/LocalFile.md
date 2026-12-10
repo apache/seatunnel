@@ -82,6 +82,7 @@ For bounded Zeta jobs, restore resumes pending file splits after readers registe
 | archive_compress_codec     | string  | no       | none                                 |
 | encoding                   | string  | no       | UTF-8                                |
 | null_format                | string  | no       | -                                    |
+| csv_blank_string_as_null   | boolean | no       | false                                |
 | binary_chunk_size          | int     | no       | 1024                                 |
 | binary_complete_file_mode  | boolean | no       | false                                |
 | markdown_rag_metadata_enabled | boolean | no    | false                                |
@@ -488,10 +489,14 @@ The encoding of the file to read. This param will be parsed by `Charset.forName(
 ### null_format [string]
 
 Used when `file_format_type` is `text` or `csv`. Defines which field value represents null.
-For CSV with a configured `schema.columns[].defaultValue`, a matching `null_format` value or a column absent from the file header uses that default. An empty CSV field still produces null unless it matches `null_format`; columns without a default keep their existing behavior. A whitespace-only value in a STRING column is preserved as data unless it exactly matches the configured `null_format`.
+For CSV with a configured `schema.columns[].defaultValue`, a matching `null_format` value or a column absent from the file header uses that default. An empty CSV field still produces null unless it matches `null_format`; columns without a default keep their existing behavior. A whitespace-only value in a top-level STRING column is preserved as data unless it exactly matches the configured `null_format`; STRING elements nested in `ARRAY`/`MAP`/`ROW` columns still become null.
 CSV defaults are validated when the reader is created. DATE and TIMESTAMP defaults may use a different supported format from the file data.
 
 e.g: `\N`
+
+### csv_blank_string_as_null [boolean]
+
+Only used when `file_format_type` is `csv`. When `true`, whitespace-only values in top-level STRING columns are read as null instead of being preserved as data. Empty fields are always read as null. Default is `false`.
 
 ### binary_chunk_size [int]
 

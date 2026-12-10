@@ -7,9 +7,9 @@ You need to check this document before you upgrade to related version.
 
 ### CSV file source: a whitespace-only STRING value is no longer read as null
 
-- **Affected jobs**: CSV file sources that read whitespace-only values (for example a single space) into `string` columns and relied on the previous conversion of those values to `null`.
-- **Behavior change**: The CSV deserializer used to turn every blank field into `null`. A non-empty whitespace-only value in a `string` column is now preserved as data. Empty fields, whitespace-only fields in non-string columns, and fields that exactly match the configured `null_format` keep their previous handling; in particular, an exact `null_format` match is still resolved to the configured column default or `null` before the preservation rule applies.
-- **Migration Guide**: If a job depends on whitespace-only `string` values becoming `null`, normalize or filter them upstream (for example in a SQL transform), or make that exact value the configured `null_format`. Other whitespace forms are not affected by the marker unless they match it exactly. (#12934)
+- **Affected jobs**: CSV file sources (`LocalFile`, `HdfsFile`, `S3File`, `OssFile`, `OssJindoFile`, `CosFile`, `GcsFile`, `BosFile`, `ObsFile`, `FtpFile`, `SftpFile` and `SmbFile`) that read whitespace-only values (for example a single space) into `string` columns and relied on the previous conversion of those values to `null`.
+- **Behavior change**: The CSV deserializer used to turn every blank field into `null`. A non-empty whitespace-only value in a top-level `string` column is now preserved as data. Whitespace here means spaces, tabs and line breaks (`StringUtils.isBlank`), and unquoted padding such as `a,   ,c` is affected the same way as a quoted value because the CSV parser does not trim fields. Empty fields, whitespace-only fields in non-string columns, and STRING elements nested in `ARRAY`/`MAP`/`ROW` columns keep the previous blank-to-null handling. An exact `null_format` match is still resolved to the configured column default or `null` before this rule applies, and `null_format` matches exactly one value, so it cannot restore the previous behavior for other whitespace forms.
+- **Migration Guide**: Set `csv_blank_string_as_null = true` in the CSV file source to restore the previous blank-to-null behavior for every whitespace form. (#12934)
 
 ### File connectors: ORC ZSTD output requires compatible readers
 

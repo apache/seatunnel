@@ -70,7 +70,8 @@ import ChangeLog from '../changelog/connector-file-gcs.md';
 | archive_compress_codec | string | 否 | `none` | 归档压缩编码。 |
 | enable_file_split | boolean | 否 | `false` | 为未压缩的 text、CSV、JSON 和 Parquet 文件启用逻辑切分。 |
 | file_split_size | long | 条件必填 | `134217728` | `enable_file_split=true` 时的切分大小，单位为字节。 |
-| null_format | string | 否 | - | 表示空值的文本。 |
+| null_format | string | 否 | - | 表示空值的文本。顶层 STRING 列中的纯空白值会作为数据保留，除非它与配置的 `null_format` 完全匹配；嵌套在 `ARRAY`/`MAP`/`ROW` 列中的 STRING 元素仍读取为 null。 |
+| csv_blank_string_as_null | boolean | 否 | false | 仅当 `file_format_type` 为 `csv` 时使用。为 `true` 时，顶层 STRING 列中的纯空白值读取为 null，而不是作为数据保留。空字段始终读取为 null。 |
 | binary_chunk_size | int | 否 | 1024 | 仅在 file_format_type 为 binary 时使用。读取二进制文件的块大小（以字节为单位）。较大的值可能会提高大文件的性能，但会使用更多内存。 |
 | binary_complete_file_mode | boolean | 否 | false | 仅在 file_format_type 为 binary 时使用。是否将完整文件作为单个块读取，而不是分割成块。 |
 | quote_char | string | 否 | `"` | CSV 引号字符。 |

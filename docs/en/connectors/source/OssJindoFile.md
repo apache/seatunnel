@@ -86,7 +86,8 @@ It only supports hadoop version **2.9.X+**.
 | compress_codec             | string  | no       | none                        | The compression codec used when reading files. |
 | archive_compress_codec     | string  | no       | none                        | The archive compression codec used when reading archive files. |
 | encoding                   | string  | no       | UTF-8                       | The character encoding used when reading `json`, `text`, `csv` or `xml` files. |
-| null_format                | string  | no       | -                           | Only used when `file_format_type` is `text` or `csv`; specifies the string that should be parsed as `null`. |
+| null_format                | string  | no       | -                           | Used when `file_format_type` is `text` or `csv`. Defines which field value represents null. For CSV with a configured `schema.columns[].defaultValue`, a matching `null_format` value or a column absent from the file header uses that default. An empty CSV field still produces null unless it matches `null_format`; columns without a default keep their existing behavior. A whitespace-only value in a top-level STRING column is preserved as data unless it exactly matches the configured `null_format`; STRING elements nested in `ARRAY`/`MAP`/`ROW` columns still become null. CSV defaults are converted to the column type when the reader is created. A default that cannot be converted fails the job even if no field needs it. DATE and TIMESTAMP defaults may use a different supported format from the file data. e.g. `\N` |
+| csv_blank_string_as_null   | boolean | no       | false                       | Only used when `file_format_type` is `csv`. When `true`, whitespace-only values in top-level STRING columns are read as null instead of being preserved as data. Empty fields are always read as null. |
 | binary_chunk_size          | int     | no       | 1024                        | Only used when `file_format_type` is binary. The chunk size (in bytes) for reading binary files. Default is 1024 bytes. Larger values may improve performance for large files but use more memory. |
 | binary_complete_file_mode  | boolean | no       | false                       | Only used when `file_format_type` is binary. Whether to read the complete file as a single chunk instead of splitting it into chunks. |
 | common-options             |         | no       | -                           | Source plugin common parameters, please refer to [Source Common Options](../common-options/source-common-options.md) for details. |
@@ -484,10 +485,14 @@ The encoding of the file to read. This param will be parsed by `Charset.forName(
 ### null_format [string]
 
 Used when `file_format_type` is `text` or `csv`. Defines which field value represents null.
-For CSV with a configured `schema.columns[].defaultValue`, a matching `null_format` value or a column absent from the file header uses that default. An empty CSV field still produces null unless it matches `null_format`; columns without a default keep their existing behavior. A whitespace-only value in a STRING column is preserved as data unless it exactly matches the configured `null_format`.
+For CSV with a configured `schema.columns[].defaultValue`, a matching `null_format` value or a column absent from the file header uses that default. An empty CSV field still produces null unless it matches `null_format`; columns without a default keep their existing behavior. A whitespace-only value in a top-level STRING column is preserved as data unless it exactly matches the configured `null_format`; STRING elements nested in `ARRAY`/`MAP`/`ROW` columns still become null.
 CSV defaults are converted to the column type when the reader is created. A default that cannot be converted fails the job even if no field needs it. DATE and TIMESTAMP defaults may use a different supported format from the file data.
 
 e.g: `\N`
+
+### csv_blank_string_as_null [boolean]
+
+Only used when `file_format_type` is `csv`. When `true`, whitespace-only values in top-level STRING columns are read as null instead of being preserved as data. Empty fields are always read as null. Default is `false`.
 
 ### file_filter_modified_start [string]
 
