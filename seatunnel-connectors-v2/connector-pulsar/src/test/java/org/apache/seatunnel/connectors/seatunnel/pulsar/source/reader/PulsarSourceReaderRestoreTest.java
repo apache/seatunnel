@@ -59,6 +59,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 class PulsarSourceReaderRestoreTest {
@@ -231,6 +236,70 @@ class PulsarSourceReaderRestoreTest {
                 Arrays.asList(
                         collector.records.get(0).getTableId(),
                         collector.records.get(1).getTableId()));
+    }
+
+    @Test
+    void shouldSignalNoMoreElementsWhenSplitsFinishConcurrently() throws Exception {
+        int threads = 2;
+        int splitsPerThread = 1000;
+        TablePath tablePath = TablePath.of("db.orders");
+        // The reader asks for the boundedness right before it marks a split as finished. Waiting
+        // here for the other thread makes both mark a split at the same time. It is a busy wait
+        // because threads that are woken up continue too far apart.
+        AtomicInteger arrived = new AtomicInteger();
+        TestingReaderContext context =
+                new TestingReaderContext() {
+                    @Override
+                    public Boundedness getBoundedness() {
+                        int round = arrived.getAndIncrement() / threads;
+                        while (arrived.get() < (round + 1) * threads) {
+                            if (Thread.currentThread().isInterrupted()) {
+                                throw new IllegalStateException("The other thread stopped");
+                            }
+                        }
+                        return super.getBoundedness();
+                    }
+                };
+        TestingPulsarSourceReader reader =
+                new TestingPulsarSourceReader(
+                        context, Collections.singletonMap(tablePath, createMetadata(tablePath)));
+        List<PulsarPartitionSplit> splits = new ArrayList<>();
+        for (int i = 0; i < threads * splitsPerThread; i++) {
+            splits.add(
+                    new PulsarPartitionSplit(
+                            new TopicPartition("persistent://public/default/orders", i),
+                            StopCursor.never(),
+                            null,
+                            tablePath));
+        }
+        reader.addSplits(splits);
+        reader.handleNoMoreSplits();
+
+        ExecutorService executor = Executors.newFixedThreadPool(threads);
+        try {
+            List<Future<?>> futures = new ArrayList<>();
+            for (int i = 0; i < threads; i++) {
+                List<PulsarPartitionSplit> owned =
+                        splits.subList(i * splitsPerThread, (i + 1) * splitsPerThread);
+                futures.add(
+                        executor.submit(
+                                () ->
+                                        owned.forEach(
+                                                split ->
+                                                        reader.handleNoMoreElements(
+                                                                split.splitId(),
+                                                                MessageId.earliest))));
+            }
+            for (Future<?> future : futures) {
+                future.get(30, TimeUnit.SECONDS);
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+
+        reader.pollNext(new TestingCollector());
+
+        Assertions.assertEquals(1, context.noMoreElementSignals);
     }
 
     @Test
@@ -512,7 +581,7 @@ class PulsarSourceReaderRestoreTest {
         }
     }
 
-    private static final class TestingReaderContext implements SourceReader.Context {
+    private static class TestingReaderContext implements SourceReader.Context {
 
         private int noMoreElementSignals;
 
