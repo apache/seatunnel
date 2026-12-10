@@ -213,8 +213,9 @@ MySQL JDBC Sink 现在直接绑定 SeaTunnel `TIMESTAMP`（`LocalDateTime`），
 - **行为变更：恢复时会再次提交所恢复 checkpoint 的事务，否则恢复失败**
   - **影响组件**：Kafka Sink（`semantics = EXACTLY_ONCE`）与 Doris Sink（`sink.enable-2pc = true`）。两个 Sink 现在通过 `createAggregatedCommitter()` 而不是 `createCommitter()` 返回提交器，聚合提交信息分别为 `KafkaAggregatedCommitInfo` 和新增的 `DorisAggregatedCommitInfo`。`DorisSink` 的第四个类型参数由 `DorisCommitInfo` 改为 `DorisAggregatedCommitInfo`。在 Flink 和 Spark 上，提交现在也通过聚合提交器执行。
   - **描述**：这些 Sink 以前从任务内存中提交 checkpoint 的事务。当该提交失败，或任务在提交前停止时，恢复后的作业从该 checkpoint 之后继续运行，这些事务永远不会被提交，其数据因此丢失。现在每个 checkpoint 都会保存提交信息，Zeta 引擎从该 checkpoint 恢复时（自动恢复或使用 `-r`）会再次提交这些事务。
-  - **影响**：外部系统已经提交过的事务视为已提交，数据仍保持精确一次。外部系统已不再识别的事务（Kafka：transactional id 已过期；Doris：not found）会记录警告并跳过，与 JDBC Sink 对 XA 事务的处理一致，因此仍可从较早的 checkpoint 恢复。已中止、已超时（Kafka）或已取消（Doris）的事务现在会导致恢复失败，而不是在缺少这些数据的情况下继续运行。本变更之前写入的 checkpoint 恢复时没有需要再次提交的事务，3.1.0 保存的作业计划仍可加载。
-  - **迁移指南**：无需修改配置。对于 Kafka，请让 `transaction.timeout.ms` 长于一次恢复可能花费的时间，以便再次提交时所恢复 checkpoint 的事务仍处于打开状态。
+  - **影响**：外部系统已经提交过的事务视为已提交，数据仍保持精确一次。已中止、已超时（Kafka）或已取消（Doris）的事务现在会导致恢复失败，而不是在缺少这些数据的情况下继续运行。外部系统已不再识别的事务（Kafka：transactional id 已过期；Doris：not found）同样会导致恢复失败，因为外部系统已无法判断该事务是已提交还是已中止，所以从更早的 checkpoint 恢复会失败。在 Zeta 上，本变更之前写入的 checkpoint 恢复时没有需要再次提交的事务，3.1.0 保存的作业计划仍可加载。
+  - **Flink**：使用 3.1.0 在 Flink 1.13 或 1.15 上生成的 savepoint 可以直接恢复。如果其中的事务仍待提交，恢复后的作业会提交它们。在 Flink 1.15 至 1.18 上，一个 checkpoint 的事务现在可能晚一个 checkpoint 提交，即在下一个 checkpoint 完成时提交，因此其数据会更晚可见。
+  - **迁移指南**：无需修改配置。对于 Kafka，请让 `transaction.timeout.ms` 长于一次恢复或升级可能花费的时间，以便再次提交时所恢复 checkpoint 的事务仍处于打开状态。在 Flink 1.15 至 1.18 上，请再加上两个 checkpoint 间隔。如果恢复因事务已不再被识别而失败，请先在 Kafka 或 Doris 中核对数据，再不从该 checkpoint 恢复而直接启动作业。
 
 ### JSON 格式：`ARRAY` 与 `MAP` 字段拒绝容器类型不匹配的值
 

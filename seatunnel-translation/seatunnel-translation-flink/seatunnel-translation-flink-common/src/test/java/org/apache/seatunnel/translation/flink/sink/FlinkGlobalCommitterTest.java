@@ -17,7 +17,13 @@
 
 package org.apache.seatunnel.translation.flink.sink;
 
+import org.apache.seatunnel.api.serialization.DefaultSerializer;
+import org.apache.seatunnel.api.sink.SeaTunnelSink;
 import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.translation.flink.serialization.CommitWrapperSerializer;
+
+import org.apache.flink.core.io.SimpleVersionedSerializer;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -25,7 +31,9 @@ import org.junit.jupiter.api.Test;
 import java.util.Collections;
 import java.util.List;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -154,5 +162,38 @@ class FlinkGlobalCommitterTest {
         verify(delegate).restoreCommit(Collections.singletonList(retry));
         verify(delegate).commit(Collections.singletonList(equalLive));
         committer.close();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void testGlobalCommittableSerializerReadsTheStateOfTheSinkCommitter() throws Exception {
+        SinkAggregatedCommitter<String, String> delegate = mock(SinkAggregatedCommitter.class);
+        when(delegate.combine(Collections.singletonList("txn-1"))).thenReturn("combined");
+        SeaTunnelSink<SeaTunnelRow, Void, String, String> sink = mock(SeaTunnelSink.class);
+        when(sink.createAggregatedCommitter()).thenReturn(java.util.Optional.of(delegate));
+        when(sink.getCommitInfoSerializer())
+                .thenReturn(java.util.Optional.of(new DefaultSerializer<>()));
+        when(sink.getAggregatedCommitInfoSerializer())
+                .thenReturn(java.util.Optional.of(new DefaultSerializer<>()));
+        SimpleVersionedSerializer<String> serializer =
+                new FlinkSink<SeaTunnelRow, String, Void, String>(sink, Collections.emptyList(), 1)
+                        .getGlobalCommittableSerializer()
+                        .get();
+
+        // state written by the global committer is read as before
+        Assertions.assertEquals(
+                "aggregated", serializer.deserialize(0, serializer.serialize("aggregated")));
+        verify(delegate, never()).combine(any());
+
+        // state written by the sink committer of a release that had no aggregated committer
+        byte[] committerState =
+                new CommitWrapperSerializer<>(new DefaultSerializer<String>())
+                        .serialize(new CommitWrapper<>("txn-1"));
+        Assertions.assertEquals("combined", serializer.deserialize(0, committerState));
+
+        // anything else still fails
+        Assertions.assertThrows(
+                RuntimeException.class,
+                () -> serializer.deserialize(0, new byte[] {0, 0, 0, 9, 1}));
     }
 }

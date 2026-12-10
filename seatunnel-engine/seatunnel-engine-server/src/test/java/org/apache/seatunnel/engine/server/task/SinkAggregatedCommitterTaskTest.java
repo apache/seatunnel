@@ -29,6 +29,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
+import java.io.IOException;
 import java.lang.reflect.Field;
 import java.util.Collections;
 import java.util.List;
@@ -254,6 +255,28 @@ public class SinkAggregatedCommitterTaskTest {
 
         Mockito.verify(mockAggregatedCommitter).restoreCommit(Collections.emptyList());
         Assertions.assertTrue(((CompletableFuture<?>) restoreCompleteField.get(task)).isDone());
+    }
+
+    /**
+     * The committer cannot commit the restored checkpoint's commit info again, for example because
+     * the transaction's outcome is unknown. The restore must fail and stay incomplete, so the job
+     * does not move past that checkpoint.
+     */
+    @Test
+    void testRestoreFailsWhenTheRestoredCommitInfoCannotBeCommitted() throws Exception {
+        Mockito.when(mockAggregatedCommitter.restoreCommit(Mockito.anyList()))
+                .thenThrow(new IOException("outcome unknown"));
+        Field restoreCompleteField = AbstractTask.class.getDeclaredField("restoreComplete");
+        restoreCompleteField.setAccessible(true);
+        restoreCompleteField.set(task, new CompletableFuture<Void>());
+
+        IOException e =
+                Assertions.assertThrows(
+                        IOException.class,
+                        () -> task.restoreState(Collections.singletonList(null)));
+
+        Assertions.assertEquals("outcome unknown", e.getMessage());
+        Assertions.assertFalse(((CompletableFuture<?>) restoreCompleteField.get(task)).isDone());
     }
 
     private ConcurrentMap<Long, List<String>> getCommitInfoCache() throws Exception {

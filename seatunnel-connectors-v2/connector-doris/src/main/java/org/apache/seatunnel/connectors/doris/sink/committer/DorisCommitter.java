@@ -109,11 +109,11 @@ public class DorisCommitter
      * Commits the pre-committed transactions of a restored checkpoint again.
      *
      * <p>{@link #commit(List)} accepts a transaction that Doris reports as committed and then waits
-     * until its load label is VISIBLE, so a transaction committed before the restore passes. A
-     * transaction that Doris reports as not found, which happens once Doris has removed an old
-     * transaction, is treated as already resolved and skipped with a warning, so restoring an old
-     * checkpoint still works. An aborted or cancelled transaction makes it throw, so the restore
-     * fails instead of dropping the checkpoint's rows.
+     * until its load label is VISIBLE, so a transaction committed before the restore passes. An
+     * aborted or cancelled transaction makes it throw. Doris removes a finished transaction and its
+     * label together once they expire, and then reports the transaction as not found, so it cannot
+     * tell whether the transaction was committed or aborted. That also makes it throw, so the
+     * restore fails instead of moving past rows that may not be visible.
      */
     @Override
     public List<DorisAggregatedCommitInfo> restoreCommit(
@@ -125,10 +125,15 @@ public class DorisCommitter
                 if (!isTransactionNotFound(commitInfo, e)) {
                     throw e;
                 }
-                log.warn(
-                        "Doris transaction {} of the restored checkpoint is no longer known to "
-                                + "Doris, treating it as already resolved",
-                        commitInfo.getTxbID(),
+                throw new DorisConnectorException(
+                        DorisConnectorErrorCode.COMMIT_FAILED,
+                        "Doris transaction "
+                                + commitInfo.getTxbID()
+                                + " (label "
+                                + commitInfo.getLabel()
+                                + ") of the restored checkpoint is no longer known to Doris, so "
+                                + "it is unknown whether it was committed or aborted. Start the "
+                                + "job without this checkpoint once its rows are checked in Doris",
                         e);
             }
         }

@@ -689,7 +689,7 @@ sink {
 
 `sink.label-prefix` 必须全局唯一，以避免重试或重启时出现 label 冲突；同一作业的多个 sub-writer 由连接器自动区分。
 
-使用 `sink.enable-2pc = true` 时，每个 checkpoint 还会保存其 pre-committed 事务的提交信息。Zeta 引擎从 checkpoint 恢复作业时（自动恢复或使用 `-r`），会再次提交该 checkpoint 的事务，因此提交失败或未执行的事务不会丢失。Doris 报告为已提交或已可见（visible）的事务视为已提交。Doris 报告为 not found 的事务（Doris 已清理旧事务时会出现）会记录警告并跳过。已中止（aborted）或已取消（cancelled）的事务会导致恢复失败。
+使用 `sink.enable-2pc = true` 时，每个 checkpoint 还会保存其 pre-committed 事务的提交信息。Zeta 引擎从 checkpoint 恢复作业时（自动恢复或使用 `-r`），会再次提交该 checkpoint 的事务，因此提交失败或未执行的事务不会丢失。Doris 报告为已提交或已可见（visible）的事务视为已提交。已中止（aborted）或已取消（cancelled）的事务会导致恢复失败。Doris 报告为 not found 的事务同样会导致恢复失败：已结束的事务过期后，Doris 会将其与 label 一起清理，因此已无法判断该事务是已提交还是已中止。如需继续，请先在 Doris 中核对数据，再不从该 checkpoint 恢复而直接启动作业。
 
 ### 为什么出现"Label already exists"错误？
 

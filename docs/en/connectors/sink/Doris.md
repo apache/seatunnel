@@ -692,7 +692,7 @@ sink {
 
 The `sink.label-prefix` must be unique per job to avoid label conflicts when retrying or restarting. Sub-writers of one job are disambiguated automatically by the connector.
 
-With `sink.enable-2pc = true`, each checkpoint also stores the commit information of its pre-committed transactions. When the Zeta engine restores a job from a checkpoint, automatically or with `-r`, it commits the transactions of that checkpoint again, so a commit that failed or never ran is not lost. A transaction that Doris reports as already committed or visible counts as committed. A transaction that Doris reports as not found, which happens once Doris has removed an old transaction, is skipped with a warning. An aborted or cancelled transaction fails the restore.
+With `sink.enable-2pc = true`, each checkpoint also stores the commit information of its pre-committed transactions. When the Zeta engine restores a job from a checkpoint, automatically or with `-r`, it commits the transactions of that checkpoint again, so a commit that failed or never ran is not lost. A transaction that Doris reports as already committed or visible counts as committed. An aborted or cancelled transaction fails the restore. A transaction that Doris reports as not found also fails the restore: Doris removes a finished transaction together with its label once they expire, so it can no longer tell whether the transaction was committed or aborted. To go on after that, check the rows in Doris and start the job without the checkpoint.
 
 ### Why do I get a "Label already exists" error?
 

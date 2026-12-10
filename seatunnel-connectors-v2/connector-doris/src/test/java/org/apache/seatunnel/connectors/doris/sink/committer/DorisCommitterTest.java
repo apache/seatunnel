@@ -424,11 +424,11 @@ public class DorisCommitterTest {
     }
 
     /**
-     * Doris no longer knows an old transaction. Like the JDBC sink for XA transactions, the restore
-     * treats it as already resolved, so restoring an old checkpoint still works.
+     * Doris no longer knows an old transaction, so it cannot tell whether it was committed or
+     * aborted. The restore fails instead of moving past rows that may not be visible.
      */
     @Test
-    void testRestoreCommitSkipsATransactionDorisNoLongerKnows() throws IOException {
+    void testRestoreCommitFailsForATransactionDorisNoLongerKnows() throws IOException {
         CloseableHttpClient httpClient = mock(CloseableHttpClient.class);
         CloseableHttpResponse notFound =
                 responseWithStatus(
@@ -443,13 +443,19 @@ public class DorisCommitterTest {
         DorisCommitter committer =
                 new DorisCommitter(createSinkConfig(true, true), httpClient, attempts -> {});
 
+        DorisConnectorException exception =
+                Assertions.assertThrows(
+                        DorisConnectorException.class,
+                        () ->
+                                committer.restoreCommit(
+                                        oneCheckpoint(
+                                                new DorisCommitInfo(
+                                                        "fe1:8030", "test_db", 15L, "job_label"))));
         Assertions.assertTrue(
-                committer
-                        .restoreCommit(
-                                oneCheckpoint(
-                                        new DorisCommitInfo(
-                                                "fe1:8030", "test_db", 15L, "job_label")))
-                        .isEmpty());
+                exception.getMessage().contains("transaction 15 (label job_label)"),
+                exception.getMessage());
+        Assertions.assertTrue(
+                exception.getMessage().contains("no longer known"), exception.getMessage());
         verify(httpClient, times(1)).execute(any(HttpUriRequest.class), any(HttpContext.class));
     }
 

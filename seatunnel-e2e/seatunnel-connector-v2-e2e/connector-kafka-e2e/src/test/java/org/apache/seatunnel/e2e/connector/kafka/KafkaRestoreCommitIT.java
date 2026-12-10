@@ -20,6 +20,7 @@ package org.apache.seatunnel.e2e.connector.kafka;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.connectors.seatunnel.kafka.sink.KafkaInternalProducer;
 import org.apache.seatunnel.connectors.seatunnel.kafka.sink.KafkaSinkCommitter;
+import org.apache.seatunnel.connectors.seatunnel.kafka.sink.KafkaTransactionSender;
 import org.apache.seatunnel.connectors.seatunnel.kafka.state.KafkaAggregatedCommitInfo;
 import org.apache.seatunnel.connectors.seatunnel.kafka.state.KafkaCommitInfo;
 import org.apache.seatunnel.e2e.common.TestResource;
@@ -66,7 +67,7 @@ import static org.awaitility.Awaitility.await;
  * transaction of a restored checkpoint can be in. Zeta calls it on every restore, so the outcome
  * decides between exactly-once rows and a failed restore: committed again (it may already be) must
  * succeed and stay visible once; aborted or timed out must fail; a transactional id the broker no
- * longer knows is treated as already resolved.
+ * longer knows must fail too, as the broker cannot tell whether it was committed or aborted.
  */
 @Slf4j
 public class KafkaRestoreCommitIT extends TestSuiteBase implements TestResource {
@@ -160,14 +161,48 @@ public class KafkaRestoreCommitIT extends TestSuiteBase implements TestResource 
     }
 
     @Test
-    public void testExpiredTransactionalIdIsTreatedAsResolved() throws Exception {
-        OpenTransaction txn = writeOpenTransaction("restore-expired", 2, 60000);
-        committer.commit(oneCheckpoint(txn.info));
+    public void testExpiredAbortedTransactionFailsTheRestore() throws Exception {
+        OpenTransaction txn = writeOpenTransaction("restore-expired-aborted", 2, 60000);
+        committer.abort(oneCheckpoint(txn.info));
         // Past transactional.id.expiration.ms the broker forgets the producer id of the id.
-        awaitTransactionalIdExpired("restore-expired");
-        // Like restoring an old checkpoint: the broker cannot tell, so the restore goes on.
-        committer.restoreCommit(oneCheckpoint(txn.info));
+        awaitTransactionalIdExpired("restore-expired-aborted");
+        IOException e =
+                Assertions.assertThrows(
+                        IOException.class, () -> committer.restoreCommit(oneCheckpoint(txn.info)));
+        Assertions.assertTrue(e.getMessage().contains("no longer known"), e.getMessage());
+        Assertions.assertEquals(0, committedRows(txn));
+    }
+
+    @Test
+    public void testExpiredCommittedTransactionFailsTheRestore() throws Exception {
+        OpenTransaction txn = writeOpenTransaction("restore-expired-committed", 2, 60000);
+        committer.commit(oneCheckpoint(txn.info));
+        awaitTransactionalIdExpired("restore-expired-committed");
+        // The broker answers as for the aborted case, so it cannot be told apart.
+        IOException e =
+                Assertions.assertThrows(
+                        IOException.class, () -> committer.restoreCommit(oneCheckpoint(txn.info)));
+        Assertions.assertTrue(e.getMessage().contains("no longer known"), e.getMessage());
         Assertions.assertEquals(2, committedRows(txn));
+    }
+
+    @Test
+    public void testRestoredWriterKeepsTwoPendingCheckpoints() throws Exception {
+        // Flink 1.15 to 1.18 commit one checkpoint late, so a job restored from checkpoint 3 can
+        // have the commits of checkpoints 2 and 3 pending. Transaction 4 belongs to no checkpoint.
+        OpenTransaction second = writeOpenTransaction("restore-pending-2", 2, 60000);
+        OpenTransaction third = writeOpenTransaction("restore-pending-3", 3, 60000);
+        OpenTransaction fourth = writeOpenTransaction("restore-pending-4", 1, 60000);
+        Properties properties = new Properties();
+        properties.putAll(second.info.getKafkaProperties());
+        // What KafkaSinkWriter does with the writer state of checkpoint 3.
+        new KafkaTransactionSender<String, String>("restore-pending", properties)
+                .abortTransaction(4);
+        committer.restoreCommit(oneCheckpoint(second.info));
+        committer.restoreCommit(oneCheckpoint(third.info));
+        Assertions.assertEquals(2, committedRows(second));
+        Assertions.assertEquals(3, committedRows(third));
+        Assertions.assertEquals(0, committedRows(fourth));
     }
 
     /** A transaction left open by a writer: its commit information and its last offset. */

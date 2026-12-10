@@ -101,7 +101,7 @@ NON does not provide any guarantees: messages may be lost in case of issues on t
 
 For `EXACTLY_ONCE`, enable checkpoints and make sure every running job uses a unique `transaction_prefix`. Reusing the same transaction prefix across jobs can cause Kafka transaction conflicts.
 
-With `semantics = EXACTLY_ONCE`, each checkpoint also stores the commit information of its Kafka transactions. When the Zeta engine restores a job from a checkpoint, automatically or with `-r`, it commits the transactions of that checkpoint again, so a commit that failed or never ran is not lost. A transaction that Kafka already committed counts as committed. A transaction whose transactional id the broker no longer knows (`transactional.id.expiration.ms` passed) is skipped with a warning. A transaction that was aborted or timed out (`transaction.timeout.ms`) fails the restore.
+With `semantics = EXACTLY_ONCE`, each checkpoint also stores the commit information of its Kafka transactions. When the Zeta engine restores a job from a checkpoint, automatically or with `-r`, it commits the transactions of that checkpoint again, so a commit that failed or never ran is not lost. A transaction that Kafka already committed counts as committed. A transaction that was aborted or timed out (`transaction.timeout.ms`) fails the restore. A transaction whose transactional id the broker no longer knows (`transactional.id.expiration.ms` passed) also fails the restore, because Kafka can no longer tell whether it was committed or aborted. To go on after that, check the rows in Kafka and start the job without the checkpoint.
 
 ### Partition Key Fields
 

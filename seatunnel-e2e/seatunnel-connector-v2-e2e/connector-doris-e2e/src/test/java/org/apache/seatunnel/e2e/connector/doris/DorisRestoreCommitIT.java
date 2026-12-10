@@ -52,7 +52,7 @@ import java.util.regex.Pattern;
  * What {@link DorisCommitter#restoreCommit} does against a real Doris for each state the
  * pre-committed transaction of a restored checkpoint can be in. Zeta calls it on every restore:
  * committed now or before must succeed with the rows visible once; aborted must fail; a transaction
- * Doris no longer knows is treated as already resolved.
+ * Doris no longer knows must fail too, as Doris cannot tell whether it was committed or aborted.
  *
  * <p>The test runs on the host, and the BE of the all-in-one image advertises an address inside the
  * container network, so the pre-commit and the committer go straight to the BE's mapped HTTP port,
@@ -125,11 +125,14 @@ public class DorisRestoreCommitIT extends AbstractDorisIT {
     }
 
     @Test
-    public void testUnknownTransactionIsTreatedAsResolved() throws Exception {
+    public void testUnknownTransactionFailsTheRestore() throws Exception {
         // Like restoring an old checkpoint whose transaction Doris has removed.
         DorisCommitInfo info =
                 new DorisCommitInfo(backend, DATABASE, 987654321L, "restore_unknown_label");
-        Assertions.assertTrue(committer.restoreCommit(oneCheckpoint(info)).isEmpty());
+        Exception e =
+                Assertions.assertThrows(
+                        Exception.class, () -> committer.restoreCommit(oneCheckpoint(info)));
+        Assertions.assertTrue(e.getMessage().contains("no longer known"), e.getMessage());
     }
 
     /** A 2PC stream load of keys from..to, left pre-committed like a checkpoint's transaction. */

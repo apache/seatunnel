@@ -17,12 +17,16 @@
 
 package org.apache.seatunnel.translation.flink.sink;
 
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.serialization.DefaultSerializer;
 import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.sink.SeaTunnelSink;
 import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
 import org.apache.seatunnel.api.sink.SinkCommitter;
 import org.apache.seatunnel.api.sink.SinkWriter;
+import org.apache.seatunnel.api.sink.multitablesink.MultiTableSink;
+import org.apache.seatunnel.api.table.catalog.TablePath;
+import org.apache.seatunnel.api.table.factory.MultiTableFactoryContext;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 
 import org.apache.flink.api.common.typeinfo.TypeHint;
@@ -43,6 +47,7 @@ import org.apache.flink.streaming.api.datastream.DataStream;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 import org.apache.flink.streaming.api.operators.OneInputStreamOperatorFactory;
 import org.apache.flink.streaming.api.transformations.SinkV1Adapter;
+import org.apache.flink.streaming.runtime.operators.sink.SinkWriterOperatorFactory;
 import org.apache.flink.streaming.runtime.streamrecord.StreamRecord;
 import org.apache.flink.streaming.util.OneInputStreamOperatorTestHarness;
 import org.apache.flink.util.InstantiationUtil;
@@ -51,6 +56,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Isolated;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
@@ -199,26 +205,112 @@ class RecoveryTopologyTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testRealOperatorCommitsTwoPendingCheckpointsAfterRestore(boolean localCommitter)
+            throws Exception {
+        RecordingCommitter.reset();
+        OperatorSubtaskState snapshot;
+        try (OneInputStreamOperatorTestHarness<CommittableMessage<CommitWrapper<String>>, Void>
+                harness = openHarness(null, localCommitter)) {
+            receive(harness, "checkpoint-one", 1L, 0, 1);
+            snapshot = harness.snapshot(2L, 2L);
+        }
+        try (OneInputStreamOperatorTestHarness<CommittableMessage<CommitWrapper<String>>, Void>
+                restored = openHarness(snapshot, localCommitter)) {
+            // The local committer still held checkpoint two and sends it again.
+            receive(restored, "checkpoint-two", 2L, 0, 1);
+            restored.notifyOfCompletedCheckpoint(3L);
+            Assertions.assertEquals(
+                    new LinkedHashSet<>(Arrays.asList("checkpoint-one", "checkpoint-two")),
+                    RecordingCommitter.committed);
+        }
+    }
+
     @Test
     void testWrappingPreservesAdapterCapabilitiesAndOperatorIds() {
         for (boolean localCommitter : new boolean[] {false, true}) {
-            FlinkSink<SeaTunnelRow, String, String, String> legacy =
-                    new FlinkSink<>(
-                            new RecordingSink(localCommitter, true), Collections.emptyList(), 2);
-            Sink<SeaTunnelRow> original = SinkV1Adapter.wrap(legacy);
-            Sink<SeaTunnelRow> wrapped = RecoveryAwareSink.wrap(legacy);
-            Assertions.assertEquals(
-                    original instanceof StatefulSink, wrapped instanceof StatefulSink);
-            Assertions.assertEquals(
-                    original instanceof WithPostCommitTopology,
-                    wrapped instanceof WithPostCommitTopology);
-            Assertions.assertEquals(actualOperatorIds(original), actualOperatorIds(wrapped));
+            assertWrapping(new RecordingSink(localCommitter, true), localCommitter);
+            assertWrapping(multiTable(new RecordingSink(localCommitter, true)), localCommitter);
         }
         FlinkSink<SeaTunnelRow, String, String, String> noGlobal =
                 new FlinkSink<>(new RecordingSink(false, false), Collections.emptyList(), 2);
         Assertions.assertEquals(
                 SinkV1Adapter.wrap(noGlobal).getClass(),
                 RecoveryAwareSink.wrap(noGlobal).getClass());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Kafka", "Doris"})
+    void testWrappingKeepsTheWriterStateOfKafkaAndDoris(String pluginName) {
+        assertWrapping(new RecordingSink(pluginName, false, true), true);
+        assertWrapping(multiTable(new RecordingSink(pluginName, false, true)), true);
+    }
+
+    private <C, S, G> void assertWrapping(
+            SeaTunnelSink<SeaTunnelRow, S, C, G> sink, boolean keepsWriterState) {
+        FlinkSink<SeaTunnelRow, C, S, G> legacy = new FlinkSink<>(sink, Collections.emptyList(), 2);
+        Sink<SeaTunnelRow> original = SinkV1Adapter.wrap(legacy);
+        Sink<SeaTunnelRow> wrapped = RecoveryAwareSink.wrap(legacy);
+        Assertions.assertEquals(keepsWriterState, wrapped instanceof StatefulSink);
+        Assertions.assertEquals(
+                original instanceof WithPostCommitTopology,
+                wrapped instanceof WithPostCommitTopology);
+        Assertions.assertEquals(actualOperatorIds(original), actualOperatorIds(wrapped));
+    }
+
+    private static MultiTableSink multiTable(SeaTunnelSink<?, ?, ?, ?> sink) {
+        return new MultiTableSink(
+                new MultiTableFactoryContext(
+                        ReadonlyConfig.fromMap(Collections.emptyMap()),
+                        RecoveryTopologyTest.class.getClassLoader(),
+                        Collections.singletonMap(TablePath.of("db.table"), sink)));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"Kafka,false,true", "Recording,true,true", "Recording,false,false"})
+    void testRealOperatorRestoresTheWriterState(
+            String pluginName, boolean localCommitter, boolean restoresWriterState)
+            throws Exception {
+        RecordingWriter.restored.clear();
+        OperatorSubtaskState snapshot;
+        try (OneInputStreamOperatorTestHarness<
+                        SeaTunnelRow, CommittableMessage<CommitWrapper<String>>>
+                harness = writerHarness(pluginName, localCommitter)) {
+            harness.open();
+            harness.processElement(new StreamRecord<>(new SeaTunnelRow(new Object[] {"value"})));
+            harness.prepareSnapshotPreBarrier(1L);
+            snapshot = harness.snapshot(1L, 1L);
+        }
+        Assertions.assertTrue(RecordingWriter.restored.isEmpty());
+        try (OneInputStreamOperatorTestHarness<
+                        SeaTunnelRow, CommittableMessage<CommitWrapper<String>>>
+                restored = writerHarness(pluginName, localCommitter)) {
+            restored.initializeState(snapshot);
+            restored.open();
+            Assertions.assertEquals(
+                    restoresWriterState
+                            ? Collections.singletonList("writer-state-1")
+                            : Collections.emptyList(),
+                    RecordingWriter.restored);
+        }
+    }
+
+    private OneInputStreamOperatorTestHarness<
+                    SeaTunnelRow, CommittableMessage<CommitWrapper<String>>>
+            writerHarness(String pluginName, boolean localCommitter) throws Exception {
+        Sink<SeaTunnelRow> sink =
+                RecoveryAwareSink.wrap(
+                        new FlinkSink<>(
+                                new RecordingSink(pluginName, localCommitter, true),
+                                Collections.emptyList(),
+                                1));
+        return new OneInputStreamOperatorTestHarness<>(
+                new SinkWriterOperatorFactory<SeaTunnelRow, CommitWrapper<String>>(
+                        InstantiationUtil.clone(sink, getClass().getClassLoader())),
+                1,
+                1,
+                0);
     }
 
     private Map<String, String> actualOperatorIds(Sink<SeaTunnelRow> sink) {
@@ -307,22 +399,36 @@ class RecoveryTopologyTest {
 
     private static final class RecordingSink
             implements SeaTunnelSink<SeaTunnelRow, String, String, String> {
+        private final String pluginName;
         private final boolean localCommitter;
         private final boolean aggregatedCommitter;
 
         private RecordingSink(boolean localCommitter, boolean aggregatedCommitter) {
+            this("Recording", localCommitter, aggregatedCommitter);
+        }
+
+        private RecordingSink(
+                String pluginName, boolean localCommitter, boolean aggregatedCommitter) {
+            this.pluginName = pluginName;
             this.localCommitter = localCommitter;
             this.aggregatedCommitter = aggregatedCommitter;
         }
 
         @Override
         public String getPluginName() {
-            return "Recording";
+            return pluginName;
         }
 
         @Override
         public SinkWriter<SeaTunnelRow, String, String> createWriter(SinkWriter.Context context) {
-            throw new UnsupportedOperationException();
+            return new RecordingWriter();
+        }
+
+        @Override
+        public SinkWriter<SeaTunnelRow, String, String> restoreWriter(
+                SinkWriter.Context context, List<String> states) {
+            RecordingWriter.restored.addAll(states);
+            return new RecordingWriter();
         }
 
         @Override
@@ -361,6 +467,29 @@ class RecoveryTopologyTest {
         public Optional<Serializer<String>> getWriterStateSerializer() {
             return Optional.of(new DefaultSerializer<>());
         }
+    }
+
+    private static final class RecordingWriter implements SinkWriter<SeaTunnelRow, String, String> {
+        private static final List<String> restored = new ArrayList<>();
+
+        @Override
+        public void write(SeaTunnelRow element) {}
+
+        @Override
+        public Optional<String> prepareCommit() {
+            return Optional.of("prepared");
+        }
+
+        @Override
+        public List<String> snapshotState(long checkpointId) {
+            return Collections.singletonList("writer-state-" + checkpointId);
+        }
+
+        @Override
+        public void abortPrepare() {}
+
+        @Override
+        public void close() {}
     }
 
     /**

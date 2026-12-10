@@ -78,11 +78,11 @@ public class KafkaSinkCommitter
     /**
      * Commits the transactions of a restored checkpoint again.
      *
-     * <p>Committing a transaction that the broker already committed succeeds. A transaction whose
-     * transactional id the broker no longer knows ({@code transactional.id.expiration.ms} passed)
-     * is treated as already resolved and skipped with a warning, so restoring an old checkpoint
-     * still works. An aborted or timed out transaction cannot be committed: this method then
-     * throws, so the restore fails instead of dropping the checkpoint's rows.
+     * <p>Committing a transaction that the broker already committed succeeds. An aborted or timed
+     * out transaction cannot be committed. Once {@code transactional.id.expiration.ms} has passed,
+     * the broker no longer knows the transactional id, so it cannot tell whether the transaction
+     * was committed or aborted. In both cases this method throws, so the restore fails instead of
+     * moving past rows that may not be visible.
      */
     @Override
     public List<KafkaAggregatedCommitInfo> restoreCommit(
@@ -104,13 +104,14 @@ public class KafkaSinkCommitter
             producer.commitTransaction();
             producer.flush();
         } catch (InvalidPidMappingException e) {
-            log.warn(
-                    "Kafka transaction {} of the restored checkpoint is no longer known to the "
-                            + "broker, treating it as already resolved",
-                    transactionId,
+            throw new IOException(
+                    "Kafka transaction "
+                            + transactionId
+                            + " of the restored checkpoint is no longer known to the broker "
+                            + "(transactional.id.expiration.ms passed), so it is unknown whether "
+                            + "it was committed or aborted. Start the job without this checkpoint "
+                            + "once its rows are checked in Kafka",
                     e);
-            // The producer failed on this transaction, so the next one gets a new producer.
-            closeProducer();
         } catch (RuntimeException e) {
             throw new IOException(
                     "Kafka transaction "
