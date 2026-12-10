@@ -57,8 +57,6 @@ public class BufferReducedBatchStatementExecutor
     // INSERT, and a DELETE followed by an INSERT as an UPDATE.
     @NonNull private final Map<Object, Boolean> existedBeforeBatch = new HashMap<>();
 
-    private boolean flushFailed;
-
     public BufferReducedBatchStatementExecutor(
             @NonNull JdbcBatchStatementExecutor<SeaTunnelRow> upsertExecutor,
             @NonNull JdbcBatchStatementExecutor<SeaTunnelRow> deleteExecutor,
@@ -118,56 +116,48 @@ public class BufferReducedBatchStatementExecutor
 
     @Override
     public void executeBatch() throws SQLException {
-        flushFailed = false;
-        try {
-            Boolean preChangeFlag = null;
-            Collection<Map.Entry<Object, Triple<Boolean, SeaTunnelRow, SeaTunnelRow>>> entries =
-                    buffer.entrySet();
-            if (keyOrdered && buffer.size() > 1) {
-                List<Map.Entry<Object, Triple<Boolean, SeaTunnelRow, SeaTunnelRow>>> sorted =
-                        new ArrayList<>(buffer.entrySet());
-                sorted.sort(
-                        (left, right) ->
-                                compareKeys(
-                                        left.getValue().getMiddle(), right.getValue().getMiddle()));
-                entries = sorted;
-            }
-            for (Map.Entry<Object, Triple<Boolean, SeaTunnelRow, SeaTunnelRow>> entry : entries) {
-                Triple<Boolean, SeaTunnelRow, SeaTunnelRow> bufferedRow = entry.getValue();
-                Boolean currentChangeFlag = bufferedRow.getLeft();
-                if (currentChangeFlag) {
-                    if (preChangeFlag != null && !preChangeFlag) {
-                        deleteExecutor.executeBatch();
-                    }
-                    SeaTunnelRow value = bufferedRow.getRight().copy();
-                    value.setRowKind(
-                            existedBeforeBatch.getOrDefault(entry.getKey(), true)
-                                    ? RowKind.UPDATE_AFTER
-                                    : RowKind.INSERT);
-                    upsertExecutor.addToBatch(value);
-                } else {
-                    if (preChangeFlag != null && preChangeFlag) {
-                        upsertExecutor.executeBatch();
-                    }
-                    deleteExecutor.addToBatch(bufferedRow.getMiddle());
-                }
-                preChangeFlag = currentChangeFlag;
-            }
-
-            if (preChangeFlag != null) {
-                if (preChangeFlag) {
-                    upsertExecutor.executeBatch();
-                } else {
+        Boolean preChangeFlag = null;
+        Collection<Map.Entry<Object, Triple<Boolean, SeaTunnelRow, SeaTunnelRow>>> entries =
+                buffer.entrySet();
+        if (keyOrdered && buffer.size() > 1) {
+            List<Map.Entry<Object, Triple<Boolean, SeaTunnelRow, SeaTunnelRow>>> sorted =
+                    new ArrayList<>(buffer.entrySet());
+            sorted.sort(
+                    (left, right) ->
+                            compareKeys(left.getValue().getMiddle(), right.getValue().getMiddle()));
+            entries = sorted;
+        }
+        for (Map.Entry<Object, Triple<Boolean, SeaTunnelRow, SeaTunnelRow>> entry : entries) {
+            Triple<Boolean, SeaTunnelRow, SeaTunnelRow> bufferedRow = entry.getValue();
+            Boolean currentChangeFlag = bufferedRow.getLeft();
+            if (currentChangeFlag) {
+                if (preChangeFlag != null && !preChangeFlag) {
                     deleteExecutor.executeBatch();
                 }
+                SeaTunnelRow value = bufferedRow.getRight().copy();
+                value.setRowKind(
+                        existedBeforeBatch.getOrDefault(entry.getKey(), true)
+                                ? RowKind.UPDATE_AFTER
+                                : RowKind.INSERT);
+                upsertExecutor.addToBatch(value);
+            } else {
+                if (preChangeFlag != null && preChangeFlag) {
+                    upsertExecutor.executeBatch();
+                }
+                deleteExecutor.addToBatch(bufferedRow.getMiddle());
             }
-            buffer.clear();
-            existedBeforeBatch.clear();
-            flushFailed = false;
-        } catch (SQLException e) {
-            flushFailed = true;
-            throw e;
+            preChangeFlag = currentChangeFlag;
         }
+
+        if (preChangeFlag != null) {
+            if (preChangeFlag) {
+                upsertExecutor.executeBatch();
+            } else {
+                deleteExecutor.executeBatch();
+            }
+        }
+        buffer.clear();
+        existedBeforeBatch.clear();
     }
 
     /**
@@ -228,21 +218,13 @@ public class BufferReducedBatchStatementExecutor
         return Integer.compare(left.length, right.length);
     }
 
+    /**
+     * Closes resources without executing a pending batch, preventing replay after flush failure.
+     */
     @Override
     public void closeStatements() throws SQLException {
-        try {
-            if (!buffer.isEmpty() && !flushFailed) {
-                executeBatch();
-            } else if (flushFailed) {
-                // A child executor may still contain a partially submitted JDBC batch. Never let
-                // its close method execute that batch after the transaction has failed.
-                upsertExecutor.clearBatch();
-                deleteExecutor.clearBatch();
-            }
-        } finally {
-            upsertExecutor.closeStatements();
-            deleteExecutor.closeStatements();
-        }
+        upsertExecutor.closeStatements();
+        deleteExecutor.closeStatements();
     }
 
     @Override
