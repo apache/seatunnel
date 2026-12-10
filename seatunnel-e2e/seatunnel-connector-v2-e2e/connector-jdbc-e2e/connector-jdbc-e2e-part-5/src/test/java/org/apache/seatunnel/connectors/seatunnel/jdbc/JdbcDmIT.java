@@ -288,6 +288,40 @@ public class JdbcDmIT extends AbstractJdbcIT {
                 + buildTableInfoWithSchema(DM_DATABASE, DM_SOURCE);
     }
 
+    /**
+     * The JDBC sink resolves the configured {@code database} option into {@code
+     * TablePath.databaseName}, and {@code DmdbDialect.tableIdentifier(database, table)} quotes it
+     * as a schema. A schema name is therefore what the save-mode pre-check asks {@code
+     * databaseExists} about, while {@code v$database} only holds the single instance database
+     * name. Reporting the schema as missing routed the pre-check into {@code createDatabase()},
+     * which throws {@code UnsupportedOperationException} because Dameng cannot create a database.
+     */
+    @Test
+    public void testDatabaseExistsAcceptsSchemaAndInstanceDatabase() throws Exception {
+        String jdbcUrl = jdbcCase.getJdbcUrl().replace(HOST, dbServer.getHost());
+        DamengCatalog catalog =
+                new DamengCatalog(
+                        "dameng",
+                        jdbcCase.getUserName(),
+                        jdbcCase.getPassword(),
+                        JdbcUrlUtil.getUrlInfo(jdbcUrl),
+                        DM_USERNAME,
+                        DRIVER_CLASS);
+        catalog.open();
+        try {
+            // An existing schema: absent from v$database, present in ALL_USERS.
+            Assertions.assertTrue(catalog.databaseExists(DM_USERNAME));
+            // The instance database name still resolves, so existing configs keep working.
+            Assertions.assertTrue(
+                    catalog.listDatabases().stream().allMatch(catalog::databaseExists));
+            // A name matching neither stays non-existent, so the caller still fails loudly.
+            Assertions.assertFalse(catalog.databaseExists("E2E_DM_NO_SUCH_NAME"));
+            Assertions.assertFalse(catalog.databaseExists(" "));
+        } finally {
+            catalog.close();
+        }
+    }
+
     @Test
     public void testLocalTimeZoneAndIntervalTypeConversion() throws Exception {
         String tableName = "E2E_DM_LOCAL_TZ_INTERVAL";

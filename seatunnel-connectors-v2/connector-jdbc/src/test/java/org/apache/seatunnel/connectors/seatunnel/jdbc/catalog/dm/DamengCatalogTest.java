@@ -27,8 +27,14 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mockito;
 
+import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 
 class DamengCatalogTest {
 
@@ -134,6 +140,98 @@ class DamengCatalogTest {
                         + " UNION ALL SELECT OWNER, VIEW_NAME FROM ALL_VIEWS"
                         + " where OWNER = 'SYSDBA' and VIEW_NAME = 'V_ORDER'",
                 sql);
+    }
+
+    /**
+     * The JDBC sink resolves the configured {@code database} option into {@code
+     * TablePath.databaseName} while {@code DmdbDialect.tableIdentifier(database, table)} quotes it
+     * as a schema, so a schema name reaches {@code databaseExists}. A {@code v$database}-only check
+     * reported it as missing and routed it into {@code createDatabase()}, which throws {@code
+     * UnsupportedOperationException} because a Dameng instance cannot create a database.
+     */
+    @Test
+    void databaseExistsAcceptsTheInstanceDatabaseNameWithoutQueryingSchemas() throws SQLException {
+        TestableDamengCatalog catalog = catalog(true, true);
+
+        Assertions.assertTrue(catalog.databaseExists("DAMENG"));
+
+        Assertions.assertEquals(
+                Collections.singletonList("SELECT name FROM v$database where name = 'DAMENG'"),
+                catalog.executedSql);
+    }
+
+    @Test
+    void databaseExistsFallsBackToTheSchemaForANameMissingFromV$database() throws SQLException {
+        TestableDamengCatalog catalog = catalog(false, true);
+
+        Assertions.assertTrue(catalog.databaseExists("MYDB"));
+
+        Assertions.assertEquals(
+                Arrays.asList(
+                        "SELECT name FROM v$database where name = 'MYDB'",
+                        "SELECT USERNAME FROM ALL_USERS WHERE USERNAME = 'MYDB'"),
+                catalog.executedSql);
+    }
+
+    @Test
+    void databaseExistsRejectsAnUnknownName() throws SQLException {
+        TestableDamengCatalog catalog = catalog(false, false);
+
+        Assertions.assertFalse(catalog.databaseExists("NO_SUCH_NAME"));
+    }
+
+    @Test
+    void databaseExistsRejectsABlankNameWithoutQuerying() throws SQLException {
+        TestableDamengCatalog catalog = catalog(true, true);
+
+        Assertions.assertFalse(catalog.databaseExists(" "));
+        Assertions.assertTrue(catalog.executedSql.isEmpty());
+    }
+
+    private static TestableDamengCatalog catalog(boolean databaseRowExists, boolean schemaRowExists)
+            throws SQLException {
+        Connection connection = Mockito.mock(Connection.class);
+        Mockito.when(connection.prepareStatement(Mockito.anyString()))
+                .thenAnswer(
+                        invocation -> {
+                            String sql = invocation.getArgument(0);
+                            boolean rowExists =
+                                    sql.contains("v$database")
+                                            ? databaseRowExists
+                                            : schemaRowExists;
+                            ResultSet resultSet = Mockito.mock(ResultSet.class);
+                            Mockito.when(resultSet.next()).thenReturn(rowExists);
+                            PreparedStatement statement = Mockito.mock(PreparedStatement.class);
+                            Mockito.when(statement.executeQuery()).thenReturn(resultSet);
+                            return statement;
+                        });
+        return new TestableDamengCatalog(connection);
+    }
+
+    /**
+     * Records the probes {@code databaseExists} issues, so the database-then-schema order and the
+     * short-circuit are asserted without a Dameng instance.
+     */
+    private static class TestableDamengCatalog extends DamengCatalog {
+
+        private final List<String> executedSql = new ArrayList<>();
+
+        private TestableDamengCatalog(Connection connection) {
+            super(
+                    "dameng",
+                    "SYSDBA",
+                    "SYSDBA",
+                    JdbcUrlUtil.getUrlInfo("jdbc:dm://localhost:5236"),
+                    "SYSDBA",
+                    "dm.jdbc.driver.DmDriver");
+            connectionMap.put("jdbc:dm://localhost:5236", connection);
+        }
+
+        @Override
+        protected boolean querySQLResultExists(String dbUrl, String sql) throws SQLException {
+            executedSql.add(sql);
+            return super.querySQLResultExists(dbUrl, sql);
+        }
     }
 
     private static DamengCatalog catalog() {
