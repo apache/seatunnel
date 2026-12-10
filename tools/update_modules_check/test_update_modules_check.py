@@ -53,6 +53,25 @@ class ConnectorItShardingTest(unittest.TestCase):
             Path(__file__).resolve().parents[2] / ".github" / "workflows" / "backend.yml"
         ).read_text(encoding="utf-8")
 
+    def job_block(self, job):
+        match = re.search(
+            rf"^  ({re.escape(job)}):\n(.*?)(?=^  \S|\Z)",
+            self.workflow_text(),
+            re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(match, f"job {job} missing from backend.yml")
+        return match.group(0)
+
+    def job_blocks(self):
+        return {
+            name: block
+            for name, block in re.findall(
+                r"^  ([A-Za-z0-9_-]+):\n(.*?)(?=^  \S|\Z)",
+                self.workflow_text(),
+                re.MULTILINE | re.DOTALL,
+            )
+        }
+
     def test_modules_to_json_preserves_exact_module_tokens(self) -> None:
         self.assertEqual(
             '["connector-kafka-e2e", "connector-iceberg-e2e"]',
@@ -223,7 +242,7 @@ class ConnectorItShardingTest(unittest.TestCase):
     def test_workflow_keeps_dedicated_jobs_for_excluded_modules(self) -> None:
         workflow_modules = set()
         for modules in re.findall(
-            r"-pl\s+(:[A-Za-z0-9._-]+(?:,:[A-Za-z0-9._-]+)*)",
+            r"(?:-pl\s+|modules: ')(:[A-Za-z0-9._-]+(?:,:[A-Za-z0-9._-]+)*)",
             self.workflow_text(),
         ):
             workflow_modules.update(
@@ -252,13 +271,26 @@ class ConnectorItShardingTest(unittest.TestCase):
 
     def test_dedicated_job_conditions_match_json_module_tokens(self) -> None:
         workflow = self.workflow_text()
-        condition_modules = set(ALL_CONNECTORS_REQUIRED_DEDICATED_SHARD_MODULES) - {
-            "connector-jdbc-e2e"
-        }
-        condition_modules.update(
-            {"seatunnel-edge-agent-e2e", "seatunnel-engine-k8s-e2e", "seatunnel-resource-managers-e2e"}
+        connector_block = self.job_block("connector-it")
+        # Dedicated connector shards select themselves in the connector-it
+        # filter step, which matches the shard trigger_module against the
+        # quoted JSON tokens of the it-modules output.
+        self.assertIn(
+            'IT_MODULES: ${{ needs.changes.outputs.it-modules }}', connector_block
         )
-        for module in sorted(condition_modules):
+        self.assertIn('grep -Fq "\\"$TRIGGER_MODULE\\""', connector_block)
+        for module in sorted(
+            set(ALL_CONNECTORS_REQUIRED_DEDICATED_SHARD_MODULES)
+            - {"connector-jdbc-e2e"}
+        ):
+            with self.subTest(module=module):
+                self.assertIn(f"trigger_module: '{module}'", connector_block)
+        # The non-connector jobs keep their job-level contains() conditions.
+        for module in (
+            "seatunnel-edge-agent-e2e",
+            "seatunnel-engine-k8s-e2e",
+            "seatunnel-resource-managers-e2e",
+        ):
             with self.subTest(module=module):
                 self.assertIn(
                     "contains(fromJSON(needs.changes.outputs.it-modules), "
@@ -320,30 +352,124 @@ class ConnectorItShardingTest(unittest.TestCase):
 
     def test_updated_module_jobs_are_gated_on_their_shard(self) -> None:
         workflow = self.workflow_text()
-        jobs = dict(
-            re.findall(
-                r"^  (updated-modules-integration-test-part-\d+):\n(.*?)(?=^  \S|\Z)",
-                workflow,
-                re.MULTILINE | re.DOTALL,
-            )
-        )
-        self.assertEqual(8, len(jobs))
+        job = self.job_block("connector-it")
         self.assertTrue(
             'sub_update_it_shards "$IT_MODULES" 8' in workflow,
             "changes job must compute the non-empty updated-modules shards",
         )
-        for part in range(1, 9):
-            job = jobs[f"updated-modules-integration-test-part-{part}"]
-            with self.subTest(part=part):
-                if_line = re.search(r"^    if: (.*)$", job, re.MULTILINE).group(1)
-                self.assertIn(
-                    "contains(fromJSON(needs.changes.outputs.updated-it-shards), "
-                    f"'part-{part}')",
-                    if_line,
+        # The single connector-it job carries one updated shard per part. Its
+        # filter step only selects a shard whose part token is in the
+        # updated-it-shards output, and the run step derives that shard's
+        # modules by index.
+        self.assertNotIn("updated-modules-integration-test-part-", workflow)
+        self.assertIn(
+            "UPDATED_IT_SHARDS: ${{ needs.changes.outputs.updated-it-shards }}", job
+        )
+        self.assertIn('grep -Fq "\\"$part\\""', job)
+        self.assertIn(
+            'sub_update_it_module "$IT_MODULES" 8 ${{ matrix.shard.index }}', job
+        )
+        entries = {
+            int(part): int(index)
+            for part, index in re.findall(
+                r"- name: updated-part-(\d)\n\s+kind: updated\n\s+index: (\d)", job
+            )
+        }
+        self.assertEqual({part: part - 1 for part in range(1, 9)}, entries)
+
+    def test_connector_it_matrix_covers_each_shard_once(self) -> None:
+        job = self.job_block("connector-it")
+        self.assertIn("fail-fast: false", job)
+        self.assertIn("matrix:\n        java: [ '11', '17' ]", job)
+        self.assertIn("timeout-minutes: ${{ matrix.shard.timeout }}", job)
+
+        entries = re.split(r"(?=^ {10}- name: )", job, flags=re.MULTILINE)[1:]
+        self.assertEqual(39, len(entries))
+        by_name = {}
+        for entry in entries:
+            fields = dict(
+                re.findall(
+                    r"^\s+(?:- )?(name|kind|modules|trigger_module|index): (.+)$",
+                    entry,
+                    re.MULTILINE,
                 )
-                self.assertIn(
-                    f'sub_update_it_module "$IT_MODULES" 8 {part - 1}', job
+            )
+            by_name[fields["name"]] = fields
+        self.assertEqual(39, len(by_name), "shard names must be unique")
+
+        kinds = Counter(fields["kind"] for fields in by_name.values())
+        self.assertEqual({"updated": 8, "all": 7, "fixed": 24}, kinds)
+        self.assertEqual(
+            list(range(7)),
+            sorted(
+                int(fields["index"])
+                for fields in by_name.values()
+                if fields["kind"] == "all"
+            ),
+        )
+        fixed_modules = [
+            fields["modules"].strip("'")
+            for fields in by_name.values()
+            if fields["kind"] == "fixed"
+        ]
+        self.assertEqual(24, len(set(fixed_modules)))
+        for fields in by_name.values():
+            if "trigger_module" in fields:
+                self.assertEqual(
+                    ":" + fields["trigger_module"].strip("'"),
+                    fields["modules"].strip("'"),
                 )
+
+    def matrix_caps(self):
+        caps = {}
+        for name, block in self.job_blocks().items():
+            if "matrix:" not in block:
+                continue
+            match = re.search(r"max-parallel: (\d+)", block)
+            caps[name] = int(match.group(1)) if match else None
+        return caps
+
+    def test_every_matrix_job_is_capped(self) -> None:
+        for name, cap in sorted(self.matrix_caps().items()):
+            with self.subTest(job=name):
+                self.assertIsNotNone(
+                    cap, f"{name} expands a matrix without max-parallel"
+                )
+
+    def test_workflow_concurrency_budget(self) -> None:
+        # ASF GitHub Actions policy: at most 20 concurrent jobs in a workflow,
+        # 15 recommended across matrices. The binding wave is the set of jobs
+        # that need sanity-check: every such job becomes eligible together.
+        blocks = self.job_blocks()
+        caps = self.matrix_caps()
+        singletons = 0
+        matrix_total = 0
+        for name, block in blocks.items():
+            needs = re.search(r"needs: \[([^\]]*)\]", block)
+            if not needs or "sanity-check" not in needs.group(1):
+                continue
+            if name in caps:
+                matrix_total += caps[name]
+            else:
+                singletons += 1
+        self.assertLessEqual(matrix_total, 15)
+        self.assertLessEqual(singletons + matrix_total, 20)
+        self.assertEqual(4, caps["connector-it"])
+
+    def test_failed_connector_leg_still_blocks_build(self) -> None:
+        job = self.job_block("connector-it")
+        # update_build_status.yml derives the Build check from the job
+        # conclusions of its blocking jobs, so a failed matrix leg fails
+        # Build exactly when the job has no continue-on-error escape and is
+        # not listed as non-blocking there.
+        self.assertNotIn("continue-on-error", job)
+        status_workflow = (
+            Path(__file__).resolve().parents[2]
+            / ".github"
+            / "workflows"
+            / "update_build_status.yml"
+        ).read_text(encoding="utf-8")
+        self.assertIn("NON_BLOCKING_JOB_NAMES = ['Run / Dead links']", status_workflow)
 
     def test_full_shard_rejects_non_positive_shard_count(self) -> None:
         with self.assertRaisesRegex(
