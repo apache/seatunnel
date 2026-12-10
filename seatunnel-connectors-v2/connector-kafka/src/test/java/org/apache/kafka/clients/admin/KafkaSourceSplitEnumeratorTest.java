@@ -17,13 +17,18 @@
 
 package org.apache.kafka.clients.admin;
 
+import org.apache.seatunnel.api.common.JobContext;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import org.apache.seatunnel.api.table.catalog.TablePath;
+import org.apache.seatunnel.common.constants.JobMode;
 import org.apache.seatunnel.connectors.seatunnel.kafka.config.StartMode;
 import org.apache.seatunnel.connectors.seatunnel.kafka.source.ConsumerMetadata;
+import org.apache.seatunnel.connectors.seatunnel.kafka.source.KafkaSource;
 import org.apache.seatunnel.connectors.seatunnel.kafka.source.KafkaSourceConfig;
 import org.apache.seatunnel.connectors.seatunnel.kafka.source.KafkaSourceSplit;
 import org.apache.seatunnel.connectors.seatunnel.kafka.source.KafkaSourceSplitEnumerator;
+import org.apache.seatunnel.connectors.seatunnel.kafka.state.KafkaSourceState;
 
 import org.apache.kafka.common.KafkaFuture;
 import org.apache.kafka.common.Node;
@@ -33,6 +38,7 @@ import org.apache.kafka.common.TopicPartitionInfo;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
 import java.lang.reflect.Field;
@@ -41,10 +47,13 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Properties;
 import java.util.concurrent.ExecutionException;
+import java.util.stream.Collectors;
 
 class KafkaSourceSplitEnumeratorTest {
 
@@ -173,6 +182,79 @@ class KafkaSourceSplitEnumeratorTest {
         Assertions.assertEquals(123L, pendingSplit.get(partition0).getStartOffset());
         Assertions.assertEquals(Long.MAX_VALUE, pendingSplit.get(partition0).getEndOffset());
         Assertions.assertEquals(0L, pendingSplit.get(partition2).getStartOffset());
+    }
+
+    @Test
+    void restoreShouldNotAssignSplitsThatReadersRestoreThemselves() throws Exception {
+        // Flink: the readers restore their splits, addSplitsBack is not called
+        Map<TopicPartition, KafkaSourceSplit> assigned = restoreAndRun(Collections.emptyList());
+
+        Assertions.assertEquals(Collections.singleton(partition2), assigned.keySet());
+        Assertions.assertEquals(0L, assigned.get(partition2).getStartOffset());
+    }
+
+    @Test
+    void restoreShouldReassignSplitsReturnedBeforeRun() throws Exception {
+        // Zeta and Spark: the reader splits are returned through addSplitsBack before run()
+        Map<TopicPartition, KafkaSourceSplit> assigned =
+                restoreAndRun(
+                        Collections.singletonList(
+                                new KafkaSourceSplit(
+                                        TablePath.DEFAULT, partition0, 123L, Long.MAX_VALUE)));
+
+        Assertions.assertEquals(
+                new HashSet<>(Arrays.asList(partition0, partition2)), assigned.keySet());
+        Assertions.assertEquals(123L, assigned.get(partition0).getStartOffset());
+        Assertions.assertEquals(0L, assigned.get(partition2).getStartOffset());
+    }
+
+    /**
+     * Restores an enumerator whose state holds partition 0, while the topic also has partition 2,
+     * and returns the splits it assigns in run().
+     */
+    private Map<TopicPartition, KafkaSourceSplit> restoreAndRun(List<KafkaSourceSplit> returned)
+            throws Exception {
+        Map<String, Object> options = new HashMap<>();
+        options.put("bootstrap.servers", "localhost:9092");
+        options.put("topic", "test");
+        options.put("start_mode", "earliest");
+        KafkaSource source = new KafkaSource(ReadonlyConfig.fromMap(options));
+        source.setJobContext(new JobContext().setJobMode(JobMode.STREAMING));
+        KafkaSourceState state =
+                new KafkaSourceState(
+                        Collections.singleton(
+                                new KafkaSourceSplit(
+                                        TablePath.DEFAULT, partition0, 0L, Long.MAX_VALUE)));
+
+        Map<TopicPartition, KafkaSourceSplit> assigned = new HashMap<>();
+        SourceSplitEnumerator.Context<KafkaSourceSplit> context =
+                Mockito.mock(SourceSplitEnumerator.Context.class);
+        Mockito.when(context.currentParallelism()).thenReturn(1);
+        Mockito.doAnswer(
+                        invocation -> {
+                            List<KafkaSourceSplit> splits = invocation.getArgument(1);
+                            splits.forEach(split -> assigned.put(split.getTopicPartition(), split));
+                            return null;
+                        })
+                .when(context)
+                .assignSplit(Mockito.anyInt(), Mockito.anyList());
+
+        try (MockedStatic<AdminClient> clients = Mockito.mockStatic(AdminClient.class)) {
+            clients.when(() -> AdminClient.create(Mockito.any(Properties.class)))
+                    .thenReturn(adminClient);
+            SourceSplitEnumerator<KafkaSourceSplit, KafkaSourceState> enumerator =
+                    source.restoreEnumerator(context, state);
+            enumerator.addSplitsBack(returned, 0);
+            enumerator.run();
+
+            // The next checkpoint must hold every partition again
+            Assertions.assertEquals(
+                    new HashSet<>(Arrays.asList(partition0, partition2)),
+                    enumerator.snapshotState(1L).getAssignedSplit().stream()
+                            .map(KafkaSourceSplit::getTopicPartition)
+                            .collect(Collectors.toSet()));
+        }
+        return assigned;
     }
 
     @Test

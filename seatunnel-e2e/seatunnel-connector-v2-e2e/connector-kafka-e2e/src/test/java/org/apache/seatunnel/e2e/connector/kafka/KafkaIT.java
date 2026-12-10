@@ -44,6 +44,7 @@ import org.apache.seatunnel.connectors.seatunnel.kafka.serialize.DefaultSeaTunne
 import org.apache.seatunnel.e2e.common.container.EngineType;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
 import org.apache.seatunnel.e2e.common.container.TestContainerId;
+import org.apache.seatunnel.e2e.common.container.flink.AbstractTestFlinkContainer;
 import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
 import org.apache.seatunnel.format.avro.AvroDeserializationSchema;
 import org.apache.seatunnel.format.avro.AvroSerializationSchema;
@@ -936,6 +937,76 @@ public class KafkaIT extends AbstractKafkaIT {
                 .until(() -> visibleCountOnP0(sinkTopic) == expectedSinkAfterFirstRun + 15);
         assertCommandSucceeded("Restored job cancellation", container.cancelJob(jobId));
         assertCommandSucceeded("Restored job", waitForJobResult(restoredJobFuture));
+    }
+
+    /** A Flink restore must continue from the savepoint and must not read the topic twice. */
+    @TestTemplate
+    @DisabledOnContainer(
+            type = {EngineType.SPARK, EngineType.SEATUNNEL},
+            value = {})
+    public void testSourceKafkaRestoreFromFlinkSavepoint(TestContainer container) throws Exception {
+        AbstractTestFlinkContainer flinkContainer = (AbstractTestFlinkContainer) container;
+        String resourceSuffix = startModeTopic(container, "restore-flink");
+        String sourceTopic = resourceSuffix + "_source";
+        String sinkTopic = resourceSuffix + "_sink";
+        String confFile = "/kafka/kafkasource_restore_with_earliest_mode.conf";
+        List<String> variables =
+                buildKafkaRestoreVariables(sourceTopic, sinkTopic, resourceSuffix + "_group");
+        createKafkaTopic(sourceTopic);
+        createKafkaTopic(sinkTopic);
+
+        sendTextRecords(sourceTopic, 0, 20);
+        String firstJobId = flinkContainer.submitDetachedJob(confFile, variables);
+        Awaitility.await()
+                .pollInterval(2, SECONDS)
+                .atMost(2, MINUTES)
+                .until(() -> visibleCountOnP0(sinkTopic) == 20);
+        String savepointPath = flinkContainer.triggerSavepoint(firstJobId);
+        cancelFlinkJobAndWait(flinkContainer, firstJobId);
+
+        sendTextRecords(sourceTopic, 20, 35);
+        String restoredJobId = flinkContainer.submitDetachedJob(confFile, variables, savepointPath);
+        Awaitility.await()
+                .pollInterval(2, SECONDS)
+                .atMost(2, MINUTES)
+                .until(() -> visibleCountOnP0(sinkTopic) >= 35);
+        // Records that are read twice can arrive after the expected ones
+        Awaitility.await()
+                .pollInterval(2, SECONDS)
+                .during(20, SECONDS)
+                .atMost(40, SECONDS)
+                .until(() -> visibleCountOnP0(sinkTopic) == 35);
+        cancelFlinkJobAndWait(flinkContainer, restoredJobId);
+    }
+
+    /** Waits for the end of the job, because a job that is being cancelled can still read. */
+    private void cancelFlinkJobAndWait(AbstractTestFlinkContainer container, String jobId)
+            throws IOException {
+        container.cancelFlinkJob(jobId);
+        ObjectMapper objectMapper = new ObjectMapper();
+        Awaitility.await()
+                .pollInterval(1, SECONDS)
+                .atMost(1, MINUTES)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertEquals(
+                                        "CANCELED",
+                                        objectMapper
+                                                .readTree(
+                                                        container.executeJobManagerInnerCommand(
+                                                                "curl -s http://localhost:8081/jobs/"
+                                                                        + jobId))
+                                                .path("state")
+                                                .asText()));
+    }
+
+    private void sendTextRecords(String topic, int from, int to) {
+        for (int i = from; i < to; i++) {
+            producer.send(
+                    new ProducerRecord<>(
+                            topic, ("key_" + i).getBytes(), ("value_" + i).getBytes()));
+        }
+        producer.flush();
     }
 
     // ------------------------------ LATEST MODE ------------------------------
