@@ -83,6 +83,14 @@ Option descriptions:
 
 ## Data Type Mapping
 
+The mapping applied to a column depends on how the target table is produced. Initial table creation
+(save mode) and CDC schema-change DDL use two different converters, so they do not always agree.
+
+### Schema-Change DDL (CDC)
+
+For CDC `ADD COLUMN` / `MODIFY COLUMN` events, the connector generates DDL through
+`SchemaChangeManager`, which converts columns with `DatabendTypeConverter`:
+
 | SeaTunnel Data Type | Databend Data Type |
 |-----------------|---------------|
 | BOOLEAN | BOOLEAN |
@@ -96,8 +104,19 @@ Option descriptions:
 | STRING | STRING |
 | BYTES | VARBINARY |
 | DATE | DATE |
-| TIME | TIME |
+| TIME | STRING |
 | TIMESTAMP | TIMESTAMP |
+| ARRAY | ARRAY(STRING) |
+| MAP | MAP(STRING, STRING) |
+| ROW | STRING |
+| NULL | NULL |
+
+### Initial Table Creation (Save Mode)
+
+When `schema_save_mode` creates the target table, `DatabendCatalog.buildCreateTableSql` uses its own
+conversion, which differs from the table above: `STRING` maps to `VARCHAR`, `TIME` maps to `TIME`,
+and the `ARRAY`, `MAP`, `ROW`, and `NULL` types are not supported (table creation fails with an
+unsupported data type error).
 
 ## Task Examples
 
@@ -169,6 +188,11 @@ sink {
 
 Set `conflict_key` to the primary-key column used to merge update/delete events. Set
 `enable_delete = true` only when DELETE events should remove rows from Databend.
+An INSERT event for a key that already exists updates that row, the same as an update event.
+When events of one key from one writer reach the same merge, the latest wins. The order comes from
+the writer's clock in the local time zone of the JVM, so in the hour that repeats when daylight
+saving time ends an older event can still win; a time zone without daylight saving time, such as
+UTC, avoids this.
 If `conflict_key` is not configured, the sink writes normal insert-style batches.
 
 The following end-to-end example feeds CDC row kinds (`INSERT`, `UPDATE_BEFORE`,

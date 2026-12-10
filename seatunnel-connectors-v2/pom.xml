@@ -41,6 +41,7 @@
         <module>connector-kafka</module>
         <module>connector-pulsar</module>
         <module>connector-socket</module>
+        <module>connector-udp</module>
         <module>connector-syslog</module>
         <module>connector-hive</module>
         <module>connector-file</module>
@@ -97,6 +98,7 @@
         <module>connector-web3j</module>
         <module>connector-milvus</module>
         <module>connector-activemq</module>
+        <module>connector-jms</module>
         <module>connector-prometheus</module>
         <module>connector-deeplake</module>
         <module>connector-qdrant</module>

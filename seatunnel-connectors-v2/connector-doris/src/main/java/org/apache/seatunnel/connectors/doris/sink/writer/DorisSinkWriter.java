@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.connectors.doris.sink.writer;
 
+import org.apache.seatunnel.shade.com.google.common.hash.Hashing;
 import org.apache.seatunnel.shade.com.google.common.util.concurrent.ThreadFactoryBuilder;
 
 import org.apache.seatunnel.api.sink.SinkWriter;
@@ -49,6 +50,7 @@ import org.apache.seatunnel.connectors.doris.util.UnsupportedTypeConverterUtils;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -59,9 +61,14 @@ import java.util.Optional;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.zip.CRC32;
 
 import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.checkState;
 
+/**
+ * Owns the stream-load handles and checkpoint label identity for one Doris sub-writer. New active
+ * prefixes are bounded once; the raw identity restored from state remains available for cleanup.
+ */
 @Slf4j
 public class DorisSinkWriter
         implements SinkWriter<SeaTunnelRow, DorisCommitInfo, DorisSinkState>,
@@ -74,7 +81,10 @@ public class DorisSinkWriter
     private DorisStreamLoad dorisStreamLoad;
     private DorisStreamLoad controlStreamLoad;
     private final DorisSinkConfig dorisSinkConfig;
+    // Identity used for new loads and newly persisted writer state.
     private final String labelPrefix;
+    // Exact old-state identity used by startup cleanup, never rewritten as an active prefix.
+    private final String restoredLabelPrefix;
     private final LabelGenerator labelGenerator;
     private final int intervalTime;
     private DorisSerializer serializer;
@@ -105,13 +115,25 @@ public class DorisSinkWriter
                 catalogTable,
                 dorisSinkConfig,
                 jobId,
-                (hostPort, tablePath, sinkConfig, currentLabelGenerator) ->
-                        new DorisStreamLoad(
-                                hostPort,
-                                tablePath,
-                                sinkConfig,
-                                currentLabelGenerator,
-                                new HttpUtil().getHttpClient()));
+                catalogTable.getTablePath().getFullName(),
+                defaultStreamLoadFactory());
+    }
+
+    public DorisSinkWriter(
+            SinkWriter.Context context,
+            List<DorisSinkState> state,
+            CatalogTable catalogTable,
+            DorisSinkConfig dorisSinkConfig,
+            String jobId,
+            String sourceTableId) {
+        this(
+                context,
+                state,
+                catalogTable,
+                dorisSinkConfig,
+                jobId,
+                sourceTableId,
+                defaultStreamLoadFactory());
     }
 
     DorisSinkWriter(
@@ -121,12 +143,34 @@ public class DorisSinkWriter
             DorisSinkConfig dorisSinkConfig,
             String jobId,
             DorisStreamLoadFactory streamLoadFactory) {
+        this(
+                context,
+                state,
+                catalogTable,
+                dorisSinkConfig,
+                jobId,
+                catalogTable.getTablePath().getFullName(),
+                streamLoadFactory);
+    }
+
+    /**
+     * Composes and bounds the active identity before opening native loads. Restored state keeps its
+     * original prefix so initialization can clean both legacy and differing active transactions.
+     */
+    DorisSinkWriter(
+            SinkWriter.Context context,
+            List<DorisSinkState> state,
+            CatalogTable catalogTable,
+            DorisSinkConfig dorisSinkConfig,
+            String jobId,
+            String sourceTableId,
+            DorisStreamLoadFactory streamLoadFactory) {
         this.dorisSinkConfig = dorisSinkConfig;
         this.catalogTable = catalogTable;
         this.lastCheckpointId = !state.isEmpty() ? state.get(0).getCheckpointId() : 0;
         log.info("restore checkpointId {}", lastCheckpointId);
         log.info("labelPrefix " + dorisSinkConfig.getLabelPrefix());
-        this.labelPrefix =
+        String baseLabelPrefix =
                 dorisSinkConfig.getLabelPrefix()
                         + "_"
                         + catalogTable.getTablePath().getFullName().replaceAll("\\.", "_")
@@ -134,6 +178,23 @@ public class DorisSinkWriter
                         + jobId
                         + "_"
                         + context.getIndexOfSubtask();
+        // A multi-table sink creates one writer per source table, and all of those writers share
+        // the sink table, the job id and the subtask index. Derive the discriminator from the
+        // source table identity so sub-writers are distinct, while the same writer keeps the same
+        // prefix across attempts. The stable prefix is what lets a restarted writer abort
+        // pre-committed transactions left by a failed attempt that never completed a checkpoint.
+        this.labelPrefix =
+                boundedLabelPrefix(
+                        baseLabelPrefix + "_" + sourceTableDiscriminator(sourceTableId),
+                        dorisSinkConfig.getEnable2PC());
+        // A restored writer must abort the pre-committed transactions created with the prefix
+        // persisted in its state. For a state written before the discriminator existed the
+        // persisted prefix is the old, shared prefix; the new run still uses the stable one.
+        String persistedLabelPrefix = state.isEmpty() ? null : state.get(0).getLabelPrefix();
+        this.restoredLabelPrefix =
+                persistedLabelPrefix == null || persistedLabelPrefix.isEmpty()
+                        ? null
+                        : persistedLabelPrefix;
         this.labelGenerator = new LabelGenerator(labelPrefix, dorisSinkConfig.getEnable2PC());
         this.scheduledExecutorService =
                 new ScheduledThreadPoolExecutor(
@@ -150,6 +211,196 @@ public class DorisSinkWriter
         }
     }
 
+    /**
+     * Serializes a row into the current load, finishing full batches only in non-2PC mode. The
+     * existing generator supplies every reopened load's uniqueness or checkpoint suffix.
+     */
+    @Override
+    public void write(SeaTunnelRow element) throws IOException {
+        checkLoadException();
+        byte[] serialize =
+                serializer.serialize(
+                        dorisSinkConfig.isNeedsUnsupportedTypeCasting()
+                                ? UnsupportedTypeConverterUtils.convertRow(element)
+                                : element);
+        if (Objects.isNull(serialize)) {
+            return;
+        }
+        dorisStreamLoad.writeRecord(serialize);
+        if (!dorisSinkConfig.getEnable2PC()
+                && dorisStreamLoad.getRecordCount() >= dorisSinkConfig.getBatchSize()) {
+            flush();
+            startLoad(labelGenerator.generateLabel(lastCheckpointId));
+        }
+    }
+
+    /**
+     * Preserves the existing non-2PC flush-before-DDL boundary and the 2PC JSON transaction
+     * boundary while rebuilding the serializer for the resulting table schema.
+     */
+    @Override
+    public void applySchemaChange(SchemaChangeEvent event) throws IOException {
+        boolean restoreRuntimeSchema = event instanceof RestoreTableSchemaEvent;
+        if (!restoreRuntimeSchema) {
+            validateSchemaChangeCompatibility();
+        }
+
+        // The in-flight stream load may still buffer rows serialized with the previous schema.
+        // In non-2PC mode each micro-batch is an independent load, so close the current load
+        // first (committing the buffered rows against the still-unaltered table) before applying
+        // the DDL, then reopen a fresh load so subsequent rows are loaded against the new schema.
+        // Mixing schemas within a single load corrupts data (e.g. column mismatch for csv/dropped
+        // columns). 2PC keeps a single transaction per checkpoint, so only name-based JSON loads
+        // are allowed to cross a schema-change boundary.
+        boolean flushBeforeSchemaChange = !dorisSinkConfig.getEnable2PC();
+        if (flushBeforeSchemaChange) {
+            flush();
+        }
+
+        this.tableSchema = tableSchemaChanger.reset(tableSchema).apply(event);
+        SeaTunnelRowType seaTunnelRowType = tableSchema.toPhysicalRowDataType();
+        this.serializer = createSerializer(this.dorisSinkConfig, seaTunnelRowType);
+
+        if (!restoreRuntimeSchema) {
+            try {
+                schemaChangeManager.applySchemaChange(sinkTablePath, event);
+            } catch (Exception e) {
+                throw new DorisSchemaChangeException(
+                        DorisConnectorErrorCode.SCHEMA_CHANGE_FAILED, "Failed to schemaChange", e);
+            }
+        }
+
+        if (flushBeforeSchemaChange) {
+            startLoad(labelGenerator.generateLabel(lastCheckpointId));
+        }
+    }
+
+    /**
+     * Finishes the current load and exposes its native transaction identity for 2PC commit. Empty
+     * loads and non-2PC loads retain the existing no-committable behavior.
+     */
+    @Override
+    public Optional<DorisCommitInfo> prepareCommit() throws IOException {
+        RespContent respContent = flush();
+        if (!dorisSinkConfig.getEnable2PC() || respContent == null) {
+            return Optional.empty();
+        }
+        long txnId = respContent.getTxnId();
+
+        return Optional.of(
+                new DorisCommitInfo(
+                        controlHostPort,
+                        dorisStreamLoad.getDb(),
+                        txnId,
+                        dorisStreamLoad.getLabel()));
+    }
+
+    /**
+     * Opens the next checkpoint label and snapshots the active prefix with the supplied checkpoint
+     * id. The raw restored prefix is never substituted for the identity of newly emitted loads.
+     */
+    @Override
+    public List<DorisSinkState> snapshotState(long checkpointId) {
+        checkState(dorisStreamLoad != null);
+        startLoad(labelGenerator.generateLabel(checkpointId + 1));
+        this.lastCheckpointId = checkpointId;
+        return Collections.singletonList(new DorisSinkState(labelPrefix, lastCheckpointId));
+    }
+
+    // visible for testing: allows injecting a mocked SchemaChangeManager to avoid real HTTP calls.
+    void setSchemaChangeManager(SchemaChangeManager schemaChangeManager) {
+        this.schemaChangeManager = schemaChangeManager;
+    }
+
+    /**
+     * Cleans pending transactions under this writer's active identity in 2PC mode. Startup recovery
+     * separately handles any raw restored identity before this writer begins accepting records.
+     */
+    @Override
+    public void abortPrepare() {
+        if (dorisSinkConfig.getEnable2PC()) {
+            try {
+                controlStreamLoad.abortPreCommit(labelPrefix, lastCheckpointId + 1);
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        }
+    }
+
+    /**
+     * Flushes non-2PC data before closing the scheduler and owned stream-load handles. Existing
+     * exception propagation and cleanup order are retained for both routed and direct-to-BE loads.
+     */
+    @Override
+    public void close() throws IOException {
+        if (!dorisSinkConfig.getEnable2PC()) {
+            flush();
+        }
+        if (scheduledExecutorService != null) {
+            scheduledExecutorService.shutdownNow();
+        }
+        if (dorisStreamLoad != null) {
+            dorisStreamLoad.close();
+        }
+        if (controlStreamLoad != null && controlStreamLoad != dorisStreamLoad) {
+            controlStreamLoad.close();
+        }
+    }
+
+    /**
+     * Doris has no timezone-aware datetime type, so TIMESTAMP_TZ values are written as wall-clock
+     * time in {@code sink.datetime-timezone}, or in the JVM default zone when it is unset. The JVM
+     * zone can differ from the zone expected in Doris without any error, so say which zone is used.
+     */
+    static Optional<String> timestampTzZoneWarning(
+            TablePath tablePath,
+            SeaTunnelRowType rowType,
+            ZoneId configuredZone,
+            ZoneId jvmDefaultZone) {
+        if (configuredZone != null) {
+            return Optional.empty();
+        }
+        List<String> columns = new ArrayList<>();
+        for (int i = 0; i < rowType.getTotalFields(); i++) {
+            collectTimestampTzPaths(rowType.getFieldName(i), rowType.getFieldType(i), columns);
+        }
+        if (columns.isEmpty()) {
+            return Optional.empty();
+        }
+        return Optional.of(
+                String.format(
+                        "Doris sink table %s has TIMESTAMP_TZ columns %s and "
+                                + "'sink.datetime-timezone' is not set. These values are written "
+                                + "as wall-clock time in the JVM default zone %s. If Doris expects "
+                                + "another zone, set 'sink.datetime-timezone'.",
+                        tablePath, columns, jvmDefaultZone));
+    }
+
+    private static DorisStreamLoadFactory defaultStreamLoadFactory() {
+        return (hostPort, tablePath, sinkConfig, currentLabelGenerator) ->
+                new DorisStreamLoad(
+                        hostPort,
+                        tablePath,
+                        sinkConfig,
+                        currentLabelGenerator,
+                        new HttpUtil().getHttpClient());
+    }
+
+    /**
+     * Stable 8-hex discriminator for a source table. CRC32 is enough to separate the source tables
+     * of one job and keeps the label short; the value must not change across attempts.
+     */
+    private static String sourceTableDiscriminator(String sourceTableId) {
+        CRC32 crc = new CRC32();
+        String value = sourceTableId == null ? "" : sourceTableId;
+        crc.update(value.getBytes(StandardCharsets.UTF_8));
+        return String.format("%08x", crc.getValue());
+    }
+
+    /**
+     * Opens the existing FE control and FE-or-BE data paths, then starts the next active label.
+     * Initialization failures retain the existing handle cleanup and scheduler shutdown path.
+     */
     private void initializeLoad() {
         List<String> feNodes =
                 DorisNodeResolver.parseNodes(dorisSinkConfig.getFrontends(), "fenodes");
@@ -196,62 +447,6 @@ public class DorisSinkWriter
         }
     }
 
-    @Override
-    public void write(SeaTunnelRow element) throws IOException {
-        checkLoadException();
-        byte[] serialize =
-                serializer.serialize(
-                        dorisSinkConfig.isNeedsUnsupportedTypeCasting()
-                                ? UnsupportedTypeConverterUtils.convertRow(element)
-                                : element);
-        if (Objects.isNull(serialize)) {
-            return;
-        }
-        dorisStreamLoad.writeRecord(serialize);
-        if (!dorisSinkConfig.getEnable2PC()
-                && dorisStreamLoad.getRecordCount() >= dorisSinkConfig.getBatchSize()) {
-            flush();
-            startLoad(labelGenerator.generateLabel(lastCheckpointId));
-        }
-    }
-
-    @Override
-    public void applySchemaChange(SchemaChangeEvent event) throws IOException {
-        boolean restoreRuntimeSchema = event instanceof RestoreTableSchemaEvent;
-        if (!restoreRuntimeSchema) {
-            validateSchemaChangeCompatibility();
-        }
-
-        // The in-flight stream load may still buffer rows serialized with the previous schema.
-        // In non-2PC mode each micro-batch is an independent load, so close the current load
-        // first (committing the buffered rows against the still-unaltered table) before applying
-        // the DDL, then reopen a fresh load so subsequent rows are loaded against the new schema.
-        // Mixing schemas within a single load corrupts data (e.g. column mismatch for csv/dropped
-        // columns). 2PC keeps a single transaction per checkpoint, so only name-based JSON loads
-        // are allowed to cross a schema-change boundary.
-        boolean flushBeforeSchemaChange = !dorisSinkConfig.getEnable2PC();
-        if (flushBeforeSchemaChange) {
-            flush();
-        }
-
-        this.tableSchema = tableSchemaChanger.reset(tableSchema).apply(event);
-        SeaTunnelRowType seaTunnelRowType = tableSchema.toPhysicalRowDataType();
-        this.serializer = createSerializer(this.dorisSinkConfig, seaTunnelRowType);
-
-        if (!restoreRuntimeSchema) {
-            try {
-                schemaChangeManager.applySchemaChange(sinkTablePath, event);
-            } catch (Exception e) {
-                throw new DorisSchemaChangeException(
-                        DorisConnectorErrorCode.SCHEMA_CHANGE_FAILED, "Failed to schemaChange", e);
-            }
-        }
-
-        if (flushBeforeSchemaChange) {
-            startLoad(labelGenerator.generateLabel(lastCheckpointId));
-        }
-    }
-
     private void validateSchemaChangeCompatibility() {
         if (!dorisSinkConfig.getEnable2PC()) {
             return;
@@ -266,22 +461,6 @@ public class DorisSinkWriter
                                     + "Use format=json or set sink.enable-2pc=false.",
                             format));
         }
-    }
-
-    @Override
-    public Optional<DorisCommitInfo> prepareCommit() throws IOException {
-        RespContent respContent = flush();
-        if (!dorisSinkConfig.getEnable2PC() || respContent == null) {
-            return Optional.empty();
-        }
-        long txnId = respContent.getTxnId();
-
-        return Optional.of(
-                new DorisCommitInfo(
-                        controlHostPort,
-                        dorisStreamLoad.getDb(),
-                        txnId,
-                        dorisStreamLoad.getLabel()));
     }
 
     private RespContent flush() throws IOException {
@@ -308,32 +487,8 @@ public class DorisSinkWriter
         startLoad(labelGenerator.generateLabel(lastCheckpointId));
     }
 
-    @Override
-    public List<DorisSinkState> snapshotState(long checkpointId) {
-        checkState(dorisStreamLoad != null);
-        startLoad(labelGenerator.generateLabel(checkpointId + 1));
-        this.lastCheckpointId = checkpointId;
-        return Collections.singletonList(new DorisSinkState(labelPrefix, lastCheckpointId));
-    }
-
     private void startLoad(String label) {
         this.dorisStreamLoad.startLoad(label);
-    }
-
-    // visible for testing: allows injecting a mocked SchemaChangeManager to avoid real HTTP calls.
-    void setSchemaChangeManager(SchemaChangeManager schemaChangeManager) {
-        this.schemaChangeManager = schemaChangeManager;
-    }
-
-    @Override
-    public void abortPrepare() {
-        if (dorisSinkConfig.getEnable2PC()) {
-            try {
-                controlStreamLoad.abortPreCommit(labelPrefix, lastCheckpointId + 1);
-            } catch (Exception e) {
-                throw new RuntimeException(e);
-            }
-        }
     }
 
     private void checkDone() {
@@ -359,22 +514,6 @@ public class DorisSinkWriter
         }
     }
 
-    @Override
-    public void close() throws IOException {
-        if (!dorisSinkConfig.getEnable2PC()) {
-            flush();
-        }
-        if (scheduledExecutorService != null) {
-            scheduledExecutorService.shutdownNow();
-        }
-        if (dorisStreamLoad != null) {
-            dorisStreamLoad.close();
-        }
-        if (controlStreamLoad != null && controlStreamLoad != dorisStreamLoad) {
-            controlStreamLoad.close();
-        }
-    }
-
     private DorisSerializer createSerializer(
             DorisSinkConfig dorisSinkConfig, SeaTunnelRowType seaTunnelRowType) {
         if (!timestampTzZoneWarningLogged) {
@@ -390,35 +529,6 @@ public class DorisSinkWriter
             }
         }
         return SeaTunnelRowSerializerFactory.createSerializer(dorisSinkConfig, seaTunnelRowType);
-    }
-
-    /**
-     * Doris has no timezone-aware datetime type, so TIMESTAMP_TZ values are written as wall-clock
-     * time in {@code sink.datetime-timezone}, or in the JVM default zone when it is unset. The JVM
-     * zone can differ from the zone expected in Doris without any error, so say which zone is used.
-     */
-    static Optional<String> timestampTzZoneWarning(
-            TablePath tablePath,
-            SeaTunnelRowType rowType,
-            ZoneId configuredZone,
-            ZoneId jvmDefaultZone) {
-        if (configuredZone != null) {
-            return Optional.empty();
-        }
-        List<String> columns = new ArrayList<>();
-        for (int i = 0; i < rowType.getTotalFields(); i++) {
-            collectTimestampTzPaths(rowType.getFieldName(i), rowType.getFieldType(i), columns);
-        }
-        if (columns.isEmpty()) {
-            return Optional.empty();
-        }
-        return Optional.of(
-                String.format(
-                        "Doris sink table %s has TIMESTAMP_TZ columns %s and "
-                                + "'sink.datetime-timezone' is not set. These values are written "
-                                + "as wall-clock time in the JVM default zone %s. If Doris expects "
-                                + "another zone, set 'sink.datetime-timezone'.",
-                        tablePath, columns, jvmDefaultZone));
     }
 
     /**
@@ -453,6 +563,10 @@ public class DorisSinkWriter
         }
     }
 
+    /**
+     * Initializes a candidate node and cleans the exact restored and differing active prefixes when
+     * required. A propagated cleanup failure closes that candidate before another node is tried.
+     */
     private InitializedStreamLoad initializeStreamLoad(
             List<String> nodes, String nodeType, boolean abortPreCommitOnInit) {
         int nodeCount = nodes.size();
@@ -465,7 +579,14 @@ public class DorisSinkWriter
                         streamLoadFactory.create(
                                 node, catalogTable.getTablePath(), dorisSinkConfig, labelGenerator);
                 if (abortPreCommitOnInit) {
-                    streamLoad.abortPreCommit(labelPrefix, lastCheckpointId + 1);
+                    streamLoad.abortPreCommit(
+                            restoredLabelPrefix != null ? restoredLabelPrefix : labelPrefix,
+                            lastCheckpointId + 1);
+                    if (restoredLabelPrefix != null && !restoredLabelPrefix.equals(labelPrefix)) {
+                        // A previous upgrade attempt may have pre-committed the new prefix before
+                        // completing its first checkpoint. Clean both identities on every restore.
+                        streamLoad.abortPreCommit(labelPrefix, lastCheckpointId + 1);
+                    }
                 }
                 return new InitializedStreamLoad(node, streamLoad);
             } catch (Exception e) {
@@ -510,6 +631,26 @@ public class DorisSinkWriter
         }
     }
 
+    /**
+     * Bounds newly created ASCII prefixes once per writer, leaving room for every label suffix.
+     * Hash the complete identity so truncating long table paths does not merge distinct writers.
+     * Restored prefixes are kept separately and must never be rewritten before aborting old loads.
+     */
+    private static String boundedLabelPrefix(String prefix, boolean enable2PC) {
+        // A signed decimal long needs at most 20 characters; a signed base36 long needs 14.
+        int maxPrefixLength = 128 - (enable2PC ? 21 : 36);
+        if (prefix.length() <= maxPrefixLength || !prefix.matches("[-_A-Za-z0-9:]+")) {
+            // Preserve existing invalid-character and server-specific Unicode label behavior.
+            return prefix;
+        }
+        String digest = Hashing.sha256().hashString(prefix, StandardCharsets.UTF_8).toString();
+        return prefix.substring(0, maxPrefixLength - digest.length() - 1) + "_" + digest;
+    }
+
+    /**
+     * Carries the selected node and its initialized native handle together so the caller can retain
+     * the correct control address and close partially initialized resources on failure.
+     */
     private static final class InitializedStreamLoad {
         private final String hostPort;
         private final DorisStreamLoad streamLoad;
