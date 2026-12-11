@@ -1347,13 +1347,22 @@ def validate_connector_options(
 
     # Only absolutely_required options are truly mandatory.
     # Conditional required options depend on trigger conditions.
+    #
+    # An option can be both "required" in the connector's OptionRule and
+    # carry a defaultValue -- e.g. JdbcSinkOptions.SCHEMA_SAVE_MODE, which
+    # SeaTunnel defaults to CREATE_SCHEMA_WHEN_NOT_EXIST when omitted. Such
+    # an option is required to have *some* value, which the engine already
+    # supplies; the user leaving it out is not a missing option.
     abs_required_keys = set()
     all_required_keys = set()
+    defaulted_keys = set()
     for opt in type_detail.get("required", []):
         all_required_keys.add(opt["key"])
         rule_type = opt.get("rule_type", "absolutely_required")
         if rule_type == "absolutely_required":
             abs_required_keys.add(opt["key"])
+        if opt.get("default") is not None:
+            defaulted_keys.add(opt["key"])
 
     optional_keys = {opt["key"] for opt in type_detail.get("optional", [])}
     all_known = all_required_keys | optional_keys
@@ -1374,7 +1383,7 @@ def validate_connector_options(
 
     missing = set()
     for key in abs_required_keys:
-        if key in provided_keys:
+        if key in provided_keys or key in defaulted_keys:
             continue
         fallbacks = fallback_map.get(key, set())
         if not (fallbacks & provided_keys):
