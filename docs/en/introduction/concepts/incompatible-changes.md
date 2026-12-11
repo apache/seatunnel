@@ -817,6 +817,16 @@ or state format migration is required.
 
 ### Dependency Upgrades
 
+### HTTP binary chunk size validation
+
+For `Http` sources with `format = binary`, `binary_chunk_size` must be between
+`1` and `2147483647` bytes. Previously, nonpositive or overflowing values could
+be accepted and fail during reading or silently emit no data. They now fail
+initialization. Replace such values with a positive size that fits the worker
+heap, or remove the option to use the unchanged 10 MiB default. This does not
+change text/JSON sources or the buffered binary collector API.
+
+
 ## 3.0.0
 
 ### MySQL CDC Schema-Change Parsing
