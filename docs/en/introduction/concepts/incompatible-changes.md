@@ -5,6 +5,13 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Zeta: restore from an unreadable or corrupt checkpoint
+
+- **Behavior change: unreadable checkpoints fail the restore**
+  - **Description**: Applies to the `localfile` and `hdfs` checkpoint storage types (including OSS, COS, GCS and S3 through `hdfs`). Before, a corrupt newest checkpoint failed the restore even when an older checkpoint was valid. With `localfile`, a checkpoint file that could not be read was logged and treated as absent, so the job could start from the beginning. With `hdfs`, listing checkpoints silently skipped files that could not be read. Now a checkpoint file that exists but cannot be read (an I/O or permission error) fails the restore. A corrupt newest checkpoint (it fails its length or CRC32 check, cannot be deserialized, or holds another job's, pipeline's or checkpoint's state) still fails the restore; an older checkpoint is not restored instead, because it may belong to an earlier run of the job. If every completed checkpoint is corrupt, the restore fails instead of starting from the beginning. A savepoint or checkpoint restore now orders checkpoint files by write time instead of checkpoint id (see [Checkpoint Storage](../../engines/zeta/checkpoint-storage.md) for the order across the v1 and v2 formats), selects the first checkpoint of the requested type, and fails if a corrupt checkpoint comes before it.
+  - **Impact**: A job that hits a storage read error now fails to restore instead of silently starting over. When a job directory holds checkpoints of several runs (a run restored from an older savepoint reuses lower ids), a savepoint or checkpoint restore now takes the current run's checkpoint instead of a superseded run's higher id. Other checkpoint storage plugins are not affected.
+  - **Migration Guide**: No configuration change is needed. If a restore fails with a read error, fix access to the checkpoint storage and restore the job again. If it fails because a checkpoint is corrupt, check the storage, or restore the job from a savepoint you choose; to start the job without its state, submit it without restoring.
+
 ### HTTP Source pagination with empty and multiline responses
 
 - Successful empty responses, including HTTP 200 with no body and HTTP 204, now update pagination even when `enable_multi_lines = false`. Previously, an empty body skipped the pagination state update and could keep the request loop running. An empty response now ends `PageNumber` pagination with an unknown total (`pageing.total_page_size = 0`) and ends `Cursor` pagination because it has no next cursor. A positive `pageing.total_page_size` still makes `PageNumber` continue through empty intermediate pages to the configured final page.

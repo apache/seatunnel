@@ -427,3 +427,21 @@ seatunnel:
           disable.cache: false
           fs.defaultFS: file:///
 ```
+
+### Restoring from an unreadable checkpoint
+
+With the `localfile` and `hdfs` storage types (including the OSS, COS, GCS and S3 configurations of `hdfs`), the engine lists the completed checkpoints of a pipeline by file name and restores the newest one. It considers both the per-pipeline checkpoint files (v1) and the `chk-<id>/_metadata` directories of the chunked format (v2). Candidates are ordered newest first as follows:
+
+- v1 checkpoint files by the write time in their file name, not by checkpoint id, because a run restored from an older checkpoint reuses lower ids.
+- Committed v2 checkpoints by checkpoint id, from highest to lowest.
+- When both formats are present, the two lists are merged by checkpoint id: the next candidate is the one with the higher id of the two, and v2 comes first on a tie. Write times are not compared across formats, so a v1 file written after a v2 checkpoint with a higher id is ordered after it.
+
+The production checkpoint writer currently writes only v1 files, so a directory holds v2 checkpoints only if they were written by another tool.
+
+- **Corrupt content**: if the newest checkpoint's content is invalid, the restore fails. Invalid content means the file fails its length or CRC32 check, cannot be deserialized, or holds the checkpoint of another job, pipeline or checkpoint id. The restore does not fall back to an older checkpoint: every run of a job keeps its checkpoint files in the same directory, a run restored from an older checkpoint reuses the checkpoint ids of the run it replaces, and nothing on storage proves which run an older checkpoint belongs to, so it could resume the wrong run. Repair or remove the corrupt checkpoint, or restore the job from a savepoint you choose.
+- **Read failure**: if a checkpoint file exists but cannot be read, for example because of a network error or missing permissions, the restore fails. It does not fall back to an older checkpoint, because the file may be intact and an older checkpoint would replay data. Fix the storage and restore the job again.
+- **Nothing valid**: if completed checkpoints exist but all of them are corrupt, the restore fails instead of starting the job from the beginning.
+- **Savepoints**: a restore from a savepoint or checkpoint uses the same order as above and selects the first checkpoint of the requested type. If a corrupt checkpoint comes before it in that order, its type cannot be known, so it may be the requested one, and the older one may belong to a superseded run. The restore then fails instead of using an older one or starting from the beginning.
+- **Checkpoint ids**: after a restore, new checkpoint ids continue after the restored checkpoint, as before. They also stay above every committed v2 checkpoint id on storage, including ids of corrupt v2 checkpoints, because a v2 checkpoint id cannot be written twice.
+
+Each chunk file is written once under a unique name, and the checkpoint metadata records its location, length and CRC32. On restore, a chunk outside the directory of its own checkpoint, or one whose length, checksum or state size does not match, is rejected as corrupt. Chunks are read by the worker that restores the task, after the checkpoint was selected by its metadata: a corrupt or unreadable chunk fails that task's restore and the job fails over. Another checkpoint is not selected instead.
