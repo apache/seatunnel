@@ -36,6 +36,7 @@ import org.apache.iceberg.Snapshot;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.catalog.Namespace;
 import org.apache.iceberg.catalog.TableIdentifier;
+import org.apache.iceberg.exceptions.ValidationException;
 import org.apache.iceberg.inmemory.InMemoryCatalog;
 import org.apache.iceberg.types.Types;
 
@@ -56,8 +57,10 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -435,6 +438,126 @@ class IcebergFilesCommitterTest {
                 IcebergConnectorErrorCode.COMMIT_PUBLICATION_STATE_UNCERTAIN,
                 error.getSeaTunnelErrorCode());
         assertEquals(snapshotId, table.currentSnapshot().snapshotId());
+    }
+
+    @Test
+    void overwriteFailsWhenAConcurrentAppendMovesTheBranch() {
+        DataFile oldFile = dataFile("old");
+        table.newAppend().appendFile(oldFile).commit();
+        String branch = "fenced-branch";
+        table.manageSnapshots().createBranch(branch, table.currentSnapshot().snapshotId()).commit();
+        Snapshot baseline = table.snapshot(branch);
+        Table spied = spy(table);
+        when(loader.loadTable()).thenReturn(spied);
+        doAnswer(
+                        invocation -> {
+                            // A competing writer publishes between the overwrite planning
+                            // (branch head read) and the overwrite commit.
+                            table.newAppend()
+                                    .appendFile(dataFile("competing"))
+                                    .toBranch(branch)
+                                    .commit();
+                            return invocation.callRealMethod();
+                        })
+                .when(spied)
+                .newOverwrite();
+        IcebergFilesCommitter overwriteCommitter = newCommitter(branch, true);
+
+        IcebergConnectorException error =
+                assertThrows(
+                        IcebergConnectorException.class,
+                        () -> overwriteCommitter.doCommit(results(dataFile("replacement")), 42));
+
+        assertEquals(
+                IcebergConnectorErrorCode.CONCURRENT_COMMIT_CONFLICT,
+                error.getSeaTunnelErrorCode());
+        assertTrue(error.getMessage().contains("branch fenced-branch"), error.getMessage());
+        assertTrue(error.getCause() instanceof ValidationException, error.getCause().toString());
+        // The competing snapshot stays published, keeps its rows and stays the branch head.
+        Snapshot surviving = table.snapshot(branch);
+        assertEquals(baseline.snapshotId(), surviving.parentId().longValue());
+        assertEquals(
+                dataFile("competing").location(),
+                Iterables.getOnlyElement(surviving.addedDataFiles(table.io())).location());
+        assertEquals(surviving.snapshotId(), table.refs().get(branch).snapshotId());
+    }
+
+    @Test
+    void overwriteFailsWhenAConcurrentRowDeltaAddsDeleteFiles() {
+        DataFile oldFile = dataFile("old");
+        table.newAppend().appendFile(oldFile).commit();
+        String branch = "fenced-branch";
+        table.manageSnapshots().createBranch(branch, table.currentSnapshot().snapshotId()).commit();
+        Snapshot baseline = table.snapshot(branch);
+        DeleteFile competingDelete =
+                FileMetadata.deleteFileBuilder(table.spec())
+                        .ofEqualityDeletes(1)
+                        .withPath("in-memory://bucket/competing-delete.parquet")
+                        .withFileSizeInBytes(128)
+                        .withRecordCount(1)
+                        .build();
+        Table spied = spy(table);
+        when(loader.loadTable()).thenReturn(spied);
+        doAnswer(
+                        invocation -> {
+                            table.newRowDelta()
+                                    .toBranch(branch)
+                                    .addDeletes(competingDelete)
+                                    .commit();
+                            return invocation.callRealMethod();
+                        })
+                .when(spied)
+                .newOverwrite();
+        IcebergFilesCommitter overwriteCommitter = newCommitter(branch, true);
+
+        IcebergConnectorException error =
+                assertThrows(
+                        IcebergConnectorException.class,
+                        () -> overwriteCommitter.doCommit(results(dataFile("replacement")), 42));
+
+        assertEquals(
+                IcebergConnectorErrorCode.CONCURRENT_COMMIT_CONFLICT,
+                error.getSeaTunnelErrorCode());
+        // The competing delete file stays live on the branch and the old rows stay readable.
+        Snapshot surviving = table.snapshot(branch);
+        assertEquals(baseline.snapshotId(), surviving.parentId().longValue());
+        assertEquals(
+                competingDelete.location(),
+                Iterables.getOnlyElement(surviving.addedDeleteFiles(table.io())).location());
+        assertTrue(Iterables.isEmpty(surviving.removedDataFiles(table.io())));
+        assertTrue(Iterables.isEmpty(surviving.removedDeleteFiles(table.io())));
+    }
+
+    @Test
+    void overwriteOnAnEmptyBranchFailsWhenAConcurrentWriterCreatesTheFirstSnapshot() {
+        // A brand-new table has no snapshots: the overwrite is planned against an empty branch.
+        Table spied = spy(table);
+        when(loader.loadTable()).thenReturn(spied);
+        doAnswer(
+                        invocation -> {
+                            table.newAppend().appendFile(dataFile("first-competing")).commit();
+                            return invocation.callRealMethod();
+                        })
+                .when(spied)
+                .newOverwrite();
+        IcebergFilesCommitter overwriteCommitter = newCommitter(null, true);
+
+        IcebergConnectorException error =
+                assertThrows(
+                        IcebergConnectorException.class,
+                        () -> overwriteCommitter.doCommit(results(dataFile("replacement")), 42));
+
+        assertEquals(
+                IcebergConnectorErrorCode.CONCURRENT_COMMIT_CONFLICT,
+                error.getSeaTunnelErrorCode());
+        assertTrue(error.getMessage().contains("<empty branch>"), error.getMessage());
+        assertTrue(error.getCause() instanceof ValidationException, error.getCause().toString());
+        // The first snapshot stays published with its rows; no overwrite snapshot was created.
+        Snapshot surviving = table.currentSnapshot();
+        assertEquals(
+                dataFile("first-competing").location(),
+                Iterables.getOnlyElement(surviving.addedDataFiles(table.io())).location());
+        assertEquals(1, Iterables.size(table.snapshots()));
     }
 
     private IcebergFilesCommitter newCommitter(String branch) {

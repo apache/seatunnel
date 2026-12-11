@@ -164,6 +164,7 @@ public class IcebergSinkIT extends TestSuiteBase {
             }
         }
         Assertions.assertEquals(Arrays.asList(2L), ids);
+        long published = table.currentSnapshot().snapshotId();
 
         Container.ExecResult empty =
                 container.executeJob(
@@ -175,7 +176,9 @@ public class IcebergSinkIT extends TestSuiteBase {
                                 "overwrite=true",
                                 KEEP_SCHEMA));
         Assertions.assertEquals(0, empty.getExitCode(), empty.getStderr());
-        assertOverwriteSnapshot(table.currentSnapshot());
+        // The expected snapshot is captured before the empty job: the after-state comes from a
+        // fresh table load, so an unintended empty commit cannot compare a snapshot to itself.
+        assertOverwriteSnapshot(published);
     }
 
     @TestTemplate
@@ -242,12 +245,12 @@ public class IcebergSinkIT extends TestSuiteBase {
         String output = result.getStdout() + result.getStderr();
         Assertions.assertNotEquals(0, result.getExitCode(), output);
         Assertions.assertTrue(output.contains(expectedMessage), output);
-        assertOverwriteSnapshot(previous);
+        assertOverwriteSnapshot(previous.snapshotId());
     }
 
-    private void assertOverwriteSnapshot(Snapshot expected) throws IOException {
+    private void assertOverwriteSnapshot(long expectedSnapshotId) throws IOException {
         Assertions.assertEquals(
-                expected.snapshotId(),
+                expectedSnapshotId,
                 loadIcebergTableObject(OVERWRITE_TABLE).currentSnapshot().snapshotId());
     }
 
