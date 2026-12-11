@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.checkpoint;
 
 import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
+import org.apache.seatunnel.shade.com.google.common.util.concurrent.ThreadFactoryBuilder;
 
 import org.apache.seatunnel.api.tracing.MDCTracer;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
@@ -74,6 +75,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -194,7 +196,19 @@ public class CheckpointCoordinator {
 
     private final ExecutorService executorService;
 
-    private CompletableFuture<CheckpointCoordinatorState> checkpointCoordinatorFuture;
+    private static final ThreadFactory ERROR_REPORT_THREAD_FACTORY =
+            new ThreadFactoryBuilder()
+                    .setNameFormat("checkpoint-error-report-fallback-%d")
+                    .setDaemon(true)
+                    .build();
+
+    // Separate from the cleanup/status locks: admitting a report must not wait for IMap I/O.
+    private final Object taskErrorReportLock = new Object();
+
+    /** Guarded by taskErrorReportLock; one admitted report per coordinator lifecycle. */
+    private CompletableFuture<CheckpointCoordinatorState> reportedTaskErrorFuture;
+
+    private volatile CompletableFuture<CheckpointCoordinatorState> checkpointCoordinatorFuture;
 
     private AtomicReference<String> errorByPhysicalVertex = new AtomicReference<>();
 
@@ -547,10 +561,42 @@ public class CheckpointCoordinator {
     }
 
     public void reportCheckpointErrorFromTask(String errorMsg) {
-        handleCoordinatorError(
-                "report error from task",
-                new SeaTunnelException(errorMsg),
-                CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR);
+        synchronized (taskErrorReportLock) {
+            CompletableFuture<CheckpointCoordinatorState> reportedFuture =
+                    checkpointCoordinatorFuture;
+            if (reportedFuture.isDone() || reportedTaskErrorFuture == reportedFuture) {
+                return;
+            }
+            reportedTaskErrorFuture = reportedFuture;
+            Runnable reportError =
+                    () -> {
+                        // A queued report from before restore must not fail the new lifecycle.
+                        if (checkpointCoordinatorFuture != reportedFuture
+                                || reportedFuture.isDone()) {
+                            return;
+                        }
+                        handleCoordinatorError(
+                                "report error from task",
+                                new SeaTunnelException(errorMsg),
+                                CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR);
+                    };
+            try {
+                try {
+                    executorService.execute(reportError);
+                } catch (RejectedExecutionException rejected) {
+                    // No shared queue or idle pool: at most one one-shot worker per lifecycle.
+                    // Duplicate reports share this admission, and another job never waits behind
+                    // this coordinator's state writes or cancellation. The worker ends after the
+                    // full handler (including cleanup), independently of the primary pool's life.
+                    ERROR_REPORT_THREAD_FACTORY.newThread(reportError).start();
+                }
+            } catch (RuntimeException | Error dispatchFailure) {
+                // If the JVM cannot start a worker, expose the dispatch failure to the caller and
+                // permit a retry. Completing the future here would falsely imply cancellation.
+                reportedTaskErrorFuture = null;
+                throw dispatchFailure;
+            }
+        }
     }
 
     private void scheduleTriggerPendingCheckpoint(long delayMills) {
