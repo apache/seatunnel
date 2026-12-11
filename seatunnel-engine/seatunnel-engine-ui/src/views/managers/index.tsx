@@ -15,10 +15,18 @@
  * limitations under the License.
  */
 
-import { computed, defineComponent, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, defineComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import {
+  ChevronDownOutline,
+  ChevronUpOutline,
+  RefreshOutline,
+  SearchOutline,
+  SwapVerticalOutline
+} from '@vicons/ionicons5'
 import {
   NAlert,
   NButton,
+  NCheckbox,
   NDataTable,
   NDescriptions,
   NDescriptionsItem,
@@ -26,35 +34,86 @@ import {
   NDrawerContent,
   NForm,
   NFormItem,
+  NIcon,
   NInput,
   NLayout,
   NLayoutContent,
   NPopconfirm,
+  NRadioButton,
+  NRadioGroup,
   NSpace,
-  NTag,
-  NTooltip
+  NTag
 } from 'naive-ui'
 import type { DataTableColumns } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { managerService } from '@/service/manager'
 import type { Monitor, WorkerResource, WorkerResourceSnapshot } from '@/service/manager/types'
 import { isRequestOutcomeUnknown } from '@/service/service'
-import { bytesValue, joinResources, numberValue, ratioValue } from './resources'
-import type { NodeResources } from './resources'
+import {
+  bytesValue,
+  hasHealthSample,
+  isMaster,
+  joinResources,
+  matchesRole,
+  numberValue,
+  numericMetric,
+  ratioValue
+} from './resources'
+import type { NodeMetric, NodeResources, NodeRole } from './resources'
 
 export default defineComponent({
   setup() {
-    const { t } = useI18n()
+    const { t, locale } = useI18n()
     const route = useRoute()
-    const isMaster = computed(() => route?.path.endsWith('/master') || false)
+    const router = useRouter()
+    const role = computed<NodeRole>(() => {
+      const value = route.query.role
+      return value === 'worker' || value === 'master' ? value : 'all'
+    })
+    const search = ref('')
+    const page = ref(1)
+    const sort = ref<{ key: NodeMetric; descending: boolean }>()
     const rows = ref<NodeResources[]>([])
     const loading = ref(false)
     const monitorUnavailable = ref(false)
     const resourceUnavailable = ref(false)
     const collectedAt = ref<number>()
+    const refreshedAt = ref<number>()
+    const autoRefresh = ref(false)
     const selectedAddress = ref<string>()
     const selected = computed(() => rows.value.find((row) => row.address === selectedAddress.value))
+    const canEdit = (row?: NodeResources) =>
+      !!(
+        row?.resource &&
+        row.monitor?.localMember === true &&
+        row.monitor.uuid &&
+        hasHealthSample(row)
+      )
+    const filtered = computed(() => {
+      const needle = search.value.trim().toLowerCase()
+      const result = rows.value.filter((row) => {
+        if (!matchesRole(row, role.value)) return false
+        if (!needle || row.address.toLowerCase().includes(needle)) return true
+        return [row.monitor?.tags, row.resource?.tags].some((tags) =>
+          Object.entries(tags ?? {}).some(([key, value]) =>
+            `${key}=${value}`.toLowerCase().includes(needle)
+          )
+        )
+      })
+      const order = sort.value
+      if (order) {
+        result.sort((a, b) => {
+          const left = numericMetric(a, order.key)
+          const right = numericMetric(b, order.key)
+          if (left === undefined) return right === undefined ? 0 : 1
+          if (right === undefined) return -1
+          return order.descending ? right - left : left - right
+        })
+      }
+      return result
+    })
+    watch([role, search, sort], () => (page.value = 1))
     // Tag editor state. Only the member that serves the current REST request can be edited, so the
     // selection is keyed by member UUID and re-resolved after every refresh.
     const selectedMonitor = ref<Monitor | null>(null)
@@ -74,19 +133,27 @@ export default defineComponent({
     const tagEditBlocked = ref(false)
     let timer: ReturnType<typeof setTimeout> | undefined
     let generation = 0
+    let refreshQueued = false
     let disposed = false
     const isHidden = () => document.visibilityState === 'hidden'
+    const shouldPoll = () => autoRefresh.value && !selectedAddress.value
+    const schedule = () => {
+      clearTimeout(timer)
+      if (!disposed && !isHidden() && !loading.value && shouldPoll()) {
+        timer = setTimeout(refresh, 30_000)
+      }
+    }
 
     const refresh = async () => {
       if (disposed || isHidden() || loading.value) return
       clearTimeout(timer)
+      refreshQueued = false
       loading.value = true
       const requestGeneration = generation
-      const master = isMaster.value
       try {
         const [monitorResult, resourceResult] = await Promise.allSettled([
           managerService.getMonitors(),
-          master ? Promise.resolve(undefined) : managerService.getWorkerResources()
+          managerService.getWorkerResources()
         ])
         if (!disposed && requestGeneration === generation) {
           const monitors: Monitor[] =
@@ -98,14 +165,22 @@ export default defineComponent({
           const snapshot: WorkerResourceSnapshot | undefined =
             resourceResult.status === 'fulfilled' ? resourceResult.value : undefined
           const available = snapshot?.available === true && Array.isArray(snapshot.workers)
-          resourceUnavailable.value = !master && !available
+          resourceUnavailable.value = !available
           // Replace, rather than retain, old resource values after failed refreshes.
-          rows.value = joinResources(monitors, available ? snapshot!.workers : [], master)
+          rows.value = joinResources(monitors, available ? snapshot!.workers : [])
+          refreshedAt.value = Date.now()
           collectedAt.value =
             available && Number.isFinite(snapshot!.collectedAt) && snapshot!.collectedAt > 0
               ? snapshot!.collectedAt
               : undefined
-          if (selectedMonitor.value) {
+          if (selectedAddress.value && !selected.value) closeDetails()
+          if (
+            selectedMonitor.value &&
+            (!canEdit(selected.value) ||
+              selected.value?.monitor?.uuid !== selectedMonitor.value.uuid)
+          ) {
+            selectedMonitor.value = null
+          } else if (selectedMonitor.value) {
             selectedMonitor.value =
               monitors.find(
                 (monitor) => monitor?.uuid && monitor.uuid === selectedMonitor.value?.uuid
@@ -115,8 +190,12 @@ export default defineComponent({
       } finally {
         loading.value = false
         if (!disposed && !isHidden()) {
-          if (requestGeneration !== generation) void refresh()
-          else timer = setTimeout(refresh, 30_000)
+          if (
+            refreshQueued ||
+            (requestGeneration !== generation && (refreshedAt.value === undefined || shouldPoll()))
+          )
+            void refresh()
+          else schedule()
         }
       }
     }
@@ -126,31 +205,15 @@ export default defineComponent({
       if (isHidden()) {
         // Discard the pending sample and refresh after it settles if visibility returns first.
         generation++
-      } else {
+      } else if (refreshQueued || refreshedAt.value === undefined || shouldPoll()) {
         void refresh()
       }
     }
-    document.addEventListener('visibilitychange', onVisibilityChange)
-
-    watch(
-      isMaster,
-      () => {
-        generation++
-        clearTimeout(timer)
-        rows.value = []
-        selectedAddress.value = undefined
-        selectedMonitor.value = null
-        tagEditBlocked.value = false
-        tagContent.value = ''
-        tagMessage.value = ''
-        tagError.value = ''
-        collectedAt.value = undefined
-        monitorUnavailable.value = false
-        resourceUnavailable.value = false
-        void refresh()
-      },
-      { immediate: true }
-    )
+    watch([autoRefresh, selectedAddress], schedule)
+    onMounted(() => {
+      document.addEventListener('visibilitychange', onVisibilityChange)
+      void refresh()
+    })
     onBeforeUnmount(() => {
       disposed = true
       clearTimeout(timer)
@@ -191,8 +254,9 @@ export default defineComponent({
     // have sampled the member before the update was applied, so discard it and poll again instead
     // of trusting the mutation response.
     const refreshAfterTagUpdate = async () => {
-      if (loading.value) {
+      if (loading.value || isHidden()) {
         generation++
+        refreshQueued = true
         return
       }
       await refresh()
@@ -204,7 +268,11 @@ export default defineComponent({
       }
       tagMessage.value = ''
       tagError.value = ''
-      if (!selectedMonitor.value?.uuid) {
+      if (
+        !selectedMonitor.value?.uuid ||
+        !canEdit(selected.value) ||
+        selected.value?.monitor?.uuid !== selectedMonitor.value.uuid
+      ) {
         tagError.value = t('managers.tagEditor.workerRequired')
         return
       }
@@ -265,6 +333,15 @@ export default defineComponent({
       tagError.value = tagEditBlocked.value ? t('managers.tagEditor.unrepresentable') : ''
     }
 
+    const closeDetails = () => {
+      selectedAddress.value = undefined
+      selectedMonitor.value = null
+      tagEditBlocked.value = false
+      tagContent.value = ''
+      tagMessage.value = ''
+      tagError.value = ''
+    }
+
     const formatTags = (tags?: Record<string, string>) => {
       const entries = Object.entries(tags || {})
       if (!entries.length) {
@@ -276,7 +353,7 @@ export default defineComponent({
     const monitorValue = (
       row: NodeResources,
       field: Exclude<keyof Monitor, 'tags' | 'localMember'>
-    ) => row.monitor?.[field] ?? '—'
+    ) => (hasHealthSample(row) ? row.monitor?.[field] : undefined) ?? '—'
     // Monitoring values are flat strings except the member tags, which are a structured map.
     const monitorFieldText = (field: string, value: unknown) =>
       field === 'tags' && value && typeof value === 'object'
@@ -293,89 +370,143 @@ export default defineComponent({
         free: numberValue(resource.freeSlots)
       })
     }
-    const renderTags = (row: NodeResources) => {
-      const monitor = row.monitor
-      const isSelected = Boolean(monitor?.uuid && selectedMonitor.value?.uuid === monitor.uuid)
+    const renderRoles = (row: NodeResources) => (
+      <NSpace size={4}>
+        {isMaster(row) && (
+          <NTag size="small" type="info">
+            {t('managers.master')}
+          </NTag>
+        )}
+        {row.resource && <NTag size="small">{t('managers.worker')}</NTag>}
+        {!isMaster(row) && !row.resource && <NTag size="small">{t('managers.unknownRole')}</NTag>}
+      </NSpace>
+    )
+    const sortHeader = (key: NodeMetric) => () => {
+      const active = sort.value?.key === key
+      const descending = !active || sort.value?.descending === false
       return (
-        <NSpace size="small" align="center">
-          <span>{formatTags(monitor?.tags)}</span>
-          {monitor?.localMember && (
-            <NTag bordered={false} type="success">
-              {t('managers.tagEditor.local')}
-            </NTag>
-          )}
-          {!isMaster.value && monitor && (
-            <NButton
-              size="small"
-              tertiary
-              disabled={!monitor.localMember || !monitor.uuid}
-              type={isSelected ? 'primary' : 'default'}
-              onClick={() => selectMonitor(monitor)}
-            >
-              {t('managers.tagEditor.select')}
-            </NButton>
-          )}
-          {!isMaster.value && monitor && !monitor.localMember && (
-            <NTooltip>
-              {{
-                trigger: () => <NTag bordered={false}>{t('managers.tagEditor.remote')}</NTag>,
-                default: () => t('managers.tagEditor.remoteHint')
-              }}
-            </NTooltip>
-          )}
-        </NSpace>
+        <NButton
+          text
+          class="max-w-full text-left"
+          aria-pressed={active}
+          onClick={() => {
+            sort.value = { key, descending }
+          }}
+        >
+          <span class="whitespace-normal">{t(`managers.${key}`)}</span>
+          <NIcon
+            class="ml-1"
+            component={
+              active
+                ? sort.value?.descending
+                  ? ChevronDownOutline
+                  : ChevronUpOutline
+                : SwapVerticalOutline
+            }
+          />
+        </NButton>
       )
     }
+    const metric = (row: NodeResources, key: NodeMetric) => {
+      const value = numericMetric(row, key)
+      return value === undefined ? '—' : key === 'heap' || key === 'cpu' ? `${value}%` : value
+    }
+    const summary = computed(() => {
+      let maxHeap: { row: NodeResources; value: number } | undefined
+      let maxPending: { row: NodeResources; value: number } | undefined
+      let reported = 0
+      let leader: NodeResources | undefined
+      let leaderCount = 0
+      for (const row of rows.value) {
+        if (!hasHealthSample(row)) continue
+        reported++
+        if (isMaster(row)) {
+          leader = row
+          leaderCount++
+        }
+        const heap = numericMetric(row, 'heap')
+        if (heap !== undefined && (!maxHeap || heap > maxHeap.value)) maxHeap = { row, value: heap }
+        const pending = numericMetric(row, 'pending')
+        if (pending !== undefined && (!maxPending || pending > maxPending.value))
+          maxPending = { row, value: pending }
+      }
+      return [
+        { key: 'master', value: leaderCount === 1 ? leader?.address : undefined },
+        {
+          key: 'reporting',
+          value:
+            refreshedAt.value !== undefined && !monitorUnavailable.value
+              ? `${reported} / ${rows.value.length}`
+              : undefined
+        },
+        { key: 'mostHeap', value: maxHeap ? `${maxHeap.value}%` : undefined, node: maxHeap?.row },
+        { key: 'mostPending', value: maxPending?.value, node: maxPending?.row }
+      ]
+    })
     const columns = computed<DataTableColumns<NodeResources>>(() => [
-      { title: t('managers.address'), key: 'address' },
-      { title: t('managers.cpu'), key: 'cpu', render: (row) => monitorValue(row, 'load.process') },
       {
-        title: t('managers.heap'),
-        key: 'heap',
-        render: (row) =>
-          `${monitorValue(row, 'heap.memory.used')} / ${monitorValue(row, 'heap.memory.max')}`
+        title: t('managers.address'),
+        key: 'address',
+        width: 168,
+        render: (row) => (
+          <>
+            <NButton
+              text
+              type="primary"
+              onClick={() => {
+                selectedAddress.value = row.address
+              }}
+            >
+              <span class="break-all text-left">{row.address}</span>
+            </NButton>
+            {row.monitor?.localMember && (
+              <span class="block text-xs text-gray-600">{t('managers.tagEditor.local')}</span>
+            )}
+          </>
+        )
+      },
+      { title: t('managers.role'), key: 'role', width: 159, render: renderRoles },
+      {
+        title: t('managers.sample'),
+        key: 'sample',
+        width: 107,
+        render: (row) => {
+          const available = hasHealthSample(row)
+          return (
+            <NTag size="small" type={available ? 'success' : 'warning'}>
+              {t(
+                `managers.${available ? 'reported' : row.monitor?.error === 'timeout' ? 'timeout' : 'unavailable'}`
+              )}
+            </NTag>
+          )
+        }
+      },
+      { title: sortHeader('cpu'), key: 'cpu', width: 104, render: (row) => metric(row, 'cpu') },
+      { title: sortHeader('heap'), key: 'heap', width: 111, render: (row) => metric(row, 'heap') },
+      {
+        title: t('managers.slots'),
+        key: 'slots',
+        width: 135,
+        render: (row) => (
+          <span class="block whitespace-normal break-words">{slots(row.resource)}</span>
+        )
       },
       {
-        title: t('managers.physical'),
-        key: 'physical',
-        render: (row) => monitorValue(row, 'physical.memory.total')
+        title: sortHeader('pending'),
+        key: 'pending',
+        width: 117,
+        render: (row) => metric(row, 'pending')
       },
       {
-        title: t('managers.gc'),
-        key: 'gc',
-        render: (row) =>
-          `${monitorValue(row, 'minor.gc.count')} / ${monitorValue(row, 'major.gc.count')}`
-      },
-      {
-        title: t('managers.threads'),
-        key: 'threads',
-        render: (row) => monitorValue(row, 'thread.count')
-      },
-      ...(!isMaster.value
-        ? [
-            {
-              title: t('managers.slots'),
-              key: 'slots',
-              width: 240,
-              render: (row: NodeResources) => (
-                <span style={{ display: 'block', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
-                  {slots(row.resource)}
-                </span>
-              )
-            }
-          ]
-        : []),
-      {
-        title: t('managers.tags'),
-        key: 'tags',
-        width: isMaster.value ? undefined : 260,
-        render: (row) => renderTags(row)
+        title: sortHeader('queue'),
+        key: 'queue',
+        width: 159,
+        render: (row) => metric(row, 'queue')
       },
       {
         title: t('managers.details'),
         key: 'details',
-        fixed: isMaster.value ? ('right' as const) : undefined,
-        width: 95,
+        width: 75,
         render: (row) => (
           <NButton
             size="small"
@@ -407,134 +538,229 @@ export default defineComponent({
       [t('managers.tags'), resource.tags ? JSON.stringify(resource.tags) : '—']
     ]
 
+    const tagEditor = () => (
+      <div class="my-4">
+        {tagMessage.value && (
+          <NAlert class="mb-4" type="success" closable onClose={() => (tagMessage.value = '')}>
+            {tagMessage.value}
+          </NAlert>
+        )}
+        {tagError.value && (
+          <NAlert class="mb-4" type="error" closable onClose={() => (tagError.value = '')}>
+            {tagError.value}
+          </NAlert>
+        )}
+        <NForm labelPlacement="left" labelWidth={100}>
+          <NFormItem label={t('managers.tagEditor.content')}>
+            <NInput
+              value={tagContent.value}
+              type="textarea"
+              placeholder={t('managers.tagEditor.placeholder')}
+              autosize={{ minRows: 3, maxRows: 8 }}
+              onUpdateValue={(value) => {
+                tagContent.value = value
+              }}
+            />
+          </NFormItem>
+          <NSpace justify="end">
+            <NPopconfirm
+              positiveText={t('managers.tagEditor.confirm')}
+              negativeText={t('managers.tagEditor.cancelConfirm')}
+              onPositiveClick={() => updateTags(true)}
+            >
+              {{
+                trigger: () => (
+                  <NButton
+                    loading={tagLoading.value}
+                    disabled={!selectedMonitor.value || tagLoading.value}
+                  >
+                    {t('managers.tagEditor.clear')}
+                  </NButton>
+                ),
+                default: () => t('managers.tagEditor.clearConfirmMessage')
+              }}
+            </NPopconfirm>
+            <NPopconfirm
+              positiveText={t('managers.tagEditor.confirm')}
+              negativeText={t('managers.tagEditor.cancelConfirm')}
+              onPositiveClick={() => updateTags()}
+            >
+              {{
+                trigger: () => (
+                  <NButton
+                    type="primary"
+                    loading={tagLoading.value}
+                    disabled={
+                      !selectedMonitor.value ||
+                      !tagContent.value.trim() ||
+                      tagEditBlocked.value ||
+                      tagLoading.value
+                    }
+                  >
+                    {t('managers.tagEditor.update')}
+                  </NButton>
+                ),
+                default: () => t('managers.tagEditor.updateConfirmMessage')
+              }}
+            </NPopconfirm>
+          </NSpace>
+        </NForm>
+      </div>
+    )
+
     return () => (
       <NLayout>
         <NLayoutContent>
-          {!isMaster.value && (
-            <div class="w-full bg-white p-6 border border-gray-100 rounded-xl mb-6">
-              <NSpace justify="space-between" align="center" class="pb-6">
-                <h2 class="font-bold text-2xl">{t('managers.tagEditor.title')}</h2>
-                <span>
-                  {selectedMonitor.value
-                    ? `${selectedMonitor.value.host}:${selectedMonitor.value.port}`
-                    : t('managers.tagEditor.noWorkerSelected')}
+          <NSpace justify="space-between" align="center" class="mb-5" style={{ gap: '12px' }}>
+            <h1 class="text-2xl font-bold">{t('managers.managers')}</h1>
+            <NSpace align="center">
+              {refreshedAt.value !== undefined && (
+                <span role="status" class="text-sm text-gray-600">
+                  {t('managers.lastRefresh')}:{' '}
+                  {new Date(refreshedAt.value).toLocaleTimeString(locale.value.replace('_', '-'))}
                 </span>
-              </NSpace>
-              {tagMessage.value && (
-                <NAlert
-                  class="mb-4"
-                  type="success"
-                  closable
-                  onClose={() => (tagMessage.value = '')}
-                >
-                  {tagMessage.value}
-                </NAlert>
               )}
-              {tagError.value && (
-                <NAlert class="mb-4" type="error" closable onClose={() => (tagError.value = '')}>
-                  {tagError.value}
-                </NAlert>
-              )}
-              <NForm labelPlacement="left" labelWidth={100}>
-                <NFormItem label={t('managers.tagEditor.content')}>
-                  <NInput
-                    value={tagContent.value}
-                    type="textarea"
-                    placeholder={t('managers.tagEditor.placeholder')}
-                    autosize={{ minRows: 3, maxRows: 8 }}
-                    onUpdateValue={(value) => {
-                      tagContent.value = value
-                    }}
-                  />
-                </NFormItem>
-                <NSpace justify="end">
-                  <NPopconfirm
-                    positiveText={t('managers.tagEditor.confirm')}
-                    negativeText={t('managers.tagEditor.cancelConfirm')}
-                    onPositiveClick={() => updateTags(true)}
-                  >
-                    {{
-                      trigger: () => (
-                        <NButton
-                          loading={tagLoading.value}
-                          disabled={!selectedMonitor.value || tagLoading.value}
-                        >
-                          {t('managers.tagEditor.clear')}
-                        </NButton>
-                      ),
-                      default: () => t('managers.tagEditor.clearConfirmMessage')
-                    }}
-                  </NPopconfirm>
-                  <NPopconfirm
-                    positiveText={t('managers.tagEditor.confirm')}
-                    negativeText={t('managers.tagEditor.cancelConfirm')}
-                    onPositiveClick={() => updateTags()}
-                  >
-                    {{
-                      trigger: () => (
-                        <NButton
-                          type="primary"
-                          loading={tagLoading.value}
-                          disabled={
-                            !selectedMonitor.value ||
-                            !tagContent.value.trim() ||
-                            tagEditBlocked.value ||
-                            tagLoading.value
-                          }
-                        >
-                          {t('managers.tagEditor.update')}
-                        </NButton>
-                      ),
-                      default: () => t('managers.tagEditor.updateConfirmMessage')
-                    }}
-                  </NPopconfirm>
-                </NSpace>
-              </NForm>
-            </div>
-          )}
-          <div class="w-full bg-white p-6 border border-gray-100 rounded-xl">
-            <NSpace justify="space-between">
-              <h2 class="font-bold text-2xl pb-6">{t('managers.managers')}</h2>
+              <NCheckbox
+                checked={autoRefresh.value}
+                onUpdateChecked={(value) => {
+                  autoRefresh.value = value
+                }}
+              >
+                {t('managers.autoRefresh')}
+              </NCheckbox>
               <NButton
+                type="primary"
                 loading={loading.value}
                 disabled={loading.value}
                 onClick={() => void refresh()}
               >
-                {t('managers.refresh')}
+                {{
+                  icon: () => <NIcon component={RefreshOutline} />,
+                  default: () => t('managers.refresh')
+                }}
               </NButton>
             </NSpace>
-            <p class="pb-3">{t('managers.refresh_hint')}</p>
+          </NSpace>
+          <dl class="mb-4 grid grid-cols-2 gap-px overflow-hidden rounded-md border border-gray-200 bg-gray-200 xl:grid-cols-4">
+            {summary.value.map(({ key, value, node }) => (
+              <div key={key} class="min-w-0 bg-white p-3">
+                <dt class="text-xs text-gray-600">{t(`managers.${key}`)}</dt>
+                <dd
+                  class={`break-all font-semibold tabular-nums ${key === 'master' ? 'text-base' : 'text-xl'}`}
+                >
+                  {value ?? '—'}
+                </dd>
+                {node && (
+                  <NButton
+                    text
+                    size="tiny"
+                    onClick={() => {
+                      selectedAddress.value = node.address
+                    }}
+                  >
+                    <span class="break-all">{node.address}</span>
+                  </NButton>
+                )}
+              </div>
+            ))}
+          </dl>
+          <div class="w-full bg-white rounded-md border border-gray-200">
+            <div class="p-3">
+              <h2 class="mb-3 text-base font-semibold">{t('managers.nodes')}</h2>
+              <NSpace justify="space-between" align="center">
+                <NRadioGroup
+                  aria-label={t('managers.role')}
+                  value={role.value}
+                  size="small"
+                  onUpdateValue={(value) => {
+                    void router.replace({
+                      query: { ...route.query, role: value === 'all' ? undefined : value }
+                    })
+                  }}
+                >
+                  {(['all', 'worker', 'master'] as const).map((filter) => (
+                    <NRadioButton key={filter} value={filter}>
+                      {t(`managers.${filter === 'all' ? 'allNodes' : filter}`)}{' '}
+                      {refreshedAt.value === undefined ||
+                      (filter === 'worker' && resourceUnavailable.value) ||
+                      (filter === 'master' && monitorUnavailable.value) ||
+                      (filter === 'all' && resourceUnavailable.value && monitorUnavailable.value)
+                        ? '—'
+                        : rows.value.filter((row) => matchesRole(row, filter)).length}
+                    </NRadioButton>
+                  ))}
+                </NRadioGroup>
+                <NInput
+                  size="small"
+                  value={search.value}
+                  inputProps={{ 'aria-label': t('managers.search') }}
+                  placeholder={t('managers.search')}
+                  clearable
+                  onUpdateValue={(value) => {
+                    search.value = value
+                  }}
+                >
+                  {{ prefix: () => <NIcon component={SearchOutline} /> }}
+                </NInput>
+              </NSpace>
+            </div>
             {monitorUnavailable.value && (
               <NAlert type="warning">{t('managers.monitor_unavailable')}</NAlert>
             )}
             {resourceUnavailable.value && (
               <NAlert type="warning">{t('managers.resource_unavailable')}</NAlert>
             )}
-            {!isMaster.value && (
-              <p class="py-3">
-                {t('managers.snapshot_hint')}
-                {collectedAt.value &&
-                  ` ${t('managers.collected_at')}: ${new Date(collectedAt.value).toLocaleString()}`}
+            {collectedAt.value !== undefined && (
+              <p class="px-3 pb-2 text-xs text-gray-600" title={t('managers.snapshot_hint')}>
+                {t('managers.collected_at')}:{' '}
+                {new Date(collectedAt.value).toLocaleString(locale.value.replace('_', '-'))}
               </p>
             )}
             <NDataTable
               columns={columns.value}
-              data={rows.value}
+              data={filtered.value}
               loading={loading.value}
               rowKey={(row: NodeResources) => row.address}
-              pagination={{ pageSize: 20 }}
-              tableLayout={isMaster.value ? 'auto' : 'fixed'}
-              scrollX={isMaster.value ? 1200 : 1460}
+              pagination={{
+                pageSize: 20,
+                page: Math.min(page.value, Math.max(1, Math.ceil(filtered.value.length / 20))),
+                onUpdatePage: (next) => (page.value = next)
+              }}
+              tableLayout="fixed"
+              scrollX={1135}
               bordered={false}
             />
             <NDrawer
               show={!!selected.value}
               width="min(640px, 100vw)"
               onUpdateShow={(show) => {
-                if (!show) selectedAddress.value = undefined
+                if (!show && !tagLoading.value) closeDetails()
               }}
             >
               <NDrawerContent title={selected.value?.address} closable>
+                {selected.value && (
+                  <>
+                    {renderRoles(selected.value)}
+                    <NSpace class="mt-3" align="center" justify="space-between">
+                      <h3 class="font-semibold">{t('managers.tags')}</h3>
+                      {canEdit(selected.value) && !selectedMonitor.value && (
+                        <NButton
+                          size="small"
+                          onClick={() => {
+                            const monitor = selected.value?.monitor
+                            if (monitor && canEdit(selected.value)) selectMonitor(monitor)
+                          }}
+                        >
+                          {t('managers.tagEditor.select')}
+                        </NButton>
+                      )}
+                    </NSpace>
+                    <p class="my-2 break-all">
+                      {formatTags(selected.value.monitor?.tags ?? selected.value.resource?.tags)}
+                    </p>
+                    {selectedMonitor.value && tagEditor()}
+                  </>
+                )}
                 {selected.value?.resource && (
                   <>
                     <h3>{t('managers.resources')}</h3>
@@ -547,18 +773,43 @@ export default defineComponent({
                     </NDescriptions>
                   </>
                 )}
-                {!isMaster.value && !selected.value?.resource && (
-                  <NAlert type="warning">{t('managers.resource_missing')}</NAlert>
-                )}
                 <h3 class="py-3">{t('managers.monitoring')}</h3>
-                {selected.value?.monitor ? (
-                  <NDescriptions column={1} bordered>
-                    {Object.entries(selected.value.monitor).map(([field, value]) => (
-                      <NDescriptionsItem key={field} label={field}>
-                        {monitorFieldText(field, value)}
-                      </NDescriptionsItem>
-                    ))}
-                  </NDescriptions>
+                {selected.value && hasHealthSample(selected.value) && selected.value.monitor ? (
+                  <div>
+                    <NDescriptions column={1} bordered>
+                      {[
+                        ['cpu', metric(selected.value, 'cpu')],
+                        [
+                          'heapBytes',
+                          `${monitorValue(selected.value, 'heap.memory.used')} / ${monitorValue(selected.value, 'heap.memory.max')}`
+                        ],
+                        ['physical', monitorValue(selected.value, 'physical.memory.total')],
+                        [
+                          'gc',
+                          `${monitorValue(selected.value, 'minor.gc.count')} / ${monitorValue(selected.value, 'major.gc.count')}`
+                        ],
+                        ['threads', monitorValue(selected.value, 'thread.count')],
+                        ['pending', metric(selected.value, 'pending')],
+                        ['queue', metric(selected.value, 'queue')]
+                      ].map(([key, value]) => (
+                        <NDescriptionsItem key={key} label={t(`managers.${key}`)}>
+                          {value}
+                        </NDescriptionsItem>
+                      ))}
+                    </NDescriptions>
+                    <details class="mt-4">
+                      <summary class="cursor-pointer font-semibold">
+                        {t('managers.rawMetrics')}
+                      </summary>
+                      <NDescriptions class="mt-2" column={1} bordered>
+                        {Object.entries(selected.value.monitor).map(([field, value]) => (
+                          <NDescriptionsItem key={field} label={field}>
+                            {monitorFieldText(field, value)}
+                          </NDescriptionsItem>
+                        ))}
+                      </NDescriptions>
+                    </details>
+                  </div>
                 ) : (
                   <NAlert type="warning">{t('managers.monitor_missing')}</NAlert>
                 )}

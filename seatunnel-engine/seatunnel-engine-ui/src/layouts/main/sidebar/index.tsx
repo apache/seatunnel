@@ -19,13 +19,7 @@ import { defineComponent, ref, type PropType, onMounted, h, type Component } fro
 import { NIcon, NLayoutSider, NMenu } from 'naive-ui'
 import { useRoute, RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import {
-  DesktopOutline,
-  ListOutline,
-  PeopleOutline,
-  PersonOutline,
-  PulseOutline
-} from '@vicons/ionicons5'
+import { DesktopOutline, ListOutline, PulseOutline } from '@vicons/ionicons5'
 
 const Sidebar = defineComponent({
   name: 'Sidebar',
@@ -92,36 +86,6 @@ const Sidebar = defineComponent({
           ),
         key: 'operations',
         icon: renderIcon(PulseOutline)
-      },
-      {
-        label: () =>
-          h(
-            RouterLink,
-            {
-              to: {
-                path: '/managers/workers'
-              },
-              exact: false
-            },
-            { default: () => t('menu.managers.workers') }
-          ),
-        key: 'workers',
-        icon: renderIcon(PeopleOutline)
-      },
-      {
-        label: () =>
-          h(
-            RouterLink,
-            {
-              to: {
-                path: '/managers/master'
-              },
-              exact: false
-            },
-            { default: () => t('menu.managers.master') }
-          ),
-        key: 'master',
-        icon: renderIcon(PersonOutline)
       }
     ])
 

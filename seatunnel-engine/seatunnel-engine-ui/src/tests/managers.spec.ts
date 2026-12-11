@@ -18,15 +18,17 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { NButton, NDataTable, NDrawer, NPopconfirm } from 'naive-ui'
+import { NButton, NCheckbox, NDataTable, NDrawer, NPopconfirm } from 'naive-ui'
 import i18n from '@/locales'
 import type { Monitor, WorkerResource, WorkerResourceSnapshot } from '@/service/manager/types'
 import { managerService } from '@/service/manager'
 import managers from '@/views/managers'
+import routes from '@/router/routes'
 import {
   addressKey,
   bytesValue,
   joinResources,
+  matchesRole,
   numberValue,
   ratioValue
 } from '@/views/managers/resources'
@@ -80,18 +82,14 @@ describe('manager resource helpers', () => {
     const monitoring = monitor(host, '5801')
     const resource = worker(address)
     expect(addressKey(address)).toBe(key)
-    expect(joinResources([monitoring], [resource], false)).toEqual([
+    expect(joinResources([monitoring], [resource])).toEqual([
       { address: key, monitor: monitoring, resource }
     ])
   })
   test('joins bracketed, expanded and compressed IPv6 with host and port', () => {
     expect(addressKey('2001:0db8:0:0:0:0:0:1:5801')).toBe('[2001:db8::1]:5801')
     expect(
-      joinResources(
-        [monitor('2001:0db8:0:0:0:0:0:1', '5801')],
-        [worker('[2001:db8::1]:5801')],
-        false
-      )
+      joinResources([monitor('2001:0db8:0:0:0:0:0:1', '5801')], [worker('[2001:db8::1]:5801')])
     ).toHaveLength(1)
     expect(addressKey('[fe80::1%en0]:5801')).toBe('[fe80::1%en0]:5801')
     expect(addressKey('[::1]:80')).toBe('[::1]:80')
@@ -99,24 +97,23 @@ describe('manager resource helpers', () => {
   test('preserves unmatched, mixed-role and resource-only workers without inventing resources', () => {
     const rows = joinResources(
       [monitor('missing'), monitor('both', '5802', true)],
-      [worker('both:5802'), worker('resources-only:5802')],
-      false
+      [worker('both:5802'), worker('resources-only:5802')]
     )
     expect(rows).toHaveLength(3)
     expect(rows.find((row) => row.address === 'missing:5802')?.resource).toBeUndefined()
     expect(rows.find((row) => row.address === 'both:5802')?.monitor).toBeDefined()
     expect(rows.find((row) => row.address === 'resources-only:5802')?.monitor).toBeUndefined()
-    expect(joinResources([monitor(), monitor('master', '5801', true)], [worker()], true)).toEqual([
-      { address: 'master:5801', monitor: monitor('master', '5801', true) }
+    expect(rows.filter((row) => matchesRole(row, 'master')).map((row) => row.address)).toEqual([
+      'both:5802'
+    ])
+    expect(rows.filter((row) => matchesRole(row, 'worker')).map((row) => row.address)).toEqual([
+      'both:5802',
+      'resources-only:5802'
     ])
   })
   test('ignores malformed records and distinguishes missing numbers from zero', () => {
     expect(
-      joinResources(
-        [null, {}, monitor()] as Monitor[],
-        [null, {}, worker()] as WorkerResource[],
-        false
-      )
+      joinResources([null, {}, monitor()] as Monitor[], [null, {}, worker()] as WorkerResource[])
     ).toHaveLength(1)
     expect(numberValue(null)).toBe('—')
     expect(numberValue(0)).toBe('0')
@@ -156,17 +153,43 @@ describe('managers', () => {
     vi.useRealTimers()
     document.body.innerHTML = ''
   })
-  async function setup(path = '/managers/workers') {
+  async function setup(path = '/operations', auto = false) {
     const router = createRouter({
       history: createMemoryHistory(),
-      routes: [{ path: '/managers/:role', component: managers }]
+      routes
     })
     await router.push(path)
     await router.isReady()
-    const wrapper = mount(managers, { global: { plugins: [i18n, router] } })
+    const wrapper = mount(managers, {
+      attachTo: document.body,
+      global: { plugins: [i18n, router], stubs: { teleport: true } }
+    })
     wrappers.push(wrapper)
+    if (auto) {
+      const update = wrapper.getComponent(NCheckbox).props('onUpdateChecked') as (
+        value: boolean
+      ) => void
+      update(true)
+      await flushPromises()
+    }
     return { wrapper, router }
   }
+  async function openTagEditor(wrapper: ReturnType<typeof mount>) {
+    await wrapper
+      .findAllComponents(NButton)
+      .find((button) => button.text() === 'Details')!
+      .trigger('click')
+    await flushPromises()
+    await wrapper
+      .findAllComponents(NButton)
+      .find((button) => button.text() === 'Edit Tags')!
+      .trigger('click')
+  }
+  const addresses = (wrapper: ReturnType<typeof mount>) =>
+    wrapper
+      .getComponent(NDataTable)
+      .props('data')
+      ?.map((row) => row.address)
   test('renders fixed slots, monitoring and resource details without lossy job IDs', async () => {
     const { wrapper } = await setup()
     await flushPromises()
@@ -190,17 +213,26 @@ describe('managers', () => {
       { ...monitor(), uuid: 'worker-1', localMember: true, tags: { zone: 'old' } },
       { ...monitor('remote', '5803'), uuid: 'worker-2', localMember: false, tags: {} }
     ])
+    vi.mocked(managerService.getWorkerResources).mockResolvedValue(
+      snapshot([worker(), worker('remote:5803')])
+    )
     const { wrapper } = await setup()
     await flushPromises()
-    expect(wrapper.text()).toContain('zone=old')
-    expect(wrapper.text()).toContain('Remote')
-    const selectButtons = wrapper
+    await wrapper
       .findAllComponents(NButton)
-      .filter((button) => button.text() === 'Select')
-    expect(selectButtons).toHaveLength(2)
-    // Remote members are inspection-only: their Select button stays disabled.
-    expect(selectButtons[1].props('disabled')).toBe(true)
-    await selectButtons[0].trigger('click')
+      .find((button) => button.text() === 'remote:5803')!
+      .trigger('click')
+    await flushPromises()
+    expect(wrapper.findAllComponents(NButton).some((button) => button.text() === 'Edit Tags')).toBe(
+      false
+    )
+    const updateShow = wrapper.getComponent(NDrawer).props('onUpdateShow') as (
+      value: boolean
+    ) => void
+    updateShow(false)
+    await flushPromises()
+    await openTagEditor(wrapper)
+    expect(wrapper.text()).toContain('zone=old')
     expect(wrapper.text()).toContain('localhost:5802')
     await wrapper.find('textarea').setValue('zone=prod')
     const updateButton = wrapper.findAll('button').find((button) => button.text() === 'Update Tags')
@@ -237,10 +269,7 @@ describe('managers', () => {
     ])
     const { wrapper } = await setup()
     await flushPromises()
-    await wrapper
-      .findAllComponents(NButton)
-      .find((button) => button.text() === 'Select')!
-      .trigger('click')
+    await openTagEditor(wrapper)
     const textarea = wrapper.find('textarea')
     expect(textarea.element.value).toBe('zone=region=prod\nnote= a=b \n__proto__=literal')
     await textarea.setValue(`${textarea.element.value}\nowner=team=data`)
@@ -269,10 +298,7 @@ describe('managers', () => {
     ])
     const { wrapper } = await setup()
     await flushPromises()
-    await wrapper
-      .findAllComponents(NButton)
-      .find((button) => button.text() === 'Select')!
-      .trigger('click')
+    await openTagEditor(wrapper)
     expect(wrapper.text()).toContain('cannot be shown as unambiguous key=value lines')
     const updateButton = wrapper
       .findAllComponents(NButton)
@@ -293,8 +319,14 @@ describe('managers', () => {
     await flushPromises()
     expect(managerService.updateTags).toHaveBeenLastCalledWith({ uuid: 'worker-1', tags: {} })
     await wrapper.find('textarea').setValue('zone=prod')
-    expect(updateButton.props('disabled')).toBe(false)
-    await onPositiveClick(new MouseEvent('click'))
+    const reopenedUpdate = wrapper
+      .findAllComponents(NButton)
+      .find((button) => button.text() === 'Update Tags')!
+    expect(reopenedUpdate.props('disabled')).toBe(false)
+    const confirmAfterClear = wrapper
+      .findAllComponents(NPopconfirm)[1]
+      .props('onPositiveClick') as typeof onPositiveClick
+    await confirmAfterClear(new MouseEvent('click'))
     await flushPromises()
     expect(managerService.updateTags).toHaveBeenLastCalledWith({
       uuid: 'worker-1',
@@ -307,10 +339,7 @@ describe('managers', () => {
     ])
     const { wrapper } = await setup()
     await flushPromises()
-    await wrapper
-      .findAllComponents(NButton)
-      .find((button) => button.text() === 'Select')!
-      .trigger('click')
+    await openTagEditor(wrapper)
     await wrapper.find('textarea').setValue('zone=a\nzone=b')
     const confirmations = wrapper.findAllComponents(NPopconfirm)
     const onPositiveClick = confirmations[1].props('onPositiveClick') as (
@@ -321,13 +350,17 @@ describe('managers', () => {
     expect(managerService.updateTags).not.toHaveBeenCalled()
     expect(wrapper.text()).toContain('Tag keys must be unique.')
   })
-  test('master page hides the tag editor and never calls updateTags', async () => {
+  test('a local master without worker membership cannot edit tags', async () => {
     vi.mocked(managerService.getMonitors).mockResolvedValue([
       { ...monitor('master', '5801', true), uuid: 'master-1', localMember: true, tags: {} }
     ])
     const { wrapper } = await setup('/managers/master')
     await flushPromises()
-    expect(wrapper.text()).not.toContain('Worker Tags')
+    await wrapper
+      .findAllComponents(NButton)
+      .find((button) => button.text() === 'Details')!
+      .trigger('click')
+    expect(wrapper.text()).not.toContain('Edit Tags')
     expect(wrapper.findAllComponents(NPopconfirm)).toHaveLength(0)
     expect(wrapper.find('textarea').exists()).toBe(false)
   })
@@ -340,37 +373,90 @@ describe('managers', () => {
     expect(wrapper.text()).toContain('Dynamic — 3 used (no fixed capacity)')
     expect(wrapper.text()).not.toContain('3 / 4')
   })
-  test('master page never reads worker resources or renders slots', async () => {
+  test('redirects old master and worker links and does not resample on role changes', async () => {
     vi.mocked(managerService.getMonitors).mockResolvedValue([
       monitor(),
       monitor('master', '5801', true)
     ])
-    const { wrapper } = await setup('/managers/master')
+    const { wrapper, router } = await setup('/managers/master')
     await flushPromises()
-    expect(wrapper.text()).toContain('master:5801')
-    expect(wrapper.text()).not.toContain('localhost')
-    expect(wrapper.text()).not.toContain('Slots')
-    expect(managerService.getWorkerResources).not.toHaveBeenCalled()
-    expect(wrapper.findComponent(NDataTable).props('columns')).toEqual(
-      expect.arrayContaining([expect.objectContaining({ key: 'details', fixed: 'right' })])
-    )
-    expect(wrapper.findComponent(NDataTable).props('scrollX')).toBe(1200)
+    expect(router.currentRoute.value.fullPath).toBe('/operations?role=master')
+    expect(addresses(wrapper)).toEqual(['master:5801'])
+    await router.push('/managers/workers')
+    expect(router.currentRoute.value.fullPath).toBe('/operations?role=worker')
+    expect(addresses(wrapper)).toEqual(['localhost:5802'])
+    expect(managerService.getMonitors).toHaveBeenCalledTimes(1)
+    expect(managerService.getWorkerResources).toHaveBeenCalledTimes(1)
   })
   test('worker table scrolls its action column with bounded slot summaries', async () => {
     const { wrapper } = await setup()
     await flushPromises()
     const table = wrapper.findComponent(NDataTable)
     expect(table.props('tableLayout')).toBe('fixed')
-    expect(table.props('scrollX')).toBe(1460)
+    expect(table.props('scrollX')).toBe(1135)
+    const detailsColumn = table
+      .props('columns')
+      ?.find((column) => 'key' in column && column.key === 'details')
+    expect(detailsColumn).toBeDefined()
+    expect(detailsColumn?.fixed).toBeUndefined()
     expect(table.props('columns')).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ key: 'details', fixed: undefined }),
-        expect.objectContaining({ key: 'slots', width: 240 })
-      ])
+      expect.arrayContaining([expect.objectContaining({ key: 'slots', width: 135 })])
     )
   })
-  test('clears failed resource snapshots and recovers on the next refresh', async () => {
+  test('shows one mixed-role row and separates timeout from a real zero', async () => {
+    vi.mocked(managerService.getMonitors).mockResolvedValue([
+      {
+        ...monitor('both', '5801', true),
+        'heap.memory.used/max': '55.0%',
+        'operations.pending.invocations.count': '0'
+      },
+      { ...monitor('slow'), error: 'timeout' }
+    ])
+    vi.mocked(managerService.getWorkerResources).mockResolvedValue(
+      snapshot([worker('both:5801'), worker('slow:5802', true)])
+    )
+    const { wrapper, router } = await setup()
+    await flushPromises()
+    expect(addresses(wrapper)).toEqual(['both:5801', 'slow:5802'])
+    expect(wrapper.get('dl').text()).toContain('1 / 2')
+    expect(wrapper.get('dl').text()).toContain('55%')
+    expect(wrapper.get('dl').text()).toContain('Most pending calls on one node0')
+    const timedOut = wrapper
+      .findAll('.n-data-table tbody tr')
+      .find((row) => row.text().includes('slow:5802'))!
+    expect(timedOut.text()).toContain('Timed out')
+    expect(timedOut.text()).toContain('Dynamic — 3 used')
+    expect(timedOut.text()).not.toContain('10%')
+    await router.push('/operations?role=master')
+    expect(addresses(wrapper)).toEqual(['both:5801'])
+    await router.push('/operations?role=worker')
+    expect(addresses(wrapper)).toContain('both:5801')
+  })
+  test('defaults to manual refresh and pauses opt-in polling while details are open', async () => {
     const { wrapper } = await setup()
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(90_000)
+    expect(managerService.getMonitors).toHaveBeenCalledTimes(1)
+    const update = wrapper.getComponent(NCheckbox).props('onUpdateChecked') as (
+      value: boolean
+    ) => void
+    update(true)
+    await wrapper
+      .findAllComponents(NButton)
+      .find((button) => button.text() === 'Details')!
+      .trigger('click')
+    await vi.advanceTimersByTimeAsync(90_000)
+    expect(managerService.getMonitors).toHaveBeenCalledTimes(1)
+    const updateShow = wrapper.getComponent(NDrawer).props('onUpdateShow') as (
+      value: boolean
+    ) => void
+    updateShow(false)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(managerService.getMonitors).toHaveBeenCalledTimes(2)
+  })
+  test('clears failed resource snapshots and recovers on the next refresh', async () => {
+    const { wrapper } = await setup('/operations', true)
     await flushPromises()
     vi.mocked(managerService.getWorkerResources).mockResolvedValueOnce(snapshot([], false))
     await vi.advanceTimersByTimeAsync(30_000)
@@ -384,7 +470,7 @@ describe('managers', () => {
   })
   test('keeps resources when monitoring fails and handles both endpoint failures without leaking errors', async () => {
     vi.mocked(managerService.getMonitors).mockRejectedValueOnce(new Error('secret server response'))
-    const { wrapper } = await setup()
+    const { wrapper } = await setup('/operations', true)
     await flushPromises()
     expect(wrapper.text()).toContain('System monitoring is unavailable')
     expect(wrapper.text()).toContain('3 / 4')
@@ -396,7 +482,7 @@ describe('managers', () => {
     expect(wrapper.findComponent(NDataTable).props('data')).toEqual([])
     expect(wrapper.findComponent(NDataTable).props('loading')).toBe(false)
   })
-  test('does not overlap slow requests, ignores obsolete routes, and fetches the current route', async () => {
+  test('does not overlap slow requests and applies the current filter to their shared result', async () => {
     const pending = deferred<Monitor[]>()
     vi.mocked(managerService.getMonitors).mockReturnValueOnce(pending.promise)
     const { wrapper, router } = await setup()
@@ -405,16 +491,15 @@ describe('managers', () => {
     await router.push('/managers/master')
     await flushPromises()
     expect(managerService.getMonitors).toHaveBeenCalledTimes(1)
-    vi.mocked(managerService.getMonitors).mockResolvedValue([monitor('new-master', '5801', true)])
-    pending.resolve([monitor('old-worker')])
+    pending.resolve([monitor('old-worker'), monitor('new-master', '5801', true)])
     await flushPromises()
     expect(wrapper.text()).toContain('new-master')
     expect(wrapper.text()).not.toContain('old-worker')
-    expect(managerService.getMonitors).toHaveBeenCalledTimes(2)
+    expect(managerService.getMonitors).toHaveBeenCalledTimes(1)
     expect(managerService.getWorkerResources).toHaveBeenCalledTimes(1)
   })
   test.each(['workers', 'master'])('pauses hidden %s polling and resumes', async (role) => {
-    await setup(`/managers/${role}`)
+    await setup(`/managers/${role}`, true)
     await flushPromises()
     await vi.advanceTimersByTimeAsync(10_000)
     setVisibility('hidden')
@@ -427,7 +512,7 @@ describe('managers', () => {
     expect(managerService.getMonitors).toHaveBeenCalledTimes(2)
     await vi.advanceTimersByTimeAsync(1)
     expect(managerService.getMonitors).toHaveBeenCalledTimes(3)
-    expect(managerService.getWorkerResources).toHaveBeenCalledTimes(role === 'workers' ? 3 : 0)
+    expect(managerService.getWorkerResources).toHaveBeenCalledTimes(3)
   })
   test('defers initial loading and hidden route changes until visible', async () => {
     setVisibility('hidden')
@@ -440,7 +525,7 @@ describe('managers', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('master:5801')
     expect(managerService.getMonitors).toHaveBeenCalledTimes(1)
-    expect(managerService.getWorkerResources).not.toHaveBeenCalled()
+    expect(managerService.getWorkerResources).toHaveBeenCalledTimes(1)
   })
   test('does not rearm polling when an in-flight request completes while hidden', async () => {
     const pending = deferred<Monitor[]>()
@@ -459,7 +544,7 @@ describe('managers', () => {
     expect(wrapper.text()).toContain('master:5801')
     expect(wrapper.text()).not.toContain('old-worker')
     expect(managerService.getMonitors).toHaveBeenCalledTimes(2)
-    expect(managerService.getWorkerResources).toHaveBeenCalledTimes(1)
+    expect(managerService.getWorkerResources).toHaveBeenCalledTimes(2)
   })
   test('queues one visible refresh behind an in-flight request without overlapping', async () => {
     const pending = deferred<Monitor[]>()
@@ -467,7 +552,7 @@ describe('managers', () => {
     vi.mocked(managerService.getMonitors)
       .mockReturnValueOnce(pending.promise)
       .mockReturnValueOnce(resumed.promise)
-    const { wrapper } = await setup()
+    const { wrapper } = await setup('/operations', true)
     setVisibility('hidden')
     setVisibility('visible')
     setVisibility('hidden')
@@ -518,7 +603,7 @@ describe('managers', () => {
     vi.mocked(managerService.getWorkerResources).mockResolvedValueOnce(
       snapshot([null, {}, worker()] as WorkerResource[])
     )
-    const { wrapper } = await setup()
+    const { wrapper } = await setup('/operations', true)
     await flushPromises()
     expect(wrapper.text()).toContain('3 / 4')
     await vi.advanceTimersByTimeAsync(30_000)

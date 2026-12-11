@@ -57,9 +57,7 @@ The Web UI combines visual inspection with common operational actions. It suppor
 | Overview   | View cluster version, slot usage, worker count, and job counts                                                                                                     |
 | Jobs       | Submit jobs from configuration text or uploaded files, restore jobs from checkpoint or savepoint state, view running and finished jobs, paginate job lists, and open job details |
 | Job Detail | View DAG, job metrics, exception text, job configuration, checkpoint overview and history, logs, and realtime observability data                                   |
-| Monitoring | Refresh live job, slot, and node metrics; browse connector OptionRule metadata and HTTP service status                                                            |
-| Workers    | View worker-node system monitoring information and update tags on the current node                                                                                 |
-| Master     | View master-node system monitoring information                                                                                                                     |
+| Monitoring | Inspect live node and slot metrics, filter by role, and update tags on the current Worker                                                                        |
 
 ## Jobs
 
@@ -106,101 +104,37 @@ The "Finished Jobs" section displays jobs that have reached a terminal state, su
 
 ![finished.png](../../../images/ui/finished.png)
 
-## Workers
-
-### Workers Information
-
-The "Workers" section displays system monitoring information for worker nodes. Use it to inspect worker address, resource status, and runtime health signals exposed by the engine.
-
-The table shows process CPU, heap used/max, physical memory, GC counts, threads,
-and slots. **Details** opens all system monitoring fields and the worker's
-resource-manager snapshot: available/total CPU and heap resources, heartbeat
-CPU/memory usage, tags, and running job count.
-
-The worker table scrolls horizontally on narrow screens. The Details column
-scrolls with the data instead of covering it, and long slot descriptions wrap
-within their column. The existing sidebar collapse control remains available.
-
-- Fixed-slot workers show used/total and free slots. Dynamic-slot workers show
-  only used slots and an explicit dynamic label: tracked slots are not capacity.
-- Missing values are shown as `—`, not zero. Monitoring-only and resource-only
-  workers remain visible; an unavailable endpoint displays a warning and clears
-  its old values. An unavailable resource snapshot is not an empty cluster.
-- The page refreshes 30 seconds after the previous requests finish, with at most
-  one refresh in flight. **Refresh** requests an immediate update. Polling pauses
-  while the browser tab is hidden and refreshes when it becomes visible again.
-  An already-running refresh is allowed to finish before a new one starts.
-  Leaving the page stops polling. The table paginates locally; each Workers
-  refresh sends two HTTP requests from the browser. On the server, the monitoring
-  endpoint dispatches one RPC per cluster member concurrently, so its fan-out
-  is O(n) for n members, not constant-cost. Responses are collected against one
-  shared deadline (`seatunnel.engine.health-metrics-timeout-seconds`, 3 seconds
-  by default); members that miss it are reported with a `timeout` error marker.
-  The browser's 6-second timeout does not cancel server-side operations. This
-  UI change does not alter backend RPC or timeout behavior.
-- Monitoring and resource-manager values are separate samples. **Resource
-  response time** is when the master built the resource response, not when a
-  worker last sent a heartbeat. It cannot establish heartbeat freshness.
-
-This is a read-only view using the existing monitoring and
-[`/resource/workers`](./rest-api-v2.md) endpoints. Task-to-worker drill-down and
-historical metrics are not included. The Master page shows monitoring details
-only and does not request worker resource data.
-
-The screenshots below show the actual UI with deterministic Cypress REST fixtures,
-not a live cluster. The table includes a fixed-slot worker and a dynamic-slot worker;
-missing measurements remain unavailable rather than appearing as zero.
-
-![Workers table with fixture data](../../../images/ui/workers.png)
-
-![Worker details with fixture data](../../../images/ui/workers-details.png)
-
-On a narrow screen, collapse the sidebar and scroll the table horizontally to
-inspect the slot summary or reach Details.
-
-![Narrow Workers table with fixture data](../../../images/ui/workers-narrow.png)
-
-The Workers page can also update the tags of the local worker, meaning the member that served the
-current Web UI request. That row is marked **Local** in the Tags column; click **Select** to load its
-tags into the **Worker Tags** panel above the table, edit one `key=value` tag per line, and use
-**Update Tags** or **Clear Tags**, both behind a confirmation. The panel calls
-`/update-local-member-tags` with that member's UUID, so the request
-is rejected unless the Web UI is served by the member being updated. Remote workers are shown for
-inspection only; open the target node's own Web UI address to change its tags.
-
-Updating replaces the entire tag map. Refresh before editing: changes made by another operator
-since selecting the worker may be overwritten. Tags are visible through the system-monitoring API,
-so use only non-secret scheduling metadata.
-
-**Limitation:** if the Web UI is reached through a load balancer or reverse proxy that fronts
-several masters, only the member that happens to serve the request is editable, and tag updates for
-every other member are rejected. Reach the target member directly when editing tags.
-
 ## Monitoring
 
-**Live Metrics** loads a snapshot on entry and on **Refresh metrics**. It lists the active master,
-nodes that reported metrics, running and pending jobs, fixed-slot usage, and dynamic slots in use.
-The node table shows process CPU, JVM heap, slots, pending invocations, the Hazelcast operation
-queue, and JVM threads. Dynamic slots are not included in fixed capacity.
+The Monitoring page is the single entry for node health. Its summary shows the active master,
+reporting coverage, the highest reported JVM heap use, and the largest pending-call count.
+Cluster and job totals remain on Overview. Use the role filter, address/tag search, and sortable
+CPU, heap and backlog columns to find a node. Old `#/managers/workers` and `#/managers/master`
+links redirect to the corresponding filter without opening a separate page.
 
-The snapshot reads `/overview`, `/system-monitoring-information`, and `/resource/workers`.
-Responses are sampled separately. An unavailable response or timed-out node is shown as unavailable
-instead of zero. The page does not poll in the background or retain metric history.
+- A member that is both the active master and a registered worker appears once with both roles.
+  Worker membership comes from the resource snapshot. A member with no known role is still
+  visible in **All**; it is not assumed to be a worker.
+- **Details** preserves the JVM metrics (including physical memory, GC and threads), the complete
+  raw health report, and the Worker resource snapshot, including tags, heartbeat utilization and
+  running job count. Fixed slots show used/total and free slots; dynamic slots show only used slots.
+- Each refresh reads `/system-monitoring-information` and `/resource/workers` once.
+  Filtering, sorting, and local pagination do not request another snapshot. The page fetches on
+  entry and on **Refresh**. Optional 30-second polling is off by default and pauses while the
+  tab is hidden or node details are open. At most one refresh is in flight; leaving stops polling.
+- The two endpoints are independent. Unavailable values are shown as `—`, not zero; a timed-out
+  node can still have current Worker resource data. Resource response time is not the time of
+  the last heartbeat. The monitoring endpoint still dispatches one RPC per member under its
+  existing shared deadline. The UI does not retain metric history.
 
-**Diagnostics** retains the read-only operational helpers:
+Only the Worker serving this Web UI connection can edit tags. In its **Details** drawer, select
+**Edit Tags**, then confirm **Update Tags** or **Clear Tags**. The request carries the member UUID
+to `/update-local-member-tags`, so another member cannot apply it. For a remote Worker, open its
+own Web UI directly. Updates replace the entire tag map; refresh before editing, and keep secrets
+out of tags.
 
-- Connector OptionRule metadata lookup for `source`, `sink`, and `transform` plugins, including required options, optional options, condition rules, and value constraints.
-- Safe HTTP service status, including HTTP, HTTPS, context path, dynamic port, basic authentication, and mutual TLS flags.
-
-Sensitive values such as passwords, tokens, certificate paths, and key-store credentials are not displayed.
-
-## Master
-
-### Master Information
-
-The "Master" section displays system monitoring information for master nodes. Use it to inspect the current master-side runtime state and resource signals exposed by the engine.
-
-![master.png](../../../images/ui/master.png)
+Connector configuration rules and HTTP service status are available via the
+[REST API](./rest-api-v2.md), not the Monitoring page.
 
 ## Next Steps
 
