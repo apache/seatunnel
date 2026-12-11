@@ -711,7 +711,7 @@ class SeaTunnelCLI:
 
         # Show provider-specific defaults
         if choice == "anthropic":
-            default_model = "claude-sonnet-4-20250514"
+            default_model = "claude-sonnet-4-6"
             default_fast = "claude-haiku-4-5-20251001"
             model_env = "ANTHROPIC_MODEL"
             fast_env = "ANTHROPIC_SMALL_FAST_MODEL"
