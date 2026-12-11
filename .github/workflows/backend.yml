@@ -160,6 +160,7 @@ jobs:
             || (steps.filter.outputs.api == 'false' && (steps.ut-modules.outputs.modules || '[]') != '[]') }}
       it-modules: ${{ steps.it-modules.outputs.modules || '[]' }}
       updated-it-shards: ${{ steps.updated-it-shards.outputs.shards || '[]' }}
+      connector-it-legs: ${{ steps.connector-it-legs.outputs.legs || '[]' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -511,6 +512,23 @@ jobs:
           fi
           echo "$shards"
           echo "shards=$shards" >> "$GITHUB_OUTPUT"
+
+      - name: Make connector integration test legs
+        id: connector-it-legs
+        env:
+          API: ${{ steps.filter.outputs.api }}
+          ENGINE: ${{ steps.filter.outputs.engine }}
+          IT_MODULES: ${{ steps.it-modules.outputs.modules || '[]' }}
+          UPDATED_IT_SHARDS: ${{ steps.updated-it-shards.outputs.shards || '[]' }}
+        run: |
+          # Expand only the selected connector-it shards so unselected shards
+          # never consume a runner; connector_it_legs owns the selection rules.
+          if ! legs=$(python tools/update_modules_check/update_modules_check.py connector_it_legs "$API" "$ENGINE" "$IT_MODULES" "$UPDATED_IT_SHARDS"); then
+            echo "::warning::Could not compute connector-it legs; running the full connector set"
+            legs=$(python tools/update_modules_check/update_modules_check.py connector_it_legs "true" "$ENGINE" "[]" "[]")
+          fi
+          echo "$legs"
+          echo "legs=$legs" >> "$GITHUB_OUTPUT"
 
   helm-chart-check:
     name: Check Helm Chart
@@ -976,292 +994,58 @@ jobs:
   # transform-v2-it 2, connector-it 4, and 1 each for
   # engine-resource-managers-it, benchmark-test, engine-v2-it, engine-k8s-it and
   # edge-agent-it: 20 worst case, 13 across matrices. Every matrix job must set
-  # max-parallel; tools/update_modules_check enforces the budget.
+  # max-parallel; tools/update_modules_check enforces the budget. The changes
+  # job emits only the selected connector-it legs (connector_it_legs in
+  # tools/update_modules_check/update_modules_check.py, which also defines the
+  # shards), so max-parallel caps simultaneous legs and unselected shards
+  # never consume a runner.
   connector-it:
-    name: connector-it (${{ matrix.shard.name }}, JDK ${{ matrix.java }})
+    name: connector-it (${{ matrix.name }}, JDK ${{ matrix.java }})
     needs: [ changes, sanity-check ]
-    if: >-
-      ${{ needs.changes.outputs.api == 'true'
-          || needs.changes.outputs.engine == 'true'
-          || needs.changes.outputs.it-modules != '[]' }}
+    if: needs.changes.outputs.connector-it-legs != '[]'
     runs-on: ubuntu-latest
     env:
       RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
     strategy:
       fail-fast: false
       max-parallel: 4
-      matrix:
-        java: [ '11', '17' ]
-        # Longest shards first: GitHub starts matrix legs in this order, so a
-        # small max-parallel still starts the longest legs at the front.
-        # kind=all re-derives its modules with sub_it_module (index), kind=fixed
-        # runs modules directly, kind=updated re-derives its modules with
-        # sub_update_it_module (index). trigger_module is the it-modules token
-        # that selects a dedicated shard on a scoped change; all_zeta opts the
-        # leg into the RUN_ALL_CONTAINER/RUN_ZETA_CONTAINER filtering that the
-        # all-connectors, JDBC, Iceberg and HBase jobs used to set at job level.
-        shard:
-          - name: updated-part-1
-            kind: updated
-            index: 0
-            timeout: 300
-          - name: updated-part-2
-            kind: updated
-            index: 1
-            timeout: 300
-          - name: updated-part-3
-            kind: updated
-            index: 2
-            timeout: 300
-          - name: updated-part-4
-            kind: updated
-            index: 3
-            timeout: 300
-          - name: updated-part-5
-            kind: updated
-            index: 4
-            timeout: 300
-          - name: updated-part-6
-            kind: updated
-            index: 5
-            timeout: 300
-          - name: updated-part-7
-            kind: updated
-            index: 6
-            timeout: 300
-          - name: updated-part-8
-            kind: updated
-            index: 7
-            timeout: 300
-          - name: mysql-cdc
-            kind: fixed
-            modules: ':connector-cdc-mysql-e2e'
-            trigger_module: 'connector-cdc-mysql-e2e'
-            timeout: 240
-          - name: kafka
-            kind: fixed
-            modules: ':connector-kafka-e2e'
-            trigger_module: 'connector-kafka-e2e'
-            timeout: 210
-          - name: oracle-cdc
-            kind: fixed
-            modules: ':connector-cdc-oracle-e2e'
-            trigger_module: 'connector-cdc-oracle-e2e'
-            timeout: 210
-            retry: 'true'
-          - name: redis
-            kind: fixed
-            modules: ':connector-redis-e2e'
-            trigger_module: 'connector-redis-e2e'
-            timeout: 210
-          - name: all-3
-            kind: all
-            index: 2
-            timeout: 180
-            all_zeta: 'true'
-          - name: all-4
-            kind: all
-            index: 3
-            timeout: 180
-            all_zeta: 'true'
-          - name: all-7
-            kind: all
-            index: 6
-            timeout: 180
-            all_zeta: 'true'
-          - name: jdbc-ddl
-            kind: fixed
-            modules: ':connector-jdbc-e2e-ddl'
-            timeout: 180
-            all_zeta: 'true'
-          - name: elasticsearch
-            kind: fixed
-            modules: ':connector-elasticsearch-e2e'
-            trigger_module: 'connector-elasticsearch-e2e'
-            timeout: 180
-          - name: doris
-            kind: fixed
-            modules: ':connector-doris-e2e'
-            trigger_module: 'connector-doris-e2e'
-            timeout: 180
-          - name: paimon
-            kind: fixed
-            modules: ':connector-paimon-e2e'
-            trigger_module: 'connector-paimon-e2e'
-            timeout: 180
-          - name: sensorsdata
-            kind: fixed
-            modules: ':connector-sensorsdata-e2e'
-            trigger_module: 'connector-sensorsdata-e2e'
-            timeout: 180
-          - name: all-1
-            kind: all
-            index: 0
-            timeout: 150
-            all_zeta: 'true'
-          - name: all-2
-            kind: all
-            index: 1
-            timeout: 150
-            all_zeta: 'true'
-          - name: all-5
-            kind: all
-            index: 4
-            timeout: 150
-            all_zeta: 'true'
-          - name: all-6
-            kind: all
-            index: 5
-            timeout: 150
-            all_zeta: 'true'
-          - name: jdbc-part-1
-            kind: fixed
-            modules: ':connector-jdbc-e2e-part-1'
-            timeout: 150
-            all_zeta: 'true'
-          - name: iceberg
-            kind: fixed
-            modules: ':connector-iceberg-e2e'
-            trigger_module: 'connector-iceberg-e2e'
-            timeout: 150
-            all_zeta: 'true'
-          - name: hbase
-            kind: fixed
-            modules: ':connector-hbase-e2e'
-            trigger_module: 'connector-hbase-e2e'
-            timeout: 150
-            all_zeta: 'true'
-          - name: file-local
-            kind: fixed
-            modules: ':connector-file-local-e2e'
-            trigger_module: 'connector-file-local-e2e'
-            timeout: 150
-          - name: jdbc-part-2
-            kind: fixed
-            modules: ':connector-jdbc-e2e-part-2'
-            timeout: 120
-            all_zeta: 'true'
-          - name: jdbc-part-3
-            kind: fixed
-            modules: ':connector-jdbc-e2e-part-3'
-            timeout: 120
-            all_zeta: 'true'
-          - name: jdbc-part-4
-            kind: fixed
-            modules: ':connector-jdbc-e2e-part-4'
-            timeout: 120
-            all_zeta: 'true'
-          - name: jdbc-part-5
-            kind: fixed
-            modules: ':connector-jdbc-e2e-part-5'
-            timeout: 120
-            all_zeta: 'true'
-          - name: jdbc-part-6
-            kind: fixed
-            modules: ':connector-jdbc-e2e-part-6'
-            timeout: 120
-            all_zeta: 'true'
-          - name: jdbc-part-7
-            kind: fixed
-            modules: ':connector-jdbc-e2e-part-7'
-            timeout: 120
-            all_zeta: 'true'
-          - name: amazonsqs
-            kind: fixed
-            modules: ':connector-amazonsqs-e2e'
-            trigger_module: 'connector-amazonsqs-e2e'
-            timeout: 120
-          - name: google-pubsub
-            kind: fixed
-            modules: ':connector-google-pubsub-e2e'
-            trigger_module: 'connector-google-pubsub-e2e'
-            timeout: 120
-          - name: rocketmq
-            kind: fixed
-            modules: ':connector-rocketmq-e2e'
-            trigger_module: 'connector-rocketmq-e2e'
-            timeout: 120
-          - name: file-sftp
-            kind: fixed
-            modules: ':connector-file-sftp-e2e'
-            trigger_module: 'connector-file-sftp-e2e'
-            timeout: 120
-          - name: kudu
-            kind: fixed
-            modules: ':connector-kudu-e2e'
-            trigger_module: 'connector-kudu-e2e'
-            timeout: 90
-    timeout-minutes: ${{ matrix.shard.timeout }}
+      matrix: ${{ fromJSON(needs.changes.outputs.connector-it-legs) }}
+    timeout-minutes: ${{ matrix.timeout }}
     steps:
-      - name: Check whether this shard is selected
-        id: filter
-        env:
-          API: ${{ needs.changes.outputs.api }}
-          ENGINE: ${{ needs.changes.outputs.engine }}
-          IT_MODULES: ${{ needs.changes.outputs.it-modules }}
-          UPDATED_IT_SHARDS: ${{ needs.changes.outputs.updated-it-shards }}
-          SHARD_KIND: ${{ matrix.shard.kind }}
-          SHARD_INDEX: ${{ matrix.shard.index }}
-          TRIGGER_MODULE: ${{ matrix.shard.trigger_module }}
-        run: |
-          run=false
-          case "$SHARD_KIND" in
-            all)
-              [[ "$API" == 'true' || "$ENGINE" == 'true' ]] && run=true
-              ;;
-            fixed)
-              if [[ "$API" == 'true' || "$ENGINE" == 'true' ]] \
-                  || grep -Fq "\"$TRIGGER_MODULE\"" <<<"$IT_MODULES"; then
-                run=true
-              fi
-              ;;
-            updated)
-              part="part-$((SHARD_INDEX + 1))"
-              if [[ "$API" == 'false' && "$ENGINE" == 'false' && "$IT_MODULES" != '[]' ]] \
-                  && grep -Fq "\"$part\"" <<<"$UPDATED_IT_SHARDS"; then
-                run=true
-              fi
-              ;;
-          esac
-          echo "shard=${{ matrix.shard.name }} kind=$SHARD_KIND selected=$run (api=$API engine=$ENGINE)"
-          echo "run=$run" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
-        if: steps.filter.outputs.run == 'true'
       - name: Set up JDK ${{ matrix.java }}
-        if: steps.filter.outputs.run == 'true'
         uses: actions/setup-java@v4
         with:
           java-version: ${{ matrix.java }}
           distribution: 'temurin'
           cache: 'maven'
       - name: free disk space
-        if: steps.filter.outputs.run == 'true'
         run: tools/github/free_disk_space.sh
       - name: run connector-v2 integration test (all-connectors shard)
-        if: steps.filter.outputs.run == 'true' && matrix.shard.kind == 'all'
+        if: matrix.kind == 'all'
         run: |
-          if [[ '${{ matrix.shard.all_zeta }}' == 'true' ]]; then
+          if [[ '${{ matrix.all_zeta }}' == 'true' ]]; then
             export RUN_ALL_CONTAINER='${{ needs.changes.outputs.api }}'
             export RUN_ZETA_CONTAINER='${{ needs.changes.outputs.engine }}'
           fi
           ./mvnw help:evaluate -Dexpression=project.modules -q -DforceStdout -pl :seatunnel-connector-v2-e2e >> /tmp/sub_module.txt
           sub_modules=`python tools/update_modules_check/update_modules_check.py sub /tmp/sub_module.txt`
-          run_it_modules=`python tools/update_modules_check/update_modules_check.py sub_it_module "$sub_modules" 7 ${{ matrix.shard.index }}`
+          run_it_modules=`python tools/update_modules_check/update_modules_check.py sub_it_module "$sub_modules" 7 ${{ matrix.index }}`
           ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl $run_it_modules -am -Pci
         env:
           MAVEN_OPTS: -Xmx4096m
       - name: run connector integration test
-        if: steps.filter.outputs.run == 'true' && matrix.shard.kind == 'fixed' && matrix.shard.retry != 'true'
+        if: matrix.kind == 'fixed' && matrix.retry != 'true'
         run: |
-          if [[ '${{ matrix.shard.all_zeta }}' == 'true' ]]; then
+          if [[ '${{ matrix.all_zeta }}' == 'true' ]]; then
             export RUN_ALL_CONTAINER='${{ needs.changes.outputs.api }}'
             export RUN_ZETA_CONTAINER='${{ needs.changes.outputs.engine }}'
           fi
-          ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl ${{ matrix.shard.modules }} -am -Pci
+          ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl ${{ matrix.modules }} -am -Pci
         env:
           MAVEN_OPTS: -Xmx4096m
       - name: run oracle cdc connector integration test
-        if: steps.filter.outputs.run == 'true' && matrix.shard.kind == 'fixed' && matrix.shard.retry == 'true'
+        if: matrix.kind == 'fixed' && matrix.retry == 'true'
         uses: nick-fields/retry@v3
         with:
           timeout_seconds: 9000
@@ -1269,11 +1053,11 @@ jobs:
           retry_on: error
           command: |
             echo 'running oracle cdc connector integration test...' && \
-            ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl ${{ matrix.shard.modules }} -am -Pci
+            ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl ${{ matrix.modules }} -am -Pci
       - name: run updated modules integration test
-        if: steps.filter.outputs.run == 'true' && matrix.shard.kind == 'updated'
+        if: matrix.kind == 'updated'
         run: |
-          sub_modules=$(python tools/update_modules_check/update_modules_check.py sub_update_it_module "$IT_MODULES" 8 ${{ matrix.shard.index }})
+          sub_modules=$(python tools/update_modules_check/update_modules_check.py sub_update_it_module "$IT_MODULES" 8 ${{ matrix.index }})
           if [ ! -z $sub_modules ]; then
             echo $sub_modules
             ./mvnw -T 1 -B verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl $sub_modules -am -Pci
@@ -1287,7 +1071,7 @@ jobs:
         if: failure()
         uses: ./.github/actions/upload-test-reports
         with:
-          id: ${{ matrix.shard.name }}-${{ matrix.java }}
+          id: ${{ matrix.name }}-${{ matrix.java }}
 
   dead-link:
     name: Dead links
