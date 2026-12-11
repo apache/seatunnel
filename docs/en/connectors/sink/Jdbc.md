@@ -650,6 +650,8 @@ Sorts standard primary-key upsert and delete entries in each flush by a determin
 
 Use `COPY ${table} FROM STDIN` statement to import data. Only drivers with `getCopyAPI()` method connections are supported.  e.g.: Postgresql driver `org.postgresql.Driver`.
 
+PostgreSQL COPY preserves supplementary Unicode characters, including emoji, across driver read chunks.
+
 NOTICE: `MAP`, `ARRAY`, `ROW` types are not supported.
 
 ### oracle_insert_mode [Enum]
