@@ -26,7 +26,6 @@ const sidebars = {
             "items": [
                 "introduction/about",
                 "introduction/how-it-works",
-                "introduction/rag-data-processing",
                 {
                     "type": "category",
                     "label": "Concepts",
@@ -215,7 +214,8 @@ const sidebars = {
                         "getting-started/recipes/http-to-jdbc",
                         "getting-started/recipes/jdbc-to-jdbc",
                         "getting-started/recipes/file-to-starrocks",
-                        "getting-started/recipes/multi-table-cdc"
+                        "getting-started/recipes/multi-table-cdc",
+                        "introduction/rag-data-processing"
                     ]
                 },
                 "connectors/connector-faq",
