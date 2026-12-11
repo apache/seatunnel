@@ -37,6 +37,21 @@ Change Data Capture connectors read real-time change events (INSERT / UPDATE / D
 
 ## Sink Connectors
 
+### Can I use Dameng as a source, sink, or CDC source?
+
+| Use case | Support in Apache SeaTunnel 3.1.0 |
+| --- | --- |
+| Read tables from Dameng | Use the [JDBC Source](./source/Jdbc.md) for batch reads. |
+| Write to Dameng | Use the [JDBC Sink](./sink/Jdbc.md). The [schema evolution example](../introduction/configuration/schema-evolution.md#mysql-cdc---jdbc-dameng) shows MySQL CDC sending changes to a Dameng target. |
+| Capture Dameng's own change log | The release ships no native Dameng CDC source. [Oracle CDC](./source/Oracle-CDC.md) uses Oracle LogMiner against Oracle Database. |
+
+Use a Dameng JDBC driver compatible with your database and Java runtime. The
+[driver reference](./source/Jdbc.md#driver-reference) lists `dm.jdbc.driver.DmDriver` and the
+`jdbc:dm://<host>:5236` URL pattern. Follow the JDBC dependency instructions for your engine.
+For scheduled reads, you can manage a watermark outside SeaTunnel and filter a JDBC source
+query by that watermark. That approach reads matching rows at query time and cannot report
+rows that were deleted between reads.
+
 ### OLAP / Analytical Stores
 
 | Connector | Common FAQ Topics |

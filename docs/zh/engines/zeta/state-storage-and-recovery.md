@@ -273,6 +273,25 @@ hadoop fs -du -s -h <fs-uri>/<namespace>   # HDFS 或对象存储后端使用该
 
 ## 7. 故障排查
 
+### 如何选择 CDC 作业的恢复方式
+
+先记录原作业 ID，查看当前状态、Master 和 Worker 日志以及 Checkpoint 历史。
+状态和日志查询见 [REST 作业生命周期](rest-api-job-lifecycle.md)，Checkpoint 历史可通过
+[Zeta 命令行](user-command.md)查看。提交替代作业前，确认选中的恢复状态仍能从配置的存储中读取。
+
+| 情况 | 检查和处理方式 |
+| --- | --- |
+| 作业异常失败 | 查找日志中的首个故障，确认原作业已结束。若已完成的 Checkpoint 仍可读取，且源端保留该 Checkpoint 对应的日志位点，可[从 Checkpoint 恢复](#从最新成功完成的-checkpoint-恢复)。 |
+| 计划停机 | 使用[停止并创建 Savepoint](#触发-savepoint)，等作业进入 `SAVEPOINT_DONE` 后，再从本次 Savepoint 恢复。 |
+| Checkpoint 持续超时 | 找出未确认 Checkpoint 的任务，将同一时段的日志与[忙碌度和反压](busyness-and-backpressure.md)、外部系统延迟、存储或 Worker 错误对照。先定位瓶颈，再检查超时设置，保留上一个可用的恢复状态。 |
+| 作业长时间处于 `DOING_SAVEPOINT` | 查 Checkpoint 历史，并对照 Master 与相关 Worker 的日志。如果需要放弃本次 Savepoint，先确认已有可用恢复点会继续保留，再按 [REST 作业生命周期](rest-api-job-lifecycle.md)执行强制取消。是否清理 Checkpoint 取决于保留设置。 |
+| 作业长时间处于 `CANCELING` | 查哪个 Worker 或任务仍在关闭，并查看日志中连接器是否迟迟没有退出。等原作业进入终态再重提，避免两个运行中的作业同时写入目标端。 |
+| 恢复时找不到或读不到状态 | 核对原作业 ID、恢复模式、存储后端、命名空间、权限和文件。若文件仍在，还要确认作业配置兼容，且源端日志仍保留所需位点。 |
+
+恢复后确认源端从恢复点继续推进，并核对受影响的目标数据。根据源端和目标端的语义检查是否发生重复或遗漏。
+
+---
+
 ### Checkpoint 目录持续增长
 
 **现象**：HDFS / S3 用量持续增加，即使作业已完成。
@@ -299,7 +318,8 @@ ls -lh /tmp/seatunnel/checkpoint/
    curl "http://<master>:8080/finished-jobs/SAVEPOINT_DONE?page=1&rows=100"
    curl "http://<master>:8080/finished-jobs/UNKNOWABLE?page=1&rows=100"
    ```
-2. 响应中不包含的 job-id，其 Checkpoint 目录为孤立目录，可安全删除。
+2. 判断目录能否清理前，查看相关作业状态和所有分页。历史记录过期后，恢复状态仍可能存在。
+   按作业逐个执行[安全清理检查清单](#安全清理检查清单)。
 
 ---
 
@@ -330,14 +350,14 @@ hadoop fs -du -s -h <fs-uri>/<namespace>   # HDFS 或对象存储后端使用该
 
 **现象**：作业重启后立即失败，提示 `checkpoint state not found` 或 `restore pipeline state failed`。
 
-**原因**：Checkpoint 目录已被删除，或存储路径已变更。
+**可能原因**：恢复请求指向了错误的作业或状态类型、状态已无法读取，或者存储配置发生了变化。
 
 **修复**：
 
-1. 确认 `seatunnel.yaml` 中的 Checkpoint 路径与实际存储位置一致。
-2. 如果 Checkpoint 已不存在，以全新方式提交作业（不带 `--restore`）。对于 CDC 作业，需决定：
-   - `startup.mode=initial`：重新全量快照
-   - `startup.mode=latest`：跳过已错过的数据
+1. 核对原作业 ID、恢复模式和存储路径，从实际读取状态的引擎节点检查文件与权限。
+2. 如果没有可用的恢复状态，结合连接器支持的启动模式和目标端对账计划，决定如何重新启动。
+   对于支持这些模式的连接器，`startup.mode=initial` 会重新读取快照，
+   `startup.mode=latest` 从当前日志位点开始，会跳过该位点之前的变更。
 
 ---
 
