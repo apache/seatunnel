@@ -5,6 +5,12 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### CSV file source: a whitespace-only STRING value is no longer read as null
+
+- **Affected jobs**: CSV file sources (`LocalFile`, `HdfsFile`, `S3File`, `OssFile`, `OssJindoFile`, `CosFile`, `GcsFile`, `BosFile`, `ObsFile`, `FtpFile`, `SftpFile` and `SmbFile`) that read whitespace-only values (for example a single space) into `string` columns and relied on the previous conversion of those values to `null`.
+- **Behavior change**: The CSV deserializer used to turn every blank field into `null`. A non-empty whitespace-only value in a top-level `string` column is now preserved as data. Whitespace here means spaces, tabs and line breaks (`StringUtils.isBlank`), and unquoted padding such as `a,   ,c` is affected the same way as a quoted value because the CSV parser does not trim fields. Empty fields, whitespace-only fields in non-string columns, and STRING elements nested in `ARRAY`/`MAP`/`ROW` columns keep the previous blank-to-null handling. An exact `null_format` match is still resolved to the configured column default or `null` before this rule applies, and `null_format` matches exactly one value, so it cannot restore the previous behavior for other whitespace forms.
+- **Migration Guide**: Set `csv_blank_string_as_null = true` in the CSV file source to restore the previous blank-to-null behavior for every whitespace form. (#12934)
+
 ### File connectors: ORC ZSTD output requires compatible readers
 
 - **Affected component**: `connector-file-base` and file connectors using its ORC reader/writer.

@@ -73,6 +73,7 @@ To use this connector you need to put `bos-hdfs-sdk` (>= 1.0.4-community) into `
 | schema                     | config  | no       | -                           |
 | sheet_name                 | string  | no       | -                           |
 | null_format                | string  | no       | -                           |
+| csv_blank_string_as_null   | boolean | no       | false                       |
 | excel_use_header_line      | boolean | no       | false                       |
 | excel_engine               | string  | no       | POI                         |
 | poi_excel_max_file_size    | long    | no       | 52428800                    |
@@ -135,6 +136,14 @@ The BOS endpoint, for example `http://bj.bcebos.com`.
 ### file_format_type [string]
 
 Supported file types: `text`, `csv`, `parquet`, `orc`, `json`, `excel`, `xml`, `binary`, `markdown`, `pdf`.
+
+### null_format [string]
+
+Used when `file_format_type` is `text` or `csv`. Defines which field value represents null. A whitespace-only value in a top-level STRING column is preserved as data unless it exactly matches the configured `null_format`; STRING elements nested in `ARRAY`/`MAP`/`ROW` columns still become null.
+
+### csv_blank_string_as_null [boolean]
+
+Only used when `file_format_type` is `csv`. When `true`, whitespace-only values in top-level STRING columns are read as null instead of being preserved as data. Empty fields are always read as null. Default is `false`.
 
 ### common options
 

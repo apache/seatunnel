@@ -80,7 +80,8 @@ The explicit `service_account_key_file` option takes precedence over the corresp
 | archive_compress_codec | string | no | `none` | Archive compression codec. |
 | enable_file_split | boolean | no | `false` | Enables logical splitting for uncompressed text, CSV, JSON, and Parquet files. |
 | file_split_size | long | conditional | `134217728` | Split size in bytes when `enable_file_split=true`. |
-| null_format | string | no | - | Text representation of null values. |
+| null_format | string | no | - | Text representation of null values. A whitespace-only value in a top-level STRING column is preserved as data unless it exactly matches the configured `null_format`; STRING elements nested in `ARRAY`/`MAP`/`ROW` columns still become null. |
+| csv_blank_string_as_null | boolean | no | false | Only used when `file_format_type` is `csv`. When `true`, whitespace-only values in top-level STRING columns are read as null instead of being preserved as data. Empty fields are always read as null. |
 | binary_chunk_size | int | no | 1024 | Only used when file_format_type is binary. The chunk size (in bytes) for reading binary files. Larger values may improve performance for large files but use more memory. |
 | binary_complete_file_mode | boolean | no | false | Only used when file_format_type is binary. Whether to read the complete file as a single chunk instead of splitting into chunks. |
 | quote_char | string | no | `"` | CSV quote character. |

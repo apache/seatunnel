@@ -4,6 +4,12 @@
 
 ## dev
 
+### CSV 文件源：STRING 列的纯空白值不再被读取为 null
+
+- **影响范围**：将纯空白值（例如单个空格）读入 `string` 列、并依赖这些值此前被转换为 `null` 的 CSV 文件源作业（`LocalFile`、`HdfsFile`、`S3File`、`OssFile`、`OssJindoFile`、`CosFile`、`GcsFile`、`BosFile`、`ObsFile`、`FtpFile`、`SftpFile`、`SmbFile`）。
+- **行为变更**：CSV 反序列化此前会把所有空白字段转换为 `null`。现在顶层 `string` 列中的非空纯空白值会作为数据保留。这里的空白包括空格、tab 和换行（`StringUtils.isBlank`）；CSV 解析器不会裁剪字段，因此无引号填充（例如 `a,   ,c`）与带引号的值同样受影响。空字段、非字符串列中的纯空白字段，以及嵌套在 `ARRAY`/`MAP`/`ROW` 列中的 STRING 元素保持原有的空白转 null 处理。与 `null_format` 完全匹配时仍会先解析为列默认值或 `null`，且 `null_format` 只能匹配一个精确值，无法为其它空白形式恢复旧行为。
+- **迁移指南**：在 CSV 文件源中设置 `csv_blank_string_as_null = true`，即可对所有空白形式恢复此前的空白转 null 行为。 (#12934)
+
 ### 文件连接器：ORC ZSTD 输出需要兼容的读取器
 
 - **影响组件**：`connector-file-base` 及使用其 ORC 读写实现的文件连接器。

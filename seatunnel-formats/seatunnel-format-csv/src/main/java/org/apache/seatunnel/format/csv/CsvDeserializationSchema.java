@@ -27,6 +27,7 @@ import org.apache.seatunnel.api.table.type.MapType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
+import org.apache.seatunnel.api.table.type.SqlType;
 import org.apache.seatunnel.common.exception.CommonError;
 import org.apache.seatunnel.common.exception.CommonErrorCode;
 import org.apache.seatunnel.common.utils.DateTimeUtils;
@@ -71,6 +72,7 @@ public class CsvDeserializationSchema implements Serializable {
     private final String nullFormat;
     private final CsvLineProcessor processor;
     private final CatalogTable catalogTable;
+    private final boolean blankStringAsNull;
     private final Object[] defaultValues;
 
     @SuppressWarnings("MagicNumber")
@@ -89,13 +91,15 @@ public class CsvDeserializationSchema implements Serializable {
             String encoding,
             String nullFormat,
             CsvLineProcessor processor,
-            CatalogTable catalogTable) {
+            CatalogTable catalogTable,
+            boolean blankStringAsNull) {
         this.seaTunnelRowType = seaTunnelRowType;
         this.separators = separators;
         this.encoding = encoding;
         this.nullFormat = nullFormat;
         this.processor = processor;
         this.catalogTable = catalogTable;
+        this.blankStringAsNull = blankStringAsNull;
         Map<String, Column> columnsByName = new HashMap<>();
         if (catalogTable != null) {
             for (Column column : catalogTable.getTableSchema().getColumns()) {
@@ -137,6 +141,7 @@ public class CsvDeserializationSchema implements Serializable {
         private String encoding = StandardCharsets.UTF_8.name();
         private String nullFormat;
         private CsvLineProcessor csvLineProcessor = new DefaultCsvLineProcessor();
+        private boolean blankStringAsNull;
 
         private Builder() {}
 
@@ -190,6 +195,11 @@ public class CsvDeserializationSchema implements Serializable {
             return this;
         }
 
+        public Builder blankStringAsNull(boolean blankStringAsNull) {
+            this.blankStringAsNull = blankStringAsNull;
+            return this;
+        }
+
         public CsvDeserializationSchema build() {
             return new CsvDeserializationSchema(
                     seaTunnelRowType,
@@ -197,7 +207,8 @@ public class CsvDeserializationSchema implements Serializable {
                     encoding,
                     nullFormat,
                     csvLineProcessor,
-                    catalogTable);
+                    catalogTable,
+                    blankStringAsNull);
         }
     }
 
@@ -220,6 +231,12 @@ public class CsvDeserializationSchema implements Serializable {
                 continue;
             }
             if (StringUtils.isBlank(fieldValue)) {
+                // A whitespace-only STRING is data unless blank strings are configured as null.
+                if (!blankStringAsNull
+                        && !fieldValue.isEmpty()
+                        && seaTunnelRowType.getFieldType(i).getSqlType() == SqlType.STRING) {
+                    objects[i] = fieldValue;
+                }
                 continue;
             }
             objects[i] =

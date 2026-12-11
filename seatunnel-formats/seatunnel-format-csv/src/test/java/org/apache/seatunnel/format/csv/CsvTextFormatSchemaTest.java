@@ -381,6 +381,152 @@ public class CsvTextFormatSchemaTest {
     }
 
     @Test
+    public void testWhitespaceOnlyStringFieldsArePreserved() throws IOException {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"id", "name", "note"},
+                        new SeaTunnelDataType[] {
+                            BasicType.INT_TYPE, BasicType.STRING_TYPE, BasicType.STRING_TYPE
+                        });
+        CsvDeserializationSchema schema =
+                CsvDeserializationSchema.builder()
+                        .seaTunnelRowType(rowType)
+                        .delimiter(",")
+                        .csvLineProcessor(new DefaultCsvLineProcessor())
+                        .build();
+
+        // A whitespace-only STRING field keeps its value, quoted or unquoted.
+        SeaTunnelRow unquoted = schema.deserialize("1, ,x".getBytes());
+        assertEquals(1, unquoted.getField(0));
+        assertEquals(" ", unquoted.getField(1));
+        assertEquals("x", unquoted.getField(2));
+        SeaTunnelRow quoted = schema.deserialize("2,\" \",x".getBytes());
+        assertEquals(2, quoted.getField(0));
+        assertEquals(" ", quoted.getField(1));
+
+        // An empty field is still read as null, quoted or unquoted.
+        Assertions.assertNull(schema.deserialize("3,,x".getBytes()).getField(1));
+        Assertions.assertNull(schema.deserialize("4,\"\",x".getBytes()).getField(1));
+
+        // A whitespace-only non-STRING field stays null as before.
+        SeaTunnelRowType intType =
+                new SeaTunnelRowType(
+                        new String[] {"id"}, new SeaTunnelDataType[] {BasicType.INT_TYPE});
+        CsvDeserializationSchema intSchema =
+                CsvDeserializationSchema.builder()
+                        .seaTunnelRowType(intType)
+                        .delimiter(",")
+                        .csvLineProcessor(new DefaultCsvLineProcessor())
+                        .build();
+        Assertions.assertNull(intSchema.deserialize(" ".getBytes()).getField(0));
+
+        // An exact null_format match takes precedence over preservation, while other
+        // whitespace forms do not match the marker and stay data.
+        CsvDeserializationSchema markerSchema =
+                CsvDeserializationSchema.builder()
+                        .seaTunnelRowType(rowType)
+                        .delimiter(",")
+                        .nullFormat(" ")
+                        .csvLineProcessor(new DefaultCsvLineProcessor())
+                        .build();
+        Assertions.assertNull(markerSchema.deserialize("5, ,x".getBytes()).getField(1));
+        assertEquals("  ", markerSchema.deserialize("6,  ,x".getBytes()).getField(1));
+
+        // A configured column default still wins when the marker matches exactly.
+        CatalogTable catalogTable =
+                CatalogTable.of(
+                        TableIdentifier.of("test", TablePath.DEFAULT),
+                        TableSchema.builder()
+                                .column(
+                                        PhysicalColumn.of(
+                                                "id",
+                                                BasicType.INT_TYPE,
+                                                (Long) null,
+                                                false,
+                                                null,
+                                                null))
+                                .column(
+                                        PhysicalColumn.of(
+                                                "name",
+                                                BasicType.STRING_TYPE,
+                                                (Long) null,
+                                                false,
+                                                "unknown",
+                                                null))
+                                .column(
+                                        PhysicalColumn.of(
+                                                "note",
+                                                BasicType.STRING_TYPE,
+                                                (Long) null,
+                                                true,
+                                                null,
+                                                null))
+                                .build(),
+                        new HashMap<>(),
+                        Collections.emptyList(),
+                        "test");
+        CsvDeserializationSchema markerDefaultSchema =
+                CsvDeserializationSchema.builder()
+                        .seaTunnelRowType(catalogTable.getSeaTunnelRowType())
+                        .setCatalogTable(catalogTable)
+                        .delimiter(",")
+                        .nullFormat(" ")
+                        .csvLineProcessor(new DefaultCsvLineProcessor())
+                        .build();
+        assertEquals("unknown", markerDefaultSchema.deserialize("7, ,x".getBytes()).getField(1));
+    }
+
+    @Test
+    public void testBlankStringAsNullRestoresBlankToNull() throws IOException {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"id", "name", "note"},
+                        new SeaTunnelDataType[] {
+                            BasicType.INT_TYPE, BasicType.STRING_TYPE, BasicType.STRING_TYPE
+                        });
+        CsvDeserializationSchema schema =
+                CsvDeserializationSchema.builder()
+                        .seaTunnelRowType(rowType)
+                        .delimiter(",")
+                        .blankStringAsNull(true)
+                        .csvLineProcessor(new DefaultCsvLineProcessor())
+                        .build();
+
+        // Every whitespace form is null again, for quoted and unquoted STRING fields.
+        Assertions.assertNull(schema.deserialize("1, ,x".getBytes()).getField(1));
+        Assertions.assertNull(schema.deserialize("2,  ,x".getBytes()).getField(1));
+        Assertions.assertNull(schema.deserialize("3,\t,x".getBytes()).getField(1));
+        Assertions.assertNull(schema.deserialize("4,\" \",x".getBytes()).getField(1));
+
+        // Empty fields, non-blank values and non-STRING blanks keep their usual handling.
+        Assertions.assertNull(schema.deserialize("5,,x".getBytes()).getField(1));
+        assertEquals(" x ", schema.deserialize("6, x ,x".getBytes()).getField(1));
+        SeaTunnelRowType intType =
+                new SeaTunnelRowType(
+                        new String[] {"id"}, new SeaTunnelDataType[] {BasicType.INT_TYPE});
+        CsvDeserializationSchema intSchema =
+                CsvDeserializationSchema.builder()
+                        .seaTunnelRowType(intType)
+                        .delimiter(",")
+                        .blankStringAsNull(true)
+                        .csvLineProcessor(new DefaultCsvLineProcessor())
+                        .build();
+        Assertions.assertNull(intSchema.deserialize(" ".getBytes()).getField(0));
+
+        // An exact null_format match still resolves to the column default or null first.
+        CsvDeserializationSchema markerSchema =
+                CsvDeserializationSchema.builder()
+                        .seaTunnelRowType(rowType)
+                        .delimiter(",")
+                        .nullFormat(" ")
+                        .blankStringAsNull(true)
+                        .csvLineProcessor(new DefaultCsvLineProcessor())
+                        .build();
+        Assertions.assertNull(markerSchema.deserialize("7, ,x".getBytes()).getField(1));
+        Assertions.assertNull(markerSchema.deserialize("8,  ,x".getBytes()).getField(1));
+    }
+
+    @Test
     public void testDateDefaultBeforeDataWithDifferentFormat() {
         assertTemporalDefaultWithDifferentDataFormat(LocalTimeType.LOCAL_DATE_TYPE, true);
     }
