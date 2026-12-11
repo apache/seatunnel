@@ -58,6 +58,13 @@ public class BufferReducedBatchStatementExecutor
     @NonNull private final Map<Object, Boolean> existedBeforeBatch = new HashMap<>();
 
     private boolean flushFailed;
+    /** Connection used to lazily prepare DELETE in the current statement lifecycle. */
+    private Connection connection;
+    /**
+     * Whether DELETE was prepared for the current connection. Reset on prepareStatements and gate
+     * cleanup so a reconnect never accesses a DELETE statement retained from an old connection.
+     */
+    private boolean deletePrepared;
 
     public BufferReducedBatchStatementExecutor(
             @NonNull JdbcBatchStatementExecutor<SeaTunnelRow> upsertExecutor,
@@ -82,8 +89,9 @@ public class BufferReducedBatchStatementExecutor
 
     @Override
     public void prepareStatements(Connection connection) throws SQLException {
+        this.connection = connection;
+        deletePrepared = false;
         upsertExecutor.prepareStatements(connection);
-        deleteExecutor.prepareStatements(connection);
     }
 
     @Override
@@ -120,6 +128,11 @@ public class BufferReducedBatchStatementExecutor
     public void executeBatch() throws SQLException {
         flushFailed = false;
         try {
+            // A denied DELETE must surface before an auto-commit upsert can persist a prefix.
+            if (!deletePrepared && buffer.values().stream().anyMatch(row -> !row.getLeft())) {
+                deleteExecutor.prepareStatements(connection);
+                deletePrepared = true;
+            }
             Boolean preChangeFlag = null;
             Collection<Map.Entry<Object, Triple<Boolean, SeaTunnelRow, SeaTunnelRow>>> entries =
                     buffer.entrySet();
@@ -236,12 +249,13 @@ public class BufferReducedBatchStatementExecutor
             } else if (flushFailed) {
                 // A child executor may still contain a partially submitted JDBC batch. Never let
                 // its close method execute that batch after the transaction has failed.
-                upsertExecutor.clearBatch();
-                deleteExecutor.clearBatch();
+                resetForTransactionConflictRetry();
             }
         } finally {
             upsertExecutor.closeStatements();
-            deleteExecutor.closeStatements();
+            if (deletePrepared) {
+                deleteExecutor.closeStatements();
+            }
         }
     }
 
@@ -249,8 +263,7 @@ public class BufferReducedBatchStatementExecutor
     public void clearBatch() throws SQLException {
         buffer.clear();
         existedBeforeBatch.clear();
-        upsertExecutor.clearBatch();
-        deleteExecutor.clearBatch();
+        resetForTransactionConflictRetry();
     }
 
     @Override
@@ -261,7 +274,9 @@ public class BufferReducedBatchStatementExecutor
     @Override
     public void resetForTransactionConflictRetry() throws SQLException {
         upsertExecutor.clearBatch();
-        deleteExecutor.clearBatch();
+        if (deletePrepared) {
+            deleteExecutor.clearBatch();
+        }
     }
 
     private boolean changeFlag(RowKind rowKind) {

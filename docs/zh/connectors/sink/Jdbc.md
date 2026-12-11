@@ -364,6 +364,10 @@ Tip: 如果目标数据库有 SCHEMA 的概念，则表参数必须写成 `xxx.x
 
 当 `multi_table_sink_replica` 大于 1 且 `is_exactly_once = false` 时，Sink 按表主键的第一列把每一行发往该表的某个写入器；表没有主键时，按 `primary_keys`（配置的，或从唯一键继承的）的第一列发送。这样同一个键的变更会按顺序到达同一个写入器。当该键列是二进制类型（SeaTunnel 类型 `BYTES`，例如 `BINARY`、`VARBINARY` 或 `BYTEA`）时，写入器按每一行键值对象的标识而不是内容选择，因此同一个键的变更仍可能到达不同的写入器；对于这类表，请将 `multi_table_sink_replica` 保持为 1。没有这类键的表的行，以及 `is_exactly_once = true` 时的所有行，会不考虑键地分散到各写入器。修改键值的更新可能把该记录移到另一个写入器，不同写入器中的行之间没有顺序。
 
+### DELETE 语句初始化
+
+带键的 JDBC 写入只会在刷新批次归并后仍保留的删除操作时初始化 DELETE 语句。仅含 INSERT/UPDATE 的任务不会因为初始化未使用的 DELETE 语句而额外要求删除权限。如果归并后的批次仍包含 DELETE，writer 会在执行该批次的任何写入前准备 DELETE 语句。如果数据库拒绝准备该语句，同一批次中排在前面的 upsert 也不会执行。
+
 ### connection_check_timeout_sec [int]
 
 用于验证数据库连接的有效性时等待数据库操作完成所需的时间，单位是秒
