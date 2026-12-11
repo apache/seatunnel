@@ -18,6 +18,7 @@
 package org.apache.seatunnel.translation.flink.schema;
 
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 
 import org.apache.flink.api.common.functions.FlatMapFunction;
@@ -74,6 +75,21 @@ public final class SchemaEvolutionStreamUtils {
                 out.collect(row);
                 return;
             }
+            SchemaChangeEvent event = SchemaEvolutionControlMessage.schemaChangeEvent(row);
+            String targetTableId =
+                    event != null && event.tablePath() != null
+                            ? event.tablePath().toString()
+                            : null;
+            if (targetTableId != null && tableIds.contains(targetTableId)) {
+                SeaTunnelRow control = new SeaTunnelRow(0);
+                control.setTableId(targetTableId);
+                control.setOptions(new HashMap<>(row.getOptions()));
+                out.collect(control);
+                return;
+            }
+            // Fallback when a transform changed or filtered an event whose table path no longer
+            // matches an initial sink table directly, so no downstream table stalls on its
+            // sequence.
             for (String tableId : tableIds) {
                 SeaTunnelRow control = new SeaTunnelRow(0);
                 control.setTableId(tableId);

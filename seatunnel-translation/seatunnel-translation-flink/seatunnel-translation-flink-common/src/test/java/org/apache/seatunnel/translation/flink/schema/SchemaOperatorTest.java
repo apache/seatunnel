@@ -66,13 +66,13 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Queue;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -89,7 +89,7 @@ public class SchemaOperatorTest {
                             createSchemaRow(new RestoreTableSchemaEvent(restoredTable)), 1L));
 
             assertTrue(getBooleanField(context.operator, "schemaChangePending"));
-            assertEquals(1, getPendingQueue(context.operator).size());
+            assertEquals(1, getTotalPendingRecords(context.operator));
         }
     }
 
@@ -112,13 +112,11 @@ public class SchemaOperatorTest {
 
         context.operator.notifyCheckpointComplete(10L);
         context.operator.notifyCheckpointComplete(11L);
-        context.operator.notifyCheckpointComplete(12L);
-        context.operator.notifyCheckpointComplete(13L);
 
         assertEquals(2, context.output.records.size());
         assertSchemaBroadcast(context.output.records.get(0), firstEvent);
         assertSchemaBroadcast(context.output.records.get(1), secondEvent);
-        assertTrue(getPendingQueue(context.operator).isEmpty());
+        assertEquals(0, getTotalPendingRecords(context.operator));
         assertFalse(getBooleanField(context.operator, "schemaChangePending"));
     }
 
@@ -135,8 +133,8 @@ public class SchemaOperatorTest {
         context.operator.notifyCheckpointComplete(10L);
 
         assertTrue(context.output.records.isEmpty());
-        assertEquals(10L, getLongField(context.operator, "firstSeenCheckpointId"));
-        assertEquals(2, getPendingQueue(context.operator).size());
+        assertEquals(10L, getFirstSeenCheckpointId(context.operator, "database.table"));
+        assertEquals(2, getTotalPendingRecords(context.operator));
 
         context.operator.notifyCheckpointComplete(11L);
 
@@ -145,8 +143,8 @@ public class SchemaOperatorTest {
         assertEquals(row, context.output.records.get(1).getValue());
         assertSchemaDependency(row);
         assertFalse(getBooleanField(context.operator, "schemaChangePending"));
-        assertEquals(-1L, getLongField(context.operator, "firstSeenCheckpointId"));
-        assertTrue(getPendingQueue(context.operator).isEmpty());
+        assertEquals(-1L, getFirstSeenCheckpointId(context.operator, "database.table"));
+        assertEquals(0, getTotalPendingRecords(context.operator));
     }
 
     @Test
@@ -164,15 +162,15 @@ public class SchemaOperatorTest {
 
         OperatorTestContext restoredContext = createOperator(stateStore, true);
 
-        assertEquals(-1L, getLongField(restoredContext.operator, "firstSeenCheckpointId"));
-        assertEquals(2, getPendingQueue(restoredContext.operator).size());
+        assertEquals(-1L, getFirstSeenCheckpointId(restoredContext.operator, "database.table"));
+        assertEquals(2, getTotalPendingRecords(restoredContext.operator));
         assertTrue(getBooleanField(restoredContext.operator, "schemaChangePending"));
 
         restoredContext.operator.notifyCheckpointComplete(21L);
 
         assertTrue(restoredContext.output.records.isEmpty());
-        assertEquals(21L, getLongField(restoredContext.operator, "firstSeenCheckpointId"));
-        assertEquals(2, getPendingQueue(restoredContext.operator).size());
+        assertEquals(21L, getFirstSeenCheckpointId(restoredContext.operator, "database.table"));
+        assertEquals(2, getTotalPendingRecords(restoredContext.operator));
 
         restoredContext.operator.notifyCheckpointComplete(22L);
 
@@ -180,7 +178,7 @@ public class SchemaOperatorTest {
         assertSchemaBroadcast(restoredContext.output.records.get(0), event);
         assertEquals(row, restoredContext.output.records.get(1).getValue());
         assertSchemaDependency(row);
-        assertTrue(getPendingQueue(restoredContext.operator).isEmpty());
+        assertEquals(0, getTotalPendingRecords(restoredContext.operator));
         assertFalse(getBooleanField(restoredContext.operator, "schemaChangePending"));
     }
 
@@ -199,23 +197,19 @@ public class SchemaOperatorTest {
         assertSchemaBroadcast(context.output.records.get(0), event);
         assertSchemaDependency(context.output.records.get(1).getValue());
         assertFalse(getBooleanField(context.operator, "schemaChangePending"));
-        assertTrue(getPendingQueue(context.operator).isEmpty());
+        assertEquals(0, getTotalPendingRecords(context.operator));
     }
 
     @Test
-    void testMultipleQueuedSchemaChangesAreAppliedAcrossCheckpointRounds() throws Exception {
+    void testMultipleQueuedSchemaChangesForSameTableAreAppliedAcrossCheckpointRounds()
+            throws Exception {
         OperatorTestContext context = createOperator(false);
 
+        TableIdentifier table = TableIdentifier.of("catalog", "database", "table");
         AlterTableAddColumnEvent firstEvent =
-                createSchemaChangeEvent(
-                        TableIdentifier.of("catalog", "database", "first_table"),
-                        "first_added_col",
-                        100L);
+                createSchemaChangeEvent(table, "first_added_col", 100L);
         AlterTableAddColumnEvent secondEvent =
-                createSchemaChangeEvent(
-                        TableIdentifier.of("catalog", "database", "second_table"),
-                        "second_added_col",
-                        200L);
+                createSchemaChangeEvent(table, "second_added_col", 200L);
         SeaTunnelRow rowBetween = createDataRow("row-between-ddls");
         SeaTunnelRow rowAfter = createDataRow("row-after-ddls");
 
@@ -232,12 +226,12 @@ public class SchemaOperatorTest {
         assertEquals(rowBetween, context.output.records.get(1).getValue());
         assertSchemaDependency(rowBetween);
         assertTrue(getBooleanField(context.operator, "schemaChangePending"));
-        assertEquals(-1L, getLongField(context.operator, "firstSeenCheckpointId"));
-        assertEquals(2, getPendingQueue(context.operator).size());
+        assertEquals(-1L, getFirstSeenCheckpointId(context.operator, "database.table"));
+        assertEquals(2, getTotalPendingRecords(context.operator));
 
         context.operator.notifyCheckpointComplete(52L);
         assertEquals(2, context.output.records.size());
-        assertEquals(52L, getLongField(context.operator, "firstSeenCheckpointId"));
+        assertEquals(52L, getFirstSeenCheckpointId(context.operator, "database.table"));
 
         context.operator.notifyCheckpointComplete(53L);
 
@@ -246,7 +240,89 @@ public class SchemaOperatorTest {
         assertEquals(rowAfter, context.output.records.get(3).getValue());
         assertSchemaDependency(rowAfter);
         assertFalse(getBooleanField(context.operator, "schemaChangePending"));
-        assertTrue(getPendingQueue(context.operator).isEmpty());
+        assertEquals(0, getTotalPendingRecords(context.operator));
+    }
+
+    @Test
+    void testPerTableIsolationDoesNotBlockOrTagUnaffectedTables() throws Exception {
+        OperatorTestContext context = createOperator(false);
+
+        TableIdentifier tableA = TableIdentifier.of("catalog", "database", "table_a");
+        TableIdentifier tableB = TableIdentifier.of("catalog", "database", "table_b");
+        AlterTableAddColumnEvent eventA = createSchemaChangeEvent(tableA, "col_a", 100L);
+        SeaTunnelRow rowA = createDataRow("database.table_a", "row-a");
+        SeaTunnelRow rowBWhileAPending = createDataRow("database.table_b", "row-b-1");
+
+        context.operator.processElement(new StreamRecord<>(createSchemaRow(eventA), 100L));
+        context.operator.processElement(new StreamRecord<>(rowA, 101L));
+        context.operator.processElement(new StreamRecord<>(rowBWhileAPending, 102L));
+
+        // Table B flows immediately without waiting for Table A's DDL and without any options tag.
+        assertEquals(1, context.output.records.size());
+        assertEquals(rowBWhileAPending, context.output.records.get(0).getValue());
+        assertNull(SchemaEvolutionControlMessage.requiredSchemaChangeId(rowBWhileAPending));
+        assertTrue(rowBWhileAPending.getOptions().isEmpty());
+
+        context.operator.notifyCheckpointComplete(10L);
+        context.operator.notifyCheckpointComplete(11L);
+
+        assertEquals(3, context.output.records.size());
+        assertSchemaBroadcast(context.output.records.get(1), eventA);
+        String idA1 =
+                SchemaEvolutionControlMessage.schemaChangeId(
+                        context.output.records.get(1).getValue());
+        assertEquals(1L, SchemaEvolutionControlMessage.schemaChangeSequence(idA1));
+        assertEquals(idA1, SchemaEvolutionControlMessage.requiredSchemaChangeId(rowA));
+
+        // Even after Table A's DDL completed, Table B rows still carry no schema dependency tag.
+        SeaTunnelRow rowBAfterA = createDataRow("database.table_b", "row-b-2");
+        context.operator.processElement(new StreamRecord<>(rowBAfterA, 103L));
+        assertEquals(4, context.output.records.size());
+        assertNull(SchemaEvolutionControlMessage.requiredSchemaChangeId(rowBAfterA));
+
+        // Table B's own first DDL gets its own independent sequence starting at 1.
+        AlterTableAddColumnEvent eventB = createSchemaChangeEvent(tableB, "col_b", 200L);
+        SeaTunnelRow rowBAfterB = createDataRow("database.table_b", "row-b-3");
+        context.operator.processElement(new StreamRecord<>(createSchemaRow(eventB), 200L));
+        context.operator.processElement(new StreamRecord<>(rowBAfterB, 201L));
+        context.operator.notifyCheckpointComplete(12L);
+        context.operator.notifyCheckpointComplete(13L);
+
+        assertEquals(6, context.output.records.size());
+        String idB1 =
+                SchemaEvolutionControlMessage.schemaChangeId(
+                        context.output.records.get(4).getValue());
+        assertEquals(1L, SchemaEvolutionControlMessage.schemaChangeSequence(idB1));
+        assertEquals(idB1, SchemaEvolutionControlMessage.requiredSchemaChangeId(rowBAfterB));
+        String baseProducerId = (String) getField(context.operator, "schemaChangeProducerId");
+        assertEquals(
+                SchemaEvolutionControlMessage.tableScopedProducerId(
+                        baseProducerId, "database.table_a"),
+                SchemaEvolutionControlMessage.schemaChangeProducerId(idA1));
+        assertEquals(
+                SchemaEvolutionControlMessage.tableScopedProducerId(
+                        baseProducerId, "database.table_b"),
+                SchemaEvolutionControlMessage.schemaChangeProducerId(idB1));
+    }
+
+    @Test
+    void testSnapshotStateDoesNotDoubleWriteLegacyStates() throws Exception {
+        OperatorStateStoreStub stateStore = new OperatorStateStoreStub();
+        OperatorTestContext context = createOperator(stateStore, false);
+
+        AlterTableAddColumnEvent event = createSchemaChangeEvent();
+        SeaTunnelRow row = createDataRow("buffered-single-write");
+        context.operator.processElement(new StreamRecord<>(createSchemaRow(event), 100L));
+        context.operator.processElement(new StreamRecord<>(row, 101L));
+        context.operator.snapshotState(snapshotContext(1L));
+
+        assertEquals(1, getStateValues(stateStore, "schemaEvolutionProtocolState").size());
+        assertTrue(getStateValues(stateStore, "bufferedRecords").isEmpty());
+        assertTrue(getStateValues(stateStore, "schemaChangePending").isEmpty());
+        assertTrue(getStateValues(stateStore, "firstSeenCheckpointId").isEmpty());
+        assertTrue(getStateValues(stateStore, "schemaChangeProducerId").isEmpty());
+        assertTrue(getStateValues(stateStore, "schemaChangeSequence").isEmpty());
+        assertTrue(getStateValues(stateStore, "lastEmittedSchemaChangeId").isEmpty());
     }
 
     @Test
@@ -263,7 +339,7 @@ public class SchemaOperatorTest {
                         TableIdentifier.of("catalog", "database", "second_table"),
                         "older_col",
                         100L);
-        SeaTunnelRow rowAfter = createDataRow("row-after-skipped-ddl");
+        SeaTunnelRow rowAfter = createDataRow("database.second_table", "row-after-skipped-ddl");
 
         context.operator.processElement(new StreamRecord<>(createSchemaRow(newerEvent), 600L));
         context.operator.processElement(
@@ -272,8 +348,6 @@ public class SchemaOperatorTest {
 
         context.operator.notifyCheckpointComplete(60L);
         context.operator.notifyCheckpointComplete(61L);
-        context.operator.notifyCheckpointComplete(62L);
-        context.operator.notifyCheckpointComplete(63L);
 
         assertEquals(3, context.output.records.size());
         assertSchemaBroadcast(context.output.records.get(0), newerEvent);
@@ -281,7 +355,7 @@ public class SchemaOperatorTest {
         assertEquals(rowAfter, context.output.records.get(2).getValue());
         assertSchemaDependency(rowAfter);
         assertFalse(getBooleanField(context.operator, "schemaChangePending"));
-        assertTrue(getPendingQueue(context.operator).isEmpty());
+        assertEquals(0, getTotalPendingRecords(context.operator));
     }
 
     @Test
@@ -324,7 +398,7 @@ public class SchemaOperatorTest {
         assertSchemaBroadcast(context.output.records.get(0), newerEvent);
         assertSchemaBroadcast(context.output.records.get(1), olderEvent);
         assertFalse(getBooleanField(context.operator, "schemaChangePending"));
-        assertTrue(getPendingQueue(context.operator).isEmpty());
+        assertEquals(0, getTotalPendingRecords(context.operator));
     }
 
     @Test
@@ -357,8 +431,6 @@ public class SchemaOperatorTest {
                 new StreamRecord<>(createSchemaRow(olderOtherTable)));
         restoredContext.operator.notifyCheckpointComplete(70L);
         restoredContext.operator.notifyCheckpointComplete(71L);
-        restoredContext.operator.notifyCheckpointComplete(72L);
-        restoredContext.operator.notifyCheckpointComplete(73L);
 
         assertEquals(2, restoredContext.output.records.size());
         assertSchemaBroadcast(restoredContext.output.records.get(0), olderSameTable);
@@ -420,14 +492,14 @@ public class SchemaOperatorTest {
         OperatorTestContext restoredContext = createOperator(stateStore, true);
 
         assertTrue(getBooleanField(restoredContext.operator, "schemaChangePending"));
-        assertEquals(-1L, getLongField(restoredContext.operator, "firstSeenCheckpointId"));
-        assertEquals(7L, getLongField(restoredContext.operator, "schemaChangeSequence"));
+        assertEquals(-1L, getFirstSeenCheckpointId(restoredContext.operator, "database.table"));
+        assertEquals(7L, getLongField(restoredContext.operator, "legacyBaselineSequence"));
         assertEquals(
                 "active-producer", getField(restoredContext.operator, "schemaChangeProducerId"));
         assertEquals(
                 lastEmittedSchemaChangeId,
-                getField(restoredContext.operator, "lastEmittedSchemaChangeId"));
-        assertEquals(2, getPendingQueue(restoredContext.operator).size());
+                getField(restoredContext.operator, "legacyLastEmittedSchemaChangeId"));
+        assertEquals(2, getTotalPendingRecords(restoredContext.operator));
 
         restoredContext.operator.notifyCheckpointComplete(21L);
         restoredContext.operator.notifyCheckpointComplete(22L);
@@ -437,10 +509,11 @@ public class SchemaOperatorTest {
                 SchemaEvolutionControlMessage.schemaChangeId(
                         restoredContext.output.records.get(0).getValue());
         assertEquals(
-                "active-producer",
+                SchemaEvolutionControlMessage.tableScopedProducerId(
+                        "active-producer", "database.table"),
                 SchemaEvolutionControlMessage.schemaChangeProducerId(restoredSchemaChangeId));
         assertEquals(
-                8L, SchemaEvolutionControlMessage.schemaChangeSequence(restoredSchemaChangeId));
+                1L, SchemaEvolutionControlMessage.schemaChangeSequence(restoredSchemaChangeId));
         assertEquals(
                 restoredSchemaChangeId,
                 SchemaEvolutionControlMessage.requiredSchemaChangeId(
@@ -476,14 +549,14 @@ public class SchemaOperatorTest {
         OperatorTestContext restoredContext = createOperator(stateStore, true);
 
         assertTrue(getBooleanField(restoredContext.operator, "schemaChangePending"));
-        assertEquals(-1L, getLongField(restoredContext.operator, "firstSeenCheckpointId"));
-        assertEquals(7L, getLongField(restoredContext.operator, "schemaChangeSequence"));
+        assertEquals(-1L, getFirstSeenCheckpointId(restoredContext.operator, "database.table"));
+        assertEquals(7L, getLongField(restoredContext.operator, "legacyBaselineSequence"));
         assertEquals(
                 "active-producer", getField(restoredContext.operator, "schemaChangeProducerId"));
         assertEquals(
                 activeSchemaChangeId,
-                getField(restoredContext.operator, "lastEmittedSchemaChangeId"));
-        assertEquals(1, getPendingQueue(restoredContext.operator).size());
+                getField(restoredContext.operator, "legacyLastEmittedSchemaChangeId"));
+        assertEquals(1, getTotalPendingRecords(restoredContext.operator));
     }
 
     @Test
@@ -657,15 +730,15 @@ public class SchemaOperatorTest {
 
         assertTrue(context.output.records.isEmpty());
         assertTrue(getBooleanField(context.operator, "schemaChangePending"));
-        assertEquals(2, getPendingQueue(context.operator).size());
-        assertEquals(-1L, getLongField(context.operator, "firstSeenCheckpointId"));
+        assertEquals(2, getTotalPendingRecords(context.operator));
+        assertEquals(-1L, getFirstSeenCheckpointId(context.operator, "database.table"));
 
         // Complete the first post-DDL checkpoint — sets firstSeenCheckpointId, not yet safe to
         // apply (need one additional round, so notifyCheckpointComplete stops here).
         context.operator.notifyCheckpointComplete(40L);
 
         assertTrue(context.output.records.isEmpty());
-        assertEquals(40L, getLongField(context.operator, "firstSeenCheckpointId"));
+        assertEquals(40L, getFirstSeenCheckpointId(context.operator, "database.table"));
         assertTrue(getBooleanField(context.operator, "schemaChangePending"));
 
         // Simulate checkpoint stall: move lastCheckpointCompletedMs into the past beyond
@@ -686,7 +759,7 @@ public class SchemaOperatorTest {
         assertTrue(exception.getMessage().contains("second completed checkpoint"));
         assertTrue(context.output.records.isEmpty());
         assertTrue(getBooleanField(context.operator, "schemaChangePending"));
-        assertEquals(2, getPendingQueue(context.operator).size());
+        assertEquals(2, getTotalPendingRecords(context.operator));
     }
 
     @Test
@@ -710,7 +783,7 @@ public class SchemaOperatorTest {
         assertEquals(row, context.output.records.get(1).getValue());
         assertSchemaDependency(row);
         assertFalse(getBooleanField(context.operator, "schemaChangePending"));
-        assertTrue(getPendingQueue(context.operator).isEmpty());
+        assertEquals(0, getTotalPendingRecords(context.operator));
     }
 
     @Test
@@ -753,7 +826,7 @@ public class SchemaOperatorTest {
                                         new StreamRecord<>(createDataRow("overflow"), 801L)));
 
         assertTrue(exception.getMessage().contains("Pending schema buffer overflow"));
-        assertEquals(1, getPendingQueue(context.operator).size());
+        assertEquals(1, getTotalPendingRecords(context.operator));
     }
 
     @Test
@@ -780,7 +853,7 @@ public class SchemaOperatorTest {
                                                 901L)));
 
         assertTrue(exception.getMessage().contains("Pending schema buffer overflow"));
-        assertEquals(1, getPendingQueue(context.operator).size());
+        assertEquals(1, getTotalPendingRecords(context.operator));
     }
 
     private static OperatorTestContext createOperator(boolean restored) throws Exception {
@@ -951,10 +1024,19 @@ public class SchemaOperatorTest {
     }
 
     private static SeaTunnelRow createDataRow(String value) {
+        return createDataRow("database.table", value);
+    }
+
+    private static SeaTunnelRow createDataRow(String tableId, String value) {
         SeaTunnelRow row = new SeaTunnelRow(1);
-        row.setTableId("database.table");
+        row.setTableId(tableId);
         row.setField(0, value);
         return row;
+    }
+
+    private static List<?> getStateValues(OperatorStateStoreStub stateStore, String name) {
+        TestingListState<?> state = stateStore.listStates.get(name);
+        return state == null ? Collections.emptyList() : state.values;
     }
 
     private static void assertSchemaBroadcast(
@@ -976,10 +1058,17 @@ public class SchemaOperatorTest {
         assertTrue(SchemaEvolutionControlMessage.schemaChangeSequence(requiredSchemaChangeId) > 0);
     }
 
+    private static int getTotalPendingRecords(SchemaOperator operator) throws Exception {
+        return (int) getField(operator, "totalPendingRecords");
+    }
+
     @SuppressWarnings("unchecked")
-    private static Queue<SchemaOperator.BufferedRecord> getPendingQueue(SchemaOperator operator)
+    private static long getFirstSeenCheckpointId(SchemaOperator operator, String tableKey)
             throws Exception {
-        return (Queue<SchemaOperator.BufferedRecord>) getField(operator, "pendingQueue");
+        Map<String, SchemaOperator.TablePendingState> tableStates =
+                (Map<String, SchemaOperator.TablePendingState>) getField(operator, "tableStates");
+        SchemaOperator.TablePendingState tableState = tableStates.get(tableKey);
+        return tableState == null ? -1L : tableState.firstSeenCheckpointId;
     }
 
     private static boolean getBooleanField(Object target, String fieldName) throws Exception {

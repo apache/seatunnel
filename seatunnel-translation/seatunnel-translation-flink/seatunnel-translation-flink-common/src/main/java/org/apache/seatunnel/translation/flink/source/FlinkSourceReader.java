@@ -49,6 +49,7 @@ import java.util.stream.Collectors;
 public class FlinkSourceReader<SplitT extends SourceSplit>
         implements SourceReader<SeaTunnelRow, SplitWrapper<SplitT>> {
 
+    public static final String SOURCE_FLOW_CONTROL_CONFIG = "schema-changes.source-flow-control";
     private static final String SOURCE_KEEP_ALIVE_CONFIG = "schema-changes.source-keep-alive";
 
     private final Logger LOGGER = LoggerFactory.getLogger(FlinkSourceReader.class);
@@ -91,8 +92,8 @@ public class FlinkSourceReader<SplitT extends SourceSplit>
         this.context = context;
         this.flinkRowCollector = new FlinkRowCollector(envConfig, context.getMetricsContext());
         this.schemaFlowControlEnabled =
-                envConfig.hasPath("schema-changes.source-flow-control")
-                        && envConfig.getBoolean("schema-changes.source-flow-control");
+                envConfig.hasPath(SOURCE_FLOW_CONTROL_CONFIG)
+                        && envConfig.getBoolean(SOURCE_FLOW_CONTROL_CONFIG);
         this.sourceKeepAliveEnabled =
                 envConfig.hasPath(SOURCE_KEEP_ALIVE_CONFIG)
                         && envConfig.getBoolean(SOURCE_KEEP_ALIVE_CONFIG);
@@ -143,10 +144,13 @@ public class FlinkSourceReader<SplitT extends SourceSplit>
     public List<SplitWrapper<SplitT>> snapshotState(long checkpointId) {
         try {
             List<SplitT> splitTS = sourceReader.snapshotState(checkpointId);
-            if (pendingSchemaCheckpoints > 0 && schemaSnapshotId < 0) {
+            boolean pausedForSchemaChange = pendingSchemaCheckpoints > 0;
+            if (pausedForSchemaChange && schemaSnapshotId < 0) {
                 schemaSnapshotId = checkpointId;
             }
-            return splitTS.stream().map(SplitWrapper::new).collect(Collectors.toList());
+            return splitTS.stream()
+                    .map(split -> new SplitWrapper<>(split, pausedForSchemaChange))
+                    .collect(Collectors.toList());
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
@@ -160,7 +164,8 @@ public class FlinkSourceReader<SplitT extends SourceSplit>
 
     @Override
     public void addSplits(List<SplitWrapper<SplitT>> splits) {
-        if (schemaFlowControlEnabled && !splits.isEmpty()) {
+        if (schemaFlowControlEnabled
+                && splits.stream().anyMatch(SplitWrapper::isPausedForSchemaChange)) {
             pendingSchemaCheckpoints = 2;
             schemaSnapshotId = -1L;
             lastSchemaCheckpointId = -1L;

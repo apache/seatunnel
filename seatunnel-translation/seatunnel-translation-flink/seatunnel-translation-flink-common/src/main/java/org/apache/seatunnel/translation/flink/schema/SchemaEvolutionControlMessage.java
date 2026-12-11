@@ -27,6 +27,7 @@ import java.util.Map;
 public final class SchemaEvolutionControlMessage {
 
     private static final char SEQUENCE_SEPARATOR = '#';
+    private static final char TABLE_SEPARATOR = '|';
 
     public static final String SCHEMA_CHANGE_BROADCAST = "schema_change_broadcast";
     public static final String SCHEMA_CHANGE_EVENT = "schema_change_event";
@@ -47,6 +48,17 @@ public final class SchemaEvolutionControlMessage {
             return null;
         }
         return (SchemaChangeEvent) row.getOptions().get(SCHEMA_CHANGE_BROADCAST);
+    }
+
+    /**
+     * Scopes a schema-change producer ID to a specific source table so per-table sequences remain
+     * independent even when unmatched or filtered control rows fall back to broadcast routing.
+     */
+    public static String tableScopedProducerId(String producerId, String tableKey) {
+        if (producerId == null || tableKey == null || tableKey.isEmpty()) {
+            return producerId;
+        }
+        return producerId + TABLE_SEPARATOR + tableKey;
     }
 
     public static String schemaChangeId(String producerId, long sequence) {

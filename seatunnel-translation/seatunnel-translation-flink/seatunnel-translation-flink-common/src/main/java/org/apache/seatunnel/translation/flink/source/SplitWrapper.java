@@ -30,12 +30,28 @@ public class SplitWrapper<T extends org.apache.seatunnel.api.source.SourceSplit>
 
     private final T sourceSplit;
 
+    /**
+     * Whether the reader was paused awaiting post-DDL checkpoint completions when this split was
+     * snapshotted. Used on restore to re-arm source flow control only when a DDL was actually
+     * pending.
+     */
+    private final boolean pausedForSchemaChange;
+
     public SplitWrapper(T sourceSplit) {
+        this(sourceSplit, false);
+    }
+
+    public SplitWrapper(T sourceSplit, boolean pausedForSchemaChange) {
         this.sourceSplit = sourceSplit;
+        this.pausedForSchemaChange = pausedForSchemaChange;
     }
 
     public T getSourceSplit() {
         return sourceSplit;
+    }
+
+    public boolean isPausedForSchemaChange() {
+        return pausedForSchemaChange;
     }
 
     @Override

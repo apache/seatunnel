@@ -39,6 +39,7 @@ import org.apache.seatunnel.plugin.discovery.seatunnel.SeaTunnelFactoryDiscovery
 import org.apache.seatunnel.plugin.discovery.seatunnel.SeaTunnelSourcePluginDiscovery;
 import org.apache.seatunnel.translation.flink.schema.SchemaOperator;
 import org.apache.seatunnel.translation.flink.source.FlinkSource;
+import org.apache.seatunnel.translation.flink.source.FlinkSourceReader;
 
 import org.apache.flink.api.common.eventtime.WatermarkStrategy;
 import org.apache.flink.api.common.typeinfo.TypeInformation;
@@ -158,7 +159,7 @@ public abstract class AbstractSourceExecuteProcessor
         }
     }
 
-    private Config enableSourceKeepAliveIfNeeded(
+    Config enableSourceKeepAliveIfNeeded(
             SeaTunnelSource source, Config pluginConfig, Config currentEnvConfig) {
         boolean isStreaming =
                 currentEnvConfig.hasPath("job.mode")
@@ -168,10 +169,13 @@ public abstract class AbstractSourceExecuteProcessor
         boolean enableSchemaChange =
                 pluginConfig.hasPath("schema-changes.enabled")
                         && pluginConfig.getBoolean("schema-changes.enabled");
-        if (isStreaming && enableSchemaChange && source instanceof SupportSchemaEvolution) {
+        if (isStreaming
+                && enableSchemaChange
+                && isCheckpointingEnabled()
+                && source instanceof SupportSchemaEvolution) {
             currentEnvConfig =
                     currentEnvConfig.withValue(
-                            "schema-changes.source-flow-control",
+                            FlinkSourceReader.SOURCE_FLOW_CONTROL_CONFIG,
                             ConfigValueFactory.fromAnyRef(true));
         }
         boolean shouldEnableKeepAlive =
@@ -194,6 +198,14 @@ public abstract class AbstractSourceExecuteProcessor
     protected SchemaOperator createSchemaOperator(
             String jobId, SupportSchemaEvolution source, Config pluginConfig) {
         return new SchemaOperator(jobId, source, pluginConfig, isExactlyOnceCheckpointMode());
+    }
+
+    /** Returns whether Flink checkpointing is enabled on the execution environment. */
+    protected boolean isCheckpointingEnabled() {
+        return flinkRuntimeEnvironment
+                .getStreamExecutionEnvironment()
+                .getCheckpointConfig()
+                .isCheckpointingEnabled();
     }
 
     /** Returns the effective checkpoint mode configured on the Flink execution environment. */
