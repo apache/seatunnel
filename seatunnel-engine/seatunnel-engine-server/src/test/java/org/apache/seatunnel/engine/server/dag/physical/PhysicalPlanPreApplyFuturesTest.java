@@ -37,7 +37,9 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.mockito.Mockito.mock;
@@ -48,10 +50,13 @@ import static org.mockito.Mockito.when;
  *
  * <p>{@code SubPlan.stateProcess()} is synchronized per pipeline, but each pipeline is a different
  * {@code SubPlan} instance, so two pipelines of the same job can merge into this one map from their
- * own threads while {@code ResourceUtils} reads it for a third. The field was a plain {@code
- * HashMap}, which can lose an entry under that access pattern; a lost entry leaves a task group
- * with no pre-applied future, so the pipeline fails to allocate and the slot already acquired for
- * it is neither consumed nor released.
+ * own threads while {@code ResourceUtils} and {@code PendingDiagnosticsCollector} read it from
+ * others. The whole-job pre-apply installs every pipeline's keys up front, so a restoring pipeline
+ * only ever replaces an existing value -- it does not insert or resize the map. The field was a
+ * plain {@code HashMap}, which gives a reader on another thread no happens-before guarantee for
+ * that replacement: the reader can observe a stale future whose slot has already been released by
+ * the restore that replaced it, or the unsynchronized structural state the copy constructor walks
+ * can be left inconsistent by a concurrent {@code putAll}.
  */
 class PhysicalPlanPreApplyFuturesTest {
 
@@ -178,41 +183,66 @@ class PhysicalPlanPreApplyFuturesTest {
         ExecutorService threads = Executors.newFixedThreadPool(pipelines + 1);
         CountDownLatch start = new CountDownLatch(1);
         CountDownLatch done = new CountDownLatch(pipelines);
+        AtomicBoolean stopReader = new AtomicBoolean(false);
         AtomicReference<Throwable> readerFailure = new AtomicReference<>();
+        List<Future<?>> writerFutures = new ArrayList<>();
+        Future<?> readerFuture;
         try {
             for (Map<TaskGroupLocation, CompletableFuture<SlotProfile>> batch : replacements) {
-                threads.submit(
-                        () -> {
-                            try {
-                                start.await();
-                                plan.getPreApplyResourceFutures().putAll(batch);
-                            } catch (InterruptedException e) {
-                                Thread.currentThread().interrupt();
-                            } finally {
-                                done.countDown();
-                            }
-                        });
+                writerFutures.add(
+                        threads.submit(
+                                () -> {
+                                    try {
+                                        start.await();
+                                        plan.getPreApplyResourceFutures().putAll(batch);
+                                    } catch (InterruptedException e) {
+                                        Thread.currentThread().interrupt();
+                                    } finally {
+                                        done.countDown();
+                                    }
+                                }));
             }
-            threads.submit(
-                    () -> {
-                        try {
-                            start.await();
-                            while (done.getCount() > 0) {
-                                // The diagnostics reader's copy must not blow up
-                                // while the restores are writing.
-                                new HashMap<>(plan.getPreApplyResourceFutures());
-                            }
-                        } catch (InterruptedException e) {
-                            Thread.currentThread().interrupt();
-                        } catch (Throwable t) {
-                            readerFailure.set(t);
-                        }
-                    });
+            readerFuture =
+                    threads.submit(
+                            () -> {
+                                try {
+                                    start.await();
+                                    while (!stopReader.get()) {
+                                        // The diagnostics reader's copy must not blow up
+                                        // while the restores are writing.
+                                        new HashMap<>(plan.getPreApplyResourceFutures());
+                                    }
+                                } catch (InterruptedException e) {
+                                    Thread.currentThread().interrupt();
+                                } catch (Throwable t) {
+                                    readerFailure.set(t);
+                                }
+                            });
             start.countDown();
             Assertions.assertTrue(
                     done.await(30, TimeUnit.SECONDS), "pipeline restores did not finish");
+
+            // Every writer's own exception would otherwise be swallowed by the executor: the
+            // Future from submit() was previously discarded, so putAll() throwing (e.g. on a map
+            // that is not actually safe for this access pattern) would vanish silently instead of
+            // failing the test.
+            for (Future<?> writer : writerFutures) {
+                writer.get(10, TimeUnit.SECONDS);
+            }
+
+            // Writers are done, so the reader's own loop condition would end it on its own in at
+            // most one more iteration; stopReader just makes that explicit instead of relying on
+            // the reader to notice `done` reaching zero. Join it with a bounded get() -- a plain
+            // HashMap's copy constructor does not check the interrupt flag mid-copy, so
+            // interrupting it is not a reliable way to stop it, and asserting readerFailure
+            // before the reader thread has actually finished would race it.
+            stopReader.set(true);
+            readerFuture.get(10, TimeUnit.SECONDS);
         } finally {
             threads.shutdownNow();
+            Assertions.assertTrue(
+                    threads.awaitTermination(10, TimeUnit.SECONDS),
+                    "executor did not terminate after the test");
         }
 
         Assertions.assertNull(readerFailure.get(), "the diagnostics copy failed");
