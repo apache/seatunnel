@@ -107,16 +107,29 @@ public class SeaTunnelSparkDataWriter<CommitInfoT, StateT> implements DataWriter
 
     @Override
     public void abort() throws IOException {
+        Throwable abortFailure = null;
         try {
             sinkWriter.abortPrepare();
+        } catch (Throwable e) {
+            abortFailure = e;
+            throw e;
         } finally {
-            if (sinkCommitter != null) {
-                sinkCommitter.abort(
-                        latestCommitInfoT == null
-                                ? Collections.emptyList()
-                                : Collections.singletonList(latestCommitInfoT));
-            }
+            CommitInfoT commitInfo = latestCommitInfoT;
             latestCommitInfoT = null;
+            if (sinkCommitter != null) {
+                try {
+                    sinkCommitter.abort(
+                            commitInfo == null
+                                    ? Collections.emptyList()
+                                    : Collections.singletonList(commitInfo));
+                } catch (Throwable e) {
+                    if (abortFailure != null) {
+                        abortFailure.addSuppressed(e);
+                    } else {
+                        throw e;
+                    }
+                }
+            }
         }
     }
 

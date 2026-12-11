@@ -54,8 +54,11 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.sql.Timestamp;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -615,5 +618,71 @@ public class SparkSinkTest {
                 RuntimeException.class, () -> failingCommitterFactory.createWriter(0, 0L));
         Assertions.assertEquals(1, committerFailureWriterClosed.get());
         Assertions.assertEquals(1, committerFailureCollectorClosed.get());
+    }
+
+    @Test
+    public void testSparkDataWriterAbortPreservesPrimaryFailureAndClearsPendingCommit() {
+        CatalogTable table =
+                CatalogTableUtil.getCatalogTable(
+                        "test",
+                        "test",
+                        "test",
+                        "test",
+                        new SeaTunnelRowType(
+                                new String[] {"id"}, new SeaTunnelDataType[] {BasicType.INT_TYPE}));
+        SinkWriter.Context context = new DefaultSinkWriterContext(0, 1, event -> {});
+        List<List<String>> abortedCommitInfos = new ArrayList<>();
+        SinkWriter<SeaTunnelRow, String, Void> writer =
+                new SinkWriter<SeaTunnelRow, String, Void>() {
+                    @Override
+                    public void write(SeaTunnelRow element) {}
+
+                    @Override
+                    public Optional<String> prepareCommit() {
+                        return Optional.of("commit-1");
+                    }
+
+                    @Override
+                    public void abortPrepare() {
+                        throw new IllegalStateException("writer-abort-failed");
+                    }
+
+                    @Override
+                    public void close() {}
+                };
+        SinkCommitter<String> committer =
+                new SinkCommitter<String>() {
+                    @Override
+                    public List<String> commit(List<String> commitInfos) throws IOException {
+                        throw new IOException("commit-failed");
+                    }
+
+                    @Override
+                    public void abort(List<String> commitInfos) throws IOException {
+                        abortedCommitInfos.add(commitInfos);
+                        throw new IOException("committer-abort-failed");
+                    }
+                };
+        SeaTunnelSparkDataWriter<String, Void> dataWriter =
+                new SeaTunnelSparkDataWriter<>(
+                        writer,
+                        committer,
+                        new MultiTableManager(new CatalogTable[] {table}),
+                        1L,
+                        context);
+
+        Assertions.assertThrows(IOException.class, dataWriter::commit);
+
+        IllegalStateException abortFailure =
+                Assertions.assertThrows(IllegalStateException.class, dataWriter::abort);
+        Assertions.assertEquals("writer-abort-failed", abortFailure.getMessage());
+        Assertions.assertEquals(1, abortFailure.getSuppressed().length);
+        Assertions.assertInstanceOf(IOException.class, abortFailure.getSuppressed()[0]);
+        Assertions.assertEquals(
+                "committer-abort-failed", abortFailure.getSuppressed()[0].getMessage());
+        Assertions.assertEquals(Collections.singletonList("commit-1"), abortedCommitInfos.get(0));
+
+        Assertions.assertThrows(IllegalStateException.class, dataWriter::abort);
+        Assertions.assertEquals(Collections.emptyList(), abortedCommitInfos.get(1));
     }
 }
