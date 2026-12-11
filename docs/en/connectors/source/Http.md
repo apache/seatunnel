@@ -224,6 +224,8 @@ sink {
 ```
 
 ### keep_params_as_form
+
+For `POST` requests with `format = binary`, `keep_params_as_form = false` sends `params` in the URL query, whether or not `body` is set. Existing query parameters are preserved and `body` is sent unchanged. Use `keep_params_as_form = true` if the endpoint expects form fields.
 For compatibility with old versions of http.
 When set to true,`<params>` and `<pageing>` will be submitted in the form.
 When set to false，`<params>` will be added to the url path,and `<pageing>` will not be added to the body or form. It will replace placeholders in params and body.
@@ -247,6 +249,24 @@ params={
 ### params
 By default, the parameters will be added to the url path.
 If you need to keep the old version behavior, please check keep_params_as_form.
+
+
+### Form Content-Type parameters
+
+With `keep_params_as_form = false`, request parameters remain in the URL.
+For text/JSON responses, a bare `application/x-www-form-urlencoded` header converts an object body into form fields;
+text mode also retains its legacy unbraced HOCON support. A parameterized header such as
+`application/x-www-form-urlencoded; charset=UTF-8` preserves the configured body verbatim,
+including `{"data":{"type":1},"tags":[1,2]}`, `{}`, and already encoded text. This avoids
+flattening nested keys or changing array text in existing jobs.
+
+For binary responses, both bare and parameterized form headers preserve the configured body
+verbatim when `keep_params_as_form = false`; an absent body stays empty.
+
+With `keep_params_as_form = true`, parameters merge into the form and override matching
+body keys. Header names and form media types are case-insensitive; the declared charset
+is used for form encoding, defaulting to UTF-8. These rules apply to text and binary
+responses. JSON and other non-form bodies remain unchanged.
 
 ### body
 The HTTP body is used to carry the actual data in requests or responses, including JSON, form submissions. 

@@ -5,6 +5,13 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### HTTP Source: binary POST parameters
+
+- With `format = binary`, `method = POST` and `keep_params_as_form = false`, `params` are now sent as URL query parameters, consistently with text/JSON requests. Previously, they were dropped when `body` was present and sent as form fields when `body` was absent.
+- If an endpoint relies on the previous form submission behavior, explicitly set `keep_params_as_form = true`. No option names or defaults change.
+- With `keep_params_as_form = true` and a form `Content-Type` containing parameters, such as `application/x-www-form-urlencoded; charset=UTF-8`, the merged body map was previously serialized as JSON. It is now sent as URL-encoded form fields using the declared charset, or UTF-8 when no charset is declared. This affects POST requests with text/JSON and binary responses.
+- If an endpoint requires a raw JSON body, set `Content-Type = application/json` and `keep_params_as_form = false`, and supply the intended JSON in `body`. Include any fields previously merged from `params` directly in that JSON body, since `params` are then sent in the URL query.
+
 ### File connectors: ORC ZSTD output requires compatible readers
 
 - **Affected component**: `connector-file-base` and file connectors using its ORC reader/writer.
