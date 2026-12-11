@@ -43,6 +43,10 @@ import java.util.List;
 import java.util.Locale;
 
 public class SystemFunction {
+    // Limit materialization independently of inferred precision; ordinary SQL decimals are far
+    // smaller. This also protects CASE/COALESCE values whose inferred precision is understated.
+    private static final int MAX_DECIMAL_SCALE_ADJUSTMENT = 10_000;
+
     /**
      * Enhanced version of coalesce function that takes a target type parameter. This ensures that
      * the result is always converted to the expected type regardless of which argument is non-null.
@@ -53,7 +57,9 @@ public class SystemFunction {
      */
     public static Object coalesce(List<Object> args, SeaTunnelDataType<?> targetType) {
         Object result = coalesce(args);
-        return castAs(result, targetType);
+        // Inference uses only the first non-null-literal argument and may miss arithmetic carries
+        // or a wider fallback. Keep implicit conversion compatible until inference is widened.
+        return castAs(result, targetType, false);
     }
 
     private static Object coalesce(List<Object> args) {
@@ -96,6 +102,19 @@ public class SystemFunction {
     }
 
     public static Object castAs(Object arg, SeaTunnelDataType<?> type) {
+        return castAs(arg, type, true);
+    }
+
+    /**
+     * Preserves CASE conversion semantics until its inferred DECIMAL precision accounts for all
+     * branch expressions. Explicit CAST expressions inside a branch still validate their target.
+     */
+    public static Object castCaseResult(Object arg, SeaTunnelDataType<?> type) {
+        return castAs(arg, type, false);
+    }
+
+    private static Object castAs(
+            Object arg, SeaTunnelDataType<?> type, boolean checkDecimalPrecision) {
         final ArrayList<Object> args = new ArrayList<>(4);
         args.add(arg);
         args.add(type.getSqlType().toString());
@@ -104,7 +123,7 @@ public class SystemFunction {
             args.add(decimalType.getPrecision());
             args.add(decimalType.getScale());
         }
-        return castAs(args);
+        return castAs(args, checkDecimalPrecision);
     }
 
     /**
@@ -250,7 +269,19 @@ public class SystemFunction {
                         value, targetType, bounds.min, bounds.max));
     }
 
+    private static TransformException decimalOverflow(int precision, int scale) {
+        return new TransformException(
+                CommonErrorCodeDeprecated.UNSUPPORTED_OPERATION,
+                String.format(
+                        "Cannot convert to DECIMAL(%d,%d): value exceeds target precision",
+                        precision, scale));
+    }
+
     public static Object castAs(List<Object> args) {
+        return castAs(args, true);
+    }
+
+    private static Object castAs(List<Object> args, boolean checkDecimalPrecision) {
         Object v1 = args.get(0);
         String v2 = (String) args.get(1);
         if (v1 == null) {
@@ -379,34 +410,55 @@ public class SystemFunction {
                         String.format("Unsupported CAST AS type: %s", v2));
             case "DECIMAL":
                 BigDecimal bigDecimal;
-                RoundingMode roundingMode;
                 if (v1 instanceof BigDecimal) {
                     bigDecimal = (BigDecimal) v1;
-                    roundingMode = RoundingMode.CEILING;
                 } else if (v1 instanceof Float) {
-                    // Translate the exact binary value, mirroring CAST semantics in
-                    // databases (e.g. MySQL). Float.toString() returns the shortest
+                    // Translate the exact binary value. This is not a promise of equivalence
+                    // with database-specific CAST behavior. Float.toString() returns the shortest
                     // round-trip representation and drops the hidden binary digits
                     // (126.752251f -> "126.75225"), which would turn CAST(... AS
                     // DECIMAL(20,10)) into 126.7522500000 instead of the exact
-                    // 126.7522506714 (issue #10198). Round half away from zero to
-                    // match MySQL CAST semantics; CEILING would otherwise push the
-                    // hidden binary tail of 0.1f (0.10000000149...) up to 0.11
-                    // at scale 2 and silently corrupt ordinary DECIMAL casts.
+                    // 126.7522506714 (issue #10198).
                     bigDecimal = new BigDecimal((Float) v1);
-                    roundingMode = RoundingMode.HALF_UP;
                 } else if (v1 instanceof Double) {
-                    // Same reasoning as for Float above; the exact binary tail of
-                    // 0.1d (0.10000000000000000555...) plus CEILING at scale 2
-                    // would also become 0.11 instead of 0.10.
+                    // Same reasoning as for Float above.
                     bigDecimal = new BigDecimal((Double) v1);
-                    roundingMode = RoundingMode.HALF_UP;
                 } else {
                     bigDecimal = new BigDecimal(v1.toString());
-                    roundingMode = RoundingMode.CEILING;
                 }
+                Integer precision = (Integer) args.get(2);
                 Integer scale = (Integer) args.get(3);
-                return bigDecimal.setScale(scale, roundingMode);
+                long integerDigits = (long) bigDecimal.precision() - bigDecimal.scale();
+                if (checkDecimalPrecision
+                        && bigDecimal.signum() != 0
+                        && integerDigits > (long) precision - scale) {
+                    throw decimalOverflow(precision, scale);
+                }
+                // Round half away from zero for every source type: 1.21 -> 1.2,
+                // 1.25 -> 1.3, -1.25 -> -1.3. FLOAT and DOUBLE are rounded from their exact
+                // binary value, so near a boundary they can differ from the same digits as
+                // STRING or DECIMAL (1.15d is 1.1499999..., which gives 1.1 at scale 1).
+                // Values below one tenth of the smallest target unit round to zero. Avoid
+                // constructing a huge power of ten for inputs such as 1E-2147483647.
+                BigDecimal rounded;
+                if (bigDecimal.signum() == 0 || integerDigits < -(long) scale) {
+                    rounded = BigDecimal.ZERO.setScale(scale);
+                } else {
+                    long adjustment = (long) scale - bigDecimal.scale();
+                    if (Math.abs(adjustment) > MAX_DECIMAL_SCALE_ADJUSTMENT) {
+                        throw new TransformException(
+                                CommonErrorCodeDeprecated.UNSUPPORTED_OPERATION,
+                                "DECIMAL scale adjustment exceeds "
+                                        + MAX_DECIMAL_SCALE_ADJUSTMENT
+                                        + " digits; normalize the input exponent before conversion");
+                    }
+                    rounded = bigDecimal.setScale(scale, RoundingMode.HALF_UP);
+                }
+                // A carry during rounding can exceed the declared precision.
+                if (checkDecimalPrecision && rounded.precision() > precision) {
+                    throw decimalOverflow(precision, scale);
+                }
+                return rounded;
             case "BOOLEAN":
                 if (v1 instanceof Number) {
                     if (Arrays.asList(1, 0).contains(((Number) v1).intValue())) {

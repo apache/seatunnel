@@ -70,14 +70,16 @@ For an exact decimal constant, use a quoted string with sufficient scale, for
 example `amount = CAST('123456789012345678.99' AS DECIMAL(38, 2))`.
 For a negative constant, either `CAST('-123456789012345678.99' AS DECIMAL(38, 2))`
 or `-CAST('123456789012345678.99' AS DECIMAL(38, 2))` preserves decimal precision.
-Existing CAST rounding is unchanged: converting a string or `DECIMAL` to
-`DECIMAL(p, s)` uses `CEILING` (toward positive infinity) if scale is reduced,
-so `CAST('1.231' AS DECIMAL(10, 2))` is `1.24` and
-`CAST('-1.239' AS DECIMAL(10, 2))` is `-1.23`. Negating after CAST instead gives
-`-1.24` for `-CAST('1.239' AS DECIMAL(10, 2))`: reducing scale rounds before
-negation, so the two forms are not interchangeable in that case. Converting
-`FLOAT` or `DOUBLE` uses `HALF_UP`; casting a fractional numeric literal cannot recover precision
+When CAST reduces the scale, every source type rounds half away from zero
+(`HALF_UP`), so `CAST('1.231' AS DECIMAL(10, 2))` is `1.23` and
+`CAST('-1.239' AS DECIMAL(10, 2))` is `-1.24`, the same as
+`-CAST('1.239' AS DECIMAL(10, 2))`. `FLOAT` and `DOUBLE` are rounded from their
+exact binary value, so casting a fractional numeric literal cannot recover precision
 already lost during its evaluation as `DOUBLE`.
+
+After rounding, the value must fit precision `p`. For example, `CAST('-9.95' AS DECIMAL(2,1))` fails because `-10.0` needs three digits; `TRY_CAST` returns `NULL`, while `CAST('-9.94' AS DECIMAL(2,1))` returns `-9.9`. Implicit DECIMAL conversions in `CASE`, `COALESCE` and `IFNULL` retain their existing behavior: they round to the inferred scale without enforcing its precision, because inference can understate arithmetic carries or wider fallback values. Explicit CAST expressions within their arguments still validate the declared target. For example, `IFNULL(a + b, 0)` with two `DECIMAL(5,2)` values of `999.99` returns `1999.98`, and `COALESCE(rate, 100)` with a NULL `DECIMAL(3,2)` rate returns `100.00`. Output type inference is unchanged; a downstream sink can still reject a value wider than that schema. Use an explicit sufficiently wide CAST when the sink requires matching precision. Use a wider target precision when the rounded value must be retained.
+
+To bound exponent expansion, DECIMAL conversion rejects a nonzero value requiring a scale adjustment of more than 10,000 digits, including implicit conversions in `CASE`, `COALESCE` and `IFNULL`. This is a resource bound, not the declared precision limit. Zero and values small enough to round directly to zero do not require expansion. For example, a DECIMAL value `1E+500000000` fails before materialization. Normalize such exponents upstream; an outer `TRY_CAST` cannot catch an error while evaluating its argument.
 
 The exact-or-floating choice is made for each operand pair, including each
 element of an `IN` list. For `id = 9007199254740993`,
