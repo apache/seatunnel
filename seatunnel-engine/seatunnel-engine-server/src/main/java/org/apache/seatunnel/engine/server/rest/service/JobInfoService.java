@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
+import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
 import org.apache.seatunnel.shade.com.typesafe.config.Config;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
 
@@ -31,6 +32,7 @@ import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
+import org.apache.seatunnel.engine.core.serializable.JobDataSerializerHook;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.master.JobHistoryService.JobState;
 import org.apache.seatunnel.engine.server.operation.GetJobStatusOperation;
@@ -41,6 +43,7 @@ import org.apache.seatunnel.engine.server.utils.RestUtil;
 
 import com.hazelcast.internal.json.JsonArray;
 import com.hazelcast.internal.json.JsonObject;
+import com.hazelcast.internal.nio.BufferObjectDataInput;
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.internal.serialization.InternalSerializationService;
 import com.hazelcast.map.IMap;
@@ -48,6 +51,7 @@ import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.extern.slf4j.Slf4j;
 import scala.Tuple2;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -277,12 +281,12 @@ public class JobInfoService extends BaseService {
                             jobId, k -> decodeJobBasicInfo(jobInfo));
             decodeTotalNs += (System.nanoTime() - decodeStartNs);
 
-            String jobName = basicInfo == null ? String.valueOf(jobId) : basicInfo.jobName;
+            String jobName = basicInfo == null ? String.valueOf(jobId) : basicInfo.getJobName();
             String createTime =
                     basicInfo == null
                             ? null
                             : DateTimeUtils.toString(
-                                    basicInfo.createTime,
+                                    basicInfo.getCreateTime(),
                                     DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS);
 
             String jobStatus = JobStatus.UNKNOWABLE.toString();
@@ -355,39 +359,73 @@ public class JobInfoService extends BaseService {
         return local;
     }
 
-    private JobBasicInfo decodeJobBasicInfo(JobInfo jobInfo) {
+    @VisibleForTesting
+    JobBasicInfo decodeJobBasicInfo(JobInfo jobInfo) {
         if (jobInfo == null || jobInfo.getJobImmutableInformation() == null) {
             return null;
         }
 
         // Fast path: only read jobName/createTime from the beginning of JobImmutableInformation.
         // Avoid deserializing the whole JobImmutableInformation which includes LogicalDag and
-        // JobConfig (can be very large).
+        // JobConfig (can be very large). The prefix reader validates the serializer header, so a
+        // serialization change falls back deliberately instead of silently misreading the stream.
+        Data data = jobInfo.getJobImmutableInformation();
         try {
             InternalSerializationService serializationService =
                     (InternalSerializationService) nodeEngine.getSerializationService();
-            Data data = jobInfo.getJobImmutableInformation();
-            com.hazelcast.internal.nio.BufferObjectDataInput in =
-                    serializationService.createObjectDataInput(data);
-
-            // IdentifiedDataSerializable header: factoryId + classId.
-            in.readInt();
-            in.readInt();
-            in.readLong(); // jobId
-            String jobName = in.readString();
-            in.readBoolean(); // isStartWithSavePoint
-            long createTime = in.readLong();
-            return new JobBasicInfo(jobName, createTime);
+            return readJobBasicInfoPrefix(serializationService, data);
         } catch (Throwable t) {
+            log.debug(
+                    "JobImmutableInformation prefix not recognized ({}), falling back to full"
+                            + " deserialization",
+                    t.getMessage());
             // Fallback to full deserialization for compatibility.
             try {
-                Data data = jobInfo.getJobImmutableInformation();
                 JobImmutableInformation obj = nodeEngine.getSerializationService().toObject(data);
                 return obj == null ? null : new JobBasicInfo(obj.getJobName(), obj.getCreateTime());
             } catch (Throwable ignored) {
                 return null;
             }
         }
+    }
+
+    /**
+     * Reads jobName/createTime from the fixed prefix of a serialized {@link
+     * JobImmutableInformation} without deserializing the payload.
+     *
+     * <p>The content stream starts with the serializer header of {@code
+     * DataSerializableSerializer}: a boolean "identified" flag, then factoryId and classId ints,
+     * followed by {@code JobImmutableInformation#writeData}'s fields (jobId, jobName,
+     * isStartWithSavePoint, createTime, then the large payload). Missing or extra bytes here shift
+     * every field: {@code readString}'s length prefix then lands on mid-stream bytes — for large
+     * payloads that length is frequently positive and in-bounds, and megabytes of raw serialized
+     * content come back as the job name (#13273). The header is validated so this path stays
+     * byte-aligned with the supported format and any change falls back explicitly.
+     *
+     * @throws IOException when the stream does not start with the supported JobImmutableInformation
+     *     header or the prefix is truncated
+     */
+    @VisibleForTesting
+    static JobBasicInfo readJobBasicInfoPrefix(
+            InternalSerializationService serializationService, Data data) throws IOException {
+        BufferObjectDataInput in = serializationService.createObjectDataInput(data);
+        boolean identified = in.readBoolean();
+        int factoryId = in.readInt();
+        int classId = in.readInt();
+        if (!identified
+                || factoryId != JobDataSerializerHook.FACTORY_ID
+                || classId != JobDataSerializerHook.JOB_IMMUTABLE_INFORMATION) {
+            throw new IOException(
+                    String.format(
+                            "unexpected JobImmutableInformation prefix: identified=%s,"
+                                    + " factoryId=%d, classId=%d",
+                            identified, factoryId, classId));
+        }
+        in.readLong(); // jobId
+        String jobName = in.readString();
+        in.readBoolean(); // isStartWithSavePoint
+        long createTime = in.readLong();
+        return new JobBasicInfo(jobName, createTime);
     }
 
     private JobImmutableInformation decodeJobImmutableInformation(JobInfo jobInfo) {
@@ -403,13 +441,22 @@ public class JobInfoService extends BaseService {
         }
     }
 
-    private static final class JobBasicInfo {
+    @VisibleForTesting
+    static final class JobBasicInfo {
         private final String jobName;
         private final long createTime;
 
         private JobBasicInfo(String jobName, long createTime) {
             this.jobName = jobName;
             this.createTime = createTime;
+        }
+
+        String getJobName() {
+            return jobName;
+        }
+
+        long getCreateTime() {
+            return createTime;
         }
     }
 
