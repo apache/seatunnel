@@ -183,6 +183,47 @@ public class FileMapStoreTest {
     }
 
     /**
+     * The engine often writes one key twice in a row, and the IMap storage then stamps both writes
+     * with the same millisecond. Verifies that after a restart every key is in the state that its
+     * last write left, although the timestamps cannot tell which write that was.
+     */
+    @Test
+    public void testLastWriteOfOneKeyIsRestoredAcrossRestart() {
+        String clusterName = "file-map-store-write-order-" + System.nanoTime();
+        String mapName = Constant.IMAP_STATE_TIMESTAMPS;
+        int keyCount = 100;
+
+        HazelcastInstance writer = Hazelcast.newHazelcastInstance(hazelcastConfig(clusterName));
+        try {
+            IMap<String, String> map = writer.getMap(mapName);
+            for (int i = 0; i < keyCount; i++) {
+                // "value-a" sorts before "value-b" and a delete before a value, which is how the
+                // storage resolves a timestamp collision when it does not know the write order.
+                map.set("overwritten" + i, "value-a");
+                map.set("overwritten" + i, "value-b");
+                map.delete("recreated" + i);
+                map.set("recreated" + i, "value");
+                map.set("removed" + i, "value");
+                map.delete("removed" + i);
+            }
+        } finally {
+            writer.shutdown();
+        }
+
+        HazelcastInstance restarted = Hazelcast.newHazelcastInstance(hazelcastConfig(clusterName));
+        try {
+            IMap<String, String> map = restarted.getMap(mapName);
+            Assertions.assertEquals(2 * keyCount, map.size());
+            for (int i = 0; i < keyCount; i++) {
+                Assertions.assertEquals("value-b", map.get("overwritten" + i));
+                Assertions.assertEquals("value", map.get("recreated" + i));
+            }
+        } finally {
+            restarted.shutdown();
+        }
+    }
+
+    /**
      * Hazelcast does not delete an entry from the map store when its TTL expires. Verifies that
      * after a restart an expired entry is not loaded again, and an entry put with a TTL keeps its
      * expiration time instead of never expiring.
