@@ -784,8 +784,26 @@ public class JobMaster {
     }
 
     public void run() {
+        run(false);
+    }
+
+    /**
+     * Resumes a job whose cancellation was accepted by the previous active master, instead of
+     * starting a new run.
+     *
+     * <p>See {@link PhysicalPlan#resumeCancellation()} for why such a job must not be restarted.
+     */
+    public void runRestoredCancellation() {
+        run(true);
+    }
+
+    private void run(boolean resumeCancellation) {
         try {
-            physicalPlan.startJob();
+            if (resumeCancellation) {
+                physicalPlan.resumeCancellation();
+            } else {
+                physicalPlan.startJob();
+            }
         } catch (Throwable e) {
             LOGGER.severe(
                     String.format(
