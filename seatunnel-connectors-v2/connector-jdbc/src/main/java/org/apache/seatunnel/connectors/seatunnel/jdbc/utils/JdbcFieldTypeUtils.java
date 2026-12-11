@@ -218,7 +218,7 @@ public final class JdbcFieldTypeUtils {
         // Prefer the modern JDBC 4.2 API — returns wall-clock value directly, no TZ involved
         try {
             return resultSet.getObject(columnIndex, LocalDateTime.class);
-        } catch (SQLException | UnsupportedOperationException ignored) {
+        } catch (SQLException | UnsupportedOperationException | AbstractMethodError ignored) {
             // Driver does not support getObject(index, LocalDateTime.class) — fall back
         }
         // Try UTC Calendar to avoid JVM-default-timezone influence.
@@ -228,7 +228,7 @@ public final class JdbcFieldTypeUtils {
                     resultSet.getTimestamp(
                             columnIndex, Calendar.getInstance(TimeZone.getTimeZone("UTC")));
             return ts == null ? null : ts.toLocalDateTime();
-        } catch (SQLException | UnsupportedOperationException ignored) {
+        } catch (SQLException | UnsupportedOperationException | AbstractMethodError ignored) {
             // Driver does not support getTimestamp(index, Calendar) — fall back (e.g. Hive JDBC)
         }
         // Last resort: plain getTimestamp() — may be affected by JVM timezone for some drivers
