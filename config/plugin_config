@@ -102,6 +102,7 @@ connector-http-wechat
 connector-http-airtable
 connector-http-zendesk
 connector-http-posthog
+connector-http-clevertap
 connector-hudi
 connector-iceberg
 connector-influxdb
