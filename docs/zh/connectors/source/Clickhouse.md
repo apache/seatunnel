@@ -252,7 +252,8 @@ sink {
 ### 如何只读取 ClickHouse 表的部分分区或部分行？
 
 优先使用 `partition_list` 按分区过滤，或使用 `filter_query` 在服务端下推谓词；这两种方式都能在大表上避免全表扫描。
-当同时需要投影特定列时，可以把它们和 `sql` 一起配置；此时连接器会进入 SQL 模式，并结合分区/过滤提示一起执行用户查询。
+`partition_list` 仅在查表模式（配置 `table_path`）下生效；如果还需要投影特定列，可以配置 `sql` 并配合 `filter_query` 使用，
+连接器会把 `filter_query` 作为额外的服务端过滤条件附加到用户查询上。SQL 模式下 `partition_list` 会被忽略。
 
 ### 什么时候使用 SQL 模式，什么时候使用查表模式？
 

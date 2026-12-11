@@ -34,15 +34,17 @@ CDC 作业分两个阶段顺序执行：
   ──> 通过 2PC 写入目标（若目标支持 exactly-once）
 ```
 
-此生命周期由 `startup.mode` 控制：
+此生命周期由 `startup.mode` 控制，不同 connector 支持的取值并不相同：
 
-| `startup.mode` | 行为 |
-|---|---|
-| `initial` | 先执行全量快照，再切换到增量（**生产推荐**）|
-| `earliest` | 跳过快照，从最早可用的 binlog/WAL 位置开始 |
-| `latest` | 跳过快照，从当前最新的 binlog/WAL 位置开始 |
-| `specific` | 从用户指定的 binlog 文件+偏移量或 LSN/SCN 开始 |
-| `timestamp` | 从指定时间戳对应的 binlog/WAL 位置开始 |
+| `startup.mode` | 行为 | MySQL CDC | PostgreSQL CDC | Oracle CDC |
+|---|---|---|---|---|
+| `initial` | 先执行全量快照，再切换到增量（**生产推荐**）| 支持 | 支持 | 支持 |
+| `snapshot-only` | 只执行全量快照，然后作为有界作业结束 | 支持 | 支持 | 不支持 |
+| `earliest` | 跳过快照，从最早可用的 binlog/WAL 位置开始 | 支持 | 支持 | 不支持 |
+| `latest` | 跳过快照，从当前最新的 binlog/WAL 位置开始 | 支持 | 支持 | 支持 |
+| `specific` | 从用户指定的 binlog 文件+偏移量或 LSN/SCN 开始 | 支持 | 不支持 | 支持 |
+| `timestamp` | 从指定时间戳对应的 binlog/WAL 位置开始 | 支持 | 不支持 | 支持 |
+| `committed-offset` | 跳过快照，从复制槽已提交的 LSN 开始消费 WAL | 不支持 | 支持 | 不支持 |
 
 **生产建议**：始终使用 `startup.mode=initial`，除非是在恢复失败的增量作业。使用 `latest` 会静默跳过现有数据。
 
@@ -119,7 +121,7 @@ env {
 
 source {
   MySQL-CDC {
-    base-url = "jdbc:mysql://mysql-host:3306/orders_db"
+    url = "jdbc:mysql://mysql-host:3306/orders_db"
     username = "cdc_user"
     password = "password"
     database-names = ["orders_db"]
@@ -165,7 +167,7 @@ env {
 
 source {
   MySQL-CDC {
-    base-url = "jdbc:mysql://mysql-host:3306/inventory"
+    url = "jdbc:mysql://mysql-host:3306/inventory"
     username = "cdc_user"
     password = "password"
     database-names = ["inventory"]
@@ -203,7 +205,7 @@ env {
 
 source {
   MySQL-CDC {
-    base-url = "jdbc:mysql://mysql-host:3306/app_db"
+    url = "jdbc:mysql://mysql-host:3306/app_db"
     username = "cdc_user"
     password = "password"
     database-names = ["app_db"]
@@ -242,12 +244,12 @@ env {
 
 source {
   Postgres-CDC {
-    base-url = "jdbc:postgresql://pg-host:5432/mydb"
+    url = "jdbc:postgresql://pg-host:5432/mydb"
     username = "cdc_user"
     password = "password"
     database-names = ["mydb"]
     schema-name = ["public"]
-    table-names = ["public.orders", "public.customers"]
+    table-names = ["mydb.public.orders", "mydb.public.customers"]
     startup.mode = "initial"
     slot.name = "seatunnel_slot"
     decoding.plugin.name = "pgoutput"
@@ -284,12 +286,12 @@ env {
 
 source {
   Oracle-CDC {
-    base-url = "jdbc:oracle:thin:@oracle-host:1521:ORCL"
+    url = "jdbc:oracle:thin:@oracle-host:1521:ORCL"
     username = "logminer_user"
     password = "password"
     database-names = ["ORCL"]
     schema-names = ["HR"]
-    table-names = ["HR.EMPLOYEES", "HR.DEPARTMENTS"]
+    table-names = ["ORCL.HR.EMPLOYEES", "ORCL.HR.DEPARTMENTS"]
     startup.mode = "initial"
   }
 }
@@ -346,7 +348,7 @@ Checkpoint N 触发：
 |---|---|---|---|
 | ADD COLUMN（加列）| 支持（2.3.x 起）| 支持 | 有限支持 |
 | DROP COLUMN（删列）| 默认不传播 | 默认不传播 | 默认不传播 |
-| RENAME COLUMN（列重命名）| 不支持 | 不支持 | 不支持 |
+| RENAME COLUMN（列重命名）| 需开启 `schema-changes.enabled = true` | 不支持（仅 `ADD COLUMN`）| 需开启 `schema-changes.enabled = true` |
 | ALTER COLUMN TYPE（修改列类型）| 有风险，可能引起反序列化错误 | 有风险 | 有风险 |
 | TRUNCATE TABLE | 不捕获 | 不捕获 | 不捕获 |
 | DROP TABLE | 不捕获 | 不捕获 | 不捕获 |
@@ -366,28 +368,32 @@ Checkpoint N 触发：
 ### 通过 REST API 查询运行作业指标
 
 ```bash
-# 查询 CDC 当前延迟（落后记录数）
-curl http://<master>:8080/hazelcast/rest/maps/running-job-metrics/<job-id>
+# 查询运行作业的记录数指标（REST API v2，默认端口 8080）
+curl http://<master>:8080/job-info/<job-id>
 ```
 
 ### 关键监控指标
+
+响应中的 `metrics` 对象包含引擎计数器：
 
 | 指标 | 含义 |
 |---|---|
 | `SourceReceivedCount` | 从数据源读取的总记录数（快照 + 增量）|
 | `SinkWriteCount` | 写入目标的总记录数 |
-| `lag` | MySQL binlog 偏移量落后量 |
 
-### 延迟监控脚本
+SeaTunnel 的 REST API 没有专门的 binlog/WAL `lag` 指标。实践中可以结合上游数据库自身的复制位点，
+观察 `SourceReceivedCount` 在上游持续产生变更时是否还在增长，以此估算延迟。
+
+### 进度监控脚本
 
 ```bash
 #!/bin/bash
 JOB_ID=$1
 MASTER=$2
 while true; do
-  echo "$(date) --- CDC 延迟："
-  curl -s http://$MASTER:8080/hazelcast/rest/maps/running-job-metrics/$JOB_ID | \
-    python3 -c "import sys,json; d=json.load(sys.stdin); print(d)"
+  echo "$(date) --- CDC 进度："
+  curl -s http://$MASTER:8080/job-info/$JOB_ID | \
+    python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('metrics'))"
   sleep 30
 done
 ```

@@ -61,7 +61,7 @@ StarRocks数据接收器内部实现采用了缓存，通过stream load将数据
 
 ### save_mode_create_template
 
-StarRocks数据接收器使用模板，在需求需要的时候也可以修改模板，并结合上游数据类型和结构生成表的创建语句来自动创建StarRocks表。当前仅在多表模式下有效。
+StarRocks数据接收器使用模板，在需求需要的时候也可以修改模板，并结合上游数据类型和结构生成表的创建语句来自动创建StarRocks表。无论是单表还是多表作业，只要 schema save mode 需要创建目标表，就会使用该模板。
 
 默认模板如下：
 
