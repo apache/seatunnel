@@ -26,7 +26,7 @@ The `key` is part of the job configuration. Configuration files are copied betwe
 | algorithm | String | No | `AES_GCM` | Cipher used for both encryption and decryption. Case-sensitive; see the accepted values below. |
 | key | String | Yes | - | Base64-encoded AES key, with or without a `base64:` prefix. The decoded key must be 16, 24 or 32 bytes. |
 | mode | String | No | `encrypt` | `encrypt` or `decrypt`. The comparison ignores case. |
-| max_field_length | Integer | No | `10485760` | Maximum length of an input value in UTF-16 code units, checked before the value is transformed. Must be greater than 0. |
+| max_field_length | Integer | No | `10485760` | Maximum length of an input value in UTF-16 code units (the Java `String` length), measured on the plaintext in `encrypt` mode and on the Base64 text in `decrypt` mode, checked before the value is transformed. Must be greater than 0. |
 | table_match_regex | String | No | `.*` | Match upstream table paths to which the transform-level rule applies. |
 | table_transform | Array&lt;Map&gt; | No | `[]` | Complete rules for individual tables, selected by an exact `table_path`. |
 | rule_match_mode | Enum | No | `FIRST_MATCH` | Select the first matching per-table rule or apply all matching rules in order. See the duplicate-path behavior below. |
