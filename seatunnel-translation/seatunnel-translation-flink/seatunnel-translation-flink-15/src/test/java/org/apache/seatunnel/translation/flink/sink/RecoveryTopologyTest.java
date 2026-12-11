@@ -34,6 +34,7 @@ import org.apache.flink.api.common.typeinfo.TypeInformation;
 import org.apache.flink.api.connector.sink2.Committer;
 import org.apache.flink.api.connector.sink2.Sink;
 import org.apache.flink.api.connector.sink2.StatefulSink;
+import org.apache.flink.api.connector.sink2.TwoPhaseCommittingSink;
 import org.apache.flink.core.io.SimpleVersionedSerializer;
 import org.apache.flink.runtime.checkpoint.OperatorSubtaskState;
 import org.apache.flink.runtime.jobgraph.JobGraph;
@@ -232,6 +233,27 @@ class RecoveryTopologyTest {
         RecordingSink current = new RecordingSink(pluginName, false, true);
         assertSameOperators(former, current);
         assertSameOperators(multiTable(former), multiTable(current));
+    }
+
+    /**
+     * Only a global committer marks restored committables, so the committables of Kafka and Doris,
+     * which commit in the sink subtasks, are not tracked.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"Kafka", "Doris", "Recording"})
+    void testOnlyCommittablesOfAGlobalCommitterAreTracked(String pluginName) {
+        Sink<SeaTunnelRow> sink =
+                RecoveryAwareSink.wrap(
+                        new FlinkSink<>(
+                                new RecordingSink(pluginName, false, true),
+                                Collections.emptyList(),
+                                2));
+        SimpleVersionedSerializer<?> serializer =
+                ((TwoPhaseCommittingSink<?, ?>) sink).getCommittableSerializer();
+        Assertions.assertEquals(
+                "Recording".equals(pluginName),
+                serializer instanceof RecoveryCommitSerializer,
+                serializer.getClass().getName());
     }
 
     private void assertSameOperators(

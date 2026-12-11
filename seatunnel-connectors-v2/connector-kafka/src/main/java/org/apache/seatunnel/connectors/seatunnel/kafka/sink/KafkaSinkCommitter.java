@@ -41,7 +41,8 @@ import java.util.stream.Collectors;
  *
  * <p>It runs as the aggregated committer, so Zeta stores the commit info of each checkpoint with
  * the checkpoint and passes it to {@link #restoreCommit(List)} when the job is restored from that
- * checkpoint.
+ * checkpoint. On Flink it runs in every sink subtask, which commits restored and new transactions
+ * through {@link #commit(List)}, so both methods handle a transaction the same way.
  */
 @Slf4j
 public class KafkaSinkCommitter
@@ -55,41 +56,21 @@ public class KafkaSinkCommitter
         this.pluginConfig = pluginConfig;
     }
 
-    @Override
-    public List<KafkaAggregatedCommitInfo> commit(
-            List<KafkaAggregatedCommitInfo> aggregatedCommitInfos) {
-        List<KafkaCommitInfo> commitInfos = flatten(aggregatedCommitInfos);
-        if (commitInfos.isEmpty()) {
-            return Collections.emptyList();
-        }
-        for (KafkaCommitInfo commitInfo : commitInfos) {
-            String transactionId = commitInfo.getTransactionId();
-            if (log.isDebugEnabled()) {
-                log.debug("Committing transaction {}, commitInfo {}", transactionId, commitInfo);
-            }
-            KafkaProducer<?, ?> producer = getProducer(commitInfo);
-            producer.commitTransaction();
-            producer.flush();
-        }
-        closeProducer();
-        return Collections.emptyList();
-    }
-
     /**
-     * Commits the transactions of a restored checkpoint again.
+     * Commits the transactions of completed checkpoints, also those of a restored checkpoint.
      *
      * <p>Committing a transaction that the broker already committed succeeds. An aborted or timed
      * out transaction cannot be committed. Once {@code transactional.id.expiration.ms} has passed,
      * the broker no longer knows the transactional id, so it cannot tell whether the transaction
-     * was committed or aborted. In both cases this method throws, so the restore fails instead of
+     * was committed or aborted. In both cases this method throws, so a restore fails instead of
      * moving past rows that may not be visible.
      */
     @Override
-    public List<KafkaAggregatedCommitInfo> restoreCommit(
+    public List<KafkaAggregatedCommitInfo> commit(
             List<KafkaAggregatedCommitInfo> aggregatedCommitInfos) throws IOException {
         try {
             for (KafkaCommitInfo commitInfo : flatten(aggregatedCommitInfos)) {
-                restoreCommit(commitInfo);
+                commit(commitInfo);
             }
             return Collections.emptyList();
         } finally {
@@ -97,8 +78,11 @@ public class KafkaSinkCommitter
         }
     }
 
-    private void restoreCommit(KafkaCommitInfo commitInfo) throws IOException {
+    private void commit(KafkaCommitInfo commitInfo) throws IOException {
         String transactionId = commitInfo.getTransactionId();
+        if (log.isDebugEnabled()) {
+            log.debug("Committing transaction {}, commitInfo {}", transactionId, commitInfo);
+        }
         try {
             KafkaProducer<?, ?> producer = getProducer(commitInfo);
             producer.commitTransaction();
@@ -107,17 +91,15 @@ public class KafkaSinkCommitter
             throw new IOException(
                     "Kafka transaction "
                             + transactionId
-                            + " of the restored checkpoint is no longer known to the broker "
+                            + " is no longer known to the broker "
                             + "(transactional.id.expiration.ms passed), so it is unknown whether "
-                            + "it was committed or aborted. Start the job without this checkpoint "
-                            + "once its rows are checked in Kafka",
+                            + "it was committed or aborted. If the job was restored from a "
+                            + "checkpoint, start it without that checkpoint once its rows are "
+                            + "checked in Kafka",
                     e);
         } catch (RuntimeException e) {
             throw new IOException(
-                    "Kafka transaction "
-                            + transactionId
-                            + " of the restored checkpoint could not be committed",
-                    e);
+                    "Kafka transaction " + transactionId + " could not be committed", e);
         }
     }
 

@@ -23,6 +23,7 @@ import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 
 import org.apache.flink.api.connector.sink.Committer;
+import org.apache.flink.core.io.SimpleVersionedSerializer;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -194,6 +195,30 @@ class FlinkGlobalCommitterTest {
 
         committer.close();
         verify(delegate).close();
+    }
+
+    /**
+     * Flink restores the committables of a checkpoint into the local committer through the
+     * committable serializer and commits them like new ones, so they reach the connector's {@code
+     * commit} and never its {@code restoreCommit}. Kafka and Doris handle both the same way.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"Kafka", "Doris"})
+    void testRestoredCommitsReachCommitInTheLocalCommitter(String pluginName) throws Exception {
+        SinkAggregatedCommitter<String, String> delegate = mock(SinkAggregatedCommitter.class);
+        when(delegate.combine(Collections.singletonList("txn-1"))).thenReturn("combined");
+        FlinkSink<SeaTunnelRow, String, Void, String> sink = flinkSink(pluginName, delegate);
+        SimpleVersionedSerializer<CommitWrapper<String>> serializer =
+                sink.getCommittableSerializer().get();
+        CommitWrapper<String> restored =
+                serializer.deserialize(
+                        serializer.getVersion(),
+                        serializer.serialize(new CommitWrapper<>("txn-1")));
+
+        sink.createCommitter().get().commit(Collections.singletonList(restored));
+
+        verify(delegate).commit(Collections.singletonList("combined"));
+        verify(delegate, never()).restoreCommit(any());
     }
 
     @Test

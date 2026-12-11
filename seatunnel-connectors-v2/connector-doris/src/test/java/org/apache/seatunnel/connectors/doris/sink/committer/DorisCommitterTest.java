@@ -42,6 +42,8 @@ import org.apache.http.protocol.HttpContext;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import com.sun.net.httpserver.HttpExchange;
@@ -399,8 +401,10 @@ public class DorisCommitterTest {
         verify(successResponse, times(1)).close();
     }
 
-    @Test
-    void testRestoreCommitAcceptsATransactionCommittedBeforeTheRestore() throws IOException {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testCommitAcceptsATransactionCommittedBeforeTheRestore(boolean restore)
+            throws IOException {
         CloseableHttpClient httpClient = mock(CloseableHttpClient.class);
         CloseableHttpResponse alreadyVisible =
                 responseWithStatus(
@@ -417,7 +421,9 @@ public class DorisCommitterTest {
         DorisCommitter committer =
                 new DorisCommitter(createSinkConfig(true, true), httpClient, attempts -> {});
 
-        committer.restoreCommit(
+        commit(
+                committer,
+                restore,
                 oneCheckpoint(new DorisCommitInfo("fe1:8030", "test_db", 14L, "job_label")));
 
         verify(httpClient, times(2)).execute(any(HttpUriRequest.class), any(HttpContext.class));
@@ -425,10 +431,13 @@ public class DorisCommitterTest {
 
     /**
      * Doris no longer knows an old transaction, so it cannot tell whether it was committed or
-     * aborted. The restore fails instead of moving past rows that may not be visible.
+     * aborted. The restore fails instead of moving past rows that may not be visible, through
+     * {@code commit}, which Flink calls for restored and new transactions, as through {@code
+     * restoreCommit}, which Zeta calls on a restore.
      */
-    @Test
-    void testRestoreCommitFailsForATransactionDorisNoLongerKnows() throws IOException {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testCommitFailsForATransactionDorisNoLongerKnows(boolean restore) throws IOException {
         CloseableHttpClient httpClient = mock(CloseableHttpClient.class);
         CloseableHttpResponse notFound =
                 responseWithStatus(
@@ -447,7 +456,9 @@ public class DorisCommitterTest {
                 Assertions.assertThrows(
                         DorisConnectorException.class,
                         () ->
-                                committer.restoreCommit(
+                                commit(
+                                        committer,
+                                        restore,
                                         oneCheckpoint(
                                                 new DorisCommitInfo(
                                                         "fe1:8030", "test_db", 15L, "job_label"))));
@@ -460,8 +471,9 @@ public class DorisCommitterTest {
     }
 
     /** An aborted transaction lost the checkpoint's rows, so the restore fails. */
-    @Test
-    void testRestoreCommitFailsForAnAbortedTransaction() throws IOException {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testCommitFailsForAnAbortedTransaction(boolean restore) throws IOException {
         CloseableHttpClient httpClient = mock(CloseableHttpClient.class);
         CloseableHttpResponse aborted =
                 responseWithStatus(
@@ -481,7 +493,9 @@ public class DorisCommitterTest {
                 Assertions.assertThrows(
                         DorisConnectorException.class,
                         () ->
-                                committer.restoreCommit(
+                                commit(
+                                        committer,
+                                        restore,
                                         oneCheckpoint(
                                                 new DorisCommitInfo(
                                                         "fe1:8030", "test_db", 16L, "job_label"))));
@@ -549,6 +563,16 @@ public class DorisCommitterTest {
         DorisSink sink = (DorisSink) readFixture("/serialization/doris-sink-3.1.0.base64");
         Assertions.assertFalse(sink.createCommitter().isPresent());
         Assertions.assertTrue(sink.createAggregatedCommitter().get() instanceof DorisCommitter);
+    }
+
+    private static void commit(
+            DorisCommitter committer, boolean restore, List<DorisAggregatedCommitInfo> checkpoint)
+            throws IOException {
+        if (restore) {
+            committer.restoreCommit(checkpoint);
+        } else {
+            committer.commit(checkpoint);
+        }
     }
 
     private static List<DorisAggregatedCommitInfo> oneCheckpoint(DorisCommitInfo commitInfo) {

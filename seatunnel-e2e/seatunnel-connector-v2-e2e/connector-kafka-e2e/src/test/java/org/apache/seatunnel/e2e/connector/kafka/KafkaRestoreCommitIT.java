@@ -41,7 +41,8 @@ import org.apache.kafka.common.serialization.StringSerializer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.testcontainers.containers.KafkaContainer;
 import org.testcontainers.containers.output.Slf4jLogConsumer;
 import org.testcontainers.utility.DockerImageName;
@@ -67,13 +68,21 @@ import static org.awaitility.Awaitility.await;
  * transaction of a restored checkpoint can be in. Zeta calls it on every restore, so the outcome
  * decides between exactly-once rows and a failed restore: committed again (it may already be) must
  * succeed and stay visible once; aborted or timed out must fail; a transactional id the broker no
- * longer knows must fail too, as the broker cannot tell whether it was committed or aborted.
+ * longer knows must fail too, as the broker cannot tell whether it was committed or aborted. The
+ * local committer of a Flink sink commits restored transactions through {@link
+ * KafkaSinkCommitter#commit}, so every case runs through both methods.
  */
 @Slf4j
 public class KafkaRestoreCommitIT extends TestSuiteBase implements TestResource {
 
     private static final String IMAGE = "confluentinc/cp-kafka:7.0.9";
     private static final String TOPIC = "restore-commit";
+
+    /** Zeta commits the transactions of a restored checkpoint through restoreCommit. */
+    private static final String RESTORE_COMMIT = "restoreCommit";
+
+    /** The local committer of a Flink sink commits restored transactions through commit. */
+    private static final String COMMIT = "commit";
 
     /** Short broker-side lifetimes so the timed-out and expired cases run in seconds. */
     private static final int TRANSACTION_TIMEOUT_MS = 3000;
@@ -123,86 +132,105 @@ public class KafkaRestoreCommitIT extends TestSuiteBase implements TestResource 
         }
     }
 
-    @Test
-    public void testCommittedTransactionIsCommittedAgainAndVisibleOnce() throws Exception {
-        OpenTransaction txn = writeOpenTransaction("restore-committed", 3, 60000);
+    @ParameterizedTest
+    @ValueSource(strings = {RESTORE_COMMIT, COMMIT})
+    public void testCommittedTransactionIsCommittedAgainAndVisibleOnce(String method)
+            throws Exception {
+        OpenTransaction txn = writeOpenTransaction("restore-committed-" + method, 3, 60000);
         committer.commit(oneCheckpoint(txn.info));
         // The commit after checkpoint completion ran; the recovery commits the same info again.
-        committer.restoreCommit(oneCheckpoint(txn.info));
-        committer.restoreCommit(oneCheckpoint(txn.info));
+        commitRestored(method, oneCheckpoint(txn.info));
+        commitRestored(method, oneCheckpoint(txn.info));
         Assertions.assertEquals(3, committedRows(txn));
     }
 
-    @Test
-    public void testOpenTransactionIsCommittedOnRestore() throws Exception {
-        OpenTransaction txn = writeOpenTransaction("restore-open", 2, 60000);
+    @ParameterizedTest
+    @ValueSource(strings = {RESTORE_COMMIT, COMMIT})
+    public void testOpenTransactionIsCommittedOnRestore(String method) throws Exception {
+        OpenTransaction txn = writeOpenTransaction("restore-open-" + method, 2, 60000);
         // The commit after checkpoint completion never ran (failed or lost with its worker).
-        committer.restoreCommit(oneCheckpoint(txn.info));
+        commitRestored(method, oneCheckpoint(txn.info));
         Assertions.assertEquals(2, committedRows(txn));
     }
 
-    @Test
-    public void testAbortedTransactionFailsTheRestore() throws Exception {
-        OpenTransaction txn = writeOpenTransaction("restore-aborted", 2, 60000);
+    @ParameterizedTest
+    @ValueSource(strings = {RESTORE_COMMIT, COMMIT})
+    public void testAbortedTransactionFailsTheRestore(String method) throws Exception {
+        OpenTransaction txn = writeOpenTransaction("restore-aborted-" + method, 2, 60000);
         committer.abort(oneCheckpoint(txn.info));
         Assertions.assertThrows(
-                IOException.class, () -> committer.restoreCommit(oneCheckpoint(txn.info)));
+                IOException.class, () -> commitRestored(method, oneCheckpoint(txn.info)));
         Assertions.assertEquals(0, committedRows(txn));
     }
 
-    @Test
-    public void testTimedOutTransactionFailsTheRestore() throws Exception {
-        OpenTransaction txn = writeOpenTransaction("restore-timed-out", 2, TRANSACTION_TIMEOUT_MS);
+    @ParameterizedTest
+    @ValueSource(strings = {RESTORE_COMMIT, COMMIT})
+    public void testTimedOutTransactionFailsTheRestore(String method) throws Exception {
+        OpenTransaction txn =
+                writeOpenTransaction("restore-timed-out-" + method, 2, TRANSACTION_TIMEOUT_MS);
         // Past transaction.timeout.ms the broker aborts the transaction and fences its epoch.
-        awaitTransactionState("restore-timed-out", TransactionState.COMPLETE_ABORT);
+        awaitTransactionState("restore-timed-out-" + method, TransactionState.COMPLETE_ABORT);
         Assertions.assertThrows(
-                IOException.class, () -> committer.restoreCommit(oneCheckpoint(txn.info)));
+                IOException.class, () -> commitRestored(method, oneCheckpoint(txn.info)));
         Assertions.assertEquals(0, committedRows(txn));
     }
 
-    @Test
-    public void testExpiredAbortedTransactionFailsTheRestore() throws Exception {
-        OpenTransaction txn = writeOpenTransaction("restore-expired-aborted", 2, 60000);
+    @ParameterizedTest
+    @ValueSource(strings = {RESTORE_COMMIT, COMMIT})
+    public void testExpiredAbortedTransactionFailsTheRestore(String method) throws Exception {
+        OpenTransaction txn = writeOpenTransaction("restore-expired-aborted-" + method, 2, 60000);
         committer.abort(oneCheckpoint(txn.info));
         // Past transactional.id.expiration.ms the broker forgets the producer id of the id.
-        awaitTransactionalIdExpired("restore-expired-aborted");
+        awaitTransactionalIdExpired("restore-expired-aborted-" + method);
         IOException e =
                 Assertions.assertThrows(
-                        IOException.class, () -> committer.restoreCommit(oneCheckpoint(txn.info)));
+                        IOException.class, () -> commitRestored(method, oneCheckpoint(txn.info)));
         Assertions.assertTrue(e.getMessage().contains("no longer known"), e.getMessage());
         Assertions.assertEquals(0, committedRows(txn));
     }
 
-    @Test
-    public void testExpiredCommittedTransactionFailsTheRestore() throws Exception {
-        OpenTransaction txn = writeOpenTransaction("restore-expired-committed", 2, 60000);
+    @ParameterizedTest
+    @ValueSource(strings = {RESTORE_COMMIT, COMMIT})
+    public void testExpiredCommittedTransactionFailsTheRestore(String method) throws Exception {
+        OpenTransaction txn = writeOpenTransaction("restore-expired-committed-" + method, 2, 60000);
         committer.commit(oneCheckpoint(txn.info));
-        awaitTransactionalIdExpired("restore-expired-committed");
+        awaitTransactionalIdExpired("restore-expired-committed-" + method);
         // The broker answers as for the aborted case, so it cannot be told apart.
         IOException e =
                 Assertions.assertThrows(
-                        IOException.class, () -> committer.restoreCommit(oneCheckpoint(txn.info)));
+                        IOException.class, () -> commitRestored(method, oneCheckpoint(txn.info)));
         Assertions.assertTrue(e.getMessage().contains("no longer known"), e.getMessage());
         Assertions.assertEquals(2, committedRows(txn));
     }
 
-    @Test
-    public void testRestoredWriterKeepsTwoPendingCheckpoints() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {RESTORE_COMMIT, COMMIT})
+    public void testRestoredWriterKeepsTwoPendingCheckpoints(String method) throws Exception {
         // Flink 1.13 commits restored transactions with the next checkpoint, so checkpoint 3 can
         // hold the pending commits of 2 and 3. Transaction 4 belongs to no checkpoint.
-        OpenTransaction second = writeOpenTransaction("restore-pending-2", 2, 60000);
-        OpenTransaction third = writeOpenTransaction("restore-pending-3", 3, 60000);
-        OpenTransaction fourth = writeOpenTransaction("restore-pending-4", 1, 60000);
+        OpenTransaction second = writeOpenTransaction("restore-pending-" + method + "-2", 2, 60000);
+        OpenTransaction third = writeOpenTransaction("restore-pending-" + method + "-3", 3, 60000);
+        OpenTransaction fourth = writeOpenTransaction("restore-pending-" + method + "-4", 1, 60000);
         Properties properties = new Properties();
         properties.putAll(second.info.getKafkaProperties());
         // What KafkaSinkWriter does with the writer state of checkpoint 3.
-        new KafkaTransactionSender<String, String>("restore-pending", properties)
+        new KafkaTransactionSender<String, String>("restore-pending-" + method, properties)
                 .abortTransaction(4);
-        committer.restoreCommit(oneCheckpoint(second.info));
-        committer.restoreCommit(oneCheckpoint(third.info));
+        commitRestored(method, oneCheckpoint(second.info));
+        commitRestored(method, oneCheckpoint(third.info));
         Assertions.assertEquals(2, committedRows(second));
         Assertions.assertEquals(3, committedRows(third));
         Assertions.assertEquals(0, committedRows(fourth));
+    }
+
+    /** Commits the transactions of a restored checkpoint the way the given engine route does. */
+    private void commitRestored(String method, List<KafkaAggregatedCommitInfo> checkpoint)
+            throws IOException {
+        if (RESTORE_COMMIT.equals(method)) {
+            committer.restoreCommit(checkpoint);
+        } else {
+            committer.commit(checkpoint);
+        }
     }
 
     /** A transaction left open by a writer: its commit information and its last offset. */

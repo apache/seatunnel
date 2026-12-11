@@ -149,6 +149,11 @@ public class FlinkSink<InputT, CommT, WriterStateT, GlobalCommT>
         return sink.createCommitter().map(FlinkCommitter::new);
     }
 
+    /** Whether the aggregated committer runs as the local committer, in every sink subtask. */
+    boolean commitsInSinkSubtasks() {
+        return commitsInSinkSubtasks(sink);
+    }
+
     /**
      * Kafka and Doris had a local committer up to 3.1.0, so they keep one. With a global committer
      * their savepoints would not match on Flink 1.13 when the sink parallelism is above 1, because

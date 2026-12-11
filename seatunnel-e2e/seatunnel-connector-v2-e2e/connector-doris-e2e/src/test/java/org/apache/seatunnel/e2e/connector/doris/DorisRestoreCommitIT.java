@@ -33,10 +33,12 @@ import org.apache.http.util.EntityUtils;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import lombok.extern.slf4j.Slf4j;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.sql.ResultSet;
 import java.sql.Statement;
@@ -53,6 +55,8 @@ import java.util.regex.Pattern;
  * pre-committed transaction of a restored checkpoint can be in. Zeta calls it on every restore:
  * committed now or before must succeed with the rows visible once; aborted must fail; a transaction
  * Doris no longer knows must fail too, as Doris cannot tell whether it was committed or aborted.
+ * The local committer of a Flink sink commits restored transactions through {@link
+ * DorisCommitter#commit}, so every case runs through both methods.
  *
  * <p>The test runs on the host, and the BE of the all-in-one image advertises an address inside the
  * container network, so the pre-commit and the committer go straight to the BE's mapped HTTP port,
@@ -63,6 +67,12 @@ public class DorisRestoreCommitIT extends AbstractDorisIT {
 
     private static final String DATABASE = "restore_commit";
     private static final String TABLE = "restore_commit_rows";
+    /** Zeta commits the transactions of a restored checkpoint through restoreCommit. */
+    private static final String RESTORE_COMMIT = "restoreCommit";
+
+    /** The local committer of a Flink sink commits restored transactions through commit. */
+    private static final String COMMIT = "commit";
+
     private static final Pattern TXN_ID = Pattern.compile("\"TxnId\"\\s*:\\s*(\\d+)");
 
     private DorisCommitter committer;
@@ -96,43 +106,67 @@ public class DorisRestoreCommitIT extends AbstractDorisIT {
         committer = new DorisCommitter(DorisSinkConfig.of(ReadonlyConfig.fromMap(options)));
     }
 
-    @Test
-    public void testOpenTransactionIsCommittedOnRestore() throws Exception {
-        DorisCommitInfo info = preCommit("restore_open", 1, 2);
+    @ParameterizedTest
+    @ValueSource(strings = {RESTORE_COMMIT, COMMIT})
+    public void testOpenTransactionIsCommittedOnRestore(String method) throws Exception {
+        DorisCommitInfo info =
+                preCommit("restore_open_" + method, keys(method, 1), keys(method, 2));
         // The commit after checkpoint completion never ran (failed or lost with its worker).
-        committer.restoreCommit(oneCheckpoint(info));
-        Assertions.assertEquals(2, rowsBetween(1, 2));
+        commitRestored(method, oneCheckpoint(info));
+        Assertions.assertEquals(2, rowsBetween(keys(method, 1), keys(method, 2)));
     }
 
-    @Test
-    public void testCommittedTransactionIsCommittedAgainAndVisibleOnce() throws Exception {
-        DorisCommitInfo info = preCommit("restore_committed", 10, 12);
+    @ParameterizedTest
+    @ValueSource(strings = {RESTORE_COMMIT, COMMIT})
+    public void testCommittedTransactionIsCommittedAgainAndVisibleOnce(String method)
+            throws Exception {
+        DorisCommitInfo info =
+                preCommit("restore_committed_" + method, keys(method, 10), keys(method, 12));
         committer.commit(oneCheckpoint(info));
-        committer.restoreCommit(oneCheckpoint(info));
-        committer.restoreCommit(oneCheckpoint(info));
-        Assertions.assertEquals(3, rowsBetween(10, 12));
+        commitRestored(method, oneCheckpoint(info));
+        commitRestored(method, oneCheckpoint(info));
+        Assertions.assertEquals(3, rowsBetween(keys(method, 10), keys(method, 12)));
     }
 
-    @Test
-    public void testAbortedTransactionFailsTheRestore() throws Exception {
-        DorisCommitInfo info = preCommit("restore_aborted", 20, 21);
+    @ParameterizedTest
+    @ValueSource(strings = {RESTORE_COMMIT, COMMIT})
+    public void testAbortedTransactionFailsTheRestore(String method) throws Exception {
+        DorisCommitInfo info =
+                preCommit("restore_aborted_" + method, keys(method, 20), keys(method, 21));
         committer.abort(oneCheckpoint(info));
         Exception e =
                 Assertions.assertThrows(
-                        Exception.class, () -> committer.restoreCommit(oneCheckpoint(info)));
-        log.info("restoreCommit of an aborted transaction failed with: {}", e.toString());
-        Assertions.assertEquals(0, rowsBetween(20, 21));
+                        Exception.class, () -> commitRestored(method, oneCheckpoint(info)));
+        log.info("{} of an aborted transaction failed with: {}", method, e.toString());
+        Assertions.assertEquals(0, rowsBetween(keys(method, 20), keys(method, 21)));
     }
 
-    @Test
-    public void testUnknownTransactionFailsTheRestore() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {RESTORE_COMMIT, COMMIT})
+    public void testUnknownTransactionFailsTheRestore(String method) throws Exception {
         // Like restoring an old checkpoint whose transaction Doris has removed.
         DorisCommitInfo info =
-                new DorisCommitInfo(backend, DATABASE, 987654321L, "restore_unknown_label");
+                new DorisCommitInfo(
+                        backend, DATABASE, 987654321L, "restore_unknown_label_" + method);
         Exception e =
                 Assertions.assertThrows(
-                        Exception.class, () -> committer.restoreCommit(oneCheckpoint(info)));
+                        Exception.class, () -> commitRestored(method, oneCheckpoint(info)));
         Assertions.assertTrue(e.getMessage().contains("no longer known"), e.getMessage());
+    }
+
+    /** Commits the transactions of a restored checkpoint the way the given engine route does. */
+    private void commitRestored(String method, List<DorisAggregatedCommitInfo> checkpoint)
+            throws IOException {
+        if (RESTORE_COMMIT.equals(method)) {
+            committer.restoreCommit(checkpoint);
+        } else {
+            committer.commit(checkpoint);
+        }
+    }
+
+    /** Keeps the rows of the two methods apart in the shared table. */
+    private static int keys(String method, int key) {
+        return RESTORE_COMMIT.equals(method) ? key : key + 100;
     }
 
     /** A 2PC stream load of keys from..to, left pre-committed like a checkpoint's transaction. */

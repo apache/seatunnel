@@ -59,7 +59,8 @@ import java.util.stream.Collectors;
  *
  * <p>It runs as the aggregated committer, so Zeta stores the commit info of each checkpoint with
  * the checkpoint and passes it to {@link #restoreCommit(List)} when the job is restored from that
- * checkpoint.
+ * checkpoint. On Flink it runs in every sink subtask, which commits restored and new transactions
+ * through {@link #commit(List)}, so both methods handle a transaction the same way.
  */
 public class DorisCommitter
         implements SinkAggregatedCommitter<DorisCommitInfo, DorisAggregatedCommitInfo> {
@@ -96,27 +97,19 @@ public class DorisCommitter
         this.retrySleeper = retrySleeper;
     }
 
-    @Override
-    public List<DorisAggregatedCommitInfo> commit(
-            List<DorisAggregatedCommitInfo> aggregatedCommitInfos) throws IOException {
-        for (DorisCommitInfo commitInfo : flatten(aggregatedCommitInfos)) {
-            commitTransaction(commitInfo);
-        }
-        return Collections.emptyList();
-    }
-
     /**
-     * Commits the pre-committed transactions of a restored checkpoint again.
+     * Commits the pre-committed transactions of completed checkpoints, also those of a restored
+     * checkpoint.
      *
-     * <p>{@link #commit(List)} accepts a transaction that Doris reports as committed and then waits
-     * until its load label is VISIBLE, so a transaction committed before the restore passes. An
-     * aborted or cancelled transaction makes it throw. Doris removes a finished transaction and its
-     * label together once they expire, and then reports the transaction as not found, so it cannot
-     * tell whether the transaction was committed or aborted. That also makes it throw, so the
-     * restore fails instead of moving past rows that may not be visible.
+     * <p>A transaction that Doris reports as committed is accepted once its load label is VISIBLE,
+     * so a transaction committed before a restore passes. An aborted or cancelled transaction makes
+     * it throw. Doris removes a finished transaction and its label together once they expire, and
+     * then reports the transaction as not found, so it cannot tell whether the transaction was
+     * committed or aborted. That also makes it throw, so a restore fails instead of moving past
+     * rows that may not be visible.
      */
     @Override
-    public List<DorisAggregatedCommitInfo> restoreCommit(
+    public List<DorisAggregatedCommitInfo> commit(
             List<DorisAggregatedCommitInfo> aggregatedCommitInfos) throws IOException {
         for (DorisCommitInfo commitInfo : flatten(aggregatedCommitInfos)) {
             try {
@@ -131,9 +124,10 @@ public class DorisCommitter
                                 + commitInfo.getTxbID()
                                 + " (label "
                                 + commitInfo.getLabel()
-                                + ") of the restored checkpoint is no longer known to Doris, so "
-                                + "it is unknown whether it was committed or aborted. Start the "
-                                + "job without this checkpoint once its rows are checked in Doris",
+                                + ") is no longer known to Doris, so it is unknown whether it was "
+                                + "committed or aborted. If the job was restored from a "
+                                + "checkpoint, start it without that checkpoint once its rows are "
+                                + "checked in Doris",
                         e);
             }
         }

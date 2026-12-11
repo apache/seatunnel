@@ -30,6 +30,8 @@ import org.apache.seatunnel.connectors.seatunnel.kafka.state.KafkaCommitInfo;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
@@ -44,32 +46,40 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 
 class KafkaSinkCommitterTest {
 
     /**
-     * A restored transaction that cannot be committed fails the recovery with the transaction id
-     * instead of an unchecked client exception. The real broker outcomes (already committed,
-     * aborted, timed out, expired) are covered by the Kafka E2E test.
+     * A transaction that cannot be committed fails with the transaction id instead of an unchecked
+     * client exception, the same way through {@code commit}, which Flink calls for restored and new
+     * transactions, and {@code restoreCommit}, which Zeta calls on a restore. The real broker
+     * outcomes (already committed, aborted, timed out, expired) are covered by the Kafka E2E test.
      */
-    @Test
-    void testRestoreCommitNamesTheTransactionItCannotCommit() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testCommitNamesTheTransactionItCannotCommit(boolean restore) {
         KafkaSinkCommitter committer =
                 new KafkaSinkCommitter(ReadonlyConfig.fromMap(new HashMap<>()));
         // No bootstrap servers or serializers: the producer cannot even be created.
         KafkaCommitInfo commitInfo =
                 new KafkaCommitInfo("seatunnel-7-1", new Properties(), 3L, (short) 0, true);
+        List<KafkaAggregatedCommitInfo> checkpoint =
+                Collections.singletonList(
+                        new KafkaAggregatedCommitInfo(Collections.singletonList(commitInfo)));
 
         IOException exception =
                 Assertions.assertThrows(
                         IOException.class,
-                        () ->
-                                committer.restoreCommit(
-                                        Collections.singletonList(
-                                                new KafkaAggregatedCommitInfo(
-                                                        Collections.singletonList(commitInfo)))));
+                        () -> {
+                            if (restore) {
+                                committer.restoreCommit(checkpoint);
+                            } else {
+                                committer.commit(checkpoint);
+                            }
+                        });
 
         Assertions.assertTrue(exception.getMessage().contains("seatunnel-7-1"));
         Assertions.assertTrue(exception.getCause() instanceof RuntimeException);
@@ -108,7 +118,7 @@ class KafkaSinkCommitterTest {
      * aborts with null for a checkpoint without commit info.
      */
     @Test
-    void testNothingToCommitOrAbortDoesNothing() {
+    void testNothingToCommitOrAbortDoesNothing() throws IOException {
         KafkaSinkCommitter committer =
                 new KafkaSinkCommitter(ReadonlyConfig.fromMap(new HashMap<>()));
         Assertions.assertTrue(committer.commit(Collections.emptyList()).isEmpty());
