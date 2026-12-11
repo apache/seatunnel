@@ -70,6 +70,25 @@ public abstract class AbstractSeaTunnelTransform<T, R> implements SeaTunnelTrans
         this.outputCatalogTable = null;
     }
 
+    /**
+     * Hands over the schema of the upstream transform after a schema change. A plain single-table
+     * transform has exactly one input, so the first table becomes its input catalog table.
+     *
+     * <p>The engine calls this plural form on every transform after the first one in the chain
+     * ({@code TransformFlowLifeCycle}). Without this bridge the interface's default no-op runs and
+     * a subclass override of {@link #setInputCatalogTable(CatalogTable)} is never reached.
+     *
+     * @param inputCatalogTables produced tables of the previous transform, never null when called
+     *     by the engine
+     */
+    @Override
+    public void setInputCatalogTables(List<CatalogTable> inputCatalogTables) {
+        if (inputCatalogTables == null || inputCatalogTables.isEmpty()) {
+            return;
+        }
+        setInputCatalogTable(inputCatalogTables.get(0));
+    }
+
     @Override
     public List<CatalogTable> getProducedCatalogTables() {
         return Collections.singletonList(getProducedCatalogTable());

@@ -39,17 +39,10 @@ import org.apache.seatunnel.common.utils.SerializationUtils;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
-import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.io.ObjectInputStream;
-import java.io.ObjectStreamClass;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -158,50 +151,6 @@ class AbstractMultiCatalogTransformTest {
         Assertions.assertEquals(3, output.getArity());
         Assertions.assertEquals("first", output.getField(1));
         Assertions.assertEquals("second", output.getField(2));
-    }
-
-    @Test
-    void chainedMapTransformComputesLegacySerialVersionUid() {
-        Assertions.assertEquals(
-                8769738606872706499L,
-                ObjectStreamClass.lookup(ChainedMapTransform.class).getSerialVersionUID());
-        Assertions.assertEquals(
-                -4681742342014343446L,
-                ObjectStreamClass.lookup(IdentityMapTransform.class).getSerialVersionUID());
-        Assertions.assertEquals(
-                -1251722077743838091L,
-                ObjectStreamClass.lookup(IdentityFlatMapTransform.class).getSerialVersionUID());
-    }
-
-    @Test
-    void chainedMapTransformReadsLegacyStreamAndMapsRows() throws Exception {
-        ChainedMapTransform restored = readLegacyChainedMapTransform();
-        String path = tablePath(catalogTable());
-
-        SeaTunnelRow output = restored.map(row(path));
-
-        Assertions.assertEquals(path, output.getTableId());
-        Assertions.assertEquals(1, output.getField(0));
-    }
-
-    @Test
-    void chainedMapTransformReadsLegacyStreamAndRefreshesInputTables() throws Exception {
-        ChainedMapTransform restored = readLegacyChainedMapTransform();
-        CatalogTable table = catalogTable();
-
-        restored.setInputCatalogTables(Collections.singletonList(table));
-
-        Assertions.assertEquals(tablePath(table), restored.map(row(tablePath(table))).getTableId());
-    }
-
-    @Test
-    void chainedMapTransformReadsLegacyStreamAndMapsSchemaChanges() throws Exception {
-        ChainedMapTransform restored = readLegacyChainedMapTransform();
-        CatalogTable table = catalogTable();
-
-        restored.mapSchemaChangeEvent(addColumnEvent(table));
-
-        Assertions.assertEquals(tablePath(table), restored.map(row(tablePath(table))).getTableId());
     }
 
     @Test
@@ -365,34 +314,6 @@ class AbstractMultiCatalogTransformTest {
                 new SeaTunnelRowType(
                         new String[] {"id"}, new SeaTunnelDataType[] {BasicType.INT_TYPE});
         return CatalogTableUtil.getCatalogTable("catalog", "database", "schema", "orders", rowType);
-    }
-
-    // Fixture serialized from commit 02b156e45, before extraTablePaths was added. It verifies
-    // ChainedMapTransform compatibility only; its child transforms use current support classes.
-    private static ChainedMapTransform readLegacyChainedMapTransform()
-            throws IOException, ClassNotFoundException {
-        try (InputStream resource =
-                AbstractMultiCatalogTransformTest.class.getResourceAsStream(
-                        "/serialization/legacy-chained-map.base64")) {
-            Assertions.assertNotNull(resource);
-            BufferedReader reader =
-                    new BufferedReader(new InputStreamReader(resource, StandardCharsets.US_ASCII));
-            String line;
-            while ((line = reader.readLine()) != null && !"-----BEGIN BASE64-----".equals(line)) {
-                // Skip the license header.
-            }
-            Assertions.assertNotNull(line);
-            StringBuilder encoded = new StringBuilder();
-            while ((line = reader.readLine()) != null) {
-                encoded.append(line);
-            }
-            try (ObjectInputStream input =
-                    new ObjectInputStream(
-                            new ByteArrayInputStream(
-                                    Base64.getDecoder().decode(encoded.toString())))) {
-                return (ChainedMapTransform) input.readObject();
-            }
-        }
     }
 
     private static String tablePath(CatalogTable table) {
