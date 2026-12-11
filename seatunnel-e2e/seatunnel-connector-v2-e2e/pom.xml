@@ -131,6 +131,7 @@
         <module>connector-couchbase-e2e</module>
         <module>connector-firebase-e2e</module>
         <module>connector-websocket-e2e</module>
+        <module>connector-facebookpages-e2e</module>
     </modules>
 
     <properties>
