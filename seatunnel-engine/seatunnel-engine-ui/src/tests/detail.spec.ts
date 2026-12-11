@@ -16,7 +16,7 @@
  */
 
 import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createApp, h } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { NMessageProvider } from 'naive-ui'
@@ -78,6 +78,30 @@ vi.mock('@/service/realtime-metrics', async () => {
 
 describe('detail', () => {
   const app = createApp({})
+  const created = Date.parse('2026-05-21T10:00:00Z')
+  const finished = created + 125_000
+  const runningJob = {
+    jobId: '123456789',
+    jobStatus: 'RUNNING',
+    createTime: '2026-05-21 10:00:00',
+    createTimeMillis: created,
+    jobDag: { pipelineEdges: {}, vertexInfoMap: [] },
+    metrics: {}
+  } as unknown as Job
+  const finishingJob = { ...runningJob, jobStatus: 'FINISHED' } as const
+  const archivedJob = {
+    ...finishingJob,
+    finishTime: '2026-05-21 10:02:05',
+    finishTimeMillis: finished
+  }
+  const mountDetail = () => mount(detail, { global: { plugins: [i18n, createPinia()] } })
+  const getDuration = (wrapper: VueWrapper) => {
+    const item = wrapper
+      .findAll('.job-detail-meta-item')
+      .find((item) => item.get('span').text() === `${i18n.global.t('detail.duration')}:`)
+    return item?.get('.font-bold').text()
+  }
+
   beforeEach(() => {
     const pinia = createPinia()
     app.use(pinia)
@@ -86,6 +110,110 @@ describe('detail', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  describe.each([
+    ['UTC', 0],
+    ['Asia/Shanghai', -480],
+    ['America/New_York', 240],
+    ['Asia/Kathmandu', -345]
+  ] as const)('job duration in %s', (zone, offset) => {
+    beforeEach(() => {
+      vi.stubEnv('TZ', zone)
+      expect(new Date(created).getTimezoneOffset()).toBe(offset)
+      vi.useFakeTimers()
+    })
+
+    afterEach(() => {
+      vi.unstubAllEnvs()
+    })
+
+    const readDuration = async (
+      status: 'RUNNING' | 'FINISHED',
+      openedAt: number,
+      createTime = '2026-05-21 10:00:00'
+    ) => {
+      vi.setSystemTime(openedAt)
+      vi.mocked(getJobInfo).mockResolvedValue({
+        ...(status === 'FINISHED' ? archivedJob : runningJob),
+        createTime
+      })
+      const wrapper = mountDetail()
+      try {
+        await flushPromises()
+        return getDuration(wrapper)
+      } finally {
+        wrapper.unmount()
+      }
+    }
+
+    test.each([
+      ['UTC', '2026-05-21 10:00:00'],
+      ['America/New_York', '2026-05-21 06:00:00']
+    ])('shows the elapsed time for a running job from a %s engine', async (_, createTime) => {
+      expect(await readDuration('RUNNING', created + 69_000, createTime)).toBe('1m 9s')
+    })
+
+    test('shows the recorded duration when a finished job is reopened', async () => {
+      expect(await readDuration('FINISHED', finished)).toBe('2m 5s')
+      expect(await readDuration('FINISHED', finished + 86_400_000)).toBe('2m 5s')
+    })
+  })
+
+  describe('terminal duration refresh', () => {
+    beforeEach(() => {
+      vi.useFakeTimers()
+      vi.setSystemTime(finished - 2000)
+      vi.mocked(getJobInfo)
+        .mockReset()
+        .mockResolvedValueOnce(runningJob)
+        .mockResolvedValueOnce(finishingJob)
+    })
+
+    const pollUntilFinished = async (wrapper: VueWrapper) => {
+      await flushPromises()
+      expect(getDuration(wrapper)).toBe('2m 3s')
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(getJobInfo).toHaveBeenCalledTimes(2)
+      expect(getDuration(wrapper)).toBe('')
+    }
+
+    test.each([
+      ['shows the recorded finish time', () => Promise.resolve(archivedJob), '2m 5s'],
+      ['keeps the duration blank without a finish time', () => Promise.resolve(finishingJob), ''],
+      [
+        'keeps the duration blank after a request error',
+        () => Promise.reject(new Error('offline')),
+        ''
+      ]
+    ] as const)('%s after one history refresh', async (_, getHistory, expected) => {
+      vi.mocked(getJobInfo).mockImplementation(getHistory)
+      const wrapper = mountDetail()
+      try {
+        await pollUntilFinished(wrapper)
+        await vi.advanceTimersByTimeAsync(5000)
+        expect(getJobInfo).toHaveBeenCalledTimes(3)
+        expect(getDuration(wrapper)).toBe(expected)
+
+        await vi.advanceTimersByTimeAsync(15_000)
+        expect(getJobInfo).toHaveBeenCalledTimes(3)
+        expect(getDuration(wrapper)).toBe(expected)
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    test('cancels the pending history refresh on unmount', async () => {
+      vi.mocked(getJobInfo).mockResolvedValue(archivedJob)
+      const wrapper = mountDetail()
+      try {
+        await pollUntilFinished(wrapper)
+      } finally {
+        wrapper.unmount()
+      }
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(getJobInfo).toHaveBeenCalledTimes(2)
+    })
   })
 
   test('should not display NaN when tablePaths does not match metrics keys', async () => {
@@ -265,6 +393,9 @@ describe('detail', () => {
 
     expect(getJobInfo).toHaveBeenCalledTimes(2)
     expect(wrapper.text()).toContain('Recovered')
+    expect(getDuration(wrapper)).toBe('1h 0s')
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(getJobInfo).toHaveBeenCalledTimes(2)
   })
 
   test('should show an error result when getJobInfo rejects', async () => {
