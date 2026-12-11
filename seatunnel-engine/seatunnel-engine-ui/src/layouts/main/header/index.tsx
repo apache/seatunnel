@@ -22,12 +22,12 @@ import Info from './info'
 
 const Header = defineComponent({
   setup() {
-    const color = useThemeVars().value.primaryColor
+    const themeVars = useThemeVars()
     return () => (
       <NSpace
         justify="space-between"
         class="h-16 border-gray-200 text-white"
-        style={`background-color:${color}`}
+        style={`background-color:${themeVars.value.primaryColor}`}
       >
         <Logo />
         <Info />

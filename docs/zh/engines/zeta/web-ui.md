@@ -55,6 +55,7 @@ Web UI 不负责提交作业，也不提供 cancel、stop、savepoint、restore 
 | Job Detail | 查看 DAG、作业指标、异常文本、作业配置、日志，以及开启后的实时可观测指标 |
 | Workers | 查看 worker 节点系统监控信息 |
 | Master | 查看 master 节点系统监控信息 |
+| 品牌定制 | 通过 `config/branding/` 配置可选的 Logo、名称、颜色和字体(默认关闭) |
 
 ## 作业
 
@@ -147,6 +148,61 @@ Web UI 不负责提交作业，也不提供 cancel、stop、savepoint、restore 
 “管理节点”模块展示 master 节点的系统监控信息。可以用它查看当前 master 侧运行状态和引擎暴露的资源信号。
 
 ![master.png](../../../images/ui/master.png)
+
+## 品牌定制
+
+Web UI 可以选择性地显示你自己的应用名称、Logo、标签页图标、颜色和字体,以替换 Apache SeaTunnel 的默认外观,无需重新构建。该功能默认关闭:没有下面所述的文件时,Web UI 保持官方的 Apache SeaTunnel 名称和 Logo。以这种方式定制的部署属于下游产品,不代表 Apache 软件基金会(ASF)的认可。
+
+引擎会把目录 `<seatunnel.home>/config/branding/` 通过 `/branding/` 对外提供,Web UI 从中读取 `branding.json`。请把该文件以及其中引用的图片放在这个目录下:
+
+```text
+config/
+  seatunnel.yaml
+  branding/
+    branding.json
+    acme-logo.svg
+```
+
+```json
+{
+  "token": {
+    "brandAppName": "Acme Data Platform",
+    "brandLogoUrl": "acme-logo.svg",
+    "brandLogoAlt": "Acme",
+    "brandLogoHeight": "36px",
+    "brandLogoMargin": "14px 0",
+    "brandLogoHref": "./",
+    "brandFaviconUrl": "acme-logo.svg",
+    "colorPrimary": "#2f6fed",
+    "fontFamily": "Helvetica, Arial, sans-serif"
+  }
+}
+```
+
+配置项沿用 Apache Superset 的主题 token(`THEME_DEFAULT`)命名,未列出的键会被忽略。
+
+| 配置项 | 说明 |
+|--------|------|
+| `brandAppName` | 显示在页头和浏览器标签页标题中的名称。 |
+| `brandLogoUrl` | 页头 Logo:`config/branding/` 内的文件名或相对路径、绝对路径、`http(s)://` 地址,或图片 `data:` URI(PNG、JPEG、GIF、WebP、SVG 或 ICO)。 |
+| `brandLogoAlt` | Logo 的替代文本。 |
+| `brandLogoHeight`、`brandLogoMargin` | Logo 的 CSS 高度和外边距,例如 `36px` 和 `14px 0`。页头自身保留左侧间距。 |
+| `brandLogoHref` | 点击 Logo 时打开的链接。使用 `./` 回到 Web UI 首页:相对链接在引擎部署于 `/console` 等上下文路径下时仍留在 UI 内,而 `/` 会跳出 UI。外部网站请使用 `https://` 地址。 |
+| `brandFaviconUrl` | 浏览器标签页图标,取值形式与 `brandLogoUrl` 相同。 |
+| `colorPrimary` | 主色,同时用于页头。十六进制(`#rgb`、`#rrggbb`、`#rrggbbaa`)或 `rgb()` / `rgba()`。 |
+| `colorInfo`、`colorSuccess`、`colorWarning`、`colorError` | 状态颜色,格式相同。 |
+| `fontUrls` | 需要加载的 `http(s)` 字体样式表地址列表。 |
+| `fontFamily` | CSS 字体族:字母、数字、空格、逗号、引号和连字符。 |
+
+说明:
+
+- 应用任何配置之前会先检查整个文件。只要有一个受支持的键无效(例如 `fontUrls` 不是地址列表),就不会使用 `branding.json` 中的任何内容,保持默认外观,原因会输出到浏览器控制台。
+- 没有 `config/branding/` 目录或 `branding.json` 时,Web UI 保持默认外观。
+- 启用自定义品牌后,Web UI 页脚始终显示 "Powered by Apache SeaTunnel",并链接到 <https://seatunnel.apache.org/>,以便用户仍能识别底层项目。该页脚无法关闭。
+- 品牌文件不会被缓存,修改后刷新页面即可生效,无需重启引擎;首次创建 `config/branding/` 目录同样无需重启。
+- `config/branding/` 中只提供 `branding.json` 和图片文件(PNG、JPEG、GIF、WebP、ICO、SVG,也可放在子目录中)。其他内容,如 HTML 或脚本、隐藏文件、其他 JSON 文件和目录列表,都会返回 404,`config/` 下的其他文件无法访问。响应带有 `X-Content-Type-Options: nosniff` 和严格的 `Content-Security-Policy`,因此直接打开图片也无法执行脚本。
+- 该路由遵循配置的 `context-path`;启用[基本认证](./security.md)后,品牌文件与 Web UI 的其他部分一样受其保护。
+- 使用外部 URL 配置的 Logo、图标或字体由每位用户的浏览器加载,浏览器需要能访问互联网;放在 `config/branding/` 中的文件则不需要。
 
 ## 下一步
 

@@ -26,8 +26,10 @@ import org.apache.seatunnel.shade.org.eclipse.jetty.servlet.ServletHolder;
 import org.apache.seatunnel.shade.org.eclipse.jetty.util.ssl.SslContextFactory;
 
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.SeaTunnelProperties;
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
 import org.apache.seatunnel.engine.server.rest.filter.BasicAuthFilter;
+import org.apache.seatunnel.engine.server.rest.filter.BrandingAssetFilter;
 import org.apache.seatunnel.engine.server.rest.filter.ExceptionHandlingFilter;
 import org.apache.seatunnel.engine.server.rest.filter.WebUiFragmentRedirectFilter;
 import org.apache.seatunnel.engine.server.rest.servlet.AllLogNameServlet;
@@ -63,10 +65,12 @@ import shade.org.apache.commons.lang3.StringUtils;
 import javax.servlet.DispatcherType;
 import javax.servlet.MultipartConfigElement;
 
+import java.io.File;
 import java.io.IOException;
 import java.net.DatagramSocket;
 import java.net.ServerSocket;
 import java.net.URL;
+import java.nio.file.Path;
 import java.util.EnumSet;
 
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_CHECKPOINT_HISTORY;
@@ -179,6 +183,42 @@ public class JettyService {
         return megabytes <= 0 ? -1L : megabytes * 1024L * 1024L;
     }
 
+    /**
+     * Static file servlet for {@code <configDir>/branding/}. It is mapped on {@code /branding/*}
+     * with {@code pathInfoOnly}, so its base is the branding folder itself and nothing else in the
+     * config directory can be reached. Files are never cached and directories are not listed.
+     */
+    static ServletHolder createBrandingServlet(File configDir) {
+        ServletHolder holder = new ServletHolder("branding", DefaultServlet.class);
+        holder.setInitParameter("resourceBase", realBrandingDir(configDir).toUri().toString());
+        holder.setInitParameter("pathInfoOnly", "true");
+        holder.setInitParameter("dirAllowed", "false");
+        holder.setInitParameter("welcomeServlets", "false");
+        holder.setInitParameter("cacheControl", "no-cache");
+        holder.setInitParameter("useFileMappedBuffer", "false");
+        return holder;
+    }
+
+    /**
+     * The branding folder with every symlink resolved (for example {@code /opt/seatunnel ->
+     * /opt/seatunnel-<version>}): Jetty answers 404 for files whose path goes through a symlink.
+     * {@code Path#toRealPath} is used because {@code File#getCanonicalFile} does not follow
+     * symlinks on Windows. A folder that does not exist yet is resolved through its parent, so it
+     * can be created later without a restart.
+     */
+    private static Path realBrandingDir(File configDir) {
+        Path brandingDir = configDir.toPath().resolve("branding");
+        try {
+            return brandingDir.toRealPath();
+        } catch (IOException e) {
+            try {
+                return configDir.toPath().toRealPath().resolve("branding");
+            } catch (IOException ignored) {
+                return brandingDir.toAbsolutePath();
+            }
+        }
+    }
+
     public void createJettyServer() {
 
         ServletContextHandler context = new ServletContextHandler(ServletContextHandler.SESSIONS);
@@ -212,6 +252,19 @@ public class JettyService {
         }
 
         context.addServlet(defaultServlet, "/");
+
+        // Optional UI branding: serves <seatunnel.home>/config/branding/ (branding.json plus the
+        // logo and favicon files it names). A missing folder just answers 404 and the UI keeps
+        // its default look.
+        File configDir =
+                new File(
+                        System.getProperty(SeaTunnelProperties.SEATUNNEL_HOME.getName(), ""),
+                        "config");
+        context.addFilter(
+                new FilterHolder(new BrandingAssetFilter()),
+                "/branding/*",
+                EnumSet.of(DispatcherType.REQUEST));
+        context.addServlet(createBrandingServlet(configDir), "/branding/*");
 
         ServletHolder overviewHolder = new ServletHolder(new OverviewServlet(nodeEngine));
         ServletHolder runningJobsHolder = new ServletHolder(new RunningJobsServlet(nodeEngine));
