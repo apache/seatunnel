@@ -59,6 +59,11 @@ public class Constant {
 
     public static final String IMAP_PENDING_JOB_CLEANUP = "engine_pendingJobCleanup";
 
+    /**
+     * @deprecated Use {@code EngineStateStoreNames.CONNECTOR_JAR_REF_COUNTERS} via the engine
+     *     state-store abstraction instead.
+     */
+    @Deprecated
     public static final String IMAP_CONNECTOR_JAR_REF_COUNTERS = "engine_connectorJarRefCounters";
 
     /**
