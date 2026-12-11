@@ -120,6 +120,24 @@ $SEATUNNEL_HOME/bin/seatunnel.sh --config job.conf --restore <job-id>
 $SEATUNNEL_HOME/bin/seatunnel.sh --config job.conf --restore-with-checkpoint <job-id>
 ```
 
+### 多管道作业中存在已完成的管道
+
+一个作业可以包含多个管道。若某个管道在同级管道仍在运行时正常结束，作业会保持 `RUNNING`，
+Savepoint 分发会跳过该管道：它已没有运行中的任务，其协调器按约定拒绝新的 Savepoint。它的最终
+completed-point 检查点会持久化到该作业下，作为"该管道确实已完成"的持久证明。
+
+恢复时不会再次部署该管道。显式 `SAVEPOINT` 恢复遇到既没有 Savepoint 状态、也没有该完成标记的
+管道会拒绝恢复，而不是把它当作新管道重启并重放源端已经投递的数据。普通检查点恢复
+（`--restore-with-checkpoint`）或 Master 切换会读取作业自身下该管道的最新状态；当该状态是完成
+标记时，管道保持已完成，后续 Savepoint 仍会跳过它。
+
+若作业的所有管道都已正常结束，Savepoint 请求没有参与方，会被报告为失败；此时作业的检查点数据
+由正常的终止清理删除，而不会像写成了 Savepoint 那样被保留。
+
+完成标记会在任何仍在运行的管道发出 Savepoint barrier 之前写入。若标记写入失败，该请求会在发出任何
+barrier 之前失败：作业恢复为 `RUNNING`，不会停止任何管道，调用方会收到该存储错误；待检查点存储恢复
+后可以重试同一个请求。
+
 ### Savepoint 路径结构
 
 Savepoint 是保存点类型的 Checkpoint：它写入上文配置的同一个 Checkpoint 存储中，位于所属作业的目录下

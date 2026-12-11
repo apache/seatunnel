@@ -4,6 +4,13 @@
 
 ## dev
 
+### Zeta：显式 Savepoint 恢复会拒绝既无 Savepoint 状态也无完成证明的管道
+
+- **影响范围**：使用 `--restore <job-id>`（显式 Savepoint）恢复的 Zeta 作业，且源作业存有 Checkpoint 数据，但至少一个管道没有 `SAVEPOINT` 状态，也没有完成标记。
+- **变更说明**：Savepoint 分发会跳过请求前已正常结束的管道，并把其最终的 completed-point Checkpoint 作为持久化的完成标记；恢复时会跳过该管道，而不是再次部署。若管道既没有 `SAVEPOINT` 状态也没有该完成标记，显式 Savepoint 恢复现在会直接报错，而不是把该管道当作新管道启动并重放源端可能已经投递的数据。此前会从零启动该管道。
+- **兼容性影响**：对于无法解释管道状态缺失的 Savepoint，`--restore <job-id>` 会失败；`--restore-with-checkpoint <job-id>` 仍可从作业最新 Checkpoint 恢复。包含所有管道状态的 Savepoint 不受影响。
+- **迁移指南**：源作业只有普通 Checkpoint、没有完整 Savepoint 状态时，请使用 `--restore-with-checkpoint <job-id>`；或先用当前版本重新生成 Savepoint 再恢复。
+
 ### 文件连接器：ORC ZSTD 输出需要兼容的读取器
 
 - **影响组件**：`connector-file-base` 及使用其 ORC 读写实现的文件连接器。

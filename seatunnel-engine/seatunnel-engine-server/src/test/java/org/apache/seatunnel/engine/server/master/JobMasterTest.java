@@ -35,6 +35,7 @@ import org.apache.seatunnel.engine.server.TestUtils;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCloseReason;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinator;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorState;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorStatus;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointException;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
@@ -426,6 +427,69 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
         Assertions.assertTrue(
                 isSavepointStartPreconditionFailure(jobMaster, savepointCompletionResult),
                 "all pre-start savepoint failures should keep the job retryable");
+    }
+
+    @Test
+    void testSavepointWithNoActivePipelineIsNotReportedAsSuccess() {
+        JobMaster.SavepointCompletionResult result =
+                JobMaster.waitSavepointCompleted(savepointFutures());
+
+        Assertions.assertFalse(
+                result.isCompleted(),
+                "a savepoint request with no participating pipeline must not be reported as completed");
+        Assertions.assertFalse(result.isAnyPipelineSuspended());
+        Assertions.assertEquals(1, result.getExceptions().size());
+        Assertions.assertEquals(
+                CheckpointCloseReason.NO_ACTIVE_PIPELINE_WHEN_SAVEPOINT,
+                ((CheckpointException) result.getExceptions().get(0)).getCheckpointFailureReason());
+    }
+
+    /**
+     * The savepoint fan-out writes the durable completion markers of the finished siblings before
+     * any active coordinator starts a barrier. A storage failure in that preparation step must be
+     * classified as a retryable pre-start failure: the job is restored to RUNNING and the caller
+     * gets the original error, instead of a job-wide stop of pipelines that never suspended.
+     */
+    @Test
+    void testSavepointFanOutFailureBeforeAnyBarrierKeepsTheJobRetryable() {
+        long jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
+        JobMaster jobMaster =
+                newJobMaster(
+                        jobId,
+                        "stream_fakesource_to_file.conf",
+                        "test_savepoint_fan_out_failure_before_barrier",
+                        false);
+
+        Exception injected = new java.io.IOException("injected marker store failure");
+        Object savepointCompletionResult =
+                JobMaster.SavepointCompletionResult.beforeAnyBarrier(injected);
+
+        Assertions.assertTrue(
+                isSavepointStartPreconditionFailure(jobMaster, savepointCompletionResult),
+                "a failure before any barrier was issued must keep the job retryable");
+        Optional<Exception> failureException =
+                getSavepointFailureException(jobMaster, savepointCompletionResult);
+        Assertions.assertTrue(failureException.isPresent());
+        Assertions.assertSame(
+                injected,
+                failureException.get(),
+                "the caller must receive the original preparation error");
+    }
+
+    @Test
+    void testSavepointCompletionRequiresEveryParticipantToSuspend() {
+        java.util.concurrent.CompletableFuture<CheckpointCoordinatorState> suspendedFuture =
+                new java.util.concurrent.CompletableFuture<>();
+        suspendedFuture.complete(
+                new CheckpointCoordinatorState(CheckpointCoordinatorStatus.SUSPEND, null));
+
+        JobMaster.SavepointCompletionResult result =
+                JobMaster.waitSavepointCompleted(
+                        savepointFutures(new PassiveCompletableFuture<>(suspendedFuture)));
+
+        Assertions.assertTrue(
+                result.isCompleted(),
+                "a savepoint request where every participating pipeline suspended is a successful savepoint");
     }
 
     private void assertCloseIdleTask(JobMaster jobMaster) {

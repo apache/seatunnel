@@ -1435,10 +1435,24 @@ public class JobMaster {
                     try {
                         physicalPlan.savepointJob();
                         PassiveCompletableFuture<CheckpointCoordinatorState>[]
-                                passiveCompletableFutures =
-                                        checkpointManager.triggerSavePointsAndWaitComplete();
-                        savepointCompletionResult =
-                                waitSavepointCompleted(passiveCompletableFutures);
+                                passiveCompletableFutures;
+                        try {
+                            passiveCompletableFutures =
+                                    checkpointManager.triggerSavePointsAndWaitComplete();
+                        } catch (Exception e) {
+                            // The fan-out failed before any coordinator started a barrier, for
+                            // example because the durable completion marker of a finished sibling
+                            // could not be stored. No pipeline suspended, so the job must be
+                            // restored to RUNNING and the caller gets the original error instead
+                            // of a job-wide stop of otherwise healthy pipelines.
+                            savepointCompletionResult =
+                                    SavepointCompletionResult.beforeAnyBarrier(e);
+                            passiveCompletableFutures = null;
+                        }
+                        if (passiveCompletableFutures != null) {
+                            savepointCompletionResult =
+                                    waitSavepointCompleted(passiveCompletableFutures);
+                        }
                         savepointCompleted = savepointCompletionResult.isCompleted();
                         Optional<Exception> failureException =
                                 getSavepointFailureException(savepointCompletionResult);
@@ -1451,7 +1465,7 @@ public class JobMaster {
                             if (isSavepointStartPreconditionFailure(savepointCompletionResult)) {
                                 LOGGER.info(
                                         String.format(
-                                                "Savepoint for Job %s (%s) could not start because the checkpoint coordinator is not ready; restore job status to RUNNING for retry.",
+                                                "Savepoint for Job %s (%s) could not start before any pipeline barrier was issued; restore job status to RUNNING for retry.",
                                                 jobImmutableInformation.getJobConfig().getName(),
                                                 jobImmutableInformation.getJobId()));
                                 restoreRunningAfterSavepointStartFailure();
@@ -1492,8 +1506,21 @@ public class JobMaster {
      * decision must therefore be based on the whole result set, not on whichever pipeline fails
      * first or appears first in the pipeline list.
      */
-    private SavepointCompletionResult waitSavepointCompleted(
+    @VisibleForTesting
+    static SavepointCompletionResult waitSavepointCompleted(
             PassiveCompletableFuture<CheckpointCoordinatorState>[] passiveCompletableFutures) {
+        if (passiveCompletableFutures.length == 0) {
+            // Every pipeline already ended cleanly, so no coordinator took part. allOf(empty)
+            // completes immediately and the loop below would leave savepointCompleted at true,
+            // reporting a savepoint that does not exist and skipping the failure path. Report the
+            // request as a retryable pre-start failure: no pipeline state changed, so the job is
+            // restored to RUNNING and the caller gets an explicit error instead of a fake success.
+            List<Exception> exceptions = new ArrayList<>(1);
+            exceptions.add(
+                    new CheckpointException(
+                            CheckpointCloseReason.NO_ACTIVE_PIPELINE_WHEN_SAVEPOINT));
+            return new SavepointCompletionResult(false, exceptions, false);
+        }
         try {
             CompletableFuture.allOf(passiveCompletableFutures).join();
         } catch (Exception e) {
@@ -1547,6 +1574,12 @@ public class JobMaster {
             return false;
         }
 
+        if (savepointCompletionResult.isBeforeAnyBarrier()) {
+            // The fan-out itself failed before a barrier was issued, so no pipeline state changed
+            // and the request stays retryable whatever the underlying storage error is.
+            return true;
+        }
+
         return savepointCompletionResult.getExceptions().stream()
                 .allMatch(this::isSavepointStartPreconditionException);
     }
@@ -1564,7 +1597,8 @@ public class JobMaster {
         CheckpointCloseReason failureReason =
                 ((CheckpointException) rootException).getCheckpointFailureReason();
         return failureReason == CheckpointCloseReason.TASK_NOT_ALL_READY_WHEN_SAVEPOINT
-                || failureReason == CheckpointCloseReason.CHECKPOINT_COORDINATOR_SHUTDOWN;
+                || failureReason == CheckpointCloseReason.CHECKPOINT_COORDINATOR_SHUTDOWN
+                || failureReason == CheckpointCloseReason.NO_ACTIVE_PIPELINE_WHEN_SAVEPOINT;
     }
 
     /**
@@ -1574,33 +1608,60 @@ public class JobMaster {
      * rejections. A single genuine checkpoint failure or already-suspended pipeline means some
      * pipeline state may have changed, so the job must use the stop fallback.
      */
-    private static class SavepointCompletionResult {
+    static class SavepointCompletionResult {
 
         private final boolean completed;
         private final List<Exception> exceptions;
         private final boolean anyPipelineSuspended;
+        private final boolean beforeAnyBarrier;
+
+        SavepointCompletionResult(
+                boolean completed, List<Exception> exceptions, boolean anyPipelineSuspended) {
+            this(completed, exceptions, anyPipelineSuspended, false);
+        }
 
         private SavepointCompletionResult(
-                boolean completed, List<Exception> exceptions, boolean anyPipelineSuspended) {
+                boolean completed,
+                List<Exception> exceptions,
+                boolean anyPipelineSuspended,
+                boolean beforeAnyBarrier) {
             this.completed = completed;
             this.exceptions = exceptions;
             this.anyPipelineSuspended = anyPipelineSuspended;
+            this.beforeAnyBarrier = beforeAnyBarrier;
         }
 
-        private boolean isCompleted() {
+        /**
+         * Outcome of a savepoint request whose fan-out failed before any coordinator started a
+         * barrier, for example because a durable completion marker could not be stored.
+         *
+         * <p>No pipeline suspended and no pipeline state changed, so the job has to be restored to
+         * RUNNING and the original error is reported to the caller.
+         */
+        static SavepointCompletionResult beforeAnyBarrier(Exception exception) {
+            List<Exception> exceptions = new ArrayList<>(1);
+            exceptions.add(exception);
+            return new SavepointCompletionResult(false, exceptions, false, true);
+        }
+
+        boolean isCompleted() {
             return completed;
         }
 
-        private Optional<Exception> getFirstException() {
+        Optional<Exception> getFirstException() {
             return exceptions.stream().findFirst();
         }
 
-        private List<Exception> getExceptions() {
+        List<Exception> getExceptions() {
             return exceptions;
         }
 
-        private boolean isAnyPipelineSuspended() {
+        boolean isAnyPipelineSuspended() {
             return anyPipelineSuspended;
+        }
+
+        boolean isBeforeAnyBarrier() {
+            return beforeAnyBarrier;
         }
     }
 

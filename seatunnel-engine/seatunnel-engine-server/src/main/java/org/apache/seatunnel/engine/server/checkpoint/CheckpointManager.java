@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.checkpoint;
 
+import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
+
 import org.apache.seatunnel.api.tracing.MDCTracer;
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
@@ -26,6 +28,7 @@ import org.apache.seatunnel.engine.common.utils.ExceptionUtil;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointIDCounter;
+import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
 import org.apache.seatunnel.engine.core.dag.actions.Action;
 import org.apache.seatunnel.engine.core.job.Job;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
@@ -47,6 +50,7 @@ import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
 import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
+import org.apache.seatunnel.engine.server.task.record.Barrier;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 import org.apache.seatunnel.engine.server.utils.CheckpointRestoreUtils;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
@@ -57,9 +61,13 @@ import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -82,6 +90,29 @@ public class CheckpointManager {
      * value: the checkpoint coordinator of the pipeline;
      */
     private final Map<Integer, CheckpointCoordinator> coordinatorMap;
+
+    /**
+     * Pipelines that had already completed cleanly when the current savepoint was triggered.
+     *
+     * <p>A completed coordinator rejects {@code startSavepoint()} by contract, so the savepoint
+     * fan-out skips it. The job-level savepoint-end check still has to count that pipeline as
+     * satisfied, otherwise a terminal cleanup would treat the savepoint as incomplete and delete
+     * the data written by the pipelines that did take one.
+     */
+    private volatile Set<Integer> completedPipelineIdsBeforeSavepoint = Collections.emptySet();
+
+    /**
+     * Pipelines that had already completed cleanly when the savepoint this job is restored from was
+     * taken.
+     *
+     * <p>A savepoint only stores state for the pipelines that were still running: the fan-out skips
+     * a cleanly completed pipeline, and a failed or cancelled one makes the savepoint fail. A
+     * pipeline of a successfully savepointed job that has no savepoint state is therefore only
+     * restored as finished when the savepoint recorded it with the durable completion marker
+     * persisted by {@link #persistCompletedPipelineMarkers(Set)}; without that proof the restore
+     * fails closed instead of running the pipeline again.
+     */
+    private final Set<Integer> completedPipelineIdsBeforeRestore = ConcurrentHashMap.newKeySet();
 
     private final CheckpointStorage checkpointStorage;
 
@@ -166,7 +197,21 @@ public class CheckpointManager {
                                     try {
                                         idCounter.start();
                                         PipelineState pipelineState = null;
-                                        if (checkpointConfig.isCheckpointEnable() && isRestoreJob) {
+                                        // Periodic checkpointing and a user-requested savepoint
+                                        // are independent: a BATCH job without
+                                        // 'checkpoint.interval' never checkpoints by itself, but a
+                                        // stop-with-savepoint request is still stored by
+                                        // CheckpointCoordinator#startSavepoint. The restore base
+                                        // must therefore be loaded whenever checkpoint data can
+                                        // exist for this job, not only when periodic checkpoints
+                                        // are enabled; otherwise the stored savepoint and the
+                                        // completion markers of finished sibling pipelines are
+                                        // ignored and the restored job deploys them again.
+                                        boolean canRestoreCheckpointData =
+                                                isRestoreJob
+                                                        && (checkpointConfig.isCheckpointEnable()
+                                                                || restoreSourceJobId != null);
+                                        if (canRestoreCheckpointData) {
                                             if (masterFailoverRestore) {
                                                 pipelineState =
                                                         checkpointStorage
@@ -187,12 +232,62 @@ public class CheckpointManager {
                                             }
                                             if (pipelineState != null) {
                                                 long checkpointId = pipelineState.getCheckpointId();
-                                                idCounter.setCount(checkpointId + 1);
+                                                // A completed-point checkpoint carries the
+                                                // pre-close
+                                                // barrier id, which is not a counter position. It
+                                                // is
+                                                // the completion marker of a pipeline that already
+                                                // finished, so it must not advance the counter (and
+                                                // must not overflow it).
+                                                if (checkpointId
+                                                        < Barrier.PREPARE_CLOSE_BARRIER_ID) {
+                                                    idCounter.setCount(checkpointId + 1);
+                                                } else if (deserializeCheckpoint(pipelineState)
+                                                                .getCheckpointType()
+                                                        == CheckpointType.COMPLETED_POINT_TYPE) {
+                                                    // The loaded state is the durable completion
+                                                    // marker of a pipeline that finished cleanly
+                                                    // before a savepoint. On a master switch the
+                                                    // marker is found through this job's own
+                                                    // namespace instead of the savepoint source, so
+                                                    // the skip decision has to be rebuilt from it:
+                                                    // otherwise the restored job deploys the
+                                                    // finished sibling again and a later savepoint
+                                                    // includes it.
+                                                    completedPipelineIdsBeforeRestore.add(
+                                                            plan.getPipelineId());
+                                                }
                                                 log.info(
                                                         "pipeline({}) restore with {} on checkpointId({})",
                                                         plan.getPipelineId(),
                                                         restoreMode,
                                                         checkpointId);
+                                            } else if (restoreMode == RestoreMode.SAVEPOINT
+                                                    && restoreSourceJobId != null
+                                                    && savepointSourceHasStoredState(
+                                                            restoreSourceJobId)) {
+                                                // The savepoint holds no state for this pipeline.
+                                                // That
+                                                // is only valid for a pipeline that finished
+                                                // cleanly
+                                                // before the savepoint, which the savepoint fan-out
+                                                // recorded with a durable completion marker.
+                                                // Anything
+                                                // else is unexplained state loss and must not be
+                                                // restored as a fresh pipeline: that would replay
+                                                // data
+                                                // the source job already delivered.
+                                                // A source job that stores no checkpoint at all
+                                                // cannot explain any state loss either way, so the
+                                                // guard is not applied to that degenerate input.
+                                                if (!markPipelineCompletedBeforeSavepoint(
+                                                        restoreSourceJobId, plan.getPipelineId())) {
+                                                    throw new IllegalStateException(
+                                                            String.format(
+                                                                    "Pipeline %s of savepoint source job %s has neither savepoint state nor a completed-before-savepoint marker; refusing to restore it as a new pipeline.",
+                                                                    plan.getPipelineId(),
+                                                                    restoreSourceJobId));
+                                                }
                                             }
                                         }
                                         return new CheckpointCoordinator(
@@ -235,6 +330,66 @@ public class CheckpointManager {
                 .orElse(null);
     }
 
+    /**
+     * Returns whether the savepoint source job stores at least one checkpoint.
+     *
+     * <p>A restore can only classify a pipeline missing from the savepoint when the savepoint
+     * itself has state. A source job that stores no checkpoint at all gives no evidence that any
+     * pipeline state was lost, so the fail-closed guard must not turn that degenerate input into a
+     * hard restore failure; the pipeline is restored the way it was before the guard existed.
+     *
+     * @return whether the source job has at least one stored checkpoint
+     */
+    private boolean savepointSourceHasStoredState(Long sourceJobId) throws Exception {
+        List<PipelineState> storedCheckpoints =
+                checkpointStorage.getLatestCheckpoint(String.valueOf(sourceJobId));
+        if (storedCheckpoints == null || storedCheckpoints.isEmpty()) {
+            log.warn(
+                    "savepoint source job {} stores no checkpoint; the missing savepoint state of this pipeline cannot be classified as unexplained state loss",
+                    sourceJobId);
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Records a pipeline of the savepoint source job that finished cleanly before that savepoint.
+     *
+     * <p>The savepoint fan-out skips only cleanly completed pipelines and a failed or cancelled
+     * pipeline fails the request, so a successful savepoint has no state for a pipeline that is not
+     * in the savepoint but did finish. The proof is the durable completion marker written by {@link
+     * #persistCompletedPipelineMarkers(Set)}: the pipeline's final completed-point checkpoint. An
+     * absent savepoint state without that marker is not explained and must not be restored.
+     *
+     * @return whether the missing savepoint state is explained by the durable marker
+     */
+    private boolean markPipelineCompletedBeforeSavepoint(Long sourceJobId, int pipelineId)
+            throws Exception {
+        PipelineState latestCheckpoint =
+                checkpointStorage.getLatestCheckpointByJobIdAndPipelineId(
+                        String.valueOf(sourceJobId), String.valueOf(pipelineId));
+        if (latestCheckpoint == null) {
+            return false;
+        }
+        if (deserializeCheckpoint(latestCheckpoint).getCheckpointType()
+                != CheckpointType.COMPLETED_POINT_TYPE) {
+            return false;
+        }
+        completedPipelineIdsBeforeRestore.add(pipelineId);
+        log.info(
+                "pipeline({}) completed cleanly before the savepoint it is restored from; the restored job will not deploy it again",
+                pipelineId);
+        return true;
+    }
+
+    /**
+     * Returns whether the pipeline had already completed cleanly when the savepoint this job is
+     * restored from was taken, so the restored job must not run it again.
+     */
+    public boolean isCompletedBeforeRestore(int pipelineId) {
+        return completedPipelineIdsBeforeRestore.contains(pipelineId);
+    }
+
     private CompletedCheckpoint deserializeCheckpoint(PipelineState pipelineState) {
         try {
             return serializer.deserialize(pipelineState.getStates(), CompletedCheckpoint.class);
@@ -249,7 +404,7 @@ public class CheckpointManager {
      */
     @SuppressWarnings("unchecked")
     public PassiveCompletableFuture<CompletedCheckpoint>[] triggerSavePoints() {
-        return MDCTracer.tracing(coordinatorMap.values().parallelStream())
+        return MDCTracer.tracing(selectSavepointCoordinators().values().stream().parallel())
                 .map(CheckpointCoordinator::startSavepoint)
                 .toArray(PassiveCompletableFuture[]::new);
     }
@@ -261,9 +416,119 @@ public class CheckpointManager {
     @SuppressWarnings("unchecked")
     public PassiveCompletableFuture<CheckpointCoordinatorState>[]
             triggerSavePointsAndWaitComplete() {
-        return MDCTracer.tracing(coordinatorMap.values().parallelStream())
+        return MDCTracer.tracing(selectSavepointCoordinators().values().stream().parallel())
                 .map(CheckpointCoordinator::startSavepointAndWaitComplete)
                 .toArray(PassiveCompletableFuture[]::new);
+    }
+
+    /**
+     * Selects the coordinators that take part in a savepoint request of this job and records the
+     * pipelines the request skips.
+     *
+     * <p>A pipeline can finish while its siblings are still running, which keeps the job RUNNING.
+     * Its coordinator is cleanly completed and rejects {@code startSavepoint()} with {@code
+     * CHECKPOINT_COORDINATOR_SHUTDOWN} by contract, so it must not take part in the fan-out:
+     * otherwise one cleanly finished pipeline turns a legitimate savepoint of the remaining
+     * pipelines into a job-level failure that force-stops them. A failed or cancelled pipeline is
+     * deliberately not skipped: it still has to make the request fail.
+     *
+     * <p>A skipped pipeline has no savepoint state, so its final completed-point checkpoint is
+     * persisted as the durable explanation of that absence. A restore accepts the missing state
+     * only when that proof exists.
+     *
+     * @return the coordinators that have to take part in the request
+     */
+    @VisibleForTesting
+    Map<Integer, CheckpointCoordinator> selectSavepointCoordinators() {
+        Map<Integer, CheckpointCoordinator> activeCoordinators = activeCoordinatorsForSavepoint();
+        if (activeCoordinators.isEmpty()) {
+            // Every pipeline already ended cleanly, so this request cannot produce a savepoint
+            // and the caller reports it as a failure. Do not publish a skip set or durable
+            // markers: they would claim a savepoint that never happened and make
+            // isSavePointEnd() report a completed savepoint, which keeps the job's checkpoint
+            // data alive through terminal cleanup.
+            completedPipelineIdsBeforeSavepoint = Collections.emptySet();
+            return activeCoordinators;
+        }
+        Set<Integer> completedPipelineIds = new HashSet<>(coordinatorMap.keySet());
+        completedPipelineIds.removeAll(activeCoordinators.keySet());
+        completedPipelineIdsBeforeSavepoint = completedPipelineIds;
+        try {
+            ExceptionUtil.sneaky(() -> persistCompletedPipelineMarkers(completedPipelineIds));
+        } catch (Exception e) {
+            // The markers are written before any active coordinator starts a barrier, so this
+            // request can still be retried. It must not leave the skip set behind: isSavePointEnd()
+            // would then report a completed savepoint for a job that keeps running.
+            completedPipelineIdsBeforeSavepoint = Collections.emptySet();
+            ExceptionUtil.sneakyThrow(e);
+            throw new IllegalStateException("unreachable", e);
+        }
+        return activeCoordinators;
+    }
+
+    /**
+     * Persists the durable completion proof of the pipelines a savepoint skips.
+     *
+     * <p>The regular checkpoint finalization never writes a completed-point checkpoint, so a
+     * pipeline that finished cleanly has no record explaining why a savepoint does not contain its
+     * state. Writing its final checkpoint under this job makes that explanation durable: {@link
+     * #markPipelineCompletedBeforeSavepoint(Long, int)} accepts the missing savepoint state only
+     * when this proof exists, so a restore never runs such a pipeline again on a guess.
+     *
+     * @param pipelineIds pipelines the savepoint fan-out skips
+     */
+    @VisibleForTesting
+    void persistCompletedPipelineMarkers(Set<Integer> pipelineIds) throws Exception {
+        for (Integer pipelineId : pipelineIds) {
+            CheckpointCoordinator coordinator = coordinatorMap.get(pipelineId);
+            if (coordinator == null) {
+                continue;
+            }
+            CompletedCheckpoint completedCheckpoint = coordinator.getLatestCompletedCheckpoint();
+            if (completedCheckpoint == null
+                    || completedCheckpoint.getCheckpointType()
+                            != CheckpointType.COMPLETED_POINT_TYPE) {
+                continue;
+            }
+            checkpointStorage.storeCheckPoint(
+                    PipelineState.builder()
+                            .jobId(String.valueOf(jobId))
+                            .pipelineId(pipelineId)
+                            .checkpointId(completedCheckpoint.getCheckpointId())
+                            .states(serializer.serialize(completedCheckpoint))
+                            .build());
+            log.info(
+                    "persisted the completion marker of pipeline({}) that finished before this savepoint, job id: {}",
+                    pipelineId,
+                    jobId);
+        }
+    }
+
+    /**
+     * Selects the coordinators that have to take part in a savepoint request.
+     *
+     * <p>Only a pipeline that completed without error can be skipped: it already ended and its
+     * coordinator rejects a savepoint by contract. A pipeline that failed or was cancelled may also
+     * have a final checkpoint, but it must still take part so the savepoint is reported as failed
+     * instead of silently succeeding. The returned map is empty when every pipeline already ended
+     * cleanly, and the caller has to report that request as a non-success.
+     */
+    static Map<Integer, CheckpointCoordinator> savepointCoordinators(
+            Map<Integer, CheckpointCoordinator> coordinators) {
+        return coordinators.entrySet().stream()
+                .filter(entry -> !entry.getValue().isCleanlyCompleted())
+                .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+    }
+
+    /**
+     * Coordinators that take part in a savepoint request of this job, excluding the pipelines that
+     * already completed cleanly before the savepoint this job was restored from.
+     */
+    private Map<Integer, CheckpointCoordinator> activeCoordinatorsForSavepoint() {
+        Map<Integer, CheckpointCoordinator> activeCoordinators =
+                savepointCoordinators(coordinatorMap);
+        completedPipelineIdsBeforeRestore.forEach(activeCoordinators::remove);
+        return activeCoordinators;
     }
 
     public void reportedPipelineRunning(int pipelineId, boolean alreadyStarted) {
@@ -422,10 +687,18 @@ public class CheckpointManager {
     }
 
     public boolean isSavePointEnd() {
-        return coordinatorMap.values().stream()
-                .map(CheckpointCoordinator::isEndOfSavePoint)
-                .reduce((v1, v2) -> v1 && v2)
-                .orElse(false);
+        if (coordinatorMap.isEmpty()) {
+            return false;
+        }
+        // A pipeline that finished before the savepoint was triggered has no savepoint of its
+        // own and never will; it counts as satisfied because it was already complete when the
+        // savepoint started. Pipelines that took part still have to end with a savepoint.
+        return coordinatorMap.entrySet().stream()
+                .allMatch(
+                        entry ->
+                                entry.getValue().isEndOfSavePoint()
+                                        || completedPipelineIdsBeforeSavepoint.contains(
+                                                entry.getKey()));
     }
 
     public boolean isPipelineSavePointEnd(PipelineLocation pipelineLocation) {

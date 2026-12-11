@@ -390,7 +390,10 @@ public class ForceStopDuringPartialSavepointIT {
                 "pipeline-2 must not expose a savepoint that was never acknowledged");
 
         // A client savepoint restore of that job must be rejected before any job is submitted: the
-        // pipeline count of the stored savepoint set does not match the job's pipelines.
+        // pipeline whose barrier never completed has no stored state and no completion marker, so
+        // the engine refuses to restore it as a fresh pipeline. A savepoint legitimately holds
+        // fewer entries than the job has pipelines, so the rejection is per pipeline and no longer
+        // compares the entry count with the source count.
         JobConfig restoreJobConfig = new JobConfig();
         restoreJobConfig.setName(testCaseName);
         ClientJobExecutionEnvironment restoreEnvironment =
@@ -402,10 +405,24 @@ public class ForceStopDuringPartialSavepointIT {
                         "restoring a half-done savepoint must be rejected");
         String restoreMessage = flattenMessages(restoreFailure);
         log.info("Savepoint restore rejected with: {}", restoreMessage);
+        int storedPipelineId = retainedSavepoints.get(0).getPipelineId();
+        int missingPipelineId = storedPipelineId == 1 ? 2 : 1;
         Assertions.assertTrue(
-                restoreMessage.contains("pipeline checkpoints must be equal"),
+                restoreMessage.contains(
+                        "has neither savepoint state nor a completed-before-savepoint marker"),
                 "the restore must be rejected by the per-pipeline savepoint completeness check,"
                         + " but failed with: "
+                        + restoreMessage);
+        Assertions.assertTrue(
+                restoreMessage.contains(
+                        "Pipeline " + missingPipelineId + " of savepoint source job " + jobId),
+                "the rejection must name the pipeline without stored state and the savepoint source"
+                        + " job, but failed with: "
+                        + restoreMessage);
+        Assertions.assertTrue(
+                restoreMessage.contains("java.lang.IllegalStateException"),
+                "the rejection must keep its original failure type (IllegalStateException), but"
+                        + " failed with: "
                         + restoreMessage);
 
         Assertions.assertEquals(
