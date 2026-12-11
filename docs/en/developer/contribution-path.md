@@ -151,6 +151,8 @@ The workflow selects jobs as follows:
 - pushes in the Apache repository to `dev`, `main`, `master`, and numeric release branches such as `2.3.13-release` force the full API-triggered backend matrix
 - broad API-impacting changes, including API, core, common, format, transform, translation, and root build changes, trigger the full API matrix
 - connector-only changes use changed-module detection to select integration-test shards; when the unit-test job is selected, it still verifies all modules
+- connector integration tests run as the single `connector-it` matrix job (JDK 11 and 17 legs for the all-connectors, JDBC, dedicated-connector, and updated-modules shards); the `changes` job emits only the selected legs, so unselected shards never consume a runner, and a failed leg still fails the `Build` check
+- every matrix job sets `max-parallel` to stay within the ASF GitHub Actions limit of 20 concurrent jobs (15 recommended across matrices): in a full run the jobs after `sanity-check` peak at 20 concurrent jobs (7 singletons plus 13 matrix-capped legs, where the cap limits simultaneous legs rather than how many legs are created), and `tools/update_modules_check` tests enforce the budget
 - engine changes keep their existing engine and connector integration-test paths
 - fork pushes that only change `.github/workflows/**`, `tools/update_modules_check/**`, `seatunnel-dist/**`, or `bin/install-plugin.sh` do not trigger every connector integration-test shard by themselves; the full unit-test job can still run when a changed module requires it
 - if the CI scope helper fails or returns an invalid result, the workflow falls back to full API coverage

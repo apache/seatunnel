@@ -84,6 +84,119 @@ STANDALONE_MODULE_PATHS = (
 )
 
 
+def _connector_fixed_shard(name, module, timeout, trigger=True, all_zeta=False, retry=False):
+    shard = {"name": name, "kind": "fixed", "modules": ":" + module, "timeout": timeout}
+    if trigger:
+        shard["trigger_module"] = module
+    if all_zeta:
+        shard["all_zeta"] = "true"
+    if retry:
+        shard["retry"] = "true"
+    return shard
+
+
+def _connector_all_shard(index, timeout):
+    return {
+        "name": f"all-{index + 1}",
+        "kind": "all",
+        "index": index,
+        "timeout": timeout,
+        "all_zeta": "true",
+    }
+
+
+def _connector_updated_shard(index):
+    return {
+        "name": f"updated-part-{index + 1}",
+        "kind": "updated",
+        "index": index,
+        "timeout": 300,
+    }
+
+
+# Single definition of the connector-it matrix shards in backend.yml, ordered
+# by timeout descending so the longest legs are created first. kind=all shards
+# re-derive their modules with build_sub_it_modules (index), kind=fixed runs
+# modules directly, and kind=updated re-derives its modules with
+# build_sub_update_it_modules (index). trigger_module is the it-modules token
+# that selects a dedicated shard on a scoped change; all_zeta opts a leg into
+# the RUN_ALL_CONTAINER/RUN_ZETA_CONTAINER filtering that the all-connectors,
+# JDBC, Iceberg and HBase jobs used to set at job level.
+CONNECTOR_IT_SHARDS = (
+    *(_connector_updated_shard(index) for index in range(8)),
+    _connector_fixed_shard("mysql-cdc", "connector-cdc-mysql-e2e", 240),
+    _connector_fixed_shard("kafka", "connector-kafka-e2e", 210),
+    _connector_fixed_shard("oracle-cdc", "connector-cdc-oracle-e2e", 210, retry=True),
+    _connector_fixed_shard("redis", "connector-redis-e2e", 210),
+    _connector_all_shard(2, 180),
+    _connector_all_shard(3, 180),
+    _connector_all_shard(6, 180),
+    _connector_fixed_shard(
+        "jdbc-ddl", "connector-jdbc-e2e-ddl", 180, trigger=False, all_zeta=True
+    ),
+    _connector_fixed_shard("elasticsearch", "connector-elasticsearch-e2e", 180),
+    _connector_fixed_shard("doris", "connector-doris-e2e", 180),
+    _connector_fixed_shard("paimon", "connector-paimon-e2e", 180),
+    _connector_fixed_shard("sensorsdata", "connector-sensorsdata-e2e", 180),
+    _connector_all_shard(0, 150),
+    _connector_all_shard(1, 150),
+    _connector_all_shard(4, 150),
+    _connector_all_shard(5, 150),
+    _connector_fixed_shard(
+        "jdbc-part-1", "connector-jdbc-e2e-part-1", 150, trigger=False, all_zeta=True
+    ),
+    _connector_fixed_shard(
+        "iceberg", "connector-iceberg-e2e", 150, all_zeta=True
+    ),
+    _connector_fixed_shard("hbase", "connector-hbase-e2e", 150, all_zeta=True),
+    _connector_fixed_shard("file-local", "connector-file-local-e2e", 150),
+    *(
+        _connector_fixed_shard(
+            f"jdbc-part-{part}",
+            f"connector-jdbc-e2e-part-{part}",
+            120,
+            trigger=False,
+            all_zeta=True,
+        )
+        for part in range(2, 8)
+    ),
+    _connector_fixed_shard("amazonsqs", "connector-amazonsqs-e2e", 120),
+    _connector_fixed_shard("google-pubsub", "connector-google-pubsub-e2e", 120),
+    _connector_fixed_shard("rocketmq", "connector-rocketmq-e2e", 120),
+    _connector_fixed_shard("file-sftp", "connector-file-sftp-e2e", 120),
+    _connector_fixed_shard("kudu", "connector-kudu-e2e", 90),
+)
+
+
+def build_connector_it_legs(api, engine, it_modules, updated_shards):
+    """Expand the connector-it shards selected by the changes outputs.
+
+    Full API/engine runs select every non-updated shard. Scoped runs select
+    dedicated shards whose trigger_module is in it_modules and updated shards
+    whose part token is in updated_shards. Each selected shard expands to one
+    leg per JDK, so unselected shards never consume a runner.
+    """
+    full = api == "true" or engine == "true"
+    module_names = set(json.loads(it_modules)) if it_modules else set()
+    shard_tokens = set(json.loads(updated_shards)) if updated_shards else set()
+    legs = []
+    for shard in CONNECTOR_IT_SHARDS:
+        if full:
+            selected = shard["kind"] != "updated"
+        elif shard["kind"] == "updated":
+            selected = shard["name"][len("updated-"):] in shard_tokens
+        else:
+            selected = shard.get("trigger_module") in module_names
+        if selected:
+            for java in ("11", "17"):
+                legs.append({**shard, "java": java})
+    return legs
+
+
+def get_connector_it_legs(api, engine, it_modules, updated_shards):
+    print(json.dumps(build_connector_it_legs(api, engine, it_modules, updated_shards)))
+
+
 def build_standalone_modules(files):
     modules = []
     for file in json.loads(files):
@@ -364,6 +477,8 @@ def main(argv):
         get_sub_update_it_modules(argv[2], argv[3], argv[4])
     elif argv[1] == "sub_update_it_shards":
         get_sub_update_it_shards(argv[2], argv[3])
+    elif argv[1] == "connector_it_legs":
+        get_connector_it_legs(argv[2], argv[3], argv[4], argv[5])
 
 
 if __name__ == "__main__":

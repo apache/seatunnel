@@ -160,6 +160,7 @@ jobs:
             || (steps.filter.outputs.api == 'false' && (steps.ut-modules.outputs.modules || '[]') != '[]') }}
       it-modules: ${{ steps.it-modules.outputs.modules || '[]' }}
       updated-it-shards: ${{ steps.updated-it-shards.outputs.shards || '[]' }}
+      connector-it-legs: ${{ steps.connector-it-legs.outputs.legs || '[]' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -504,13 +505,30 @@ jobs:
         env:
           IT_MODULES: ${{ steps.it-modules.outputs.modules }}
         run: |
-          # Only start the updated-modules-integration-test-part-N jobs that have modules to test.
+          # Only select the updated-modules shards that have modules to test.
           if ! shards=$(python tools/update_modules_check/update_modules_check.py sub_update_it_shards "$IT_MODULES" 8); then
             echo "::warning::Could not compute updated integration test shards; running all shards"
             shards='["part-1","part-2","part-3","part-4","part-5","part-6","part-7","part-8"]'
           fi
           echo "$shards"
           echo "shards=$shards" >> "$GITHUB_OUTPUT"
+
+      - name: Make connector integration test legs
+        id: connector-it-legs
+        env:
+          API: ${{ steps.filter.outputs.api }}
+          ENGINE: ${{ steps.filter.outputs.engine }}
+          IT_MODULES: ${{ steps.it-modules.outputs.modules || '[]' }}
+          UPDATED_IT_SHARDS: ${{ steps.updated-it-shards.outputs.shards || '[]' }}
+        run: |
+          # Expand only the selected connector-it shards so unselected shards
+          # never consume a runner; connector_it_legs owns the selection rules.
+          if ! legs=$(python tools/update_modules_check/update_modules_check.py connector_it_legs "$API" "$ENGINE" "$IT_MODULES" "$UPDATED_IT_SHARDS"); then
+            echo "::warning::Could not compute connector-it legs; running the full connector set"
+            legs=$(python tools/update_modules_check/update_modules_check.py connector_it_legs "true" "$ENGINE" "[]" "[]")
+          fi
+          echo "$legs"
+          echo "legs=$legs" >> "$GITHUB_OUTPUT"
 
   helm-chart-check:
     name: Check Helm Chart
@@ -646,6 +664,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         java: [ '11', '17' ]
         os: [ 'ubuntu-latest', 'windows-latest' ]
@@ -724,6 +743,7 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         java: [ '11', '17' ]
         os: [ 'ubuntu-latest' ]
@@ -757,6 +777,7 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         java: [ '11', '17' ]
         os: [ 'ubuntu-latest' ]
@@ -801,329 +822,13 @@ jobs:
       - name: Check benchmark tools
         run: python3 -m unittest discover -s tools/benchmarks -p 'test_*.py'
 
-  updated-modules-integration-test-part-1:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'false' && needs.changes.outputs.engine == 'false' && needs.changes.outputs.it-modules != '[]' && contains(fromJSON(needs.changes.outputs.updated-it-shards), 'part-1')
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 300
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run updated modules integration test (part-1)
-        run: |
-          sub_modules=$(python tools/update_modules_check/update_modules_check.py sub_update_it_module "$IT_MODULES" 8 0)
-          if [ ! -z $sub_modules ]; then
-            echo $sub_modules
-            ./mvnw -T 1 -B verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl $sub_modules -am -Pci
-          else
-            echo "sub modules is empty, skipping"
-          fi
-        env:
-          IT_MODULES: ${{ needs.changes.outputs.it-modules }}
-          MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-
-  updated-modules-integration-test-part-2:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'false' && needs.changes.outputs.engine == 'false' && needs.changes.outputs.it-modules != '[]' && contains(fromJSON(needs.changes.outputs.updated-it-shards), 'part-2')
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 300
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run updated modules integration test (part-2)
-        run: |
-          sub_modules=$(python tools/update_modules_check/update_modules_check.py sub_update_it_module "$IT_MODULES" 8 1)
-          if [ ! -z $sub_modules ]; then
-            echo $sub_modules
-            ./mvnw -T 1 -B verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl $sub_modules -am -Pci
-          else
-            echo "sub modules is empty, skipping"
-          fi
-        env:
-          IT_MODULES: ${{ needs.changes.outputs.it-modules }}
-          MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-
-  updated-modules-integration-test-part-3:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'false' && needs.changes.outputs.engine == 'false' && needs.changes.outputs.it-modules != '[]' && contains(fromJSON(needs.changes.outputs.updated-it-shards), 'part-3')
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 300
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run updated modules integration test (part-3)
-        run: |
-          sub_modules=$(python tools/update_modules_check/update_modules_check.py sub_update_it_module "$IT_MODULES" 8 2)
-          if [ ! -z $sub_modules ]; then
-            echo $sub_modules
-            ./mvnw -T 1 -B verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl $sub_modules -am -Pci
-          else
-            echo "sub modules is empty, skipping"
-          fi
-        env:
-          IT_MODULES: ${{ needs.changes.outputs.it-modules }}
-          MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-
-  updated-modules-integration-test-part-4:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'false' && needs.changes.outputs.engine == 'false' && needs.changes.outputs.it-modules != '[]' && contains(fromJSON(needs.changes.outputs.updated-it-shards), 'part-4')
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 300
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run updated modules integration test (part-4)
-        run: |
-          sub_modules=$(python tools/update_modules_check/update_modules_check.py sub_update_it_module "$IT_MODULES" 8 3)
-          if [ ! -z $sub_modules ]; then
-            echo $sub_modules
-            ./mvnw -T 1 -B verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl $sub_modules -am -Pci
-          else
-            echo "sub modules is empty, skipping"
-          fi
-        env:
-          IT_MODULES: ${{ needs.changes.outputs.it-modules }}
-          MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-  updated-modules-integration-test-part-5:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'false' && needs.changes.outputs.engine == 'false' && needs.changes.outputs.it-modules != '[]' && contains(fromJSON(needs.changes.outputs.updated-it-shards), 'part-5')
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 300
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run updated modules integration test (part-5)
-        run: |
-          sub_modules=$(python tools/update_modules_check/update_modules_check.py sub_update_it_module "$IT_MODULES" 8 4)
-          if [ ! -z $sub_modules ]; then
-            echo $sub_modules
-            ./mvnw -T 1 -B verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl $sub_modules -am -Pci
-          else
-            echo "sub modules is empty, skipping"
-          fi
-        env:
-          IT_MODULES: ${{ needs.changes.outputs.it-modules }}
-          MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-  updated-modules-integration-test-part-6:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'false' && needs.changes.outputs.engine == 'false' && needs.changes.outputs.it-modules != '[]' && contains(fromJSON(needs.changes.outputs.updated-it-shards), 'part-6')
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 300
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run updated modules integration test (part-6)
-        run: |
-          sub_modules=$(python tools/update_modules_check/update_modules_check.py sub_update_it_module "$IT_MODULES" 8 5)
-          if [ ! -z $sub_modules ]; then
-            echo $sub_modules
-            ./mvnw -T 1 -B verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl $sub_modules -am -Pci
-          else
-            echo "sub modules is empty, skipping"
-          fi
-        env:
-          IT_MODULES: ${{ needs.changes.outputs.it-modules }}
-          MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-  updated-modules-integration-test-part-7:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'false' && needs.changes.outputs.engine == 'false' && needs.changes.outputs.it-modules != '[]' && contains(fromJSON(needs.changes.outputs.updated-it-shards), 'part-7')
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 300
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run updated modules integration test (part-7)
-        run: |
-          sub_modules=$(python tools/update_modules_check/update_modules_check.py sub_update_it_module "$IT_MODULES" 8 6)
-          if [ ! -z $sub_modules ]; then
-            echo $sub_modules
-            ./mvnw -T 1 -B verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl $sub_modules -am -Pci
-          else
-            echo "sub modules is empty, skipping"
-          fi
-        env:
-          IT_MODULES: ${{ needs.changes.outputs.it-modules }}
-          MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-
-  updated-modules-integration-test-part-8:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'false' && needs.changes.outputs.engine == 'false' && needs.changes.outputs.it-modules != '[]' && contains(fromJSON(needs.changes.outputs.updated-it-shards), 'part-8')
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 300
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run updated modules integration test (part-8)
-        run: |
-          sub_modules=$(python tools/update_modules_check/update_modules_check.py sub_update_it_module "$IT_MODULES" 8 7)
-          if [ ! -z $sub_modules ]; then
-            echo $sub_modules
-            ./mvnw -T 1 -B verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl $sub_modules -am -Pci
-          else
-            echo "sub modules is empty, skipping"
-          fi
-        env:
-          IT_MODULES: ${{ needs.changes.outputs.it-modules }}
-          MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-
   engine-v2-it:
     needs: [ changes, sanity-check ]
     if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true' || needs.changes.outputs.engine-e2e == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         java: [ '11', '17' ]
         os: [ 'ubuntu-latest' ]
@@ -1155,6 +860,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         java: [ '11', '17' ]
         os: [ 'ubuntu-latest' ]
@@ -1186,6 +892,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         java: [ '11', '17' ]
         os: [ 'ubuntu-latest' ]
@@ -1245,6 +952,7 @@ jobs:
       RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         java: [ '11', '17' ]
         os: [ 'ubuntu-latest' ]
@@ -1281,20 +989,28 @@ jobs:
 
   # Dedicated connector ownership and shard rebalancing guidance are maintained in
   # tools/update_modules_check/update_modules_check.py.
-  all-connectors-it-1:
+  # ASF policy caps a workflow at 20 concurrent jobs (15 across matrices). The
+  # post-sanity-check budget is 7 singletons plus matrix caps of unit-test 2,
+  # transform-v2-it 2, connector-it 4, and 1 each for
+  # engine-resource-managers-it, benchmark-test, engine-v2-it, engine-k8s-it and
+  # edge-agent-it: 20 worst case, 13 across matrices. Every matrix job must set
+  # max-parallel; tools/update_modules_check enforces the budget. The changes
+  # job emits only the selected connector-it legs (connector_it_legs in
+  # tools/update_modules_check/update_modules_check.py, which also defines the
+  # shards), so max-parallel caps simultaneous legs and unselected shards
+  # never consume a runner.
+  connector-it:
+    name: connector-it (${{ matrix.name }}, JDK ${{ matrix.java }})
     needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true'
-    runs-on: ${{ matrix.os }}
+    if: needs.changes.outputs.connector-it-legs != '[]'
+    runs-on: ubuntu-latest
     env:
-      RUN_ALL_CONTAINER: ${{ needs.changes.outputs.api }}
-      RUN_ZETA_CONTAINER: ${{ needs.changes.outputs.engine }}
       RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
     strategy:
       fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 150
+      max-parallel: 4
+      matrix: ${{ fromJSON(needs.changes.outputs.connector-it-legs) }}
+    timeout-minutes: ${{ matrix.timeout }}
     steps:
       - uses: actions/checkout@v4
       - name: Set up JDK ${{ matrix.java }}
@@ -1305,923 +1021,31 @@ jobs:
           cache: 'maven'
       - name: free disk space
         run: tools/github/free_disk_space.sh
-      - name: run connector-v2 integration test (part-1)
+      - name: run connector-v2 integration test (all-connectors shard)
+        if: matrix.kind == 'all'
         run: |
+          if [[ '${{ matrix.all_zeta }}' == 'true' ]]; then
+            export RUN_ALL_CONTAINER='${{ needs.changes.outputs.api }}'
+            export RUN_ZETA_CONTAINER='${{ needs.changes.outputs.engine }}'
+          fi
           ./mvnw help:evaluate -Dexpression=project.modules -q -DforceStdout -pl :seatunnel-connector-v2-e2e >> /tmp/sub_module.txt
           sub_modules=`python tools/update_modules_check/update_modules_check.py sub /tmp/sub_module.txt`
-          run_it_modules=`python tools/update_modules_check/update_modules_check.py sub_it_module "$sub_modules" 7 0`
+          run_it_modules=`python tools/update_modules_check/update_modules_check.py sub_it_module "$sub_modules" 7 ${{ matrix.index }}`
           ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl $run_it_modules -am -Pci
         env:
           MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-
-  all-connectors-it-2:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true'
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ALL_CONTAINER: ${{ needs.changes.outputs.api }}
-      RUN_ZETA_CONTAINER: ${{ needs.changes.outputs.engine }}
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 150
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run connector-v2 integration test (part-2)
+      - name: run connector integration test
+        if: matrix.kind == 'fixed' && matrix.retry != 'true'
         run: |
-          ./mvnw help:evaluate -Dexpression=project.modules -q -DforceStdout -pl :seatunnel-connector-v2-e2e >> /tmp/sub_module.txt
-          sub_modules=`python tools/update_modules_check/update_modules_check.py sub /tmp/sub_module.txt`
-          run_it_modules=`python tools/update_modules_check/update_modules_check.py sub_it_module "$sub_modules" 7 1`
-          ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl $run_it_modules -am -Pci
+          if [[ '${{ matrix.all_zeta }}' == 'true' ]]; then
+            export RUN_ALL_CONTAINER='${{ needs.changes.outputs.api }}'
+            export RUN_ZETA_CONTAINER='${{ needs.changes.outputs.engine }}'
+          fi
+          ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl ${{ matrix.modules }} -am -Pci
         env:
           MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-
-  all-connectors-it-3:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true'
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ALL_CONTAINER: ${{ needs.changes.outputs.api }}
-      RUN_ZETA_CONTAINER: ${{ needs.changes.outputs.engine }}
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 180
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run connector-v2 integration test (part-3)
-        run: |
-          ./mvnw help:evaluate -Dexpression=project.modules -q -DforceStdout -pl :seatunnel-connector-v2-e2e >> /tmp/sub_module.txt
-          sub_modules=`python tools/update_modules_check/update_modules_check.py sub /tmp/sub_module.txt`
-          run_it_modules=`python tools/update_modules_check/update_modules_check.py sub_it_module "$sub_modules" 7 2`
-          ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl $run_it_modules -am -Pci
-        env:
-          MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-
-  all-connectors-it-4:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true'
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ALL_CONTAINER: ${{ needs.changes.outputs.api }}
-      RUN_ZETA_CONTAINER: ${{ needs.changes.outputs.engine }}
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 180
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run connector-v2 integration test (part-4)
-        run: |
-          ./mvnw help:evaluate -Dexpression=project.modules -q -DforceStdout -pl :seatunnel-connector-v2-e2e >> /tmp/sub_module.txt
-          sub_modules=`python tools/update_modules_check/update_modules_check.py sub /tmp/sub_module.txt`
-          run_it_modules=`python tools/update_modules_check/update_modules_check.py sub_it_module "$sub_modules" 7 3`
-          ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl $run_it_modules -am -Pci
-        env:
-          MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-
-  all-connectors-it-5:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true'
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ALL_CONTAINER: ${{ needs.changes.outputs.api }}
-      RUN_ZETA_CONTAINER: ${{ needs.changes.outputs.engine }}
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 150
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run connector-v2 integration test (part-5)
-        run: |
-          ./mvnw help:evaluate -Dexpression=project.modules -q -DforceStdout -pl :seatunnel-connector-v2-e2e >> /tmp/sub_module.txt
-          sub_modules=`python tools/update_modules_check/update_modules_check.py sub /tmp/sub_module.txt`
-          run_it_modules=`python tools/update_modules_check/update_modules_check.py sub_it_module "$sub_modules" 7 4`
-          ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl $run_it_modules -am -Pci
-        env:
-          MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-
-  all-connectors-it-6:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true'
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ALL_CONTAINER: ${{ needs.changes.outputs.api }}
-      RUN_ZETA_CONTAINER: ${{ needs.changes.outputs.engine }}
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 150
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run connector-v2 integration test (part-6)
-        run: |
-          ./mvnw help:evaluate -Dexpression=project.modules -q -DforceStdout -pl :seatunnel-connector-v2-e2e >> /tmp/sub_module.txt
-          sub_modules=`python tools/update_modules_check/update_modules_check.py sub /tmp/sub_module.txt`
-          run_it_modules=`python tools/update_modules_check/update_modules_check.py sub_it_module "$sub_modules" 7 5`
-          ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl $run_it_modules -am -Pci
-        env:
-          MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-
-  all-connectors-it-7:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true'
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ALL_CONTAINER: ${{ needs.changes.outputs.api }}
-      RUN_ZETA_CONTAINER: ${{ needs.changes.outputs.engine }}
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 180
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run connector-v2 integration test (part-7)
-        run: |
-          ./mvnw help:evaluate -Dexpression=project.modules -q -DforceStdout -pl :seatunnel-connector-v2-e2e >> /tmp/sub_module.txt
-          sub_modules=`python tools/update_modules_check/update_modules_check.py sub /tmp/sub_module.txt`
-          run_it_modules=`python tools/update_modules_check/update_modules_check.py sub_it_module "$sub_modules" 7 6`
-          ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl $run_it_modules -am -Pci
-        env:
-          MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-
-  iceberg-connector-it:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true' || contains(fromJSON(needs.changes.outputs.it-modules), 'connector-iceberg-e2e')
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ALL_CONTAINER: ${{ needs.changes.outputs.api }}
-      RUN_ZETA_CONTAINER: ${{ needs.changes.outputs.engine }}
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 150
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run iceberg connector integration test
-        run: |
-          ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl :connector-iceberg-e2e -am -Pci
-        env:
-          MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-
-  hbase-connector-it:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true' || contains(fromJSON(needs.changes.outputs.it-modules), 'connector-hbase-e2e')
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ALL_CONTAINER: ${{ needs.changes.outputs.api }}
-      RUN_ZETA_CONTAINER: ${{ needs.changes.outputs.engine }}
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 150
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run hbase connector integration test
-        run: |
-          ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl :connector-hbase-e2e -am -Pci
-        env:
-          MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-
-  jdbc-connectors-it-part-1:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true'
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ALL_CONTAINER: ${{ needs.changes.outputs.api }}
-      RUN_ZETA_CONTAINER: ${{ needs.changes.outputs.engine }}
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    # A green run of this job takes 113-115 minutes on ubuntu-latest (JdbcOracleIT alone is
-    # about 25 minutes), so the previous 120 minute budget left ordinary runner variance no
-    # room and cancelled roughly every other run one or two classes before the end.
-    timeout-minutes: 150
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run jdbc connectors integration test (part-1)
-        run: |
-          ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl :connector-jdbc-e2e-part-1 -am -Pci
-        env:
-          MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-
-  jdbc-connectors-it-part-2:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true'
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ALL_CONTAINER: ${{ needs.changes.outputs.api }}
-      RUN_ZETA_CONTAINER: ${{ needs.changes.outputs.engine }}
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run jdbc connectors integration test (part-2)
-        run: |
-          ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl :connector-jdbc-e2e-part-2 -am -Pci
-        env:
-          MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-
-  jdbc-connectors-it-part-3:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true'
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ALL_CONTAINER: ${{ needs.changes.outputs.api }}
-      RUN_ZETA_CONTAINER: ${{ needs.changes.outputs.engine }}
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run jdbc connectors integration test (part-3)
-        run: |
-          ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl :connector-jdbc-e2e-part-3 -am -Pci
-        env:
-          MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-
-  jdbc-connectors-it-part-4:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true'
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ALL_CONTAINER: ${{ needs.changes.outputs.api }}
-      RUN_ZETA_CONTAINER: ${{ needs.changes.outputs.engine }}
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run jdbc connectors integration test (part-4)
-        run: |
-          ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl :connector-jdbc-e2e-part-4 -am -Pci
-        env:
-          MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-
-  jdbc-connectors-it-part-5:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true'
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ALL_CONTAINER: ${{ needs.changes.outputs.api }}
-      RUN_ZETA_CONTAINER: ${{ needs.changes.outputs.engine }}
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run jdbc connectors integration test (part-5)
-        run: |
-          ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl :connector-jdbc-e2e-part-5 -am -Pci
-        env:
-          MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-
-  jdbc-connectors-it-part-6:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true'
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ALL_CONTAINER: ${{ needs.changes.outputs.api }}
-      RUN_ZETA_CONTAINER: ${{ needs.changes.outputs.engine }}
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run jdbc connectors integration test (part-6)
-        run: |
-          ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl :connector-jdbc-e2e-part-6 -am -Pci
-        env:
-          MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-
-  jdbc-connectors-it-part-7:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true'
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ALL_CONTAINER: ${{ needs.changes.outputs.api }}
-      RUN_ZETA_CONTAINER: ${{ needs.changes.outputs.engine }}
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run jdbc connectors integration test (part-7)
-        run: |
-          ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl :connector-jdbc-e2e-part-7 -am -Pci
-        env:
-          MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-
-  jdbc-connectors-it-ddl:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true'
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ALL_CONTAINER: ${{ needs.changes.outputs.api }}
-      RUN_ZETA_CONTAINER: ${{ needs.changes.outputs.engine }}
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 180
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run jdbc connectors integration test (sink ddl)
-        run: |
-          ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl :connector-jdbc-e2e-ddl -am -Pci
-        env:
-          MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-
-  kudu-connector-it:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true' || contains(fromJSON(needs.changes.outputs.it-modules), 'connector-kudu-e2e')
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    # Kudu E2E expands each @TestTemplate case across several PR test containers.
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run kudu connector integration test
-        run: |
-          ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl :connector-kudu-e2e -am -Pci
-        env:
-          MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-
-  amazonSqs-connector-it:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true' || contains(fromJSON(needs.changes.outputs.it-modules), 'connector-amazonsqs-e2e')
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run amazonsqs connector integration test
-        run: |
-          ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl :connector-amazonsqs-e2e -am -Pci
-        env:
-          MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-
-  google-pubsub-connector-it:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true' || contains(fromJSON(needs.changes.outputs.it-modules), 'connector-google-pubsub-e2e')
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run google pubsub connector integration test
-        run: |
-          ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl :connector-google-pubsub-e2e -am -Pci
-        env:
-          MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-
-  kafka-connector-it:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true' || contains(fromJSON(needs.changes.outputs.it-modules), 'connector-kafka-e2e')
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 210
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run kafka connector integration test
-        run: |
-          ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl :connector-kafka-e2e -am -Pci
-        env:
-          MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-
-  rocketmq-connector-it:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true' || contains(fromJSON(needs.changes.outputs.it-modules), 'connector-rocketmq-e2e')
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run rocket connector integration test
-        run: |
-          ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl :connector-rocketmq-e2e -am -Pci
-        env:
-          MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-
-  elasticsearch-connector-it:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true' || contains(fromJSON(needs.changes.outputs.it-modules), 'connector-elasticsearch-e2e')
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 180
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run elasticsearch connector integration test
-        run: |
-          ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl :connector-elasticsearch-e2e -am -Pci
-        env:
-          MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-
-  mysql-cdc-connector-it:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true' || contains(fromJSON(needs.changes.outputs.it-modules), 'connector-cdc-mysql-e2e')
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 240
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run mysql cdc connector integration test
-        run: |
-          ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl :connector-cdc-mysql-e2e -am -Pci
-        env:
-          MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-
-  doris-connector-it:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true' || contains(fromJSON(needs.changes.outputs.it-modules), 'connector-doris-e2e')
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 180
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run doris connector integration test
-        run: |
-          ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl :connector-doris-e2e -am -Pci
-        env:
-          MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-
-  paimon-connector-it:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true' || contains(fromJSON(needs.changes.outputs.it-modules), 'connector-paimon-e2e')
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 180
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run paimon connector integration test
-        run: |
-          ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl :connector-paimon-e2e -am -Pci
-        env:
-          MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-
-  oracle-cdc-connector-it:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true' || contains(fromJSON(needs.changes.outputs.it-modules), 'connector-cdc-oracle-e2e')
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 210
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
       - name: run oracle cdc connector integration test
+        if: matrix.kind == 'fixed' && matrix.retry == 'true'
         uses: nick-fields/retry@v3
         with:
           timeout_seconds: 9000
@@ -2229,144 +1053,25 @@ jobs:
           retry_on: error
           command: |
             echo 'running oracle cdc connector integration test...' && \
-            ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl :connector-cdc-oracle-e2e -am -Pci
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-
-  connector-file-local-it:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true' || contains(fromJSON(needs.changes.outputs.it-modules), 'connector-file-local-e2e')
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 150
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run file local connector integration test
+            ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl ${{ matrix.modules }} -am -Pci
+      - name: run updated modules integration test
+        if: matrix.kind == 'updated'
         run: |
-          ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl :connector-file-local-e2e -am -Pci
+          sub_modules=$(python tools/update_modules_check/update_modules_check.py sub_update_it_module "$IT_MODULES" 8 ${{ matrix.index }})
+          if [ ! -z $sub_modules ]; then
+            echo $sub_modules
+            ./mvnw -T 1 -B verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl $sub_modules -am -Pci
+          else
+            echo "sub modules is empty, skipping"
+          fi
         env:
+          IT_MODULES: ${{ needs.changes.outputs.it-modules }}
           MAVEN_OPTS: -Xmx4096m
       - name: Upload test reports
         if: failure()
         uses: ./.github/actions/upload-test-reports
         with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-
-  connector-file-sftp-it:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true' || contains(fromJSON(needs.changes.outputs.it-modules), 'connector-file-sftp-e2e')
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run file sftp connector integration test
-        run: |
-          ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl :connector-file-sftp-e2e -am -Pci
-        env:
-          MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-
-  connector-redis-it:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true' || contains(fromJSON(needs.changes.outputs.it-modules), 'connector-redis-e2e')
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 210
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run redis connector integration test
-        run: |
-          ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl :connector-redis-e2e -am -Pci
-        env:
-          MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
-
-  connector-sensorsdata-it:
-    needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true' || contains(fromJSON(needs.changes.outputs.it-modules), 'connector-sensorsdata-e2e')
-    runs-on: ${{ matrix.os }}
-    env:
-      RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [ '11', '17' ]
-        os: [ 'ubuntu-latest' ]
-    timeout-minutes: 180
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ matrix.java }}
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: free disk space
-        run: tools/github/free_disk_space.sh
-      - name: run sensorsdata connector integration test
-        run: |
-          ./mvnw -B -T 1 verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates -pl :connector-sensorsdata-e2e -am -Pci
-        env:
-          MAVEN_OPTS: -Xmx4096m
-      - name: Upload test reports
-        if: failure()
-        uses: ./.github/actions/upload-test-reports
-        with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
+          id: ${{ matrix.name }}-${{ matrix.java }}
 
   dead-link:
     name: Dead links
