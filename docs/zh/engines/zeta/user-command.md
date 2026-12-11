@@ -155,7 +155,9 @@ sh bin/seatunnel.sh --master local --config $SEATUNNEL_HOME/config/v2.batch.conf
 ./bin/seatunnel.sh -j <jobId>
 ```
 
-该命令会输出指定作业的状态信息
+在终端中，命令以英文分行显示作业名称、状态、本地时间，以及已有的流水线和任务组状态。作业失败时会显示返回的错误原因。集群查不到作业时，提示中会带上查询的作业 ID。
+
+例如，运行中的作业会显示 `Job Status: RUNNING`，已经完成的作业会显示 `Job Status: FINISHED` 和结束时间。使用自带的客户端日志配置时，查询日志写入标准错误。通过管道或重定向到文件时，命令保留原始 JSON，方便脚本解析，例如 `bin/seatunnel.sh -j 42 > job.json`。
 
 ## 获取正在运行的作业监控信息
 

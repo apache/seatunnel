@@ -172,6 +172,18 @@ if [[ -n "$GC_LOG_PATH" ]]; then
   fi
 fi
 
+# Reserve stdout for the job detail result. Capture its destination before the log filter
+# below turns Java's stdout into a pipe even for an interactive caller.
+for arg in "${args[@]}"; do
+  if [[ "$arg" == "-j" || "$arg" == "--job-id" ]]; then
+    JAVA_OPTS="$JAVA_OPTS -Dseatunnel.logs.console_target=SYSTEM_ERR"
+    if [[ -t 1 ]]; then
+      JAVA_OPTS="$JAVA_OPTS -Dseatunnel.cli.stdout.terminal=true"
+    fi
+    break
+  fi
+done
+
 # log4j-api writes this notice to stdout on every JVM newer than Java 8, because
 # sun.reflect.Reflection.getCallerClass no longer exists there. It corrupts the machine readable
 # output of commands that emit JSON, such as `-j <jobId>`, so drop just that line.
