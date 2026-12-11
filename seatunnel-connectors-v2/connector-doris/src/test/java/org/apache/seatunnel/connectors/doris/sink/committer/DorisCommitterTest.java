@@ -432,8 +432,8 @@ public class DorisCommitterTest {
     /**
      * Doris no longer knows an old transaction, so it cannot tell whether it was committed or
      * aborted. The restore fails instead of moving past rows that may not be visible, through
-     * {@code commit}, which Flink calls for restored and new transactions, as through {@code
-     * restoreCommit}, which Zeta calls on a restore.
+     * {@code commit}, which Flink 1.13 to 1.18 calls for restored and new transactions, as through
+     * {@code restoreCommit}, which Zeta calls on a restore.
      */
     @ParameterizedTest
     @ValueSource(booleans = {false, true})

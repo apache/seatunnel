@@ -55,7 +55,7 @@ import java.util.regex.Pattern;
  * pre-committed transaction of a restored checkpoint can be in. Zeta calls it on every restore:
  * committed now or before must succeed with the rows visible once; aborted must fail; a transaction
  * Doris no longer knows must fail too, as Doris cannot tell whether it was committed or aborted.
- * The local committer of a Flink sink commits restored transactions through {@link
+ * The local committer of a Flink 1.13 to 1.18 sink commits restored transactions through {@link
  * DorisCommitter#commit}, so every case runs through both methods.
  *
  * <p>The test runs on the host, and the BE of the all-in-one image advertises an address inside the
@@ -70,7 +70,10 @@ public class DorisRestoreCommitIT extends AbstractDorisIT {
     /** Zeta commits the transactions of a restored checkpoint through restoreCommit. */
     private static final String RESTORE_COMMIT = "restoreCommit";
 
-    /** The local committer of a Flink sink commits restored transactions through commit. */
+    /**
+     * The local committer of a Flink 1.13 to 1.18 sink commits restored transactions through
+     * commit.
+     */
     private static final String COMMIT = "commit";
 
     private static final Pattern TXN_ID = Pattern.compile("\"TxnId\"\\s*:\\s*(\\d+)");

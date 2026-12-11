@@ -69,7 +69,7 @@ import static org.awaitility.Awaitility.await;
  * decides between exactly-once rows and a failed restore: committed again (it may already be) must
  * succeed and stay visible once; aborted or timed out must fail; a transactional id the broker no
  * longer knows must fail too, as the broker cannot tell whether it was committed or aborted. The
- * local committer of a Flink sink commits restored transactions through {@link
+ * local committer of a Flink 1.13 to 1.18 sink commits restored transactions through {@link
  * KafkaSinkCommitter#commit}, so every case runs through both methods.
  */
 @Slf4j
@@ -81,7 +81,10 @@ public class KafkaRestoreCommitIT extends TestSuiteBase implements TestResource 
     /** Zeta commits the transactions of a restored checkpoint through restoreCommit. */
     private static final String RESTORE_COMMIT = "restoreCommit";
 
-    /** The local committer of a Flink sink commits restored transactions through commit. */
+    /**
+     * The local committer of a Flink 1.13 to 1.18 sink commits restored transactions through
+     * commit.
+     */
     private static final String COMMIT = "commit";
 
     /** Short broker-side lifetimes so the timed-out and expired cases run in seconds. */

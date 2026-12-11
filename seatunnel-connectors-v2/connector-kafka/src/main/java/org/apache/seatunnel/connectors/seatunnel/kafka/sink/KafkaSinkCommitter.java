@@ -41,8 +41,8 @@ import java.util.stream.Collectors;
  *
  * <p>It runs as the aggregated committer, so Zeta stores the commit info of each checkpoint with
  * the checkpoint and passes it to {@link #restoreCommit(List)} when the job is restored from that
- * checkpoint. On Flink it runs in every sink subtask, which commits restored and new transactions
- * through {@link #commit(List)}, so both methods handle a transaction the same way.
+ * checkpoint. On Flink 1.13 to 1.18 it runs in every sink subtask, which commits restored and new
+ * transactions through {@link #commit(List)}, so both methods handle a transaction the same way.
  */
 @Slf4j
 public class KafkaSinkCommitter

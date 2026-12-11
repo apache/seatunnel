@@ -54,9 +54,10 @@ class KafkaSinkCommitterTest {
 
     /**
      * A transaction that cannot be committed fails with the transaction id instead of an unchecked
-     * client exception, the same way through {@code commit}, which Flink calls for restored and new
-     * transactions, and {@code restoreCommit}, which Zeta calls on a restore. The real broker
-     * outcomes (already committed, aborted, timed out, expired) are covered by the Kafka E2E test.
+     * client exception, the same way through {@code commit}, which Flink 1.13 to 1.18 calls for
+     * restored and new transactions, and {@code restoreCommit}, which Zeta calls on a restore. The
+     * real broker outcomes (already committed, aborted, timed out, expired) are covered by the
+     * Kafka E2E test.
      */
     @ParameterizedTest
     @ValueSource(booleans = {false, true})

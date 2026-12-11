@@ -198,9 +198,9 @@ class FlinkGlobalCommitterTest {
     }
 
     /**
-     * Flink restores the committables of a checkpoint into the local committer through the
-     * committable serializer and commits them like new ones, so they reach the connector's {@code
-     * commit} and never its {@code restoreCommit}. Kafka and Doris handle both the same way.
+     * Flink 1.13 to 1.18 restore the committables of a checkpoint into the local committer through
+     * the committable serializer and commits them like new ones, so they reach the connector's
+     * {@code commit} and never its {@code restoreCommit}. Kafka and Doris handle both the same way.
      */
     @ParameterizedTest
     @ValueSource(strings = {"Kafka", "Doris"})
