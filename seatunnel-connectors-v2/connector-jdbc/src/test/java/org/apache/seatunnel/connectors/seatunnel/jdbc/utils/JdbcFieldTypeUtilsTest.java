@@ -27,15 +27,19 @@ import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.Calendar;
 import java.util.Date;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -232,5 +236,33 @@ public class JdbcFieldTypeUtilsTest {
                 expected,
                 assertThrows(
                         SQLException.class, () -> JdbcFieldTypeUtils.getBigDecimal(rs, 1, true)));
+    }
+
+    @Test
+    public void testGetLocalDateTimeFallsBackWhenDriverThrowsAbstractMethodError()
+            throws SQLException {
+        // Tibero 7.2.3 driver does not implement getObject(int, Class) and throws
+        // AbstractMethodError
+        ResultSet rs = mock(ResultSet.class);
+        when(rs.getObject(1, LocalDateTime.class)).thenThrow(new AbstractMethodError());
+        when(rs.getTimestamp(eq(1), any(Calendar.class)))
+                .thenReturn(Timestamp.valueOf("2026-01-01 00:00:00"));
+
+        assertEquals(
+                LocalDateTime.parse("2026-01-01T00:00:00"),
+                JdbcFieldTypeUtils.getLocalDateTime(rs, 1));
+    }
+
+    @Test
+    public void testGetLocalDateTimeFallsBackToPlainTimestampOnAbstractMethodError()
+            throws SQLException {
+        ResultSet rs = mock(ResultSet.class);
+        when(rs.getObject(1, LocalDateTime.class)).thenThrow(new AbstractMethodError());
+        when(rs.getTimestamp(eq(1), any(Calendar.class))).thenThrow(new AbstractMethodError());
+        when(rs.getTimestamp(1)).thenReturn(Timestamp.valueOf("2026-01-01 00:00:00"));
+
+        assertEquals(
+                LocalDateTime.parse("2026-01-01T00:00:00"),
+                JdbcFieldTypeUtils.getLocalDateTime(rs, 1));
     }
 }
