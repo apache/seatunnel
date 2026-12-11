@@ -54,8 +54,10 @@ import java.text.DecimalFormat;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -63,6 +65,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TimeZone;
 import java.util.stream.Collectors;
 
 import static io.debezium.connector.oracle.logminer.LogMinerHelper.logError;
@@ -752,7 +755,7 @@ public class LogMinerStreamingChangeEventSource
      * @throws SQLException if the current max system change number cannot be obtained from the
      *     database
      */
-    private Scn calculateEndScn(OracleConnection connection, Scn startScn, Scn prevEndScn)
+    Scn calculateEndScn(OracleConnection connection, Scn startScn, Scn prevEndScn)
             throws SQLException {
         Scn currentScn =
                 archiveLogOnlyMode
@@ -801,11 +804,11 @@ public class LogMinerStreamingChangeEventSource
                                 Scn.valueOf(
                                         connectorConfig.getLogMiningScnGapDetectionGapSizeMin()))
                         > 0) {
-                    Optional<OffsetDateTime> prevEndScnTimestamp =
-                            connection.getScnToTimestamp(prevEndScn);
+                    Optional<Instant> prevEndScnTimestamp =
+                            getScnToTimestamp(connection, prevEndScn);
                     if (prevEndScnTimestamp.isPresent()) {
-                        Optional<OffsetDateTime> currentScnTimestamp =
-                                connection.getScnToTimestamp(currentScn);
+                        Optional<Instant> currentScnTimestamp =
+                                getScnToTimestamp(connection, currentScn);
                         if (currentScnTimestamp.isPresent()) {
                             long timeDeltaMs =
                                     ChronoUnit.MILLIS.between(
@@ -833,6 +836,43 @@ public class LogMinerStreamingChangeEventSource
                     currentScn,
                     startScn);
             return topScnToMine;
+        }
+    }
+
+    /**
+     * Returns the time at which the given system change number occurred.
+     *
+     * <p>Replaces {@link OracleConnection#getScnToTimestamp(Scn)} of Debezium 1.9.8, which reads
+     * the {@code SCN_TO_TIMESTAMP} result (a TIMESTAMP without time zone) with {@code getObject(1,
+     * OffsetDateTime.class)}. ojdbc 23 drivers (23.9 and 23.26 checked) reject that with ORA-18716.
+     * The result is read with {@code getTimestamp} instead, as Debezium does since DBZ-6502, with a
+     * UTC calendar so the value matches what ojdbc8 19.18 returned for {@code getObject(1,
+     * OffsetDateTime.class)} and does not depend on the JVM time zone.
+     *
+     * @param connection database connection, should not be {@code null}
+     * @param scn the system change number, should not be {@code null}
+     * @return the time of the system change number, or empty if the query returned no row or failed
+     *     with ORA-08181
+     * @throws SQLException if any other database exception occurred
+     */
+    private static Optional<Instant> getScnToTimestamp(OracleConnection connection, Scn scn)
+            throws SQLException {
+        try {
+            return connection.queryAndMap(
+                    "SELECT scn_to_timestamp('" + scn + "') FROM DUAL",
+                    rs -> {
+                        if (!rs.next()) {
+                            return Optional.empty();
+                        }
+                        Calendar utc = Calendar.getInstance(TimeZone.getTimeZone(ZoneOffset.UTC));
+                        return Optional.of(rs.getTimestamp(1, utc).toInstant());
+                    });
+        } catch (SQLException e) {
+            if (e.getMessage().startsWith("ORA-08181")) {
+                // ORA-08181: specified number is not a valid system change number
+                return Optional.empty();
+            }
+            throw e;
         }
     }
 

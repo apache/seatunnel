@@ -133,6 +133,38 @@ public class OracleCDCIT extends AbstractOracleCDCIT implements TestResource {
     @DisabledOnContainer(
             value = {},
             type = {EngineType.SPARK, EngineType.FLINK},
+            disabledReason = "The SCN gap detection log is read from the zeta server log.")
+    public void testOracleCdcCheckDataE2eWithScnGapDetection(TestContainer container)
+            throws Exception {
+        checkScnGapDetection(container, "/oraclecdc_to_oracle_with_scn_gap_detection.conf");
+    }
+
+    /**
+     * Runs the job and checks that its streaming loop read the SCN times and found a gap. The
+     * server log starts each line of a job with the job id, so only warnings of this job count.
+     */
+    static void checkScnGapDetection(TestContainer container, String jobConfPath) throws Exception {
+        String jobId = String.valueOf(JobIdGenerator.newJobId());
+        CompletableFuture<Void> job = checkDataForTheJob(container, jobConfPath, false, jobId);
+
+        await().atMost(120000, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertTrue(
+                                        Arrays.stream(container.getServerLogs().split("\n"))
+                                                .anyMatch(
+                                                        line ->
+                                                                line.startsWith("[" + jobId + "]")
+                                                                        && line.contains(
+                                                                                "Detected possible SCN gap")),
+                                        "No SCN gap warning of job " + jobId));
+        Assertions.assertFalse(job.isDone(), "The streaming job is no longer running");
+    }
+
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.SPARK, EngineType.FLINK},
             disabledReason =
                     "Heartbeat action query is currently only supported by the zeta engine.")
     public void testOracleCdcCheckDataE2eWithHeartbeat(TestContainer container) throws Exception {
@@ -174,8 +206,14 @@ public class OracleCDCIT extends AbstractOracleCDCIT implements TestResource {
         checkDataForTheJob(container, "/oraclecdc_to_oracle_skip_analysis.conf", true);
     }
 
-    private void checkDataForTheJob(
+    private static void checkDataForTheJob(
             TestContainer container, String jobConfPath, Boolean skipAnalysis) throws Exception {
+        checkDataForTheJob(container, jobConfPath, skipAnalysis, null);
+    }
+
+    private static CompletableFuture<Void> checkDataForTheJob(
+            TestContainer container, String jobConfPath, Boolean skipAnalysis, String jobId)
+            throws Exception {
         clearTable(SCEHMA_NAME, SOURCE_TABLE1);
         clearTable(SCEHMA_NAME, SOURCE_TABLE2);
         clearTable(SCEHMA_NAME, SINK_TABLE1);
@@ -197,16 +235,21 @@ public class OracleCDCIT extends AbstractOracleCDCIT implements TestResource {
             }
         }
 
-        CompletableFuture.supplyAsync(
-                () -> {
-                    try {
-                        container.executeJob(jobConfPath);
-                    } catch (Exception e) {
-                        log.error("Commit task exception :" + e.getMessage());
-                        throw new RuntimeException(e);
-                    }
-                    return null;
-                });
+        CompletableFuture<Void> job =
+                CompletableFuture.supplyAsync(
+                        () -> {
+                            try {
+                                if (jobId == null) {
+                                    container.executeJob(jobConfPath);
+                                } else {
+                                    container.executeJob(jobConfPath, jobId);
+                                }
+                            } catch (Exception e) {
+                                log.error("Commit task exception :" + e.getMessage());
+                                throw new RuntimeException(e);
+                            }
+                            return null;
+                        });
 
         // snapshot stage
         await().atMost(600000, TimeUnit.MILLISECONDS)
@@ -228,6 +271,7 @@ public class OracleCDCIT extends AbstractOracleCDCIT implements TestResource {
                                     querySql(getSourceQuerySQL(SCEHMA_NAME, SOURCE_TABLE1)),
                                     querySql(getSourceQuerySQL(SCEHMA_NAME, SINK_TABLE1)));
                         });
+        return job;
     }
 
     @TestTemplate
@@ -595,7 +639,7 @@ public class OracleCDCIT extends AbstractOracleCDCIT implements TestResource {
         clearTable(SCEHMA_NAME, SINK_TABLE2);
     }
 
-    private List<List<Object>> querySql(String sql) {
+    private static List<List<Object>> querySql(String sql) {
         return JdbcUtil.querySql(
                 sql,
                 () -> {
@@ -607,7 +651,7 @@ public class OracleCDCIT extends AbstractOracleCDCIT implements TestResource {
                 });
     }
 
-    private void executeSql(String sql) {
+    private static void executeSql(String sql) {
         try (Connection connection = getJdbcConnection(ORACLE_CONTAINER);
                 Statement statement = connection.createStatement()) {
             statement.execute(sql);
@@ -626,7 +670,7 @@ public class OracleCDCIT extends AbstractOracleCDCIT implements TestResource {
         return DriverManager.getConnection(oracleContainer.getJdbcUrl(), username, password);
     }
 
-    private void executeSql(String sql, String username, String password) {
+    private static void executeSql(String sql, String username, String password) {
         try (Connection connection = getJdbcConnection(ORACLE_CONTAINER, username, password);
                 Statement statement = connection.createStatement()) {
             statement.execute(sql);
@@ -635,7 +679,7 @@ public class OracleCDCIT extends AbstractOracleCDCIT implements TestResource {
         }
     }
 
-    private String getSourceQuerySQL(String database, String tableName) {
+    private static String getSourceQuerySQL(String database, String tableName) {
         return String.format(SOURCE_SQL_TEMPLATE, database, tableName);
     }
 
@@ -689,11 +733,11 @@ public class OracleCDCIT extends AbstractOracleCDCIT implements TestResource {
                         });
     }
 
-    private void insertSourceTable(String database, String tableName) {
+    private static void insertSourceTable(String database, String tableName) {
         insertRow(1, database, tableName);
     }
 
-    private void insertRow(int id, String database, String tableName) {
+    private static void insertRow(int id, String database, String tableName) {
         executeSql(
                 "INSERT INTO "
                         + database
@@ -704,7 +748,7 @@ public class OracleCDCIT extends AbstractOracleCDCIT implements TestResource {
                         + ", 'vc2', 'vc2', 'nvc2', 'c', 'nc',1.1, 2.22, 3.33, 8.888, 4.4444, 5.555, 6.66, 1234.567891, 1234.567891, 77.323,1, 22, 333, 4444, 5555, 1, 99, 1001, 999999999, 999999999999999999,94, 9949, 999999994, 999999999999999949, 99999999999999999999999999999999999949,TO_DATE('2022-10-30', 'yyyy-mm-dd'),TO_TIMESTAMP('2022-10-30 12:34:56.00789', 'yyyy-mm-dd HH24:MI:SS.FF5'),TO_TIMESTAMP('2022-10-30 12:34:56.12545', 'yyyy-mm-dd HH24:MI:SS.FF5'),TO_TIMESTAMP('2022-10-30 12:34:56.12545', 'yyyy-mm-dd HH24:MI:SS.FF5'),TO_TIMESTAMP('2022-10-30 12:34:56.125456789', 'yyyy-mm-dd HH24:MI:SS.FF9'),TO_TIMESTAMP_TZ('2022-10-30 01:34:56.00789', 'yyyy-mm-dd HH24:MI:SS.FF5'))");
     }
 
-    private void updateSourceTable(String database, String tableName) {
+    private static void updateSourceTable(String database, String tableName) {
         executeSql(
                 "INSERT INTO "
                         + database
@@ -736,7 +780,7 @@ public class OracleCDCIT extends AbstractOracleCDCIT implements TestResource {
                 "UPDATE " + database + "." + tableName + " SET VAL_VARCHAR = 'vc3' where id = 3");
     }
 
-    private void clearTable(String database, String tableName) {
+    private static void clearTable(String database, String tableName) {
         executeSql("truncate table " + database + "." + tableName, SCHEMA_USER, SCHEMA_PWD);
     }
 }
