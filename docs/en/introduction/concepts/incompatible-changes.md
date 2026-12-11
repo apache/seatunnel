@@ -5,6 +5,16 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### IoTDB sources reject invalid root-level time partitions
+
+For single-table reads, the `IoTDB` and `IoTDBv2` sources now throw `IotdbConnectorException` when enumerating splits if `lower_bound > upper_bound` or `num_partitions <= 0`. Previously, reversed bounds or a negative partition count could produce no splits, and a zero count caused an `ArithmeticException`.
+
+Before upgrading, set `num_partitions` to a positive integer and ensure `lower_bound <= upper_bound`.
+
+### Recover rows skipped by old IoTDB time partitions
+
+After upgrading, the `IoTDB` and `IoTDBv2` sources use the corrected time bounds when planning new splits. Resuming from an existing checkpoint or savepoint reuses the queries stored for previously planned splits, including their original bounds. To recover rows skipped by an old plan, start a fresh read of the affected time interval and reconcile the results with the data already in the sink.
+
 ### File connectors: ORC ZSTD output requires compatible readers
 
 - **Affected component**: `connector-file-base` and file connectors using its ORC reader/writer.

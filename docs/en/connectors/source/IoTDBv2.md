@@ -70,30 +70,23 @@ Used to read data from IoTDB 2.x. The connector name in job configuration is `Io
 
 You can use the time column to split a source query into multiple partitions. To enable this, set `lower_bound`, `upper_bound`, and `num_partitions` together.
 
-#### num_partitions [int]
+### num_partitions [int]
 
-the number of partitions
+The requested number of time partitions.
+
+With root-level partition options, the connector throws `IotdbConnectorException` if `num_partitions <= 0` or `lower_bound > upper_bound`.
+
+Both bounds are inclusive. Equal bounds produce one partition. Otherwise, the connector creates `min(num_partitions, upper_bound - lower_bound)` adjacent partitions. Their widths differ by at most one timestamp.
+
+For example, `lower_bound = 1`, `upper_bound = 8`, and `num_partitions = 3` produce `[1, 4)`, `[4, 7)`, and `[7, 9)`.
 
 ### upper_bound [long]
 
-the upper bound of the time range
+The last timestamp included in the query.
 
 ### lower_bound [long]
 
-the lower bound of the time range
-
-```
-     split the time range into numPartitions parts
-     if numPartitions = 1, the whole time range will be used
-     if (upper_bound - lower_bound) < numPartitions, will use (upper_bound - lower_bound) as numPartitions
-     
-     eg: lower_bound = 1, upper_bound = 10, numPartitions = 2
-     sql = "select * from test where age > 0 and age < 10"
-     
-     split result:
-     split 1: select * from test  where (time >= 1 and time < 6)  and (  age > 0 and age < 10 )
-     split 2: select * from test  where (time >= 6 and time < 11) and (  age > 0 and age < 10 )
-```
+The first timestamp included in the query.
 
 ## Examples
 

@@ -62,7 +62,7 @@ import ChangeLog from '../changelog/connector-iotdb-v2.md';
 | fetch_size                 | Integer | 否    | -    | 单次请求从 IoTDB 获取的行数。                                                               |
 | lower_bound                | Long    | 否    | -    | 时间范围下界（通过时间列进行数据分片时使用）                                                           |
 | upper_bound                | Long    | 否    | -    | 时间范围上界（通过时间列进行数据分片时使用）                                                           |
-| num_partitions             | Integer | 否    | -    | 分区数量（通过时间列进行数据分片时使用）：<br/> - 1 个分区：使用完整时间范围 <br/> - 若 (上界 - 下界) < 分区数，则使用差值作为实际分区数 |
+| num_partitions             | Integer | 否    | -    | 请求的时间分区数，配合 `lower_bound` 和 `upper_bound` 使用。 |
 | default_thrift_buffer_size | Integer | 否    | -    | IoTDB 客户端使用的默认 Thrift 缓冲区大小。                                                     |
 | max_thrift_frame_size      | Integer | 否    | -    | Thrift 最大帧尺寸                                                                     |
 | enable_cache_leader        | Boolean | 否    | -    | 是否在 IoTDB 客户端启用 Leader 节点缓存。                                                     |
@@ -72,29 +72,21 @@ import ChangeLog from '../changelog/connector-iotdb-v2.md';
 
 ### num_partitions [int]
 
-分区数量
+请求的时间分区数。
+
+使用根级分区参数时，如果 `num_partitions <= 0` 或 `lower_bound > upper_bound`，连接器会抛出 `IotdbConnectorException`。
+
+时间范围包含上下界。上下界相等时只生成一个分区。其余情况下，分区数为 `min(num_partitions, upper_bound - lower_bound)`。各分区首尾相接，宽度最多相差一个时间戳。
+
+例如，`lower_bound = 1`、`upper_bound = 8`、`num_partitions = 3` 生成 `[1, 4)`、`[4, 7)` 和 `[7, 9)`。
 
 ### upper_bound [long]
 
-时间范围上界
+查询包含的最后一个时间戳。
 
 ### lower_bound [long]
 
-时间范围下界
-
-```
-     将时间范围分割成 numPartitions 个分区
-     
-     若 numPartitions = 1，使用完整的时间范围
-     若 (upper_bound - lower_bound) < numPartitions，使用 (upper_bound - lower_bound) 个分区
-     
-     例：lower_bound = 1, upper_bound = 10, numPartitions = 2
-         sql = "select * from test where age > 0 and age < 10"
-     
-     分区结果：
-     split 1: select * from test  where (time >= 1 and time < 6)  and (  age > 0 and age < 10 )
-     split 2: select * from test  where (time >= 6 and time < 11) and (  age > 0 and age < 10 )
-```
+查询包含的第一个时间戳。
 
 ## 示例
 
