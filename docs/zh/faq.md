@@ -20,6 +20,22 @@ SeaTunnel 支持批流一体，SeaTunnel 可以设置批处理和流处理两种
 Spark 和 Flink 不是必需的，SeaTunnel 可以支持 Zeta、Spark 和 Flink 3 种作为同步引擎的选择，您可以选择之一就行，社区尤其推荐使用 Zeta 这种专为同步场景打造的新一代超高性能同步引擎。Zeta 被社区用户亲切的称为 “泽塔奥特曼”!
 社区对 Zeta 的支持力度是最大的，功能也更丰富。
 
+## 可以在 Web UI 创建作业吗？
+
+SeaTunnel 引擎（Zeta）内置 Web UI，可查看运行中和已结束的作业、作业详情及集群状态。
+创建作业时，先编写作业配置，再通过 CLI 或 REST API 提交。停止作业、创建 Savepoint
+和恢复作业也通过 CLI 或 REST API 执行。
+
+| SeaTunnel 版本 | 内置 Web UI 能力 |
+| --- | --- |
+| [2.3.13](https://seatunnel.apache.org/zh-CN/docs/2.3.13/engines/zeta/web-ui/) | 查看运行中和已结束的作业、作业配置和日志，以及 Master 和 Worker 状态。开启引擎的 HTTP 服务后访问 `/#/overview`。 |
+| [3.0.0](https://seatunnel.apache.org/zh-CN/docs/3.0.0/engines/zeta/web-ui/) | 查看作业 DAG、运行配置、异常、日志和已启用的实时指标。 |
+| [3.1.0](https://seatunnel.apache.org/zh-CN/docs/3.1.0/engines/zeta/web-ui/) | 提供上述查看能力，并将 `/%23/overview` 等因 URL 片段被编码而产生的路径重定向到 Web UI 路由。 |
+
+访问时使用 Zeta 引擎 HTTP 服务的地址。如果配置了上下文路径，也要带上该路径。
+访问和作业管理方式见 [REST API 与 Web UI](./engines/zeta/rest-api-and-web-ui.md)。
+需要单独安装的 Apache SeaTunnel Web 子项目已[退役](https://mail-archive.com/dev@seatunnel.apache.org/msg01327.html)。
+
 ## SeaTunnel 支持的数据转换功能有哪些？
 SeaTunnel 支持多种数据转换功能，包括字段映射、数据过滤、数据格式转换等。可以通过在配置文件中定义 `transform` 模块来实现数据转换。详情请参考 SeaTunnel [Transform 文档](./transforms)。
 

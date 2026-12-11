@@ -88,5 +88,5 @@ Use these pages next:
 - [Scenario Recipes](./recipes/overview.md)
 - [SeaTunnel Engine(Zeta) Deployment](../engines/zeta/deployment.md)
 - [Application Mode on Kubernetes](./application/overview.md)
-- [REST API and Web UI](../engines/zeta/rest-api-and-web-ui.md)
+- [REST API and Web UI](../engines/zeta/rest-api-and-web-ui.md) and [Web UI capabilities by release](../faq.md#can-i-create-jobs-in-the-web-ui)
 - [Submitting Jobs to a Remote Zeta Cluster](../getting-started/submit-job-to-remote-zeta-cluster.md)
