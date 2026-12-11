@@ -23,4 +23,5 @@ export default {
   version: '版本',
   commit: '提交',
   language: '语言',
+  darkMode: '深色模式',
 }
