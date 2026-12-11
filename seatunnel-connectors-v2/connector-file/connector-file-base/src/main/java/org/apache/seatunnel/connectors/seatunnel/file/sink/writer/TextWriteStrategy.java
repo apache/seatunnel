@@ -111,7 +111,9 @@ public class TextWriteStrategy extends AbstractWriteStrategy<FSDataOutputStream>
             } else {
                 fsDataOutputStream.write(rowDelimiter.getBytes(charset));
             }
-            fsDataOutputStream.write(serializationSchema.serialize(safeProjectedRow(seaTunnelRow)));
+            fsDataOutputStream.write(
+                    serializationSchema.serialize(
+                            projectedRowForWrite(seaTunnelRow, TextWriteStrategy.class)));
         } catch (IOException e) {
             throw CommonError.fileOperationFailed("TextFile", "write", filePath, e);
         }

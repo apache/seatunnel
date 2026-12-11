@@ -82,7 +82,15 @@ public class CanalJsonWriteStrategy extends AbstractWriteStrategy<FSDataOutputSt
         String filePath = getOrCreateFilePathBeingWritten(seaTunnelRow);
         FSDataOutputStream fsDataOutputStream = getOrCreateOutputStream(filePath);
         try {
-            byte[] rowBytes = serializationSchema.serialize(safeProjectedRow(seaTunnelRow));
+            // With merge_update_event the serializer keeps the UPDATE_BEFORE row until the paired
+            // UPDATE_AFTER row, so it must get an owned row. Without the merge it only reads the
+            // row during write, like the other built-in formats, and can borrow the caller's row.
+            byte[] rowBytes =
+                    serializationSchema.serialize(
+                            mergeUpdateEventFlag
+                                    ? safeProjectedRow(seaTunnelRow)
+                                    : projectedRowForWrite(
+                                            seaTunnelRow, CanalJsonWriteStrategy.class));
             if (rowBytes == null) {
                 return;
             }
