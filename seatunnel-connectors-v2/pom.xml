@@ -96,6 +96,7 @@
         <module>connector-paimon</module>
         <module>connector-easysearch</module>
         <module>connector-web3j</module>
+        <module>connector-meilisearch</module>
         <module>connector-milvus</module>
         <module>connector-activemq</module>
         <module>connector-jms</module>

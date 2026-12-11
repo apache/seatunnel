@@ -310,6 +310,13 @@ maxcompute:
       - changed-files:
           - any-glob-to-any-file: seatunnel-connectors-v2/connector-maxcompute/**
           - all-globs-to-all-files: '!seatunnel-connectors-v2/connector-!(maxcompute)/**'
+meilisearch:
+  - all:
+      - changed-files:
+          - any-glob-to-any-file:
+              - seatunnel-connectors-v2/connector-meilisearch/**
+              - seatunnel-e2e/seatunnel-connector-v2-e2e/connector-meilisearch-e2e/**
+          - all-globs-to-all-files: '!seatunnel-connectors-v2/connector-!(meilisearch)/**'
 couchbase:
   - all:
       - changed-files:
