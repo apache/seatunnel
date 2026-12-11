@@ -82,7 +82,9 @@ public class JobInfoService extends BaseService {
         JobInfo jobInfo = (JobInfo) jobInfoMap.get(jobId);
 
         if (jobInfo != null) {
-            return convertToJson(jobInfo, jobId);
+            JsonObject jobInfoJson = convertToJson(jobInfo, jobId);
+            addRecordedFinishTimeToTerminalLiveJob(jobInfoJson, jobId);
+            return jobInfoJson;
         }
 
         JobState finishedJobState =
@@ -117,6 +119,32 @@ public class JobInfoService extends BaseService {
                     .add(RestConstant.JOB_ID, jobId.toString())
                     .add(RestConstant.FOUND, false);
         }
+    }
+
+    /**
+     * Completes the live payload of a job that already reached a terminal state with the finish
+     * instant recorded by the transition.
+     *
+     * <p>A finished job keeps its live record for the retention interval and that record is served
+     * before the archived one, while the live serializer has no finish instant of its own. Without
+     * this the client sees no duration until the archive takes over, which is longer than a client
+     * waits before it stops refreshing. The fields are additive, follow the encoding of the
+     * archived branch, and stay absent when the transition was not recorded.
+     *
+     * <p>The status is taken from the payload that was just built, so this costs no second status
+     * lookup, and the timestamp row is read only for a terminal job: a request about a running job
+     * still reads it exactly once, in the serializer.
+     */
+    private void addRecordedFinishTimeToTerminalLiveJob(JsonObject jobInfoJson, long jobId) {
+        JsonValue status = jobInfoJson.get(RestConstant.JOB_STATUS);
+        if (status == null || status.isNull()) {
+            return;
+        }
+        JobStatus jobStatus = JobStatus.fromString(status.asString());
+        if (!jobStatus.isEndState()) {
+            return;
+        }
+        addTerminalFinishTime(jobInfoJson, getJobStateTimestamps(jobId), jobStatus);
     }
 
     public JsonArray getJobsByStateJson(String state) {

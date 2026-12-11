@@ -241,6 +241,45 @@ describe('detail', () => {
     await flushPromises()
 
     expect(wrapper.get('[data-testid="job-duration"]').text()).toBe('1m 5s')
+    // The terminal response carries the recorded finish instant itself, so the duration is
+    // rendered from the first response and no archive re-fetch is scheduled.
+    expect(getJobInfo).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(getJobInfo).toHaveBeenCalledTimes(1)
+  })
+
+  test('renders a finished job from the live record without waiting for the archive', async () => {
+    vi.useFakeTimers()
+    const createdAt = new Date(2026, 4, 21, 12, 0, 0).getTime()
+    vi.setSystemTime(createdAt + 3_600_000)
+    // The server keeps serving the live record of a finished job for the retention interval
+    // (60s by default), and the page only retries the archive a few times. The duration has to
+    // come from that live record instead of appearing blank until the archive takes over.
+    vi.mocked(getJobInfo)
+      .mockReset()
+      .mockResolvedValue({
+        jobId: '123456789',
+        jobName: 'Live terminal record',
+        jobStatus: 'FINISHED',
+        createTime: '2026-05-21 12:00:00',
+        createTimeMillis: createdAt,
+        finishTimeMillis: createdAt + 65_000,
+        metrics: {},
+        jobDag: { jobId: '123456789', pipelineEdges: {}, vertexInfoMap: [] },
+        pluginJarsUrls: []
+      } as unknown as Job)
+
+    const wrapper = mount(detail, { global: { plugins: [i18n, createPinia()] } })
+    try {
+      await flushPromises()
+      expect(wrapper.get('[data-testid="job-duration"]').text()).toBe('1m 5s')
+
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(wrapper.get('[data-testid="job-duration"]').text()).toBe('1m 5s')
+      expect(getJobInfo).toHaveBeenCalledTimes(1)
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   test.each(['epoch', 'legacy'] as const)(

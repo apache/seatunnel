@@ -134,6 +134,64 @@ public class BaseServiceNullSafetyTest {
     }
 
     @Test
+    public void testGetStateTimestampForTerminalState() {
+        Long[] timestamps = new Long[JobStatus.values().length];
+        timestamps[JobStatus.SCHEDULED.ordinal()] = 1000L;
+        timestamps[JobStatus.FINISHED.ordinal()] = 65_000L;
+
+        Assertions.assertEquals(
+                65_000L, BaseService.getStateTimestamp(timestamps, JobStatus.FINISHED));
+        Assertions.assertEquals(
+                65_000L, BaseService.getJobFinishTimeMillis(timestamps, JobStatus.FINISHED));
+    }
+
+    @Test
+    public void testGetJobFinishTimeMillisForNonTerminalState() {
+        Long[] timestamps = new Long[JobStatus.values().length];
+        timestamps[JobStatus.RUNNING.ordinal()] = 65_000L;
+
+        Assertions.assertNull(BaseService.getJobFinishTimeMillis(timestamps, JobStatus.RUNNING));
+        Assertions.assertNull(BaseService.getJobFinishTimeMillis(timestamps, null));
+    }
+
+    @Test
+    public void testGetJobFinishTimeMillisWhenTimestampsAreMissing() {
+        Assertions.assertNull(BaseService.getJobFinishTimeMillis(null, JobStatus.FINISHED));
+    }
+
+    @Test
+    public void testGetJobFinishTimeMillisWhenTimestampsAreTooShort() {
+        Long[] timestamps = new Long[JobStatus.FINISHED.ordinal()];
+
+        Assertions.assertNull(BaseService.getJobFinishTimeMillis(timestamps, JobStatus.FINISHED));
+    }
+
+    @Test
+    public void testAddTerminalFinishTimeExposesRecordedInstant() {
+        Long[] timestamps = new Long[JobStatus.values().length];
+        timestamps[JobStatus.SCHEDULED.ordinal()] = 1000L;
+        timestamps[JobStatus.FINISHED.ordinal()] = 65_000L;
+        JsonObject json = new JsonObject();
+
+        BaseService.addTerminalFinishTime(json, timestamps, JobStatus.FINISHED);
+
+        Assertions.assertEquals(65_000L, json.get(RestConstant.FINISH_TIME_MILLIS).asLong());
+        Assertions.assertFalse(json.getString(RestConstant.FINISH_TIME, "").isEmpty());
+    }
+
+    @Test
+    public void testAddTerminalFinishTimeStaysAbsentWithoutRecordedInstant() {
+        Long[] timestamps = new Long[JobStatus.values().length];
+        timestamps[JobStatus.RUNNING.ordinal()] = 65_000L;
+        JsonObject json = new JsonObject();
+
+        BaseService.addTerminalFinishTime(json, timestamps, JobStatus.FINISHED);
+
+        Assertions.assertNull(json.get(RestConstant.FINISH_TIME));
+        Assertions.assertNull(json.get(RestConstant.FINISH_TIME_MILLIS));
+    }
+
+    @Test
     public void testMetricsToJsonObjectWithNonFiniteFloats() {
         // 1. We create an anonymous subclass of BaseService if it's abstract,
         // or just instantiate it if it's concrete.

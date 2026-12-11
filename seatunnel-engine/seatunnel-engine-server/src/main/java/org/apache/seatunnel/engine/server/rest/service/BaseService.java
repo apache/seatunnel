@@ -434,9 +434,11 @@ public abstract class BaseService {
         }
         maybeCleanupRunningJobDagCacheOnAccess(nowMs);
 
-        // Resolve the start instant once: each read is an IMap lookup, and reading it twice
-        // would let a scheduling transition expose two different versions of the same fact.
-        Long startTimeMillis = getJobStartTimeMillis(jobId);
+        // Resolve the recorded transition instants from one read of the timestamp row: each read
+        // is an IMap lookup, and reading it twice would let a state transition expose two
+        // different versions of the same fact in a single response.
+        Long[] stateTimestamps = getJobStateTimestamps(jobId);
+        Long startTimeMillis = getJobStartTimeMillis(stateTimestamps);
 
         jobInfoJson
                 .add(RestConstant.JOB_ID, String.valueOf(jobId))
@@ -555,20 +557,75 @@ public abstract class BaseService {
     }
 
     /**
+     * Returns the recorded transition instants of a job, indexed by {@link JobStatus#ordinal()}, or
+     * {@code null} when the row is not recorded (yet).
+     *
+     * <p>Scheduling and completion are written by different transitions, so a caller that needs
+     * both instants reads the row once and derives each one from that array instead of reading it
+     * per field. A terminal job can no longer transition, so the caller may also read the row a
+     * second time for its finish instant without risking a mixed response.
+     */
+    Long[] getJobStateTimestamps(long jobId) {
+        IMap<Object, Long[]> stateTimestampsMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_STATE_TIMESTAMPS);
+        return stateTimestampsMap.get(jobId);
+    }
+
+    /**
+     * Adds the recorded finish instant to the payload of a job that already reached a terminal
+     * state, so the response is complete while the live record is still the one being served.
+     *
+     * <p>A finished job keeps its live record for the retention interval and the live record is
+     * served before the archived one; without this the client sees no duration until the archive
+     * takes over, which is longer than a client waits. The fields are additive and follow the same
+     * encoding as the archived branch, and stay absent when the transition was not recorded.
+     */
+    static void addTerminalFinishTime(
+            JsonObject jobInfoJson, Long[] jobStateTimestamps, JobStatus jobStatus) {
+        Long finishTimeMillis = getJobFinishTimeMillis(jobStateTimestamps, jobStatus);
+        if (finishTimeMillis == null) {
+            return;
+        }
+        jobInfoJson
+                .add(RestConstant.FINISH_TIME, formatMillis(finishTimeMillis))
+                .add(RestConstant.FINISH_TIME_MILLIS, millisToJson(finishTimeMillis));
+    }
+
+    /**
      * Returns the epoch milliseconds at which the job reached {@link JobStatus#SCHEDULED}, or
      * {@code null} when the timestamp is not recorded yet.
      *
      * <p>Clients should compute durations from this value instead of the zone-less {@code
      * startTime} string, which only carries the server's local wall clock.
      */
-    private Long getJobStartTimeMillis(long jobId) {
-        IMap<Object, Long[]> stateTimestamps =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_STATE_TIMESTAMPS);
-        Long[] jobStateTimestamps = stateTimestamps.get(jobId);
-        if (jobStateTimestamps == null) {
+    private static Long getJobStartTimeMillis(Long[] jobStateTimestamps) {
+        return getStateTimestamp(jobStateTimestamps, JobStatus.SCHEDULED);
+    }
+
+    /**
+     * Returns the epoch milliseconds at which the job reached its terminal state, or {@code null}
+     * while the job is still running or the transition was not recorded.
+     *
+     * <p>The live record of a finished job outlives the transition by the retention interval, so
+     * this is what lets the running-job serializer report a stable finish instant before the
+     * archived record replaces it.
+     */
+    static Long getJobFinishTimeMillis(Long[] jobStateTimestamps, JobStatus jobStatus) {
+        if (jobStatus == null || !jobStatus.isEndState()) {
             return null;
         }
-        return jobStateTimestamps[JobStatus.SCHEDULED.ordinal()];
+        return getStateTimestamp(jobStateTimestamps, jobStatus);
+    }
+
+    static Long getStateTimestamp(Long[] jobStateTimestamps, JobStatus jobStatus) {
+        if (jobStateTimestamps == null || jobStatus == null) {
+            return null;
+        }
+        int ordinal = jobStatus.ordinal();
+        if (ordinal >= jobStateTimestamps.length) {
+            return null;
+        }
+        return jobStateTimestamps[ordinal];
     }
 
     /**
