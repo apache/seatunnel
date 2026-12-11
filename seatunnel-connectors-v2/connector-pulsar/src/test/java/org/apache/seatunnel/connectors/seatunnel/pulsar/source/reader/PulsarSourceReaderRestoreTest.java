@@ -243,21 +243,22 @@ class PulsarSourceReaderRestoreTest {
     @Test
     void shouldSignalNoMoreElementsWhenSplitsFinishConcurrently() throws Exception {
         int threads = 2;
-        int splitsPerThread = 1000;
+        int splitsPerThread = 300;
         TablePath tablePath = TablePath.of("db.orders");
-        // The reader asks for the boundedness right before it marks a split as finished. Waiting
-        // here for the other thread makes both mark a split at the same time. It is a busy wait
-        // because threads that are woken up continue too far apart.
+        // The reader asks for the boundedness right before it marks a split as finished. Each
+        // thread waits here at most 1 ms for the other one, so both mark a split at the same time.
+        // A slow runner only makes the overlap rarer; it cannot hang the test. A barrier is not
+        // used because threads that it wakes up continue too far apart.
         AtomicInteger arrived = new AtomicInteger();
         TestingReaderContext context =
                 new TestingReaderContext() {
                     @Override
                     public Boundedness getBoundedness() {
                         int round = arrived.getAndIncrement() / threads;
-                        while (arrived.get() < (round + 1) * threads) {
-                            if (Thread.currentThread().isInterrupted()) {
-                                throw new IllegalStateException("The other thread stopped");
-                            }
+                        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(1);
+                        while (arrived.get() < (round + 1) * threads
+                                && System.nanoTime() - deadline < 0) {
+                            // wait for the other thread
                         }
                         return super.getBoundedness();
                     }

@@ -37,6 +37,7 @@ import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
 import org.apache.seatunnel.format.json.JsonSerializationSchema;
 
+import org.apache.pulsar.client.admin.PulsarAdmin;
 import org.apache.pulsar.client.api.Producer;
 import org.apache.pulsar.client.api.PulsarClient;
 import org.apache.pulsar.client.api.PulsarClientException;
@@ -54,6 +55,7 @@ import lombok.extern.slf4j.Slf4j;
 import java.io.File;
 import java.io.IOException;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Paths;
 import java.time.Duration;
 import java.util.List;
@@ -65,6 +67,9 @@ public class PulsarBatchIT extends TestSuiteBase implements TestResource {
     private static final String PULSAR_IMAGE_NAME = "apachepulsar/pulsar:2.3.1";
     public static final String PULSAR_HOST = "pulsar.batch.e2e";
     public static final String TOPIC = "topic-it";
+    private static final String PARTITIONED_TOPIC = "topic-it-partitioned";
+    private static final int PARTITIONS = 4;
+    private static final int ROWS_PER_PARTITION = 25;
     private PulsarContainer pulsarContainer;
     private PulsarClient client;
     private Producer<byte[]> producer;
@@ -120,6 +125,7 @@ public class PulsarBatchIT extends TestSuiteBase implements TestResource {
                 .pollInterval(500, TimeUnit.MILLISECONDS)
                 .atMost(180, TimeUnit.SECONDS)
                 .untilAsserted(this::initTopic);
+        producePartitionedData();
     }
 
     @Override
@@ -133,6 +139,26 @@ public class PulsarBatchIT extends TestSuiteBase implements TestResource {
         client = PulsarClient.builder().serviceUrl(pulsarContainer.getPulsarBrokerUrl()).build();
         producer = client.newProducer(Schema.BYTES).topic(TOPIC).create();
         produceData();
+    }
+
+    /** Writes rows with the ids 0 to 99 to a topic with 4 partitions, 25 rows to each one. */
+    private void producePartitionedData() throws Exception {
+        try (PulsarAdmin admin =
+                PulsarAdmin.builder().serviceHttpUrl(pulsarContainer.getHttpServiceUrl()).build()) {
+            admin.topics().createPartitionedTopic(PARTITIONED_TOPIC, PARTITIONS);
+        }
+        for (int partition = 0; partition < PARTITIONS; partition++) {
+            try (Producer<byte[]> partitionProducer =
+                    client.newProducer(Schema.BYTES)
+                            .topic(PARTITIONED_TOPIC + "-partition-" + partition)
+                            .create()) {
+                for (int i = 0; i < ROWS_PER_PARTITION; i++) {
+                    int id = partition * ROWS_PER_PARTITION + i;
+                    partitionProducer.send(
+                            ("{\"id\":" + id + "}").getBytes(StandardCharsets.UTF_8));
+                }
+            }
+        }
     }
 
     private void produceData() {
@@ -159,5 +185,14 @@ public class PulsarBatchIT extends TestSuiteBase implements TestResource {
     void testPulsarBatch(TestContainer container) throws IOException, InterruptedException {
         Container.ExecResult execResult = container.executeJob("/batch_pulsar_to_console.conf");
         Assertions.assertEquals(execResult.getExitCode(), 0);
+    }
+
+    /** One reader reads 4 partitions at the same time; the batch job must end with all rows. */
+    @TestTemplate
+    void testPulsarBatchWithPartitionedTopic(TestContainer container)
+            throws IOException, InterruptedException {
+        Container.ExecResult execResult =
+                container.executeJob("/batch_pulsar_partitioned_to_assert.conf");
+        Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
     }
 }
