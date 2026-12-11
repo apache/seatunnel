@@ -28,7 +28,9 @@ from update_modules_check import (
     ALL_CONNECTORS_DEDICATED_SHARD_MODULES,
     ALL_CONNECTORS_OPTIONAL_DEDICATED_SHARD_MODULES,
     ALL_CONNECTORS_REQUIRED_DEDICATED_SHARD_MODULES,
+    CONNECTOR_IT_SHARDS,
     STANDALONE_MODULE_PATHS,
+    build_connector_it_legs,
     build_standalone_modules,
     build_sub_it_modules,
     build_sub_update_it_modules,
@@ -89,7 +91,11 @@ class ConnectorItShardingTest(unittest.TestCase):
         )
         self.assertIn("(steps.ut-modules.outputs.modules || '[]') != '[]'", workflow)
         self.assertIn("if: needs.changes.outputs.run-unit-tests == 'true'", workflow)
-        self.assertIn("needs.changes.outputs.it-modules != '[]'", workflow)
+        self.assertIn(
+            "connector-it-legs: ${{ steps.connector-it-legs.outputs.legs || '[]' }}",
+            workflow,
+        )
+        self.assertIn("needs.changes.outputs.connector-it-legs != '[]'", workflow)
 
     def test_every_module_is_assigned_once(self) -> None:
         modules = ["connector-a-e2e", "connector-b-e2e", "connector-c-e2e"]
@@ -240,14 +246,7 @@ class ConnectorItShardingTest(unittest.TestCase):
         self.assertEqual({"connector-assert-e2e"}, combined_modules)
 
     def test_workflow_keeps_dedicated_jobs_for_excluded_modules(self) -> None:
-        workflow_modules = set()
-        for modules in re.findall(
-            r"(?:-pl\s+|modules: ')(:[A-Za-z0-9._-]+(?:,:[A-Za-z0-9._-]+)*)",
-            self.workflow_text(),
-        ):
-            workflow_modules.update(
-                module.lstrip(":") for module in modules.split(",") if module
-            )
+        workflow_modules = self.workflow_pl_modules()
 
         expected_workflow_modules = set(ALL_CONNECTORS_DEDICATED_SHARD_MODULES)
         expected_workflow_modules.remove("connector-jdbc-e2e")
@@ -272,19 +271,25 @@ class ConnectorItShardingTest(unittest.TestCase):
     def test_dedicated_job_conditions_match_json_module_tokens(self) -> None:
         workflow = self.workflow_text()
         connector_block = self.job_block("connector-it")
-        # Dedicated connector shards select themselves in the connector-it
-        # filter step, which matches the shard trigger_module against the
-        # quoted JSON tokens of the it-modules output.
+        # Dedicated connector shards are selected in the changes job: their
+        # trigger_module tokens are matched against the it-modules output by
+        # connector_it_legs, and only the selected legs reach the matrix.
+        self.assertIn("connector_it_legs", workflow)
         self.assertIn(
-            'IT_MODULES: ${{ needs.changes.outputs.it-modules }}', connector_block
+            "matrix: ${{ fromJSON(needs.changes.outputs.connector-it-legs) }}",
+            connector_block,
         )
-        self.assertIn('grep -Fq "\\"$TRIGGER_MODULE\\""', connector_block)
+        triggers = {
+            shard["trigger_module"]
+            for shard in CONNECTOR_IT_SHARDS
+            if "trigger_module" in shard
+        }
         for module in sorted(
             set(ALL_CONNECTORS_REQUIRED_DEDICATED_SHARD_MODULES)
             - {"connector-jdbc-e2e"}
         ):
             with self.subTest(module=module):
-                self.assertIn(f"trigger_module: '{module}'", connector_block)
+                self.assertIn(module, triggers)
         # The non-connector jobs keep their job-level contains() conditions.
         for module in (
             "seatunnel-edge-agent-e2e",
@@ -357,68 +362,83 @@ class ConnectorItShardingTest(unittest.TestCase):
             'sub_update_it_shards "$IT_MODULES" 8' in workflow,
             "changes job must compute the non-empty updated-modules shards",
         )
-        # The single connector-it job carries one updated shard per part. Its
-        # filter step only selects a shard whose part token is in the
-        # updated-it-shards output, and the run step derives that shard's
-        # modules by index.
+        # Updated shards are selected in the changes job from the
+        # updated-it-shards output; only the selected legs reach the matrix,
+        # and the run step derives that shard's modules by index.
         self.assertNotIn("updated-modules-integration-test-part-", workflow)
+        self.assertIn("steps.updated-it-shards.outputs.shards", workflow)
         self.assertIn(
-            "UPDATED_IT_SHARDS: ${{ needs.changes.outputs.updated-it-shards }}", job
+            'sub_update_it_module "$IT_MODULES" 8 ${{ matrix.index }}', job
         )
-        self.assertIn('grep -Fq "\\"$part\\""', job)
-        self.assertIn(
-            'sub_update_it_module "$IT_MODULES" 8 ${{ matrix.shard.index }}', job
+        legs = build_connector_it_legs(
+            "false", "false", '["connector-a-e2e"]', '["part-1"]'
         )
-        entries = {
-            int(part): int(index)
-            for part, index in re.findall(
-                r"- name: updated-part-(\d)\n\s+kind: updated\n\s+index: (\d)", job
-            )
-        }
-        self.assertEqual({part: part - 1 for part in range(1, 9)}, entries)
+        self.assertEqual(["updated-part-1"], [leg["name"] for leg in legs[:1]])
+        self.assertEqual(2, len(legs))
+        self.assertEqual(
+            {part - 1 for part in range(1, 9)},
+            {
+                shard["index"]
+                for shard in CONNECTOR_IT_SHARDS
+                if shard["kind"] == "updated"
+            },
+        )
 
-    def test_connector_it_matrix_covers_each_shard_once(self) -> None:
+    def test_connector_it_legs_cover_one_connector_and_full_runs(self) -> None:
         job = self.job_block("connector-it")
         self.assertIn("fail-fast: false", job)
-        self.assertIn("matrix:\n        java: [ '11', '17' ]", job)
-        self.assertIn("timeout-minutes: ${{ matrix.shard.timeout }}", job)
+        self.assertIn(
+            "matrix: ${{ fromJSON(needs.changes.outputs.connector-it-legs) }}", job
+        )
+        self.assertIn("timeout-minutes: ${{ matrix.timeout }}", job)
+        self.assertEqual(39, len({shard["name"] for shard in CONNECTOR_IT_SHARDS}))
 
-        entries = re.split(r"(?=^ {10}- name: )", job, flags=re.MULTILINE)[1:]
-        self.assertEqual(39, len(entries))
-        by_name = {}
-        for entry in entries:
-            fields = dict(
-                re.findall(
-                    r"^\s+(?:- )?(name|kind|modules|trigger_module|index): (.+)$",
-                    entry,
-                    re.MULTILINE,
-                )
-            )
-            by_name[fields["name"]] = fields
-        self.assertEqual(39, len(by_name), "shard names must be unique")
-
-        kinds = Counter(fields["kind"] for fields in by_name.values())
-        self.assertEqual({"updated": 8, "all": 7, "fixed": 24}, kinds)
+        full = build_connector_it_legs("true", "false", "[]", "[]")
+        self.assertEqual(full, build_connector_it_legs("false", "true", "[]", "[]"))
+        self.assertEqual(62, len(full))
         self.assertEqual(
-            list(range(7)),
-            sorted(
-                int(fields["index"])
-                for fields in by_name.values()
-                if fields["kind"] == "all"
+            {"all": 7, "fixed": 24},
+            Counter(leg["kind"] for leg in full if leg["java"] == "11"),
+        )
+        self.assertEqual(62, len({(leg["name"], leg["java"]) for leg in full}))
+        full_by_leg = {(leg["name"], leg["java"]): leg for leg in full}
+        self.assertEqual(240, full_by_leg[("mysql-cdc", "11")]["timeout"])
+        self.assertEqual("true", full_by_leg[("oracle-cdc", "17")].get("retry"))
+        self.assertEqual("true", full_by_leg[("all-1", "11")].get("all_zeta"))
+        self.assertEqual("true", full_by_leg[("jdbc-part-1", "11")].get("all_zeta"))
+        self.assertNotIn("all_zeta", full_by_leg[("kafka", "11")])
+
+        one = build_connector_it_legs(
+            "false", "false", '["connector-kafka-e2e"]', "[]"
+        )
+        self.assertEqual(
+            [("kafka", "11"), ("kafka", "17")],
+            [(leg["name"], leg["java"]) for leg in one],
+        )
+        updated = build_connector_it_legs(
+            "false", "false", '["connector-a-e2e"]', '["part-2"]'
+        )
+        self.assertEqual(
+            {("updated-part-2", "11"), ("updated-part-2", "17")},
+            {(leg["name"], leg["java"]) for leg in updated},
+        )
+        self.assertEqual(
+            [], build_connector_it_legs("false", "false", "[]", "[]")
+        )
+        # Modules owned by other jobs select no connector legs, and the JDBC
+        # shards have no scoped trigger of their own.
+        self.assertEqual(
+            [],
+            build_connector_it_legs(
+                "false", "false", '["seatunnel-engine-k8s-e2e"]', "[]"
             ),
         )
-        fixed_modules = [
-            fields["modules"].strip("'")
-            for fields in by_name.values()
-            if fields["kind"] == "fixed"
-        ]
-        self.assertEqual(24, len(set(fixed_modules)))
-        for fields in by_name.values():
-            if "trigger_module" in fields:
-                self.assertEqual(
-                    ":" + fields["trigger_module"].strip("'"),
-                    fields["modules"].strip("'"),
-                )
+        self.assertEqual(
+            [],
+            build_connector_it_legs(
+                "false", "false", '["connector-jdbc-e2e-part-1"]', "[]"
+            ),
+        )
 
     def matrix_caps(self):
         caps = {}
@@ -503,6 +523,12 @@ class ConnectorItShardingTest(unittest.TestCase):
             re.MULTILINE,
         ):
             modules.update(module.lstrip(":") for module in pl.split(",") if module)
+        # Fixed connector-it shard modules are defined in update_modules_check.
+        modules.update(
+            shard["modules"].lstrip(":")
+            for shard in CONNECTOR_IT_SHARDS
+            if "modules" in shard
+        )
         return modules
 
     def test_standalone_paths_map_to_their_test_modules(self) -> None:
