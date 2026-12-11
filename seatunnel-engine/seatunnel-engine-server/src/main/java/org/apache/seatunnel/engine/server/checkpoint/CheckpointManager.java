@@ -432,6 +432,16 @@ public class CheckpointManager {
         return coordinatorMap.get(pipelineLocation.getPipelineId()).isEndOfSavePoint();
     }
 
+    public String getPipelineSavepointId(int pipelineId) {
+        CheckpointCoordinator coordinator = coordinatorMap.get(pipelineId);
+        return coordinator != null ? coordinator.getLatestSavepointId() : null;
+    }
+
+    public String getRestoredPipelineSavepointId(int pipelineId) {
+        CheckpointCoordinator coordinator = coordinatorMap.get(pipelineId);
+        return coordinator != null ? coordinator.getRestoredSavepointId() : null;
+    }
+
     protected InvocationFuture<?> sendOperationToMemberNode(TaskOperation operation) {
         log.debug(
                 "Send Operation : "

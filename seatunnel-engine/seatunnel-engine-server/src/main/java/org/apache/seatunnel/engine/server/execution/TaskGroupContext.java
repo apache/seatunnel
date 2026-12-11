@@ -23,6 +23,7 @@ import lombok.Setter;
 import java.net.URL;
 import java.util.Collection;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Worker-side runtime context for one deployment of a task group.
@@ -76,15 +77,52 @@ public class TaskGroupContext {
      */
     private ConcurrentHashMap<Long, Collection<URL>> jars;
 
+    /** Owning job run identifier isolating runs that reuse the same jobId. */
+    private String jobRunId;
+
+    /** Monotonic 1-based attempt sequence for this task group within {@code jobRunId}. */
+    private int attemptSeq;
+
+    /** Local worker member UUID that owns this execution attempt. */
+    private String memberUuid;
+
+    /** Guard ensuring dynamic metrics are frozen exactly once after all tasks close. */
+    private final AtomicBoolean metricsFrozen = new AtomicBoolean(false);
+
     public TaskGroupContext(
             long executionId,
             TaskGroup taskGroup,
             ConcurrentHashMap<Long, ClassLoader> classLoaders,
             ConcurrentHashMap<Long, Collection<URL>> jars) {
+        this(executionId, taskGroup, classLoaders, jars, null, 0, null);
+    }
+
+    /**
+     * Creates a task group context bound to a specific run and deployment attempt identity.
+     *
+     * @param executionId unique deployment execution ID
+     * @param taskGroup deployed task group
+     * @param classLoaders per-task class loaders
+     * @param jars per-task connector jars
+     * @param jobRunId owning job run ID
+     * @param attemptSeq monotonic deployment attempt sequence
+     * @param memberUuid local worker member UUID
+     */
+    public TaskGroupContext(
+            long executionId,
+            TaskGroup taskGroup,
+            ConcurrentHashMap<Long, ClassLoader> classLoaders,
+            ConcurrentHashMap<Long, Collection<URL>> jars,
+            String jobRunId,
+            int attemptSeq,
+            String memberUuid) {
         this.executionId = executionId;
         this.taskGroup = taskGroup;
         this.classLoaders = classLoaders;
         this.jars = jars;
+        this.jobRunId = jobRunId;
+        this.attemptSeq = attemptSeq;
+        this.memberUuid = memberUuid;
     }
 
     public ClassLoader getClassLoader(long taskId) {

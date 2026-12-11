@@ -162,6 +162,8 @@ public class CheckpointCoordinator {
 
     private volatile CompletedCheckpoint latestCompletedCheckpoint = null;
 
+    private final String restoredSavepointId;
+
     private final CheckpointConfig coordinatorConfig;
 
     private transient ScheduledExecutorService scheduler;
@@ -253,10 +255,14 @@ public class CheckpointCoordinator {
                 jobId,
                 pipelineId,
                 plan);
+        String restoredSpId = null;
         if (pipelineState != null) {
             this.latestCompletedCheckpoint =
                     serializer.deserialize(pipelineState.getStates(), CompletedCheckpoint.class);
             this.latestCompletedCheckpoint.setRestored(true);
+            if (this.latestCompletedCheckpoint.getCheckpointType().isSavepoint()) {
+                restoredSpId = String.valueOf(this.latestCompletedCheckpoint.getCheckpointId());
+            }
             LOG.info(
                     "Restore checkpoint, job id: {}, pipeline id: {}, checkpoint id: {}, data: {} ",
                     jobId,
@@ -264,6 +270,7 @@ public class CheckpointCoordinator {
                     latestCompletedCheckpoint.getCheckpointId(),
                     latestCompletedCheckpoint);
         }
+        this.restoredSavepointId = restoredSpId;
         this.checkpointCoordinatorFuture = new CompletableFuture();
 
         // For job restore from master node active switch
@@ -1695,6 +1702,18 @@ public class CheckpointCoordinator {
 
     public String getReadyToCloseImapKey() {
         return readyToCloseImapKey;
+    }
+
+    public String getLatestSavepointId() {
+        CompletedCheckpoint latest = this.latestCompletedCheckpoint;
+        if (latest != null && latest.getCheckpointType().isSavepoint()) {
+            return String.valueOf(latest.getCheckpointId());
+        }
+        return null;
+    }
+
+    public String getRestoredSavepointId() {
+        return restoredSavepointId;
     }
 
     /** Only for test */
