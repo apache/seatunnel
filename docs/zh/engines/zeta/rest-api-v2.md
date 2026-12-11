@@ -341,6 +341,271 @@ seatunnel:
 - 当无法读取 Master 端的资源快照时（包括 Master 选举期间），`available` 为 `false`。此时 `workers` 为空，客户端应重试，而不应将该响应解释为空集群。
 - `collectedAt` 是 Master 构建本次响应时的毫秒时间戳。Worker 字段来自资源管理器收到的最近一次心跳，并不与 `/system-monitoring-information` 构成原子快照。
 - 如果最近一次 Worker 心跳尚未包含资源或使用率数据，对应字段不会返回。
+- 开启 Worker 分组后，每个 Worker 还会返回 `workerName`（它在 Worker 分组中的名称）和 `workerGroups`（它参与调度的分组）。如果某个 Worker 上报的名称已经被其他 Worker 使用，它的 `workerGroups` 为空；没有按 Worker 分组调度作业时（`GET /worker-groups` 的 `state` 不是 `READY`），所有 Worker 的 `workerGroups` 都为空。Worker 分组关闭时不返回这两个字段。
+
+</details>
+
+------------------------------------------------------------------------------------------
+
+### 查询 Worker 分组
+
+<details>
+ <summary><code>GET</code> <code><b>/worker-groups</b></code> <code>(返回 Worker 分组、分组成员以及每个成员是否已注册。)</code></summary>
+
+#### 参数
+
+无。
+
+#### 响应
+
+```json
+{
+  "available": true,
+  "collectedAt": 1723017600000,
+  "enabled": true,
+  "state": "READY",
+  "version": 3,
+  "groups": [
+    {
+      "name": "default",
+      "builtIn": true,
+      "registeredMembers": 2,
+      "totalSlots": 8,
+      "freeSlots": 5,
+      "members": [
+        {"name": "worker-a", "registered": true, "address": "[10.0.0.8]:5802"},
+        {"name": "worker-b", "registered": true, "address": "[10.0.0.9]:5802"}
+      ]
+    },
+    {
+      "name": "A",
+      "builtIn": false,
+      "registeredMembers": 2,
+      "totalSlots": 8,
+      "freeSlots": 5,
+      "members": [
+        {"name": "worker-a", "registered": true, "address": "[10.0.0.8]:5802"},
+        {"name": "worker-b", "registered": true, "address": "[10.0.0.9]:5802"}
+      ]
+    },
+    {
+      "name": "B",
+      "builtIn": false,
+      "registeredMembers": 1,
+      "totalSlots": 4,
+      "freeSlots": 2,
+      "members": [
+        {"name": "worker-b", "registered": true, "address": "[10.0.0.9]:5802"},
+        {"name": "worker-c", "registered": false}
+      ]
+    }
+  ],
+  "excludedFromDefault": ["worker-c"]
+}
+```
+
+**说明：**
+
+- Worker 分组关闭时，`enabled` 为 `false`，此时 `groups` 为空。配置方式请参考 [资源隔离](resource-isolation.md)。
+- `state` 表示当前是否按 Worker 分组调度作业。正常运行时为 `READY`。为 `UNREADABLE` 或 `RECOVERING` 时，在恢复 Worker 分组之前不会调度任何作业，请参考[恢复 Worker 分组](#恢复-worker-分组)。Worker 分组关闭时不返回该字段。
+- `version` 是 Worker 分组被成功修改的次数，还没有定义过分组时为 `0`。可以让一次修改以它为前提，请参考[修改 Worker 分组](#修改-worker-分组)。
+- `unreadableVersion` 和 `unreadableDocument` 只在 `state` 为 `UNREADABLE` 或 `RECOVERING` 时返回。它们是无法读取的那份 Worker 分组的版本和内容，内容与保存时完全一致。`state` 为 `UNREADABLE` 时，`version` 就是这个版本，并且 `groups` 为空。
+- `groups` 先列出内置的 `default` 分组，再按定义的顺序列出已定义的分组。`excludedFromDefault` 列出已从 `default` 中移除的 Worker，其余已注册的 Worker 都是 `default` 的成员。
+- `registered` 为 `false` 的成员已被列入分组，但当前没有已注册的 Worker 使用该名称，所以没有 `address`。
+- `totalSlots` 和 `freeSlots` 是分组内已注册成员的合计，仅用于展示。属于多个分组的 Worker 会在每个分组中各统计一次，所以不同分组的数值不能相加，分组也不会预留这些 Slot。
+- 当无法读取 Master 端的快照时，`available` 为 `false`。客户端应重试，而不应将该响应解释为没有分组的集群。
+
+</details>
+
+------------------------------------------------------------------------------------------
+
+### 修改 Worker 分组
+
+每个请求只修改一个分组，或者分组中的一个 Worker。请求中没有提到的分组保持不变，所以不需要先读取，也不需要重新发送其他分组。
+
+| 请求                                            | 作用                                   |
+|-------------------------------------------------|----------------------------------------|
+| `POST /worker-groups/:group`                    | 创建分组，或者替换已有分组的全部成员。 |
+| `DELETE /worker-groups/:group`                  | 删除分组。                             |
+| `POST /worker-groups/:group/workers/:worker`    | 向分组中添加一个 Worker。              |
+| `DELETE /worker-groups/:group/workers/:worker`  | 从分组中移除一个 Worker。              |
+
+这四个请求接受相同的请求参数，响应方式也相同。
+
+#### 请求参数
+
+> | 参数名  | 是否必填 | 类型 | 描述                                                                                                                         |
+> |---------|----------|------|------------------------------------------------------------------------------------------------------------------------------|
+> | version | optional | long | `GET /worker-groups` 返回的 `version`。只有 Worker 分组仍处于该版本时才会执行修改。不带该参数时，修改直接作用于当前的 Worker 分组。 |
+
+#### 响应
+
+修改成功时返回修改后的 Worker 分组。响应的字段与 `GET /worker-groups` 相同，并带有新的 `version`。
+
+没有生效的请求不会修改任何内容，并返回：
+
+```json
+{
+  "status": "fail",
+  "message": "Worker 'worker-d' is not a member of worker group 'A'."
+}
+```
+
+| HTTP 状态码 | 含义                                                                                                                                   |
+|-------------|----------------------------------------------------------------------------------------------------------------------------------------|
+| `400`       | 请求格式不正确：路径或请求体有误、名称不合法、包含未知的请求参数、创建、替换或删除内置的 `default` 分组，或者 Worker 分组未开启。        |
+| `404`       | 分组没有定义，或者要移除的 Worker 不是该分组的成员。                                                                                   |
+| `409`       | 请求与当前状态冲突：`version` 已过期、要删除的分组正在被运行中或等待中的作业使用，或者保存的 Worker 分组无法读取（`state` 为 `UNREADABLE`）。请重新读取 Worker 分组后再重试。 |
+
+<details>
+ <summary><code>POST</code> <code><b>/worker-groups/:group</b></code> <code>(创建 Worker 分组，或者替换已有分组的全部成员。)</code></summary>
+
+#### 请求体
+
+分组成员 Worker 的名称，格式为 JSON 数组。请求体必须提供。没有成员的分组请发送 `[]`。
+
+```json
+["worker-a", "worker-b"]
+```
+
+#### 示例
+
+`curl -X POST http://localhost:8080/worker-groups/A -H 'Content-Type: application/json' -d '["worker-a", "worker-b"]'`
+
+- 分组名称只能包含字母、数字、`-`、`_` 和 `.`，长度为 1 到 63 个字符。
+- Worker 名称是 Worker 的 `worker-name`，没有配置时是它的地址，格式为 `host:port`。名称不能包含空白字符或 `/`。
+- 可以写入尚未注册的 Worker。使用该名称的 Worker 注册后就会被使用。
+
+</details>
+
+<details>
+ <summary><code>DELETE</code> <code><b>/worker-groups/:group</b></code> <code>(删除 Worker 分组。)</code></summary>
+
+#### 示例
+
+`curl -X DELETE http://localhost:8080/worker-groups/A`
+
+分组中的 Worker 仍然保持注册，并保留它们所属的其他分组。正在运行或等待中的作业所使用的分组不能删除，请求会返回 `409`，但可以修改这类分组的成员。新的 Master 刚接管时，在它恢复完运行中的作业之前，删除分组的请求同样会返回 `409`。
+
+</details>
+
+<details>
+ <summary><code>POST</code> <code><b>/worker-groups/:group/workers/:worker</b></code> <code>(向分组中添加一个 Worker。)</code></summary>
+
+#### 示例
+
+`curl -X POST http://localhost:8080/worker-groups/A/workers/worker-c`
+
+分组必须已经定义。不能向不存在的分组添加 Worker，所以分组名称拼写错误时会返回 `404`，而不会创建新的分组。
+
+分组为 `default` 时，会把之前从内置分组中移除的 Worker 放回去：
+
+`curl -X POST http://localhost:8080/worker-groups/default/workers/worker-c`
+
+</details>
+
+<details>
+ <summary><code>DELETE</code> <code><b>/worker-groups/:group/workers/:worker</b></code> <code>(从分组中移除一个 Worker。)</code></summary>
+
+#### 示例
+
+`curl -X DELETE http://localhost:8080/worker-groups/A/workers/worker-c`
+
+该 Worker 仍然保持注册，并保留它所属的其他分组。如果它不是该分组的成员，请求会返回 `404`。
+
+分组为 `default` 时，会把该 Worker 从内置分组中移除。之后只有它所属分组的作业才会使用它：
+
+`curl -X DELETE http://localhost:8080/worker-groups/default/workers/worker-c`
+
+</details>
+
+**说明：**
+
+- 修改对之后申请的 Slot 生效，已经在运行的作业不会被迁移。详细说明请参考 [资源隔离](resource-isolation.md)。
+- 如果请求要求的状态已经存在，例如添加一个已经是成员的 Worker，请求会成功，并且 `version` 保持不变。
+- 修改按顺序逐个执行，所以同时修改不同分组或不同 Worker 的请求都会成功。需要两个请求才能完成的修改不是原子的，例如把一个 Worker 从一个分组移到另一个分组。
+- 内置的 `default` 分组没有成员列表。每个 Worker 在被移除之前都属于它，所以只有 `/worker-groups/default/workers/:worker` 上的请求适用于它。
+- 请求可以发送到任意一个提供 REST API 的节点，由当前的 Master 执行。
+- 这些接口的保护方式与其他接口相同：开启 `enable-basic-auth` 后需要提供凭证，请参考 [安全](security.md)。
+
+------------------------------------------------------------------------------------------
+
+### 恢复 Worker 分组
+
+只有当 `GET /worker-groups` 返回的 `state` 为 `UNREADABLE` 或 `RECOVERING` 时才需要这两个请求：保存的 Worker 分组无法读取，在恢复并检查分组之前不会调度任何作业。此时的行为请参考 [资源隔离](resource-isolation.md#保存的分组定义无法读取时)。
+
+| 请求                          | 作用                                                                                       |
+|-------------------------------|--------------------------------------------------------------------------------------------|
+| `POST /recover-worker-groups` | 把保存的版本中能够读取的最新一个重新作为 Worker 分组。仍然不调度作业，但可以再次修改分组。 |
+| `POST /resume-worker-groups`  | 恢复调度，作业按当前的 Worker 分组调度。                                                   |
+
+这两个请求没有请求体，并接受[修改 Worker 分组](#修改-worker-分组)中可选的 `version` 请求参数。它们返回请求执行后的 Worker 分组，字段与 `GET /worker-groups` 相同；被拒绝时的响应方式与修改请求相同。
+
+| HTTP 状态码 | 含义                                                                                                             |
+|-------------|------------------------------------------------------------------------------------------------------------------|
+| `400`       | 请求格式不正确：URL 后面带有路径、包含未知的请求参数，或者 Worker 分组未开启。                                   |
+| `409`       | 请求与 `state` 不符，或者 `version` 已过期。只有 `UNREADABLE` 时可以恢复分组，只有 `RECOVERING` 时可以恢复调度。 |
+
+<details>
+ <summary><code>POST</code> <code><b>/recover-worker-groups</b></code> <code>(把能够读取的最新版本重新作为 Worker 分组。)</code></summary>
+
+#### 示例
+
+`curl -X POST http://localhost:8080/recover-worker-groups`
+
+#### 响应
+
+```json
+{
+  "available": true,
+  "collectedAt": 1723017600000,
+  "enabled": true,
+  "state": "RECOVERING",
+  "version": 5,
+  "groups": [
+    {
+      "name": "default",
+      "builtIn": true,
+      "registeredMembers": 1,
+      "totalSlots": 4,
+      "freeSlots": 4,
+      "members": [
+        {"name": "worker-a", "registered": true, "address": "[10.0.0.8]:5802"}
+      ]
+    },
+    {
+      "name": "A",
+      "builtIn": false,
+      "registeredMembers": 1,
+      "totalSlots": 4,
+      "freeSlots": 4,
+      "members": [
+        {"name": "worker-a", "registered": true, "address": "[10.0.0.8]:5802"}
+      ]
+    }
+  ],
+  "excludedFromDefault": [],
+  "unreadableVersion": 4,
+  "unreadableDocument": "{\"version\":4,\"groups\":{\"A\":[\"worker-a\",\"worker"
+}
+```
+
+- 在无法读取的版本之下、能够读取的最新一个保存版本会重新成为 Worker 分组。它以新的 `version` 保存，新的 `version` 高于无法读取的版本，所以版本不会变小。如果保存的版本都无法读取，Worker 分组从没有任何分组开始。
+- 恢复出来的 Worker 分组比丢失的那份旧。请把 `groups` 和 `excludedFromDefault` 与 `unreadableDocument` 进行比较，并用[修改 Worker 分组](#修改-worker-分组)中的请求补上缺少的修改。
+- 这个请求不会删除任何已保存的内容。
+
+</details>
+
+<details>
+ <summary><code>POST</code> <code><b>/resume-worker-groups</b></code> <code>(按恢复后的 Worker 分组重新调度作业。)</code></summary>
+
+#### 示例
+
+`curl -X POST 'http://localhost:8080/resume-worker-groups?version=6'`
+
+- 响应中的 `state` 为 `READY`，并带有新的 `version`。`unreadableVersion` 和 `unreadableDocument` 不再返回，因为无法读取的那份保存内容已被删除。
+- 带上 `version` 时，只有 Worker 分组仍处于你检查过的版本才会恢复调度。
+- 等待中的作业会启动。服务端不会重新提交这期间被拒绝的作业。
 
 </details>
 
@@ -575,6 +840,7 @@ seatunnel:
   - `totalTaskGroups` / `allocatedTaskGroups` / `lackingTaskGroups`：Job 全部 TaskGroup 数量、已分配 Slot 的数量、缺少 Slot 的数量。
   - `failureReason` / `failureMessage`：导致本次资源申请失败的归类及具体信息（如 `RESOURCE_NOT_ENOUGH`、`REQUEST_FAILED` 等）。
   - `tagFilter`：Job 要求的 Worker 标签（若配置）。
+  - `workerGroup`：Job 指定的 Worker 分组，仅在开启 Worker 分组时返回。当 Job 因为分组内没有候选 Worker 而缺少 Slot 时，`failureReason` 为 `NO_REGISTERED_WORKER_IN_GROUP`（没有已注册的 Worker 属于该分组）或 `NO_GROUP_MEMBER_MATCHES_TAG_FILTER`（分组内有已注册的成员，但都不匹配 Job 的 `tag_filter`），并且 `blockingJobIds[]` 只列出在该 Job 的候选 Worker 上占用 Slot 的 Job。没有按 Worker 分组调度作业时，`failureReason` 为 `WORKER_GROUPS_UNREADABLE` 或 `WORKER_GROUPS_RECOVERING`，请参考[恢复 Worker 分组](#恢复-worker-分组)。
   - `blockingJobIds[]`：当前占用 Slot 的其他 JobId，用来分析资源竞争。
   - `pipelines[]`：按 Pipeline 细分：
     - `pipelineId` / `pipelineName`：

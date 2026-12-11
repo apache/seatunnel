@@ -18,12 +18,16 @@
 package org.apache.seatunnel.engine.server.resourcemanager;
 
 import org.apache.seatunnel.engine.common.config.EngineConfig;
+import org.apache.seatunnel.engine.common.config.server.WorkerGroupConfig;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.common.statestore.workergroup.WorkerGroupStateStore;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.RandomStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotAllocationStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotRatioStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SystemLoadStrategy;
+import org.apache.seatunnel.engine.server.resourcemanager.group.WorkerGroupManager;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ReleaseSlotOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ResetResourceOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.SyncWorkerProfileOperation;
@@ -43,13 +47,16 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -69,6 +76,8 @@ public abstract class AbstractResourceManager implements ResourceManager {
 
     @Getter private final SlotAllocationStrategy slotAllocationStrategy;
 
+    @Getter private final WorkerGroupManager workerGroupManager;
+
     // Track master-side slot request cost without changing allocation behavior.
     private final AtomicLong requestSlotOperationSuccessCount = new AtomicLong();
     private final AtomicLong requestSlotOperationNoSlotCount = new AtomicLong();
@@ -81,6 +90,11 @@ public abstract class AbstractResourceManager implements ResourceManager {
         this.nodeEngine = nodeEngine;
         this.engineConfig = engineConfig;
         this.mode = engineConfig.getMode();
+        WorkerGroupConfig workerGroupConfig = engineConfig.getWorkerGroupConfig();
+        this.workerGroupManager =
+                new WorkerGroupManager(
+                        workerGroupConfig != null && workerGroupConfig.isEnabled(),
+                        this::workerGroupStore);
 
         switch (engineConfig.getSlotServiceConfig().getAllocateStrategy()) {
             case SYSTEM_LOAD:
@@ -101,7 +115,16 @@ public abstract class AbstractResourceManager implements ResourceManager {
         if (!isRunning) {
             throw new IllegalStateException("Resource manager has already been closed");
         }
+        // A resource manager is created each time this node becomes the active master, so this
+        // is where a new master picks up the worker groups the previous master stored.
+        workerGroupManager.load();
         syncExistingWorkerProfiles();
+    }
+
+    /** Resolves the store of the worker group definition from the engine state stores. */
+    private WorkerGroupStateStore workerGroupStore() {
+        SeaTunnelServer server = nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
+        return server.getEngineContext().getStateStores().workerGroupStore();
     }
 
     /**
@@ -187,6 +210,12 @@ public abstract class AbstractResourceManager implements ResourceManager {
     public CompletableFuture<List<SlotProfile>> applyResources(
             long jobId, List<ResourceProfile> resourceProfile, Map<String, String> tagFilter)
             throws NoEnoughResourceException {
+        if (workerGroupManager.isEnabled()) {
+            // A request that does not name a group uses the built-in one, so that workers excluded
+            // from it stay reserved for their groups.
+            return applyResourcesInWorkerGroup(
+                    jobId, resourceProfile, tagFilter, WorkerGroupManager.DEFAULT_GROUP);
+        }
         waitingWorkerRegister();
         ConcurrentMap<Address, WorkerProfile> matchedWorker = filterWorkerByTag(tagFilter);
         if (matchedWorker.isEmpty()) {
@@ -196,6 +225,157 @@ public abstract class AbstractResourceManager implements ResourceManager {
         return new ResourceRequestHandler(
                         jobId, resourceProfile, matchedWorker, this, slotAllocationStrategy)
                 .request(tagFilter);
+    }
+
+    @Override
+    public CompletableFuture<SlotProfile> applyResource(
+            long jobId,
+            ResourceProfile resourceProfile,
+            Map<String, String> tagFilter,
+            String workerGroup)
+            throws NoEnoughResourceException {
+        if (!workerGroupManager.isEnabled()) {
+            return applyResource(jobId, resourceProfile, tagFilter);
+        }
+        CompletableFuture<SlotProfile> completableFuture = new CompletableFuture<>();
+        applyResourcesInWorkerGroup(
+                        jobId, Collections.singletonList(resourceProfile), tagFilter, workerGroup)
+                .whenComplete(
+                        (profile, error) -> {
+                            if (error != null) {
+                                completableFuture.completeExceptionally(error);
+                            } else {
+                                completableFuture.complete(profile.get(0));
+                            }
+                        });
+        return completableFuture;
+    }
+
+    @Override
+    public CompletableFuture<List<SlotProfile>> applyResources(
+            long jobId,
+            List<ResourceProfile> resourceProfile,
+            Map<String, String> tagFilter,
+            String workerGroup)
+            throws NoEnoughResourceException {
+        if (!workerGroupManager.isEnabled()) {
+            return applyResources(jobId, resourceProfile, tagFilter);
+        }
+        return applyResourcesInWorkerGroup(jobId, resourceProfile, tagFilter, workerGroup);
+    }
+
+    /**
+     * Requests slots from the workers that are members of a worker group and match the tag filter.
+     *
+     * <p>The candidates are evaluated again for every slot and every retry. This keeps a request
+     * that is still in flight from using a stale view of worker capacity, and applies the worker
+     * profiles that the workers report back while the request runs.
+     */
+    private CompletableFuture<List<SlotProfile>> applyResourcesInWorkerGroup(
+            long jobId,
+            List<ResourceProfile> resourceProfile,
+            Map<String, String> tagFilter,
+            String workerGroup)
+            throws NoEnoughResourceException {
+        waitingWorkerRegister();
+        String group = WorkerGroupManager.normalize(workerGroup);
+        String holdReason = workerGroupManager.getStatus().getPlacementHoldReason();
+        if (holdReason != null) {
+            // Recoverable: with the WAIT strategy the job is retried until placement is resumed.
+            log.warn("Job {} gets no slot in worker group {}: {}", jobId, group, holdReason);
+            throw new NoEnoughResourceException(holdReason);
+        }
+        Supplier<Collection<WorkerProfile>> candidateWorkers =
+                () -> filterWorkerByGroupAndTag(group, tagFilter);
+        if (candidateWorkers.get().isEmpty()) {
+            // Recoverable: with the WAIT strategy the job is retried until a member registers.
+            log.warn(
+                    "No registered worker is a member of worker group {} and matches tag filter {}.",
+                    group,
+                    tagFilter);
+            throw new NoEnoughResourceException(
+                    String.format(
+                            "No registered worker is a member of worker group '%s' and matches tag filter %s",
+                            group, tagFilter));
+        }
+        return new ResourceRequestHandler(
+                        jobId,
+                        resourceProfile,
+                        candidateWorkers,
+                        this,
+                        slotAllocationStrategy,
+                        group)
+                .request(tagFilter);
+    }
+
+    /**
+     * Returns the registered workers a job may use: members of its worker group that also match its
+     * tag filter.
+     *
+     * <p>The owner of a duplicated worker name is resolved over all registered workers before the
+     * tag filter is applied, so a worker that lost its name cannot regain it through the tags.
+     *
+     * @param workerGroup worker group named by the job; null means the built-in default group
+     * @param tagFilter required worker attributes; null or empty matches all registered workers
+     * @return a new collection of matching worker profiles
+     */
+    public Collection<WorkerProfile> filterWorkerByGroupAndTag(
+            String workerGroup, Map<String, String> tagFilter) {
+        ConcurrentMap<Address, WorkerProfile> tagMatchedWorker = filterWorkerByTag(tagFilter);
+        return workerGroupManager
+                .filterMembers(workerGroup, registerWorker.values(), this::clusterJoinOrder)
+                .stream()
+                .filter(worker -> tagMatchedWorker.containsKey(worker.getAddress()))
+                .collect(Collectors.toList());
+    }
+
+    /**
+     * Tells whether workers that granted slots are still members of the job's worker group.
+     *
+     * <p>Membership can change between the slot request and the deployment. The check reads one
+     * definition, so it either sees a change completely or not at all: a placement that passes was
+     * confirmed before the change took effect.
+     */
+    @Override
+    public boolean isPlacementInWorkerGroup(String workerGroup, Collection<Address> workers) {
+        if (!workerGroupManager.isEnabled() || workers.isEmpty()) {
+            return true;
+        }
+        Set<Address> members =
+                workerGroupManager
+                        .filterMembers(workerGroup, registerWorker.values(), this::clusterJoinOrder)
+                        .stream()
+                        .map(WorkerProfile::getAddress)
+                        .collect(Collectors.toSet());
+        for (Address worker : workers) {
+            if (!members.contains(worker)) {
+                log.info(
+                        "Worker {} granted a slot but is no longer a registered member of worker "
+                                + "group {}.",
+                        worker,
+                        WorkerGroupManager.normalize(workerGroup));
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Resolves which registered worker owns each worker name, see {@link
+     * WorkerGroupManager#resolveNameOwners}.
+     *
+     * @return worker name to the registered worker that is scheduled under that name
+     */
+    public Map<String, WorkerProfile> getWorkerNameOwners() {
+        return workerGroupManager.resolveNameOwners(
+                registerWorker.values(), this::clusterJoinOrder);
+    }
+
+    /** Member addresses in the order the members joined the cluster, oldest first. */
+    private List<Address> clusterJoinOrder() {
+        return nodeEngine.getClusterService().getMembers().stream()
+                .map(Member::getAddress)
+                .collect(Collectors.toList());
     }
 
     protected boolean supportDynamicWorker() {
@@ -325,12 +505,36 @@ public abstract class AbstractResourceManager implements ResourceManager {
         if (!registerWorker.containsKey(workerProfile.getAddress())) {
             log.info("received new worker register: " + workerProfile.getAddress());
             sendToMember(new ResetResourceOperation(), workerProfile.getAddress()).join();
+            warnIfWorkerNameIsTaken(workerProfile);
         } else {
             log.debug("received worker heartbeat from: " + workerProfile.getAddress());
         }
         registerWorker.put(workerProfile.getAddress(), workerProfile);
 
         this.updateWorkerLoad(workerProfile);
+    }
+
+    /**
+     * Warns when a newly registered worker reports a name that another registered worker already
+     * uses. Worker groups reference workers by name, so only one of them can be scheduled.
+     */
+    private void warnIfWorkerNameIsTaken(WorkerProfile workerProfile) {
+        if (!workerGroupManager.isEnabled()) {
+            return;
+        }
+        String workerName = WorkerGroupManager.workerName(workerProfile);
+        registerWorker.values().stream()
+                .filter(other -> !other.getAddress().equals(workerProfile.getAddress()))
+                .filter(other -> workerName.equals(WorkerGroupManager.workerName(other)))
+                .findFirst()
+                .ifPresent(
+                        other ->
+                                log.warn(
+                                        "Worker {} registered with worker name '{}', which worker {} already uses. "
+                                                + "Only the one that joined the cluster first is scheduled until it leaves.",
+                                        workerProfile.getAddress(),
+                                        workerName,
+                                        other.getAddress()));
     }
 
     /** Update worker load info. */

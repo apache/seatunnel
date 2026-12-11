@@ -188,3 +188,11 @@ components:
           items:
             type: integer
             format: int64
+        workerName:
+          type: string
+          description: Name that identifies the worker in worker groups. Present only when worker groups are enabled.
+        workerGroups:
+          type: array
+          description: Worker groups the worker is scheduled in. Empty while no job is placed with the worker groups. Present only when worker groups are enabled.
+          items:
+            type: string

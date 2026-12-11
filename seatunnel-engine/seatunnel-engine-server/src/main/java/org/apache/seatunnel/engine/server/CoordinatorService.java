@@ -63,6 +63,8 @@ import org.apache.seatunnel.engine.server.diagnostic.PendingDiagnosticsCollector
 import org.apache.seatunnel.engine.server.diagnostic.PendingJobDiagnostic;
 import org.apache.seatunnel.engine.server.diagnostic.PendingJobsResponse;
 import org.apache.seatunnel.engine.server.diagnostic.PendingQueueSummary;
+import org.apache.seatunnel.engine.server.diagnostic.WorkerGroupDiagnosticsCollector;
+import org.apache.seatunnel.engine.server.diagnostic.WorkerGroupSnapshot;
 import org.apache.seatunnel.engine.server.event.JobEventHttpReportHandler;
 import org.apache.seatunnel.engine.server.event.JobEventLocalFileHandler;
 import org.apache.seatunnel.engine.server.event.JobEventProcessor;
@@ -79,6 +81,9 @@ import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
 import org.apache.seatunnel.engine.server.resourcemanager.NoEnoughResourceException;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
+import org.apache.seatunnel.engine.server.resourcemanager.group.WorkerGroupChange;
+import org.apache.seatunnel.engine.server.resourcemanager.group.WorkerGroupConflictException;
+import org.apache.seatunnel.engine.server.resourcemanager.group.WorkerGroupManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.service.jar.ConnectorPackageService;
 import org.apache.seatunnel.engine.server.task.operation.CleanTaskGroupContextOperation;
@@ -124,6 +129,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 
 import static org.apache.seatunnel.api.options.EnvCommonOptions.CHECKPOINT_INTERVAL;
@@ -490,7 +496,8 @@ public class CoordinatorService {
             }
             logger.info(String.format("Resources enough, start running: %s", jobId));
             // When deleting jobmaster from pendingJobQueue, make sure that there is a corresponding
-            // jobMaster in the runningJobMasterMap
+            // jobMaster in the runningJobMasterMap. jobIdsByWorkerGroup relies on this order: it
+            // reads the pending jobs before the running jobs and shares no lock with this thread.
             runningJobMasterMap.put(jobId, jobMaster);
             pendingJobQueue.remove(pendingJobInfo);
             PendingSourceState pendingSourceState = pendingJobInfo.getPendingSourceState();
@@ -1417,6 +1424,103 @@ public class CoordinatorService {
         return resourceManager;
     }
 
+    /**
+     * Applies one change to the worker groups of the cluster: it creates, replaces or deletes one
+     * group, or adds one worker to a group or removes it.
+     *
+     * <p>The work runs on the coordinator's executor instead of the calling thread, because it
+     * writes to the cluster state and may wait for job submissions that hold the definition.
+     *
+     * @param change the change to apply
+     * @return the worker groups after the change; it fails with {@link IllegalArgumentException}
+     *     for a malformed change, with {@code WorkerGroupNotFoundException} for a group or a member
+     *     that does not exist, and with {@link WorkerGroupConflictException} for an outdated
+     *     version or the deletion of a group that jobs still use
+     */
+    public PassiveCompletableFuture<WorkerGroupSnapshot> updateWorkerGroups(
+            WorkerGroupChange change) {
+        return new PassiveCompletableFuture<>(
+                CompletableFuture.supplyAsync(
+                        () -> {
+                            ResourceManager manager = getResourceManager();
+                            manager.getWorkerGroupManager()
+                                    .update(change, this::jobIdsByWorkerGroup);
+                            return WorkerGroupDiagnosticsCollector.collectWorkerGroupSnapshot(
+                                    manager);
+                        },
+                        executorService));
+    }
+
+    /**
+     * Returns the ids of the running and pending jobs of each worker group that is in use.
+     *
+     * <p>It is only asked when a change deletes a group. The jobs of the previous master are
+     * registered by the restore, so until the restore is done the answer would be incomplete and
+     * the deletion is refused instead. A change that deletes nothing is not held up by this.
+     *
+     * @throws WorkerGroupConflictException while the jobs of the previous master are being
+     *     restored, or if this node is not the active master any more
+     */
+    private Map<String, List<Long>> jobIdsByWorkerGroup() {
+        // Taken before the restore is checked, so that a later activation of this node, whose
+        // restore may still be running, is not mistaken for the one that was checked.
+        long scheduleEpoch = pendingJobScheduleEpoch.get();
+        if (!restoreAllJobFromMasterNodeSwitchFuture.isDone()) {
+            throw new WorkerGroupConflictException(
+                    "The master is still restoring the jobs of the previous master, so it is not "
+                            + "known yet which worker groups are in use. Repeat the deletion "
+                            + "later.");
+        }
+        return jobIdsByWorkerGroup(
+                pendingJobQueue.getJobIdMap(),
+                runningJobMasterMap,
+                () -> isPendingJobSchedulerCurrent(scheduleEpoch));
+    }
+
+    /**
+     * Groups the ids of the pending and running jobs by the worker group of the job.
+     *
+     * <p>The scheduler starts a job by adding it to the running jobs first and removing it from the
+     * pending jobs after that, and it shares no lock with this method. The pending jobs are
+     * therefore read first: a job that is started in the meantime is then found in the pending
+     * jobs, in the running jobs or in both. Read the other way round, it could be in neither.
+     *
+     * <p>A node that stops being the active master empties both collections, so jobs can be missing
+     * from what was read. The answer is therefore only given if the node is still the active master
+     * after the read.
+     *
+     * @param pendingJobs the jobs that wait for resources, by job id
+     * @param runningJobs the jobs that were started, by job id
+     * @param stillActiveMaster whether this node is still the active master it was when the caller
+     *     started; asked after both collections were read
+     * @return the sorted job ids of each worker group that has a job
+     * @throws WorkerGroupConflictException if this node is not that active master any more
+     */
+    @VisibleForTesting
+    public static Map<String, List<Long>> jobIdsByWorkerGroup(
+            Map<Long, PendingJobInfo> pendingJobs,
+            Map<Long, JobMaster> runningJobs,
+            BooleanSupplier stillActiveMaster) {
+        Map<Long, JobMaster> jobMasters = new HashMap<>();
+        pendingJobs.forEach(
+                (jobId, pendingJobInfo) -> jobMasters.put(jobId, pendingJobInfo.getJobMaster()));
+        jobMasters.putAll(runningJobs);
+        if (!stillActiveMaster.getAsBoolean()) {
+            throw new WorkerGroupConflictException(
+                    "This node is not the active master any more, so it does not know which "
+                            + "worker groups are in use. Repeat the deletion.");
+        }
+        Map<String, List<Long>> jobIdsByGroup = new HashMap<>();
+        jobMasters.forEach(
+                (jobId, jobMaster) ->
+                        jobIdsByGroup
+                                .computeIfAbsent(
+                                        jobMaster.getWorkerGroup(), group -> new ArrayList<>())
+                                .add(jobId));
+        jobIdsByGroup.values().forEach(Collections::sort);
+        return jobIdsByGroup;
+    }
+
     /** call by client to submit job */
     public PassiveCompletableFuture<Void> submitJob(
             long jobId, Data jobImmutableInformation, boolean isStartWithSavePoint) {
@@ -1462,39 +1566,55 @@ public class CoordinatorService {
                             }
                         }
 
-                        jobMaster =
-                                new JobMaster(
-                                        jobId,
-                                        jobImmutableInformation,
-                                        this.nodeEngine,
-                                        mdcExecutorService,
-                                        getResourceManager(),
-                                        getJobHistoryService(),
-                                        runningJobStateIMap,
-                                        runningJobStateTimestampsIMap,
-                                        ownedSlotProfilesIMap,
-                                        runningJobInfoIMap,
-                                        engineConfig,
-                                        seaTunnelServer);
-                        if (!isStartWithSavePoint
-                                && getJobHistoryService().getJobMetrics(jobId)
-                                        != JobMetrics.empty()) {
-                            throw new JobException(
-                                    String.format(
-                                            "The job id %s has already been submitted and is not starting with a savepoint.",
-                                            jobId));
+                        WorkerGroupManager workerGroupManager =
+                                getResourceManager().getWorkerGroupManager();
+                        // The definition is held from the check until the job is registered. An
+                        // update that deletes the job's group then runs either before the check,
+                        // which rejects the job, or after the registration, which rejects the
+                        // deletion.
+                        try (WorkerGroupManager.DefinitionHold ignored =
+                                workerGroupManager.holdDefinition()) {
+                            // Reject a job whose worker group cannot be used before it is
+                            // registered.
+                            workerGroupManager.checkJobWorkerGroup(
+                                    submittedJobImmutableInformation.getJobConfig().getEnvOptions(),
+                                    isWaitStrategy);
+
+                            jobMaster =
+                                    new JobMaster(
+                                            jobId,
+                                            jobImmutableInformation,
+                                            this.nodeEngine,
+                                            mdcExecutorService,
+                                            getResourceManager(),
+                                            getJobHistoryService(),
+                                            runningJobStateIMap,
+                                            runningJobStateTimestampsIMap,
+                                            ownedSlotProfilesIMap,
+                                            runningJobInfoIMap,
+                                            engineConfig,
+                                            seaTunnelServer);
+                            if (!isStartWithSavePoint
+                                    && getJobHistoryService().getJobMetrics(jobId)
+                                            != JobMetrics.empty()) {
+                                throw new JobException(
+                                        String.format(
+                                                "The job id %s has already been submitted and is not starting with a savepoint.",
+                                                jobId));
+                            }
+                            long initializationTimestamp = System.currentTimeMillis();
+                            submittedJobInfo =
+                                    new JobInfo(initializationTimestamp, jobImmutableInformation);
+                            runningJobInfoIMap.put(jobId, submittedJobInfo);
+                            jobMaster.init(initializationTimestamp, false);
+                            // Initialize the JobMaster and add it to the pendingJobQueue, ensuring
+                            // that
+                            // calling the getJobMaster method does not return NULL when the
+                            // jobSubmitFuture is still running.
+                            PendingJobInfo pendingJobInfo =
+                                    new PendingJobInfo(PendingSourceState.SUBMIT, jobMaster);
+                            pendingJobQueue.put(pendingJobInfo);
                         }
-                        long initializationTimestamp = System.currentTimeMillis();
-                        submittedJobInfo =
-                                new JobInfo(initializationTimestamp, jobImmutableInformation);
-                        runningJobInfoIMap.put(jobId, submittedJobInfo);
-                        jobMaster.init(initializationTimestamp, false);
-                        // Initialize the JobMaster and add it to the pendingJobQueue, ensuring that
-                        // calling the getJobMaster method does not return NULL when the
-                        // jobSubmitFuture is still running.
-                        PendingJobInfo pendingJobInfo =
-                                new PendingJobInfo(PendingSourceState.SUBMIT, jobMaster);
-                        pendingJobQueue.put(pendingJobInfo);
                         // We specify that when init is complete, the submitJob is complete.
                         jobSubmitFuture.complete(null);
                     } catch (Throwable e) {

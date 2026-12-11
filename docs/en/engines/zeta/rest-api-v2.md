@@ -346,6 +346,271 @@ None.
 - `available` is `false` when the master resource snapshot cannot be read, including the master-election window. In that case, `workers` is empty and clients should retry instead of interpreting the response as an empty cluster.
 - `collectedAt` is the timestamp in milliseconds when the master built this response. Worker values come from the latest resource-manager heartbeat and are not an atomic sample with `/system-monitoring-information`.
 - Resource and usage fields are omitted until the worker heartbeat contains those values.
+- When worker groups are enabled, each worker also returns `workerName`, the name that identifies it in worker groups, and `workerGroups`, the groups it is scheduled in. `workerGroups` is empty for a worker that reports a name another worker already owns, and for every worker while no job is placed with the worker groups (`state` of `GET /worker-groups` is not `READY`). Both fields are omitted while worker groups are disabled.
+
+</details>
+
+------------------------------------------------------------------------------------------
+
+### Query Worker Groups
+
+<details>
+ <summary><code>GET</code> <code><b>/worker-groups</b></code> <code>(Returns the worker groups, their members and whether each member is registered.)</code></summary>
+
+#### Parameters
+
+None.
+
+#### Responses
+
+```json
+{
+  "available": true,
+  "collectedAt": 1723017600000,
+  "enabled": true,
+  "state": "READY",
+  "version": 3,
+  "groups": [
+    {
+      "name": "default",
+      "builtIn": true,
+      "registeredMembers": 2,
+      "totalSlots": 8,
+      "freeSlots": 5,
+      "members": [
+        {"name": "worker-a", "registered": true, "address": "[10.0.0.8]:5802"},
+        {"name": "worker-b", "registered": true, "address": "[10.0.0.9]:5802"}
+      ]
+    },
+    {
+      "name": "A",
+      "builtIn": false,
+      "registeredMembers": 2,
+      "totalSlots": 8,
+      "freeSlots": 5,
+      "members": [
+        {"name": "worker-a", "registered": true, "address": "[10.0.0.8]:5802"},
+        {"name": "worker-b", "registered": true, "address": "[10.0.0.9]:5802"}
+      ]
+    },
+    {
+      "name": "B",
+      "builtIn": false,
+      "registeredMembers": 1,
+      "totalSlots": 4,
+      "freeSlots": 2,
+      "members": [
+        {"name": "worker-b", "registered": true, "address": "[10.0.0.9]:5802"},
+        {"name": "worker-c", "registered": false}
+      ]
+    }
+  ],
+  "excludedFromDefault": ["worker-c"]
+}
+```
+
+**Notes:**
+
+- `enabled` is `false` when worker groups are disabled. In that case `groups` is empty. See [Resource Isolation](resource-isolation.md) for the configuration.
+- `state` tells whether jobs are placed with the worker groups. It is `READY` in normal operation. With `UNREADABLE` or `RECOVERING` no job is placed until the worker groups have been recovered, see [Recover Worker Groups](#recover-worker-groups). It is omitted while worker groups are disabled.
+- `version` counts the accepted changes of the worker groups and is `0` while nothing has been defined. A change can be made to depend on it, see [Change Worker Groups](#change-worker-groups).
+- `unreadableVersion` and `unreadableDocument` are only returned while `state` is `UNREADABLE` or `RECOVERING`. They are the version and the text of the stored worker groups that cannot be read, exactly as stored. While `state` is `UNREADABLE`, `version` is that version and `groups` is empty.
+- `groups` lists the built-in `default` group first and then the defined groups in the order they were defined. `excludedFromDefault` lists the workers that were removed from `default`; its members are all other registered workers.
+- A member with `registered` set to `false` is listed in the group but no registered worker currently owns that name, so it has no `address`.
+- `totalSlots` and `freeSlots` add up the registered members of a group and are for display only. A worker that belongs to several groups is counted in each of them, so the values of different groups must not be added together, and a group does not reserve these slots.
+- `available` is `false` when the master snapshot cannot be read. Clients should retry instead of interpreting the response as a cluster without groups.
+
+</details>
+
+------------------------------------------------------------------------------------------
+
+### Change Worker Groups
+
+Each request changes one group, or one worker of a group. The groups that a request does not name stay as they are, so nothing has to be read or sent again.
+
+| Request                                         | What it does                                                    |
+|-------------------------------------------------|-----------------------------------------------------------------|
+| `POST /worker-groups/:group`                    | Creates the group, or replaces all members of an existing group. |
+| `DELETE /worker-groups/:group`                  | Deletes the group.                                              |
+| `POST /worker-groups/:group/workers/:worker`    | Adds one worker to the group.                                   |
+| `DELETE /worker-groups/:group/workers/:worker`  | Removes one worker from the group.                              |
+
+The four requests accept the same query parameter and answer in the same way.
+
+#### Query Parameters
+
+> | Parameter Name | Required | Type | Description                                                                                                                                                                  |
+> |----------------|----------|------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+> | version        | optional | long | The `version` returned by `GET /worker-groups`. The change is applied only while the worker groups are still at that version. Without it the change is applied to the worker groups as they are. |
+
+#### Responses
+
+A change that is applied returns the worker groups after the change. The response has the same fields as `GET /worker-groups`, with the new `version`.
+
+A request that is not applied changes nothing and returns:
+
+```json
+{
+  "status": "fail",
+  "message": "Worker 'worker-d' is not a member of worker group 'A'."
+}
+```
+
+| HTTP status | Meaning                                                                                                                                                                              |
+|-------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `400`       | The request is malformed: the path or the body is wrong, a name is invalid, a query parameter is unknown, the built-in `default` group is created, replaced or deleted, or worker groups are disabled. |
+| `404`       | The group is not defined, or the worker to remove is not a member of the group.                                                                                                      |
+| `409`       | The request conflicts with the current state: `version` is outdated, the group to delete is used by running or pending jobs, or the stored worker groups cannot be read (`state` is `UNREADABLE`). Read the worker groups again before you retry. |
+
+<details>
+ <summary><code>POST</code> <code><b>/worker-groups/:group</b></code> <code>(Creates a worker group, or replaces all members of an existing one.)</code></summary>
+
+#### Body
+
+The worker names of the group as a JSON array. The body is required. Send `[]` for a group without members.
+
+```json
+["worker-a", "worker-b"]
+```
+
+#### Example
+
+`curl -X POST http://localhost:8080/worker-groups/A -H 'Content-Type: application/json' -d '["worker-a", "worker-b"]'`
+
+- A group name may only contain letters, digits, `-`, `_` and `.`, and must be 1 to 63 characters long.
+- A worker name is the `worker-name` of a worker, or its address in the form `host:port` when it has none. It must not contain whitespace or `/`.
+- A worker that has not registered yet can be named. It is used as soon as a worker with that name registers.
+
+</details>
+
+<details>
+ <summary><code>DELETE</code> <code><b>/worker-groups/:group</b></code> <code>(Deletes a worker group.)</code></summary>
+
+#### Example
+
+`curl -X DELETE http://localhost:8080/worker-groups/A`
+
+The workers of the group stay registered and keep their other groups. A group that running or pending jobs use cannot be deleted and the request is answered with `409`, but the members of such a group can be changed. Right after a master takes over, a deletion is also answered with `409` until that master has restored the running jobs.
+
+</details>
+
+<details>
+ <summary><code>POST</code> <code><b>/worker-groups/:group/workers/:worker</b></code> <code>(Adds one worker to a group.)</code></summary>
+
+#### Example
+
+`curl -X POST http://localhost:8080/worker-groups/A/workers/worker-c`
+
+The group must be defined. A worker is not added to a group that does not exist, so that a misspelled group name is answered with `404` instead of creating a group.
+
+With `default` as the group, a worker that was removed from the built-in group is put back into it:
+
+`curl -X POST http://localhost:8080/worker-groups/default/workers/worker-c`
+
+</details>
+
+<details>
+ <summary><code>DELETE</code> <code><b>/worker-groups/:group/workers/:worker</b></code> <code>(Removes one worker from a group.)</code></summary>
+
+#### Example
+
+`curl -X DELETE http://localhost:8080/worker-groups/A/workers/worker-c`
+
+The worker stays registered and keeps its other groups. A worker that is not a member of the group is answered with `404`.
+
+With `default` as the group, the worker is removed from the built-in group. It is then only used by jobs of the groups it is a member of:
+
+`curl -X DELETE http://localhost:8080/worker-groups/default/workers/worker-c`
+
+</details>
+
+**Notes:**
+
+- A change takes effect for the slots that are requested after it. Jobs that are already running are not moved. See [Resource Isolation](resource-isolation.md) for the details.
+- A request that asks for what is already there, such as adding a worker that is a member, succeeds and keeps the `version`.
+- Changes are applied one after another, so requests that change different groups or workers at the same time all succeed. A change that takes two requests, such as moving a worker from one group to another, is not atomic.
+- The built-in `default` group has no member list. Every worker belongs to it until the worker is removed from it, so only the requests on `/worker-groups/default/workers/:worker` apply to it.
+- The requests can be sent to any node that serves the REST API. They are applied by the active master.
+- The endpoints are protected in the same way as the other endpoints: enable `enable-basic-auth` to require credentials, see [Security](security.md).
+
+------------------------------------------------------------------------------------------
+
+### Recover Worker Groups
+
+These two requests are only needed when `GET /worker-groups` returns `UNREADABLE` or `RECOVERING` as `state`: the stored worker groups could not be read, and no job is placed until they have been recovered and checked. See [Resource Isolation](resource-isolation.md#when-the-stored-definition-cannot-be-read) for what happens in that case.
+
+| Request                       | What it does                                                                                                                          |
+|-------------------------------|---------------------------------------------------------------------------------------------------------------------------------------|
+| `POST /recover-worker-groups` | Puts the newest stored version that can be read back in place. Jobs are still not placed; the worker groups can be changed again.     |
+| `POST /resume-worker-groups`  | Lets jobs be placed again, with the worker groups as they are now.                                                                    |
+
+Both requests have no body and accept the optional `version` query parameter of [Change Worker Groups](#change-worker-groups). They return the worker groups after the request, with the same fields as `GET /worker-groups`, and are rejected in the same way as a change.
+
+| HTTP status | Meaning                                                                                                                                                                 |
+|-------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `400`       | The request is malformed: a path follows the URL, a query parameter is unknown, or worker groups are disabled.                                                           |
+| `409`       | The request does not fit `state`, or `version` is outdated. Only `UNREADABLE` can be recovered and only `RECOVERING` can be resumed.                                      |
+
+<details>
+ <summary><code>POST</code> <code><b>/recover-worker-groups</b></code> <code>(Puts the newest readable version of the worker groups back in place.)</code></summary>
+
+#### Example
+
+`curl -X POST http://localhost:8080/recover-worker-groups`
+
+#### Responses
+
+```json
+{
+  "available": true,
+  "collectedAt": 1723017600000,
+  "enabled": true,
+  "state": "RECOVERING",
+  "version": 5,
+  "groups": [
+    {
+      "name": "default",
+      "builtIn": true,
+      "registeredMembers": 1,
+      "totalSlots": 4,
+      "freeSlots": 4,
+      "members": [
+        {"name": "worker-a", "registered": true, "address": "[10.0.0.8]:5802"}
+      ]
+    },
+    {
+      "name": "A",
+      "builtIn": false,
+      "registeredMembers": 1,
+      "totalSlots": 4,
+      "freeSlots": 4,
+      "members": [
+        {"name": "worker-a", "registered": true, "address": "[10.0.0.8]:5802"}
+      ]
+    }
+  ],
+  "excludedFromDefault": [],
+  "unreadableVersion": 4,
+  "unreadableDocument": "{\"version\":4,\"groups\":{\"A\":[\"worker-a\",\"worker"
+}
+```
+
+- The newest stored version below the unreadable one that can be read becomes the worker groups again. It is stored under a new `version`, above the unreadable one, so the version never goes down. If no stored version can be read, the worker groups start without any group.
+- The recovered worker groups are older than the ones that were lost. Compare `groups` and `excludedFromDefault` with `unreadableDocument`, and repeat the changes that are missing with the requests of [Change Worker Groups](#change-worker-groups).
+- Nothing that is stored is removed by this request.
+
+</details>
+
+<details>
+ <summary><code>POST</code> <code><b>/resume-worker-groups</b></code> <code>(Lets jobs be placed with the recovered worker groups.)</code></summary>
+
+#### Example
+
+`curl -X POST 'http://localhost:8080/resume-worker-groups?version=6'`
+
+- The response has `READY` as `state` and a new `version`. `unreadableVersion` and `unreadableDocument` are no longer returned, because the stored document that could not be read is removed.
+- With `version`, placement is only resumed while the worker groups are still at the version you checked.
+- Jobs that waited for this start. Jobs that were rejected in the meantime are not submitted again by the server.
 
 </details>
 
@@ -584,6 +849,7 @@ This endpoint helps troubleshoot why jobs stay in `PENDING` by showing the pendi
   - `totalTaskGroups` / `allocatedTaskGroups` / `lackingTaskGroups`: TaskGroup totals vs. assigned vs. lacking.
   - `failureReason` / `failureMessage`: classified cause (e.g. `RESOURCE_NOT_ENOUGH`, `REQUEST_FAILED`) plus raw message.
   - `tagFilter`: worker tag requirements declared by the job (if any).
+  - `workerGroup`: worker group named by the job. It is only returned when worker groups are enabled. When the job lacks slots because its group has no candidate worker, `failureReason` is `NO_REGISTERED_WORKER_IN_GROUP` (no registered worker is a member of the group) or `NO_GROUP_MEMBER_MATCHES_TAG_FILTER` (members are registered, but none matches the job's `tag_filter`), and `blockingJobIds[]` only lists jobs that hold slots on the candidate workers of the job. While no job is placed with the worker groups, `failureReason` is `WORKER_GROUPS_UNREADABLE` or `WORKER_GROUPS_RECOVERING`, see [Recover Worker Groups](#recover-worker-groups).
   - `blockingJobIds[]`: other jobs that currently occupy the required slots.
   - `pipelines[]`: per-pipeline breakdown.
     - `pipelineId` / `pipelineName`.

@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.resourcemanager;
 
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.server.resourcemanager.group.WorkerGroupManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
@@ -26,6 +27,7 @@ import org.apache.seatunnel.engine.server.telemetry.metrics.entity.RequestSlotOp
 import com.hazelcast.cluster.Address;
 import com.hazelcast.internal.services.MembershipServiceEvent;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentMap;
@@ -89,6 +91,81 @@ public interface ResourceManager {
     CompletableFuture<List<SlotProfile>> applyResources(
             long jobId, List<ResourceProfile> resourceProfile, Map<String, String> tagFilter)
             throws NoEnoughResourceException;
+
+    /**
+     * Requests one slot from the workers that are members of the job's worker group.
+     *
+     * <p>The default implementation ignores the group, so managers without worker group support and
+     * clusters with the feature disabled behave exactly like {@link #applyResource(long,
+     * ResourceProfile, Map)}.
+     *
+     * @param jobId job that will own the granted slot
+     * @param resourceProfile CPU and memory requirements for the requested slot
+     * @param tagFilter required worker attributes; null or empty matches all registered workers
+     * @param workerGroup worker group named by the job; null means the built-in default group
+     * @return future completed with an acknowledged slot assignment, or exceptionally on allocation
+     *     or worker communication failure
+     * @throws NoEnoughResourceException if no eligible worker is available when requesting
+     *     resources
+     */
+    default CompletableFuture<SlotProfile> applyResource(
+            long jobId,
+            ResourceProfile resourceProfile,
+            Map<String, String> tagFilter,
+            String workerGroup)
+            throws NoEnoughResourceException {
+        return applyResource(jobId, resourceProfile, tagFilter);
+    }
+
+    /**
+     * Requests the slots needed by a job from the workers that are members of its worker group.
+     *
+     * <p>The default implementation ignores the group, see {@link #applyResource(long,
+     * ResourceProfile, Map, String)}.
+     *
+     * @param jobId job that will own the granted slots
+     * @param resourceProfile nonempty list of requested slot resource requirements
+     * @param tagFilter required worker attributes; null or empty matches all registered workers
+     * @param workerGroup worker group named by the job; null means the built-in default group
+     * @return future containing the granted slot profiles after all requests succeed, or an
+     *     exceptional completion describing allocation or communication failure
+     * @throws NoEnoughResourceException if no eligible worker is available when requesting
+     *     resources
+     */
+    default CompletableFuture<List<SlotProfile>> applyResources(
+            long jobId,
+            List<ResourceProfile> resourceProfile,
+            Map<String, String> tagFilter,
+            String workerGroup)
+            throws NoEnoughResourceException {
+        return applyResources(jobId, resourceProfile, tagFilter);
+    }
+
+    /**
+     * Returns the worker group definitions that this manager schedules against.
+     *
+     * @return the manager's worker groups; the default implementation reports the feature as
+     *     disabled
+     */
+    default WorkerGroupManager getWorkerGroupManager() {
+        return WorkerGroupManager.DISABLED;
+    }
+
+    /**
+     * Tells whether workers that granted slots are still members of the job's worker group.
+     *
+     * <p>A job master calls this after it received all its slots and before it deploys tasks,
+     * because membership may have changed in between. When it returns false, the caller gives the
+     * slots back and requests them again from the current members.
+     *
+     * @param workerGroup worker group named by the job; null means the built-in default group
+     * @param workers addresses of the workers that granted slots
+     * @return true when every worker is a registered member of the group; always true for a manager
+     *     without worker groups
+     */
+    default boolean isPlacementInWorkerGroup(String workerGroup, Collection<Address> workers) {
+        return true;
+    }
 
     /**
      * Releases a collection of job-owned slot assignments through their worker slot services.

@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server.common.statestore;
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.workergroup.WorkerGroupStateStore;
 
 /**
  * Top-level bundle of state stores used directly by the engine.
@@ -74,6 +75,15 @@ public interface EngineStateStores extends AutoCloseable {
      */
     default CounterStateStore<String> errorHandlerCounterStore() {
         return authoritative().errorHandlerCounterStore();
+    }
+
+    /**
+     * Convenience accessor for the worker group definition store.
+     *
+     * @return worker group definition store
+     */
+    default WorkerGroupStateStore workerGroupStore() {
+        return authoritative().workerGroupStore();
     }
 
     /**

@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server;
 
+import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
@@ -66,6 +67,16 @@ public class SeaTunnelServerStarter {
             @NonNull ResourceManagerFactory resourceManagerFactory) {
         // set the default async executor for Hazelcast InvocationFuture
         ConcurrencyUtil.setDefaultAsyncExecutor(CompletableFuture.EXECUTOR);
+
+        // Publish the configured worker name next to the worker tags, so the master receives it
+        // with the worker profile and can match it against worker group definitions.
+        String workerName = seaTunnelConfig.getEngineConfig().getWorkerName();
+        if (workerName != null) {
+            seaTunnelConfig
+                    .getHazelcastConfig()
+                    .getMemberAttributeConfig()
+                    .setAttribute(Constant.WORKER_NAME_ATTRIBUTE, workerName);
+        }
 
         boolean condition = checkTelemetryConfig(seaTunnelConfig);
         String instanceName =
