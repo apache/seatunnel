@@ -19,6 +19,7 @@ package org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.dm;
 
 import org.apache.seatunnel.api.table.catalog.Column;
 import org.apache.seatunnel.api.table.catalog.TablePath;
+import org.apache.seatunnel.api.table.catalog.exception.CatalogException;
 import org.apache.seatunnel.common.utils.JdbcUrlUtil;
 
 import org.junit.jupiter.api.Assertions;
@@ -181,6 +182,32 @@ class DamengCatalogTest {
     }
 
     @Test
+    void databaseExistsFallsBackToTheSchemaWhenTheInstanceProbeIsDenied() throws SQLException {
+        // A schema owner allowed to create the table but denied the dynamic view.
+        TestableDamengCatalog catalog = catalog(false, true, true, false);
+
+        Assertions.assertTrue(catalog.databaseExists("MYDB"));
+
+        Assertions.assertEquals(
+                Arrays.asList(
+                        "SELECT name FROM v$database where name = 'MYDB'",
+                        "SELECT USERNAME FROM ALL_USERS WHERE USERNAME = 'MYDB'"),
+                catalog.executedSql);
+    }
+
+    @Test
+    void databaseExistsReportsBothProbesWhenNeitherIsPermitted() throws SQLException {
+        TestableDamengCatalog catalog = catalog(false, false, true, true);
+
+        CatalogException exception =
+                Assertions.assertThrows(
+                        CatalogException.class, () -> catalog.databaseExists("MYDB"));
+
+        Assertions.assertEquals(1, exception.getCause().getSuppressed().length);
+        Assertions.assertInstanceOf(SQLException.class, exception.getCause().getSuppressed()[0]);
+    }
+
+    @Test
     void databaseExistsRejectsABlankNameWithoutQuerying() throws SQLException {
         TestableDamengCatalog catalog = catalog(true, true);
 
@@ -190,18 +217,34 @@ class DamengCatalogTest {
 
     private static TestableDamengCatalog catalog(boolean databaseRowExists, boolean schemaRowExists)
             throws SQLException {
+        return catalog(databaseRowExists, schemaRowExists, false, false);
+    }
+
+    /**
+     * A denied probe answers with an {@link SQLException} instead of a result, so the fallback
+     * between the instance database and the schema can be exercised without a restricted instance.
+     */
+    private static TestableDamengCatalog catalog(
+            boolean databaseRowExists,
+            boolean schemaRowExists,
+            boolean databaseProbeDenied,
+            boolean schemaProbeDenied)
+            throws SQLException {
         Connection connection = Mockito.mock(Connection.class);
         Mockito.when(connection.prepareStatement(Mockito.anyString()))
                 .thenAnswer(
                         invocation -> {
                             String sql = invocation.getArgument(0);
-                            boolean rowExists =
-                                    sql.contains("v$database")
-                                            ? databaseRowExists
-                                            : schemaRowExists;
+                            boolean instanceProbe = sql.contains("v$database");
+                            PreparedStatement statement = Mockito.mock(PreparedStatement.class);
+                            if (instanceProbe ? databaseProbeDenied : schemaProbeDenied) {
+                                Mockito.when(statement.executeQuery())
+                                        .thenThrow(new SQLException("No privilege on " + sql));
+                                return statement;
+                            }
+                            boolean rowExists = instanceProbe ? databaseRowExists : schemaRowExists;
                             ResultSet resultSet = Mockito.mock(ResultSet.class);
                             Mockito.when(resultSet.next()).thenReturn(rowExists);
-                            PreparedStatement statement = Mockito.mock(PreparedStatement.class);
                             Mockito.when(statement.executeQuery()).thenReturn(resultSet);
                             return statement;
                         });
