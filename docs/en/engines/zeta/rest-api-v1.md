@@ -305,7 +305,9 @@ None.
     "envOptions": {
     },
     "createTime": "",
+    "createTimeMillis": "",
     "startTime": "",
+    "startTimeMillis": "",
     "jobDag": {
       "jobId": "",
       "envOptions": [],
@@ -356,13 +358,14 @@ None.
     "jobId": "733584788375666689",
     "jobName": "rest_api_test",
     "jobStatus": "RUNNING",
-    "createTime": "2024-08-01 12:00:00"
+    "createTime": "2024-08-01 12:00:00",
+    "createTimeMillis": 1722513600000
   }
 ]
 ```
 
 **Notes:**
-- This is a cheap variant of `/running-jobs` used by the Web UI: it returns only `jobId`, `jobName`, `jobStatus` and `createTime` per job and skips DAG and metrics decoding.
+- This is a cheap variant of `/running-jobs` used by the Web UI: it returns only `jobId`, `jobName`, `jobStatus`, `createTime` and `createTimeMillis` per job and skips DAG and metrics decoding.
 
 </details>
 
@@ -387,7 +390,9 @@ None.
   "jobName": "",
   "jobStatus": "",
   "createTime": "",
+  "createTimeMillis": "",
   "startTime": "",
+  "startTimeMillis": "",
   "jobDag": {
     "jobId": "",
     "envOptions": [],
@@ -408,6 +413,7 @@ None.
     "SinkWriteCount": ""
   },
   "finishTime": "",
+  "finishTimeMillis": "",
   "errorMsg": null,
   "envOptions": {
   },
@@ -420,6 +426,8 @@ None.
 `jobId`, `jobName`, `jobStatus`, `createTime`, `startTime`, `jobDag`, `metrics` are returned for a job the cluster knows; an unknown id returns the `found: false` response below.
 `envOptions`, `pluginJarsUrls`, `isStartWithSavePoint` will return when job is running.
 `finishTime`, `errorMsg` will return when job is finished.
+
+`createTimeMillis`, `startTimeMillis` and `finishTimeMillis` carry the same instants as the string timestamps above, in epoch milliseconds. Prefer them when computing durations: the string timestamps carry no time zone offset, so a client that parses them in another time zone gets a wrong duration. A field is an empty string when the corresponding timestamp is not recorded yet.
 A running job also returns a `diagnostics` block (state timestamps and per-pipeline restore counts),
 see [REST API V2](rest-api-v2.md) for its fields. Only this endpoint returns it, `/running-jobs` does
 not.
@@ -482,7 +490,9 @@ This API has been deprecated, please use /hazelcast/rest/maps/job-info/:jobId in
   "jobName": "",
   "jobStatus": "",
   "createTime": "",
+  "createTimeMillis": "",
   "startTime": "",
+  "startTimeMillis": "",
   "jobDag": {
     "jobId": "",
     "envOptions": [],
@@ -526,6 +536,7 @@ This API has been deprecated, please use /hazelcast/rest/maps/job-info/:jobId in
     "TableSinkCommittedBytesPerSeconds": {}
   },
   "finishTime": "",
+  "finishTimeMillis": "",
   "errorMsg": null,
   "envOptions": {
   },
@@ -576,8 +587,11 @@ older-server fallback.
     "jobStatus": "",
     "errorMsg": null,
     "createTime": "",
+    "createTimeMillis": "",
     "startTime": "",
+    "startTimeMillis": "",
     "finishTime": "",
+    "finishTimeMillis": "",
     "jobDag": {
       "jobId": "",
       "envOptions": [],

@@ -150,7 +150,8 @@ curl http://<master>:8080/job-info/<jobId>
 | `jobName` | 作业名称 |
 | `jobStatus` | `RUNNING`、`FINISHED`、`FAILED`、`CANCELED` |
 | `envOptions` | 生效的 env 配置 |
-| `createTime` | 作业创建时间戳 |
+| `createTime` | 作业创建时间戳（服务端本地时间，不带时区偏移） |
+| `createTimeMillis` | 与 `createTime` 表示同一时刻，单位 epoch 毫秒，计算耗时请使用该字段 |
 | `jobDag` | DAG 拓扑结构 |
 | `metrics` | Source / Sink 吞吐量计数器 |
 

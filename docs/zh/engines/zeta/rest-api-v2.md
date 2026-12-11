@@ -367,7 +367,9 @@ seatunnel:
     "jobName": "",
     "jobStatus": "",
     "createTime": "",
+    "createTimeMillis": "",
     "startTime": "",
+    "startTimeMillis": "",
     "jobDag": {
       "jobId": "",
       "envOptions": [],
@@ -421,13 +423,14 @@ seatunnel:
     "jobId": "733584788375666689",
     "jobName": "rest_api_test",
     "jobStatus": "RUNNING",
-    "createTime": "2024-08-01 12:00:00"
+    "createTime": "2024-08-01 12:00:00",
+    "createTimeMillis": 1722513600000
   }
 ]
 ```
 
 **说明:**
-- 这是 `/running-jobs` 的轻量版本，Web UI 会使用该接口：每个作业只返回 `jobId`、`jobName`、`jobStatus` 和 `createTime`，不解析 DAG 和指标。
+- 这是 `/running-jobs` 的轻量版本，Web UI 会使用该接口：每个作业只返回 `jobId`、`jobName`、`jobStatus`、`createTime` 和 `createTimeMillis`，不解析 DAG 和指标。
 - 追加 `?full=true` 可以绕过摘要形式，获取 `/running-jobs` 的完整响应。
 
 </details>
@@ -609,7 +612,9 @@ seatunnel:
   "jobName": "",
   "jobStatus": "",
   "createTime": "",
+  "createTimeMillis": "",
   "startTime": "",
+  "startTimeMillis": "",
   "jobDag": {
     "jobId": "",
     "envOptions": [],
@@ -653,6 +658,7 @@ seatunnel:
     "TableSinkCommittedBytesPerSeconds": {}
   },
   "finishTime": "",
+  "finishTimeMillis": "",
   "errorMsg": null,
   "envOptions": {
   },
@@ -696,6 +702,10 @@ seatunnel:
 未知 id 会返回下方描述的 `found: false` 响应。
 `envOptions`, `pluginJarsUrls`, `isStartWithSavePoint` 字段在Job在RUNNING状态时会返回
 `finishTime`, `errorMsg` 字段在Job结束时会返回，结束状态为不为RUNNING，可能为FINISHED，可能为CANCELED
+
+`createTimeMillis`、`startTimeMillis`、`finishTimeMillis` 与上面的字符串时间戳表示同一时刻，单位为 epoch 毫秒。计算耗时请优先使用它们：字符串时间戳不带时区偏移，客户端在另一个时区解析会得到错误的时长。对应时间戳尚未记录时，该字段为空字符串。
+
+Job 结束后，`finishTimeMillis` 就是它实际结束的时刻。展示已结束 Job 的耗时应使用 `finishTimeMillis - createTimeMillis`；若改用当前时间计算，重新打开该 Job 时显示的耗时会一天比一天长。
 `diagnostics` 字段在Job运行中且能从Master节点读取到诊断信息时返回。它属于辅助信息，读取失败时该字段会被省略，不会导致请求失败。该字段只在本接口返回，`/running-jobs` 不返回：为列表中的每个Job收集诊断信息会额外增加一次到Master的请求。
 
 `diagnostics` 读取的是 Master 内存中的 Job 状态，因此与 `restoreCount` 一样，它描述的是当前这个 Master 对该 Job 的视图，而不是完整历史。Master 切换后，恢复计数与 `restoreCauses` 会从被恢复的 Job 重新开始，上一个 Master 记录的原因不会延续。
@@ -774,7 +784,9 @@ seatunnel:
   "jobName": "",
   "jobStatus": "",
   "createTime": "",
+  "createTimeMillis": "",
   "startTime": "",
+  "startTimeMillis": "",
   "jobDag": {
     "jobId": "",
     "envOptions": [],
@@ -818,6 +830,7 @@ seatunnel:
     "TableSinkCommittedBytesPerSeconds": {}
   },
   "finishTime": "",
+  "finishTimeMillis": "",
   "errorMsg": null,
   "envOptions": {
   },
@@ -875,8 +888,11 @@ seatunnel:
     "jobStatus": "",
     "errorMsg": null,
     "createTime": "",
+    "createTimeMillis": "",
     "startTime": "",
+    "startTimeMillis": "",
     "finishTime": "",
+    "finishTimeMillis": "",
     "jobDag": {
       "jobId": "",
       "envOptions": [],

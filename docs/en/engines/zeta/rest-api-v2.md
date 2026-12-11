@@ -374,7 +374,9 @@ None.
     "envOptions": {
     },
     "createTime": "",
+    "createTimeMillis": "",
     "startTime": "",
+    "startTimeMillis": "",
     "jobDag": {
       "jobId": "",
       "envOptions": [],
@@ -428,13 +430,14 @@ None.
     "jobId": "733584788375666689",
     "jobName": "rest_api_test",
     "jobStatus": "RUNNING",
-    "createTime": "2024-08-01 12:00:00"
+    "createTime": "2024-08-01 12:00:00",
+    "createTimeMillis": 1722513600000
   }
 ]
 ```
 
 **Notes:**
-- This is a cheap variant of `/running-jobs` used by the Web UI: it returns only `jobId`, `jobName`, `jobStatus` and `createTime` per job and skips DAG and metrics decoding.
+- This is a cheap variant of `/running-jobs` used by the Web UI: it returns only `jobId`, `jobName`, `jobStatus`, `createTime` and `createTimeMillis` per job and skips DAG and metrics decoding.
 - Append `?full=true` to bypass the summary form and get the complete `/running-jobs` response.
 
 </details>
@@ -618,7 +621,9 @@ This endpoint helps troubleshoot why jobs stay in `PENDING` by showing the pendi
   "jobName": "",
   "jobStatus": "",
   "createTime": "",
+  "createTimeMillis": "",
   "startTime": "",
+  "startTimeMillis": "",
   "jobDag": {
     "jobId": "",
     "envOptions": [],
@@ -662,6 +667,7 @@ This endpoint helps troubleshoot why jobs stay in `PENDING` by showing the pendi
     "TableSinkCommittedBytesPerSeconds": {}
   },
   "finishTime": "",
+  "finishTimeMillis": "",
   "errorMsg": null,
   "envOptions": {
   },
@@ -705,6 +711,10 @@ This endpoint helps troubleshoot why jobs stay in `PENDING` by showing the pendi
 cluster knows. An unknown id returns the `found: false` response described below.
 `envOptions`, `pluginJarsUrls`, `isStartWithSavePoint` will return when job is running.
 `finishTime`, `errorMsg` will return when job is finished.
+
+`createTimeMillis`, `startTimeMillis` and `finishTimeMillis` carry the same instants as the string timestamps above, in epoch milliseconds. Prefer them when computing durations: the string timestamps carry no time zone offset, so a client that parses them in another time zone gets a wrong duration. A field is an empty string when the corresponding timestamp is not recorded yet.
+
+When a job is finished, `finishTimeMillis` is the instant it actually ended. A client that shows the duration of a finished job should subtract `createTimeMillis` from `finishTimeMillis`; measuring from the current time instead keeps growing the reported duration every day the job is reopened.
 `diagnostics` will return when the job is running and its diagnostics can be read from the master
 node. It is auxiliary information: if it can not be obtained, the field is omitted instead of
 failing the request. Only this endpoint returns it; `/running-jobs` does not, because collecting it
@@ -790,7 +800,9 @@ This API has been deprecated, please use /job-info/:jobId instead
   "jobName": "",
   "jobStatus": "",
   "createTime": "",
+  "createTimeMillis": "",
   "startTime": "",
+  "startTimeMillis": "",
   "jobDag": {
     "jobId": "",
     "envOptions": [],
@@ -834,6 +846,7 @@ This API has been deprecated, please use /job-info/:jobId instead
     "TableSinkCommittedBytesPerSeconds": {}
   },
   "finishTime": "",
+  "finishTimeMillis": "",
   "errorMsg": null,
   "envOptions": {
   },
@@ -894,8 +907,11 @@ starting beyond the end of the result set also returns `400`, while a page start
     "jobStatus": "",
     "errorMsg": null,
     "createTime": "",
+    "createTimeMillis": "",
     "startTime": "",
+    "startTimeMillis": "",
     "finishTime": "",
+    "finishTimeMillis": "",
     "jobDag": {
       "jobId": "",
       "envOptions": [],

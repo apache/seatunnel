@@ -159,6 +159,237 @@ describe('detail', () => {
     expect(wrapper.text()).not.toContain('NaN')
   })
 
+  test('should compute the duration from the server epoch millis', async () => {
+    vi.useFakeTimers()
+    const createdAt = new Date(2026, 4, 21, 12, 0, 0).getTime()
+    vi.setSystemTime(createdAt + 65_000)
+    vi.mocked(getJobInfo).mockClear()
+    const runningJob = {
+      jobId: '123456789',
+      jobName: 'Timezone Aware',
+      jobStatus: 'RUNNING',
+      errorMsg: '',
+      // A zone-less wall clock that is deliberately far away from createdAt, so parsing it
+      // in the browser instead of using the epoch millis would produce a huge duration.
+      createTime: '2026-05-21 03:00:00',
+      createTimeMillis: createdAt,
+      metrics: {},
+      jobDag: { jobId: '123456789', pipelineEdges: {}, vertexInfoMap: [] },
+      pluginJarsUrls: []
+    } as unknown as Job
+    vi.mocked(getJobInfo).mockResolvedValue(runningJob)
+
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const wrapper = mount(
+      {
+        setup() {
+          return () => h(NMessageProvider, null, { default: () => h(detail) })
+        }
+      },
+      {
+        global: {
+          plugins: [i18n, pinia]
+        }
+      }
+    )
+
+    await flushPromises()
+
+    // Compare the Duration field itself: a substring match in the whole page also accepts the
+    // 9h 1m 5s that the old createTime parsing produces, so it would not catch the regression.
+    expect(wrapper.get('[data-testid="job-duration"]').text()).toBe('1m 5s')
+  })
+
+  test('should keep the recorded interval for a finished job reopened later', async () => {
+    vi.useFakeTimers()
+    const createdAt = new Date(2026, 4, 21, 12, 0, 0)
+    const finishAt = createdAt.getTime() + 65_000
+    // Reopen the job one day later: measuring against the browser clock would report 24h 1m 5s.
+    vi.setSystemTime(new Date(finishAt + 24 * 60 * 60 * 1000))
+    vi.mocked(getJobInfo).mockClear()
+    const finishedJob = {
+      jobId: '123456789',
+      jobName: 'Terminal Duration',
+      jobStatus: 'FINISHED',
+      errorMsg: '',
+      createTime: '2026-05-21 03:00:00',
+      finishTime: '2026-05-21 03:01:05',
+      createTimeMillis: createdAt.getTime(),
+      finishTimeMillis: finishAt,
+      metrics: {},
+      jobDag: { jobId: '123456789', pipelineEdges: {}, vertexInfoMap: [] },
+      pluginJarsUrls: []
+    } as unknown as Job
+    vi.mocked(getJobInfo).mockResolvedValue(finishedJob)
+
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const wrapper = mount(
+      {
+        setup() {
+          return () => h(NMessageProvider, null, { default: () => h(detail) })
+        }
+      },
+      {
+        global: {
+          plugins: [i18n, pinia]
+        }
+      }
+    )
+
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="job-duration"]').text()).toBe('1m 5s')
+    // The terminal response carries the recorded finish instant itself, so the duration is
+    // rendered from the first response and no archive re-fetch is scheduled.
+    expect(getJobInfo).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(getJobInfo).toHaveBeenCalledTimes(1)
+  })
+
+  test('renders a finished job from the live record without waiting for the archive', async () => {
+    vi.useFakeTimers()
+    const createdAt = new Date(2026, 4, 21, 12, 0, 0).getTime()
+    vi.setSystemTime(createdAt + 3_600_000)
+    // The server keeps serving the live record of a finished job for the retention interval
+    // (60s by default), and the page only retries the archive a few times. The duration has to
+    // come from that live record instead of appearing blank until the archive takes over.
+    vi.mocked(getJobInfo)
+      .mockReset()
+      .mockResolvedValue({
+        jobId: '123456789',
+        jobName: 'Live terminal record',
+        jobStatus: 'FINISHED',
+        createTime: '2026-05-21 12:00:00',
+        createTimeMillis: createdAt,
+        finishTimeMillis: createdAt + 65_000,
+        metrics: {},
+        jobDag: { jobId: '123456789', pipelineEdges: {}, vertexInfoMap: [] },
+        pluginJarsUrls: []
+      } as unknown as Job)
+
+    const wrapper = mount(detail, { global: { plugins: [i18n, createPinia()] } })
+    try {
+      await flushPromises()
+      expect(wrapper.get('[data-testid="job-duration"]').text()).toBe('1m 5s')
+
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(wrapper.get('[data-testid="job-duration"]').text()).toBe('1m 5s')
+      expect(getJobInfo).toHaveBeenCalledTimes(1)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  test.each(['epoch', 'legacy'] as const)(
+    'uses the archived %s finish time after a terminal response without one',
+    async (format) => {
+      vi.useFakeTimers()
+      const createdAt = new Date(2026, 4, 21, 12, 0, 0).getTime()
+      vi.setSystemTime(createdAt + 120_000)
+      const terminalJob = {
+        jobId: '123456789',
+        jobName: 'Pending archive',
+        jobStatus: 'FINISHED',
+        errorMsg: '',
+        createTime: '2026-05-21 12:00:00',
+        ...(format === 'epoch' ? { createTimeMillis: createdAt } : {}),
+        metrics: {},
+        jobDag: { jobId: '123456789', pipelineEdges: {}, vertexInfoMap: [] },
+        pluginJarsUrls: []
+      } as unknown as Job
+      const archivedJob: Job = {
+        ...terminalJob,
+        ...(format === 'epoch'
+          ? { finishTimeMillis: createdAt + 65_000 }
+          : { finishTime: '2026-05-21 12:01:05' })
+      }
+      vi.mocked(getJobInfo)
+        .mockReset()
+        .mockResolvedValueOnce(terminalJob)
+        .mockResolvedValueOnce(terminalJob)
+        .mockResolvedValue(archivedJob)
+
+      const wrapper = mount(detail, { global: { plugins: [i18n, createPinia()] } })
+      try {
+        await flushPromises()
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(getJobInfo).toHaveBeenCalledTimes(3)
+        expect(wrapper.get('[data-testid="job-duration"]').text()).toBe('1m 5s')
+
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(getJobInfo).toHaveBeenCalledTimes(3)
+        expect(wrapper.get('[data-testid="job-duration"]').text()).toBe('1m 5s')
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  test('does not guess a duration or keep polling when a terminal job never reports its finish', async () => {
+    vi.useFakeTimers()
+    vi.mocked(getJobInfo)
+      .mockReset()
+      .mockResolvedValue({
+        jobId: '123456789',
+        jobName: 'Missing finish',
+        jobStatus: 'FINISHED',
+        createTime: '2026-05-21 12:00:00',
+        finishTime: '',
+        metrics: {},
+        jobDag: { pipelineEdges: {}, vertexInfoMap: [] }
+      } as unknown as Job)
+
+    const wrapper = mount(detail, { global: { plugins: [i18n, createPinia()] } })
+    try {
+      await flushPromises()
+      expect(wrapper.get('[data-testid="job-duration"]').text()).toBe('')
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(getJobInfo).toHaveBeenCalledTimes(4)
+      expect(wrapper.get('[data-testid="job-duration"]').text()).toBe('')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  test('should fall back to the createTime string when the server sends no epoch millis', async () => {
+    vi.useFakeTimers()
+    const createdAt = new Date(2026, 4, 21, 12, 0, 0)
+    vi.setSystemTime(new Date(createdAt.getTime() + 65_000))
+    vi.mocked(getJobInfo).mockClear()
+    const runningJob = {
+      jobId: '123456789',
+      jobName: 'Legacy Server',
+      jobStatus: 'RUNNING',
+      errorMsg: '',
+      createTime: '2026-05-21 12:00:00',
+      metrics: {},
+      jobDag: { jobId: '123456789', pipelineEdges: {}, vertexInfoMap: [] },
+      pluginJarsUrls: []
+    } as unknown as Job
+    vi.mocked(getJobInfo).mockResolvedValue(runningJob)
+
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const wrapper = mount(
+      {
+        setup() {
+          return () => h(NMessageProvider, null, { default: () => h(detail) })
+        }
+      },
+      {
+        global: {
+          plugins: [i18n, pinia]
+        }
+      }
+    )
+
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="job-duration"]').text()).toBe('1m 5s')
+  })
+
   test('should show a missing-job state and stop polling for found:false', async () => {
     vi.useFakeTimers()
     vi.mocked(getJobInfo).mockClear()
