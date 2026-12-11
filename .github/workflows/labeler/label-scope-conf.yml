@@ -449,6 +449,14 @@ typesense:
           - any-glob-to-any-file: seatunnel-connectors-v2/connector-typesense/**
           - all-globs-to-all-files: '!seatunnel-connectors-v2/connector-!(typesense)/**'
 
+youtube:
+  - all:
+      - changed-files:
+          - any-glob-to-any-file:
+              - seatunnel-connectors-v2/connector-youtube/**
+              - seatunnel-e2e/seatunnel-connector-v2-e2e/connector-youtube-e2e/**
+          - all-globs-to-all-files: '!seatunnel-connectors-v2/connector-!(youtube)/**'
+
 sls:
   - all:
       - changed-files:
