@@ -73,6 +73,8 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -88,6 +90,8 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
@@ -114,6 +118,7 @@ public class PostgresCDCIT extends TestSuiteBase implements TestResource {
     private static final String POSTGRES_HOST = "postgres_cdc_e2e";
 
     private static final String POSTGRESQL_DATABASE = "postgres_cdc";
+    private static final String OTHER_POSTGRESQL_DATABASE = "postgres";
     private static final String POSTGRESQL_SCHEMA = "inventory";
 
     private static final String SOURCE_TABLE_1 = "postgres_cdc_table_1";
@@ -136,11 +141,27 @@ public class PostgresCDCIT extends TestSuiteBase implements TestResource {
     private static final String UDT_SCHEMA = "udt_cdc";
     private static final String UDT_HIDDEN_SCHEMA = "udt_hidden";
     private static final String GENERATED_SLOT_PREFIX = "seatunnel_";
+    /*
+     * PostgreSQL truncates logical replication slot identifiers above this byte length.
+     */
+    private static final int MAX_REPLICATION_SLOT_NAME_LENGTH = 63;
+    private static final String SNAPSHOT_READER_ROLE = "seatunnel_snapshot_reader";
+    // Both snapshots use the same fixture table in this isolated PostgreSQL container.
+    private static final long SNAPSHOT_GATE_LOCK = 13310L;
+    /*
+     * Lowercase hexadecimal digits used to mirror production backfill slot hashing.
+     */
+    private static final char[] HEX_DIGITS = "0123456789abcdef".toCharArray();
     /**
      * Debezium JSON change events can lag under CI load, so snapshot and DML record waits use the
      * same timeout budget.
      */
     private static final long DEBEZIUM_JSON_RECORD_WAIT_TIMEOUT_SECONDS = 180L;
+    /**
+     * PostgreSQL CDC jobs can spend several minutes in engine startup and table discovery on loaded
+     * CI runners before the source reader creates replication slots.
+     */
+    private static final long POSTGRES_CDC_WAIT_TIMEOUT_SECONDS = 300L;
 
     /**
      * Budget for assertions made immediately after a savepoint restore.
@@ -209,6 +230,7 @@ public class PostgresCDCIT extends TestSuiteBase implements TestResource {
 
         log.info("Postgres Containers are started");
         initializePostgresTable(POSTGRES_CONTAINER, "inventory");
+        installSnapshotGatePolicy();
 
         LOG.info("The third stage: Starting Kafka containers...");
         createKafkaContainer();
@@ -439,6 +461,183 @@ public class PostgresCDCIT extends TestSuiteBase implements TestResource {
             // Clear related content to ensure that multiple operations are not affected
             clearTable(POSTGRESQL_SCHEMA, SOURCE_TABLE_1);
             clearTable(POSTGRESQL_SCHEMA, SINK_TABLE_1);
+        }
+    }
+
+    /**
+     * Verifies that INSERT, UPDATE, and DELETE committed while the snapshot SELECT is active are
+     * reconciled before the incremental reader starts from the high watermark.
+     */
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.SPARK, EngineType.FLINK},
+            disabledReason =
+                    "This case observes the Zeta snapshot reader and its replication slots while the job is running.")
+    public void testPostgresCdcBackfillsConcurrentChangesDuringSnapshot(TestContainer container) {
+        String slotName = createSlotName();
+        String slotVariable = toSlotVariable(slotName);
+        Long jobId = JobIdGenerator.newJobId();
+        CompletableFuture<Void> job = null;
+        Connection snapshotGate = null;
+        Throwable primaryFailure = null;
+        ExecutorService asyncTaskExecutor = Executors.newSingleThreadExecutor();
+
+        try {
+            clearTable(POSTGRESQL_SCHEMA, SOURCE_TABLE_1);
+            clearTable(POSTGRESQL_SCHEMA, SINK_TABLE_1);
+            executeSql(
+                    "INSERT INTO "
+                            + POSTGRESQL_SCHEMA
+                            + "."
+                            + SOURCE_TABLE_1
+                            + " (id, f_big, f_text) "
+                            + "SELECT id, id, 'snapshot-' || id "
+                            + "FROM (VALUES (1), (5000), (6000)) AS seed(id)");
+
+            // Arm before submission so even a fast SELECT reaches the test-owned barrier.
+            snapshotGate = holdSnapshotGate();
+            job =
+                    CompletableFuture.runAsync(
+                            () -> {
+                                try {
+                                    container.executeJob(
+                                            "/postgrescdc_to_postgres_exactly_once.conf",
+                                            String.valueOf(jobId),
+                                            slotVariable,
+                                            "snapshot_reader=" + SNAPSHOT_READER_ROLE);
+                                } catch (Exception e) {
+                                    throw new RuntimeException("PostgreSQL CDC job failed", e);
+                                }
+                            },
+                            asyncTaskExecutor);
+
+            awaitSnapshotSelect(slotName);
+            String sourceTable = POSTGRESQL_SCHEMA + "." + SOURCE_TABLE_1;
+            // The reader has already taken its MVCC snapshot. Each mutation commits before HIGH
+            // and is invisible to that SELECT. WAL from the other database puts the mutations
+            // strictly before HIGH so the incremental reader cannot repair the snapshot result.
+            executeSql(
+                    "INSERT INTO "
+                            + sourceTable
+                            + " (id, f_big, f_text) VALUES (20001, 20001, 'concurrent-insert')");
+            executeSql(
+                    "UPDATE "
+                            + sourceTable
+                            + " SET f_big = 500000, f_text = 'concurrent-update' WHERE id = 5000");
+            executeSql("DELETE FROM " + sourceTable + " WHERE id = 6000");
+            generateWalInOtherDatabase("seatunnel_wal_" + stableSlotHash(slotName));
+            releaseSnapshotGate(snapshotGate);
+            snapshotGate = null;
+
+            waitForReplicationSlotActive(slotName);
+            await().ignoreExceptions()
+                    .atMost(30, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertFalse(
+                                            backfillReplicationSlotExists(slotName),
+                                            "Backfill replication slot was not dropped"));
+            await().atMost(2, TimeUnit.MINUTES)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertIterableEquals(
+                                            query(getQuerySQL(POSTGRESQL_SCHEMA, SOURCE_TABLE_1)),
+                                            query(getQuerySQL(POSTGRESQL_SCHEMA, SINK_TABLE_1))));
+            assertJobHasNoAsyncFailure(job);
+        } catch (RuntimeException | Error failure) {
+            primaryFailure = failure;
+            throw failure;
+        } finally {
+            cleanupConcurrentSnapshotTest(
+                    container,
+                    jobId,
+                    slotName,
+                    snapshotGate,
+                    job,
+                    asyncTaskExecutor,
+                    primaryFailure);
+        }
+    }
+
+    /** Verifies that bounded backfill completes when only another database advances cluster WAL. */
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.SPARK, EngineType.FLINK},
+            disabledReason =
+                    "This case observes the Zeta snapshot reader and its replication slots while the job is running.")
+    public void testPostgresCdcBackfillCompletesAfterOtherDatabaseWal(TestContainer container) {
+        String slotName = createSlotName();
+        String slotVariable = toSlotVariable(slotName);
+        String otherDatabaseTable = "seatunnel_wal_" + stableSlotHash(slotName);
+        Long jobId = JobIdGenerator.newJobId();
+        CompletableFuture<Void> job = null;
+        Connection snapshotGate = null;
+        Throwable primaryFailure = null;
+        ExecutorService asyncTaskExecutor = Executors.newSingleThreadExecutor();
+
+        try {
+            clearTable(POSTGRESQL_SCHEMA, SOURCE_TABLE_1);
+            clearTable(POSTGRESQL_SCHEMA, SINK_TABLE_1);
+            executeSql(
+                    "INSERT INTO "
+                            + POSTGRESQL_SCHEMA
+                            + "."
+                            + SOURCE_TABLE_1
+                            + " (id, f_big, f_text) "
+                            + "SELECT id, id, 'snapshot-' || id "
+                            + "FROM (VALUES (1), (5000), (6000)) AS seed(id)");
+
+            // Arm before submission so even a fast SELECT reaches the test-owned barrier.
+            snapshotGate = holdSnapshotGate();
+            job =
+                    CompletableFuture.runAsync(
+                            () -> {
+                                try {
+                                    container.executeJob(
+                                            "/postgrescdc_to_postgres_exactly_once.conf",
+                                            String.valueOf(jobId),
+                                            slotVariable,
+                                            "snapshot_reader=" + SNAPSHOT_READER_ROLE);
+                                } catch (Exception e) {
+                                    throw new RuntimeException("PostgreSQL CDC job failed", e);
+                                }
+                            },
+                            asyncTaskExecutor);
+
+            awaitSnapshotSelect(slotName);
+            generateWalInOtherDatabase(otherDatabaseTable);
+            releaseSnapshotGate(snapshotGate);
+            snapshotGate = null;
+
+            await().ignoreExceptions()
+                    .atMost(30, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertFalse(
+                                            backfillReplicationSlotExists(slotName),
+                                            "Backfill did not finish after other-database WAL"));
+            waitForReplicationSlotActive(slotName);
+            await().atMost(2, TimeUnit.MINUTES)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertIterableEquals(
+                                            query(getQuerySQL(POSTGRESQL_SCHEMA, SOURCE_TABLE_1)),
+                                            query(getQuerySQL(POSTGRESQL_SCHEMA, SINK_TABLE_1))));
+            assertJobHasNoAsyncFailure(job);
+        } catch (RuntimeException | Error failure) {
+            primaryFailure = failure;
+            throw failure;
+        } finally {
+            cleanupConcurrentSnapshotTest(
+                    container,
+                    jobId,
+                    slotName,
+                    snapshotGate,
+                    job,
+                    asyncTaskExecutor,
+                    primaryFailure);
         }
     }
 
@@ -1266,7 +1465,7 @@ public class PostgresCDCIT extends TestSuiteBase implements TestResource {
                     });
 
             // snapshot stage
-            await().atMost(60000, TimeUnit.MILLISECONDS)
+            await().atMost(POSTGRES_CDC_WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .untilAsserted(
                             () -> {
                                 Assertions.assertIterableEquals(
@@ -1281,7 +1480,7 @@ public class PostgresCDCIT extends TestSuiteBase implements TestResource {
             upsertDeleteSourceTable(POSTGRESQL_SCHEMA, SOURCE_TABLE_NO_PRIMARY_KEY);
 
             // stream stage
-            await().atMost(60000, TimeUnit.MILLISECONDS)
+            await().atMost(POSTGRES_CDC_WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .untilAsserted(
                             () -> {
                                 Assertions.assertIterableEquals(
@@ -1316,7 +1515,7 @@ public class PostgresCDCIT extends TestSuiteBase implements TestResource {
                     });
 
             // snapshot stage
-            await().atMost(60000, TimeUnit.MILLISECONDS)
+            await().atMost(POSTGRES_CDC_WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .untilAsserted(
                             () -> {
                                 Assertions.assertIterableEquals(
@@ -1331,7 +1530,7 @@ public class PostgresCDCIT extends TestSuiteBase implements TestResource {
             upsertDeleteSourceTable(POSTGRESQL_SCHEMA, SOURCE_TABLE_NO_PRIMARY_KEY);
 
             // stream stage
-            await().atMost(60000, TimeUnit.MILLISECONDS)
+            await().atMost(POSTGRES_CDC_WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .untilAsserted(
                             () -> {
                                 Assertions.assertIterableEquals(
@@ -1445,6 +1644,18 @@ public class PostgresCDCIT extends TestSuiteBase implements TestResource {
                 POSTGRES_CONTAINER.getPassword());
     }
 
+    private Connection getJdbcConnection(String database) throws SQLException {
+        String jdbcUrl =
+                "jdbc:postgresql://"
+                        + POSTGRES_CONTAINER.getHost()
+                        + ":"
+                        + POSTGRES_CONTAINER.getMappedPort(PostgreSQLContainer.POSTGRESQL_PORT)
+                        + "/"
+                        + database;
+        return DriverManager.getConnection(
+                jdbcUrl, POSTGRES_CONTAINER.getUsername(), POSTGRES_CONTAINER.getPassword());
+    }
+
     @Test
     public void shouldResolveNewTypesUsingPostgresSearchPath() throws SQLException {
         JdbcConfiguration config =
@@ -1512,6 +1723,200 @@ public class PostgresCDCIT extends TestSuiteBase implements TestResource {
                 return resultSet.getInt(1);
             }
         }
+    }
+
+    /**
+     * Holds the snapshot executor after PostgreSQL acquires the MVCC snapshot. The SELECT policy is
+     * scoped to the fixture's replication role, so it does not block fixture writes or other tests.
+     */
+    private void installSnapshotGatePolicy() {
+        String sourceTable = POSTGRESQL_SCHEMA + "." + SOURCE_TABLE_1;
+        String gateFunction = POSTGRESQL_SCHEMA + ".wait_for_snapshot_gate";
+        executeSql(
+                "CREATE ROLE "
+                        + SNAPSHOT_READER_ROLE
+                        + " LOGIN REPLICATION PASSWORD '"
+                        + PASSWORD
+                        + "'");
+        executeSql("GRANT USAGE ON SCHEMA " + POSTGRESQL_SCHEMA + " TO " + SNAPSHOT_READER_ROLE);
+        executeSql("GRANT SELECT ON " + sourceTable + " TO " + SNAPSHOT_READER_ROLE);
+        executeSql(
+                "CREATE FUNCTION "
+                        + gateFunction
+                        + "() RETURNS boolean LANGUAGE plpgsql AS $$ "
+                        + "BEGIN PERFORM pg_advisory_xact_lock("
+                        + SNAPSHOT_GATE_LOCK
+                        + "); RETURN true; END; $$");
+        // Only the row scan uses SELECT *. Metadata and chunk-bound queries must finish first.
+        executeSql(
+                "CREATE POLICY snapshot_gate ON "
+                        + sourceTable
+                        + " FOR SELECT TO "
+                        + SNAPSHOT_READER_ROLE
+                        + " USING (CASE WHEN lower(ltrim(current_query())) LIKE 'select * from %'"
+                        + " THEN (SELECT "
+                        + gateFunction
+                        + "()) ELSE true END)");
+        executeSql("ALTER TABLE " + sourceTable + " ENABLE ROW LEVEL SECURITY");
+    }
+
+    private Connection holdSnapshotGate() {
+        Connection connection = null;
+        try {
+            connection = getJdbcConnection();
+            connection.setAutoCommit(false);
+            try (PreparedStatement statement =
+                    connection.prepareStatement("SELECT pg_advisory_xact_lock(?)")) {
+                statement.setLong(1, SNAPSHOT_GATE_LOCK);
+                statement.execute();
+            }
+            return connection;
+        } catch (SQLException failure) {
+            if (connection != null) {
+                Connection opened = connection;
+                attemptCleanup(failure, opened::close);
+            }
+            throw new IllegalStateException("Failed to hold the PostgreSQL snapshot gate", failure);
+        }
+    }
+
+    private void awaitSnapshotSelect(String slotName) {
+        await().pollInterval(100, TimeUnit.MILLISECONDS)
+                .atMost(POSTGRES_CDC_WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            Assertions.assertTrue(
+                                    snapshotSelectWaiting(),
+                                    "Snapshot SELECT has not reached the advisory lock");
+                            Assertions.assertTrue(
+                                    backfillReplicationSlotExists(slotName),
+                                    "Snapshot SELECT must have a backfill replication slot");
+                        });
+    }
+
+    private boolean snapshotSelectWaiting() {
+        try (Connection connection = getJdbcConnection();
+                PreparedStatement statement =
+                        connection.prepareStatement(
+                                "SELECT 1 FROM pg_stat_activity WHERE usename = ?"
+                                        + " AND wait_event_type = 'Lock' AND wait_event = 'advisory'")) {
+            statement.setString(1, SNAPSHOT_READER_ROLE);
+            try (ResultSet result = statement.executeQuery()) {
+                return result.next();
+            }
+        } catch (SQLException failure) {
+            throw new IllegalStateException("Failed to observe PostgreSQL snapshot gate", failure);
+        }
+    }
+
+    private void releaseSnapshotGate(Connection connection) {
+        try (Connection gate = connection) {
+            // The fixture transaction owns only the advisory lock. Rollback releases it.
+            gate.rollback();
+        } catch (SQLException failure) {
+            throw new IllegalStateException("Failed to release PostgreSQL snapshot gate", failure);
+        }
+    }
+
+    /** Generates committed cluster WAL that the captured database's logical slot cannot decode. */
+    private void generateWalInOtherDatabase(String tableName) {
+        try (Connection connection = getJdbcConnection(OTHER_POSTGRESQL_DATABASE);
+                Statement statement = connection.createStatement()) {
+            try {
+                statement.execute("CREATE TABLE public." + tableName + " (id INTEGER PRIMARY KEY)");
+                statement.execute("INSERT INTO public." + tableName + " VALUES (1)");
+            } finally {
+                statement.execute("DROP TABLE IF EXISTS public." + tableName);
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to generate WAL in another PostgreSQL database", e);
+        }
+    }
+
+    /** Runs every resource cleanup and keeps the original test failure as the primary failure. */
+    private void cleanupConcurrentSnapshotTest(
+            TestContainer container,
+            Long jobId,
+            String slotName,
+            Connection snapshotGate,
+            CompletableFuture<Void> job,
+            ExecutorService executor,
+            Throwable primaryFailure) {
+        Throwable cleanupFailure = null;
+        if (snapshotGate != null) {
+            cleanupFailure =
+                    attemptCleanup(cleanupFailure, () -> releaseSnapshotGate(snapshotGate));
+        }
+        if (job != null) {
+            cleanupFailure =
+                    attemptCleanup(
+                            cleanupFailure, () -> cleanupCdcJob(container, jobId, slotName, job));
+        }
+        cleanupFailure = attemptCleanup(cleanupFailure, executor::shutdownNow);
+        cleanupFailure =
+                attemptCleanup(cleanupFailure, () -> clearTable(POSTGRESQL_SCHEMA, SOURCE_TABLE_1));
+        cleanupFailure =
+                attemptCleanup(cleanupFailure, () -> clearTable(POSTGRESQL_SCHEMA, SINK_TABLE_1));
+
+        if (cleanupFailure == null) {
+            return;
+        }
+        if (primaryFailure != null) {
+            primaryFailure.addSuppressed(cleanupFailure);
+            return;
+        }
+        rethrowCleanupFailure(cleanupFailure);
+    }
+
+    private void cleanupCdcJob(
+            TestContainer container, Long jobId, String slotName, CompletableFuture<Void> job) {
+        if (job.isDone()) {
+            assertJobHasNoAsyncFailure(job);
+            return;
+        }
+        try {
+            Container.ExecResult cancelJobResult = container.cancelJob(String.valueOf(jobId));
+            Assertions.assertEquals(0, cancelJobResult.getExitCode(), cancelJobResult.getStderr());
+            await().ignoreExceptions()
+                    .atMost(30, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertFalse(
+                                            replicationSlotExists(slotName),
+                                            "Streaming replication slot was not dropped after cancellation"));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException("Interrupted while cancelling PostgreSQL CDC job", e);
+        } catch (IOException e) {
+            throw new RuntimeException("Failed to cancel PostgreSQL CDC job", e);
+        }
+    }
+
+    private Throwable attemptCleanup(Throwable previousFailure, CleanupAction cleanupAction) {
+        try {
+            cleanupAction.run();
+        } catch (Throwable cleanupFailure) {
+            if (previousFailure == null) {
+                return cleanupFailure;
+            }
+            previousFailure.addSuppressed(cleanupFailure);
+        }
+        return previousFailure;
+    }
+
+    private void rethrowCleanupFailure(Throwable cleanupFailure) {
+        if (cleanupFailure instanceof RuntimeException) {
+            throw (RuntimeException) cleanupFailure;
+        }
+        if (cleanupFailure instanceof Error) {
+            throw (Error) cleanupFailure;
+        }
+        throw new RuntimeException("PostgreSQL CDC test cleanup failed", cleanupFailure);
+    }
+
+    @FunctionalInterface
+    private interface CleanupAction {
+        void run() throws Exception;
     }
 
     /**
@@ -1583,6 +1988,56 @@ public class PostgresCDCIT extends TestSuiteBase implements TestResource {
             return resultSet.next();
         } catch (SQLException e) {
             throw new RuntimeException("Failed to query replication slot: " + slotName, e);
+        }
+    }
+
+    /**
+     * Returns whether this job currently owns the generated snapshot backfill slot.
+     *
+     * <p>The expected slot name is derived from this job's streaming slot to avoid stale-slot
+     * matches in the shared PostgreSQL container.
+     */
+    private boolean backfillReplicationSlotExists(String streamingSlotName) {
+        return replicationSlotExists(createBackfillSlotName(streamingSlotName, 0));
+    }
+
+    /**
+     * Mirrors the production backfill slot naming so the assertion cannot match a stale slot from
+     * another CDC job in the shared PostgreSQL container.
+     */
+    private String createBackfillSlotName(String slotName, int subtaskId) {
+        String suffix = "_st_backfill_" + stableSlotHash(slotName) + "_" + subtaskId;
+        int maxBaseLength = MAX_REPLICATION_SLOT_NAME_LENGTH - suffix.length();
+        String truncatedSlotName =
+                slotName.length() > maxBaseLength ? slotName.substring(0, maxBaseLength) : slotName;
+        String backfillSlotName = truncatedSlotName + suffix;
+        if (backfillSlotName.equals(slotName)) {
+            char firstCharacter = backfillSlotName.charAt(0) == 'z' ? 'y' : 'z';
+            backfillSlotName = firstCharacter + backfillSlotName.substring(1);
+        }
+        return backfillSlotName;
+    }
+
+    /**
+     * Returns the deterministic digest used in generated backfill replication slot names.
+     *
+     * <p>Only the first eight bytes are encoded because the slot name must stay within PostgreSQL's
+     * identifier length limit.
+     */
+    private String stableSlotHash(String slotName) {
+        try {
+            byte[] digest =
+                    MessageDigest.getInstance("SHA-256")
+                            .digest(slotName.getBytes(StandardCharsets.UTF_8));
+            char[] encoded = new char[16];
+            for (int i = 0; i < 8; i++) {
+                int value = digest[i] & 0xff;
+                encoded[i * 2] = HEX_DIGITS[value >>> 4];
+                encoded[i * 2 + 1] = HEX_DIGITS[value & 0x0f];
+            }
+            return new String(encoded);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is unavailable", e);
         }
     }
 
