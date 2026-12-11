@@ -11,6 +11,10 @@ You need to check this document before you upgrade to related version.
 - With `enable_multi_lines = true`, pagination now advances once per complete response. Unknown-total `PageNumber` pagination compares `pageing.batch_size` with the number of rows emitted from the whole response after field extraction, so a full page continues and a short or empty page stops. Cursor pagination uses the last nonblank line's cursor and stops when it is missing, empty or equal to the request cursor. Previously, updating progress per line could stop pagination prematurely. Non-multiline, non-empty responses retain the existing JSON-size calculation.
 - For APIs that return empty intermediate pages, configure a known positive `pageing.total_page_size` in `PageNumber` mode. For unknown-total or cursor pagination, adjust the API to return a non-empty page while more data is available, including a usable next cursor for `Cursor` mode. For multiline responses, set `pageing.batch_size` to the expected number of emitted rows per full response, including rows expanded by field extraction, and ensure the final nonblank line carries the next cursor when using `Cursor` mode.
 
+### Zeta fixed-slot heartbeat format
+
+Workers configured with `dynamic-slot: false` can send a compact heartbeat that carries each slot's allocation identity instead of repeating the worker address and slot wrappers. The format is negotiated: a worker keeps the legacy heartbeat until the active master advertises that it can decode the compact one, and it re-negotiates after an active-master switch, a restart or a failed heartbeat. The compact payload is only sent to the master that advertised it, so a worker talks to an older master in the legacy format and rolling back a master returns its workers to the legacy format. Existing job configuration and checkpoint formats remain compatible with this change.
+
 ### File connectors: ORC ZSTD output requires compatible readers
 
 - **Affected component**: `connector-file-base` and file connectors using its ORC reader/writer.
