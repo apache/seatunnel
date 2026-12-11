@@ -449,6 +449,14 @@ typesense:
           - any-glob-to-any-file: seatunnel-connectors-v2/connector-typesense/**
           - all-globs-to-all-files: '!seatunnel-connectors-v2/connector-!(typesense)/**'
 
+twilio:
+  - all:
+      - changed-files:
+          - any-glob-to-any-file:
+              - seatunnel-connectors-v2/connector-twilio/**
+              - seatunnel-e2e/seatunnel-connector-v2-e2e/connector-twilio-e2e/**
+          - all-globs-to-all-files: '!seatunnel-connectors-v2/connector-!(twilio)/**'
+
 sls:
   - all:
       - changed-files:
