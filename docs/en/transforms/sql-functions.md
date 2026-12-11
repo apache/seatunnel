@@ -264,6 +264,7 @@ Example:
 
 REGEXP_REPLACE('Hello    World', ' +', ' ')
 REGEXP_REPLACE('Hello WWWWorld', 'w+', 'W', 'i')
+REGEXP_REPLACE('abc', 'a', NULL) -- returns NULL
 
 ### REGEXP_LIKE
 
@@ -284,6 +285,7 @@ Flags values are limited to 'i', 'c', 'n', 'm'. Other symbols cause exception. M
 Example:
 
 REGEXP_LIKE('Hello    World', '[A-Z ]*', 'i')
+REGEXP_LIKE('abc', NULL) -- returns NULL
 
 ### REGEXP_SUBSTR
 

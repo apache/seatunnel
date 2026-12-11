@@ -29,6 +29,8 @@ import org.apache.seatunnel.transform.exception.TransformException;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -109,6 +111,27 @@ public class SQLStringFunctionsTest {
         Assertions.assertEquals("JOHN", outRow.getField(1));
     }
 
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "REGEXP_REPLACE(text, nullable_text, 'x')",
+                "REGEXP_REPLACE(text, 'a', nullable_text)",
+                "REGEXP_LIKE(text, nullable_text)",
+                "REGEXP_REPLACE('abc', 'a', NULL)",
+                "REGEXP_LIKE('abc', NULL)"
+            })
+    void testRegexpFunctionsReturnNullForNullRequiredArguments(String expression) {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"text", "nullable_text"},
+                        new SeaTunnelDataType[] {BasicType.STRING_TYPE, BasicType.STRING_TYPE});
+
+        SeaTunnelRow result =
+                runSql("select " + expression + " as result from dual", rowType, "abc", null);
+
+        Assertions.assertNull(result.getField(0));
+    }
+
     @Test
     public void testRegexpFunctions() {
         SeaTunnelRowType rowType =
@@ -119,13 +142,17 @@ public class SQLStringFunctionsTest {
                 runSql(
                         "select REGEXP_REPLACE(text, ' +', ' ') as r1,"
                                 + " REGEXP_LIKE(text, '[A-Z ]*', 'i') as r2,"
-                                + " REGEXP_SUBSTR(text, '[0-9]{4}') as r3"
+                                + " REGEXP_SUBSTR(text, '[0-9]{4}') as r3,"
+                                + " REGEXP_REPLACE(text, ' +', ' ', NULL) as r4,"
+                                + " REGEXP_LIKE(text, '[A-Z]+', NULL) as r5"
                                 + " from dual",
                         rowType, "2020    YEAR");
 
         Assertions.assertEquals("2020 YEAR", outRow.getField(0));
         Assertions.assertEquals(true, outRow.getField(1));
         Assertions.assertEquals("2020", outRow.getField(2));
+        Assertions.assertEquals("2020 YEAR", outRow.getField(3));
+        Assertions.assertEquals(true, outRow.getField(4));
     }
 
     @Test
