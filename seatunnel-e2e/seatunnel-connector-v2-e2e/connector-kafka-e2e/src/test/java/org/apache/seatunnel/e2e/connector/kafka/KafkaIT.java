@@ -963,6 +963,7 @@ public class KafkaIT extends AbstractKafkaIT {
                 .until(() -> visibleCountOnP0(sinkTopic) == 20);
         String savepointPath = flinkContainer.triggerSavepoint(firstJobId);
         cancelFlinkJobAndWait(flinkContainer, firstJobId);
+        assertEachValueOnce(sinkTopic, 0, 20);
 
         sendTextRecords(sourceTopic, 20, 35);
         String restoredJobId = flinkContainer.submitDetachedJob(confFile, variables, savepointPath);
@@ -977,6 +978,20 @@ public class KafkaIT extends AbstractKafkaIT {
                 .atMost(40, SECONDS)
                 .until(() -> visibleCountOnP0(sinkTopic) == 35);
         cancelFlinkJobAndWait(flinkContainer, restoredJobId);
+        // The job has ended, so no record can arrive after this check
+        assertEachValueOnce(sinkTopic, 0, 35);
+    }
+
+    /** Asserts that the sink topic holds value_from to value_(to - 1), each exactly once. */
+    private void assertEachValueOnce(String topic, int from, int to) {
+        Map<String, Long> expected =
+                IntStream.range(from, to)
+                        .boxed()
+                        .collect(Collectors.toMap(i -> "value_" + i, i -> 1L));
+        Map<String, Long> actual =
+                getKafkaConsumerListData(topic, 0).stream()
+                        .collect(Collectors.groupingBy(value -> value, Collectors.counting()));
+        Assertions.assertEquals(expected, actual);
     }
 
     /** Waits for the end of the job, because a job that is being cancelled can still read. */
