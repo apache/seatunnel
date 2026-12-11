@@ -55,6 +55,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -65,6 +66,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 
 class PulsarSourceReaderRestoreTest {
 
@@ -281,14 +283,25 @@ class PulsarSourceReaderRestoreTest {
             for (int i = 0; i < threads; i++) {
                 List<PulsarPartitionSplit> owned =
                         splits.subList(i * splitsPerThread, (i + 1) * splitsPerThread);
+                // Like PulsarSplitReaderThread: hand over the last row, then report the end
                 futures.add(
                         executor.submit(
-                                () ->
-                                        owned.forEach(
-                                                split ->
-                                                        reader.handleNoMoreElements(
-                                                                split.splitId(),
-                                                                MessageId.earliest))));
+                                () -> {
+                                    for (PulsarPartitionSplit split : owned) {
+                                        reader.handover.produce(
+                                                new RecordWithSplitId(
+                                                        testingMessage(
+                                                                split.splitId()
+                                                                        .getBytes(
+                                                                                StandardCharsets
+                                                                                        .UTF_8),
+                                                                MessageId.earliest),
+                                                        split.splitId()));
+                                        reader.handleNoMoreElements(
+                                                split.splitId(), MessageId.earliest);
+                                    }
+                                    return null;
+                                }));
             }
             for (Future<?> future : futures) {
                 future.get(30, TimeUnit.SECONDS);
@@ -297,9 +310,100 @@ class PulsarSourceReaderRestoreTest {
             executor.shutdownNow();
         }
 
-        reader.pollNext(new TestingCollector());
+        TestingCollector collector = new TestingCollector();
+        for (int i = 0; i < splits.size() && context.noMoreElementSignals == 0; i++) {
+            reader.pollNext(collector);
+        }
+        reader.pollNext(collector);
 
         Assertions.assertEquals(1, context.noMoreElementSignals);
+        Assertions.assertEquals(
+                splits.stream().map(PulsarPartitionSplit::splitId).collect(Collectors.toSet()),
+                collector.records.stream()
+                        .map(row -> (String) row.getField(0))
+                        .collect(Collectors.toSet()));
+        Assertions.assertEquals(splits.size(), collector.records.size());
+    }
+
+    @Test
+    void shouldCommitCursorAndCloseFinishedSplitOnCheckpoint() throws Exception {
+        TablePath tablePath = TablePath.of("db.orders");
+        TestingReaderContext context =
+                new TestingReaderContext() {
+                    @Override
+                    public Boundedness getBoundedness() {
+                        return Boundedness.UNBOUNDED;
+                    }
+                };
+        Map<String, CursorTrackingSplitReaderThread> trackingReaders = new HashMap<>();
+        PulsarSourceReader<SeaTunnelRow> reader =
+                new PulsarSourceReader<SeaTunnelRow>(
+                        context,
+                        PulsarClientConfig.builder().serviceUrl("pulsar://localhost:6650").build(),
+                        Collections.singletonMap(tablePath, createMetadata(tablePath)),
+                        false,
+                        100,
+                        50L,
+                        1) {
+                    @Override
+                    protected PulsarSplitReaderThread createPulsarSplitReaderThread(
+                            PulsarPartitionSplit split) {
+                        CursorTrackingSplitReaderThread thread =
+                                new CursorTrackingSplitReaderThread(this, split, handover);
+                        trackingReaders.put(split.splitId(), thread);
+                        return thread;
+                    }
+                };
+        PulsarPartitionSplit finished =
+                new PulsarPartitionSplit(
+                        new TopicPartition("persistent://public/default/orders", 0),
+                        StopCursor.never(),
+                        null,
+                        tablePath);
+        PulsarPartitionSplit running =
+                new PulsarPartitionSplit(
+                        new TopicPartition("persistent://public/default/orders", 1),
+                        StopCursor.never(),
+                        null,
+                        tablePath);
+        reader.addSplits(Arrays.asList(finished, running));
+        for (PulsarPartitionSplit split : Arrays.asList(finished, running)) {
+            reader.handover.produce(
+                    new RecordWithSplitId(
+                            testingMessage(
+                                    "row".getBytes(StandardCharsets.UTF_8), MessageId.earliest),
+                            split.splitId()));
+        }
+        reader.handleNoMoreElements(finished.splitId(), MessageId.earliest);
+        TestingCollector collector = new TestingCollector();
+        reader.pollNext(collector);
+        reader.pollNext(collector);
+
+        reader.snapshotState(1L);
+        reader.notifyCheckpointComplete(1L);
+
+        CursorTrackingSplitReaderThread finishedReader = trackingReaders.get(finished.splitId());
+        CursorTrackingSplitReaderThread runningReader = trackingReaders.get(running.splitId());
+        Assertions.assertEquals(
+                Collections.singletonList(MessageId.earliest), finishedReader.committedCursors);
+        Assertions.assertEquals(1, finishedReader.closeCount);
+        Assertions.assertEquals(
+                Collections.singletonList(MessageId.earliest), runningReader.committedCursors);
+        Assertions.assertEquals(0, runningReader.closeCount);
+
+        reader.snapshotState(2L);
+        reader.notifyCheckpointComplete(2L);
+
+        Assertions.assertEquals(1, finishedReader.committedCursors.size());
+        Assertions.assertEquals(1, finishedReader.closeCount);
+        Assertions.assertEquals(2, runningReader.committedCursors.size());
+        Assertions.assertEquals(0, runningReader.closeCount);
+        Assertions.assertEquals(2, collector.records.size());
+        Assertions.assertEquals(0, context.noMoreElementSignals);
+
+        reader.close();
+
+        Assertions.assertEquals(1, runningReader.closeCount);
     }
 
     @Test
@@ -578,6 +682,44 @@ class PulsarSourceReaderRestoreTest {
         public void close() {
             closeOrder.add("split");
             closeClassLoader.set(Thread.currentThread().getContextClassLoader());
+        }
+    }
+
+    /** Split reader that records committed cursors and closes without a Pulsar broker. */
+    private static final class CursorTrackingSplitReaderThread extends PulsarSplitReaderThread {
+
+        private final List<MessageId> committedCursors = new ArrayList<>();
+        private int closeCount;
+
+        private CursorTrackingSplitReaderThread(
+                PulsarSourceReader sourceReader,
+                PulsarPartitionSplit split,
+                org.apache.seatunnel.common.Handover<RecordWithSplitId> handover) {
+            super(
+                    sourceReader,
+                    split,
+                    null,
+                    PulsarConsumerConfig.builder().subscriptionName("seatunnel-sub").build(),
+                    100,
+                    50L,
+                    StartCursor.earliest(),
+                    handover);
+        }
+
+        @Override
+        public void open() {}
+
+        @Override
+        public synchronized void start() {}
+
+        @Override
+        public void committingCursor(MessageId offsetsToCommit) {
+            committedCursors.add(offsetsToCommit);
+        }
+
+        @Override
+        public void close() {
+            closeCount++;
         }
     }
 
