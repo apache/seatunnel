@@ -549,8 +549,7 @@ public abstract class BaseService {
 
     private static String formatMillis(Long timestamp) {
         if (timestamp != null) {
-            return DateTimeUtils.toString(
-                    timestamp, DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS);
+            return DateTimeUtils.toString(timestamp, DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS);
         }
         return "";
     }

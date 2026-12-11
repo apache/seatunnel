@@ -78,6 +78,8 @@ import {
 /** Reads an additive epoch-millisecond field; older servers send '' or nothing. */
 const epochMillis = (value?: number | '') => (typeof value === 'number' ? value : undefined)
 
+const MAX_ARCHIVE_REFRESHES = 3
+
 /** Parses the legacy zone-less wall clock string, keeping the old fallback behavior. */
 const parseLegacy = (value?: string) => {
   if (!value) return undefined
@@ -102,9 +104,17 @@ export default defineComponent({
     let fetchTimer: NodeJS.Timeout
     let statusLessSeen = false
     let lastRefreshError = ''
-    const fetch = async () => {
+    let disposed = false
+    const fetch = async (archiveRefresh = 0) => {
       try {
         const res = await getJobInfo(jobId)
+        if (disposed) return
+        // An archive refresh must not replace a terminal job with a stale live response.
+        if (
+          archiveRefresh > 0 &&
+          (res.found === false || !res.jobStatus || !isTerminalState(res.jobStatus))
+        )
+          return
         if (res.found === false) {
           missing.value = true
           loadError.value = ''
@@ -140,12 +150,17 @@ export default defineComponent({
         // instead makes a reopened job report a longer duration every day it stays closed.
         const finishedAt = epochMillis(res.finishTimeMillis) ?? parseLegacy(res.finishTime)
         if (isTerminalState(job.jobStatus)) {
-          // Terminal: the recorded interval is fixed, so render it once and stop polling.
-          if (createdAt !== undefined) {
-            duration.value = getRemainTime(Math.abs((finishedAt ?? Date.now()) - createdAt))
-          }
           clearTimeout(fetchTimer)
           pinStore.clear()
+          duration.value =
+            createdAt !== undefined && finishedAt !== undefined
+              ? getRemainTime(Math.abs(finishedAt - createdAt))
+              : ''
+          // A live job can report a terminal status just before its finish time is archived.
+          // Use bounded refreshes so older servers without a finish time don't poll forever.
+          if (finishedAt === undefined && archiveRefresh < MAX_ARCHIVE_REFRESHES) {
+            fetchTimer = setTimeout(() => void fetch(archiveRefresh + 1), 5000)
+          }
           return
         }
         if (createdAt !== undefined) {
@@ -158,6 +173,7 @@ export default defineComponent({
           }, 1000)
         }
       } catch (e) {
+        if (disposed || archiveRefresh > 0) return
         const error = e instanceof Error ? e.message : String(e)
         clearInterval(timer)
         clearTimeout(fetchTimer)
@@ -185,6 +201,7 @@ export default defineComponent({
 
     // Clear the timer when the component is uninstalled
     onUnmounted(() => {
+      disposed = true
       clearInterval(timer)
       clearTimeout(fetchTimer)
       clearInterval(realtimeTimer)

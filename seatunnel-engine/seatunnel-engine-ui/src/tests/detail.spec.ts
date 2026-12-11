@@ -243,6 +243,77 @@ describe('detail', () => {
     expect(wrapper.get('[data-testid="job-duration"]').text()).toBe('1m 5s')
   })
 
+  test.each(['epoch', 'legacy'] as const)(
+    'uses the archived %s finish time after a terminal response without one',
+    async (format) => {
+      vi.useFakeTimers()
+      const createdAt = new Date(2026, 4, 21, 12, 0, 0).getTime()
+      vi.setSystemTime(createdAt + 120_000)
+      const terminalJob = {
+        jobId: '123456789',
+        jobName: 'Pending archive',
+        jobStatus: 'FINISHED',
+        errorMsg: '',
+        createTime: '2026-05-21 12:00:00',
+        ...(format === 'epoch' ? { createTimeMillis: createdAt } : {}),
+        metrics: {},
+        jobDag: { jobId: '123456789', pipelineEdges: {}, vertexInfoMap: [] },
+        pluginJarsUrls: []
+      } as unknown as Job
+      const archivedJob: Job = {
+        ...terminalJob,
+        ...(format === 'epoch'
+          ? { finishTimeMillis: createdAt + 65_000 }
+          : { finishTime: '2026-05-21 12:01:05' })
+      }
+      vi.mocked(getJobInfo)
+        .mockReset()
+        .mockResolvedValueOnce(terminalJob)
+        .mockResolvedValueOnce(terminalJob)
+        .mockResolvedValue(archivedJob)
+
+      const wrapper = mount(detail, { global: { plugins: [i18n, createPinia()] } })
+      try {
+        await flushPromises()
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(getJobInfo).toHaveBeenCalledTimes(3)
+        expect(wrapper.get('[data-testid="job-duration"]').text()).toBe('1m 5s')
+
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(getJobInfo).toHaveBeenCalledTimes(3)
+        expect(wrapper.get('[data-testid="job-duration"]').text()).toBe('1m 5s')
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  test('does not guess a duration or keep polling when a terminal job never reports its finish', async () => {
+    vi.useFakeTimers()
+    vi.mocked(getJobInfo)
+      .mockReset()
+      .mockResolvedValue({
+        jobId: '123456789',
+        jobName: 'Missing finish',
+        jobStatus: 'FINISHED',
+        createTime: '2026-05-21 12:00:00',
+        finishTime: '',
+        metrics: {},
+        jobDag: { pipelineEdges: {}, vertexInfoMap: [] }
+      } as unknown as Job)
+
+    const wrapper = mount(detail, { global: { plugins: [i18n, createPinia()] } })
+    try {
+      await flushPromises()
+      expect(wrapper.get('[data-testid="job-duration"]').text()).toBe('')
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(getJobInfo).toHaveBeenCalledTimes(4)
+      expect(wrapper.get('[data-testid="job-duration"]').text()).toBe('')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   test('should fall back to the createTime string when the server sends no epoch millis', async () => {
     vi.useFakeTimers()
     const createdAt = new Date(2026, 4, 21, 12, 0, 0)
