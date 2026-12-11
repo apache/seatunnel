@@ -90,6 +90,8 @@ public class HbaseIT extends TestSuiteBase implements TestResource {
 
     private static final String BINARY_ROWKEY_TABLE_NAME = "seatunnel_test_binary_rowkey";
 
+    private static final String TINYINT_TABLE_NAME = "seatunnel_test_tinyint";
+
     private static final String FAMILY_NAME = "info";
 
     private Connection hbaseConnection;
@@ -100,6 +102,7 @@ public class HbaseIT extends TestSuiteBase implements TestResource {
     private TableName tableAssign;
     private TableName namespaceTable;
     private TableName binaryRowkeyTable;
+    private TableName tinyintTable;
 
     private HbaseCluster hbaseCluster;
 
@@ -121,6 +124,9 @@ public class HbaseIT extends TestSuiteBase implements TestResource {
         // Create table for hbase binary rowkey sink test
         hbaseCluster.createTable(BINARY_ROWKEY_TABLE_NAME, Arrays.asList(FAMILY_NAME));
         binaryRowkeyTable = TableName.valueOf(BINARY_ROWKEY_TABLE_NAME);
+        // Create table for hbase tinyint sink test
+        hbaseCluster.createTable(TINYINT_TABLE_NAME, Arrays.asList(FAMILY_NAME));
+        tinyintTable = TableName.valueOf(TINYINT_TABLE_NAME);
 
         if (Arrays.stream(admin.listNamespaceDescriptors())
                 .noneMatch(descriptor -> TEST_NAMESPACE.equals(descriptor.getName()))) {
@@ -359,6 +365,39 @@ public class HbaseIT extends TestSuiteBase implements TestResource {
         Container.ExecResult sourceExecResult =
                 container.executeJob("/hbase-to-assert-with-date-time-decimal.conf");
         Assertions.assertEquals(0, sourceExecResult.getExitCode());
+    }
+
+    @TestTemplate
+    public void testHbaseSinkWithTinyint(TestContainer container)
+            throws IOException, InterruptedException {
+        deleteData(tinyintTable);
+        Container.ExecResult sinkExecResult =
+                container.executeJob("/fake-to-hbase-with-tinyint.conf");
+        Assertions.assertEquals(0, sinkExecResult.getExitCode());
+        // The HBase source decodes a TINYINT from a single byte, so the sink must store exactly one
+        // byte. A two byte encoding (the bug) makes 5 read back as 0 and -5 read back as -1.
+        assertTinyintCellBytes("1", "c_tiny_positive", (byte) 5);
+        assertTinyintCellBytes("1", "c_tiny_negative", (byte) -5);
+        Container.ExecResult sourceExecResult =
+                container.executeJob("/hbase-to-assert-with-tinyint.conf");
+        Assertions.assertEquals(0, sourceExecResult.getExitCode());
+    }
+
+    private void assertTinyintCellBytes(String rowKey, String qualifier, byte expected)
+            throws IOException {
+        Table hbaseTable = hbaseConnection.getTable(tinyintTable);
+        Result result = hbaseTable.get(new Get(Bytes.toBytes(rowKey)));
+        Cell cell =
+                result.getColumnLatestCell(Bytes.toBytes(FAMILY_NAME), Bytes.toBytes(qualifier));
+        Assertions.assertNotNull(
+                cell, "Missing cell " + FAMILY_NAME + ":" + qualifier + " for row " + rowKey);
+        Assertions.assertArrayEquals(
+                new byte[] {expected},
+                CellUtil.cloneValue(cell),
+                "TINYINT must be stored as exactly one byte for row "
+                        + rowKey
+                        + " column "
+                        + qualifier);
     }
 
     @TestTemplate

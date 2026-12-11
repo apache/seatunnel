@@ -330,7 +330,10 @@ public class HbaseSinkWriter
         SeaTunnelDataType<?> fieldType = seaTunnelRowType.getFieldType(index);
         switch (fieldType.getSqlType()) {
             case TINYINT:
-                return Bytes.toBytes((Byte) field);
+                // Bytes has no toBytes(byte) overload: passing a Byte widens it to short and
+                // writes two big-endian bytes, while HBaseDeserializationFormat reads only
+                // cell[0]. Keep the single byte format the reader expects.
+                return new byte[] {(Byte) field};
             case SMALLINT:
                 return Bytes.toBytes((Short) field);
             case INT:
