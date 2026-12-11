@@ -83,6 +83,7 @@ connector-http-aha
 connector-http-feishu
 connector-http-gitlab
 connector-http-github
+connector-opcua
 connector-http-jira
 connector-http-solr
 connector-http-klaviyo
