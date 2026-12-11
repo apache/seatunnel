@@ -176,6 +176,12 @@ public class DirtyDataAwareSinkWriter<T, CommitInfoT, StateT>
                         catalogTable.getMetadataSchema());
     }
 
+    /** Forwards input completion so delegate validation still precedes the final commit. */
+    @Override
+    public void finish() throws IOException {
+        delegate.finish();
+    }
+
     @Override
     public Optional<CommitInfoT> prepareCommit() throws IOException {
         return delegate.prepareCommit();

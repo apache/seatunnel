@@ -94,6 +94,21 @@ public interface SinkWriter<T, CommitInfoT, StateT> {
     void abortPrepare();
 
     /**
+     * Completes this writer's input before its final prepare/commit. Engines call this only when no
+     * more records will be delivered to this writer, never for cancellation, failure cleanup,
+     * checkpoints with continuing input or non-draining savepoints. A draining stop that ends input
+     * also completes the writer. Spark calls it at the end of each partition writer (including a
+     * micro-batch); writer state is not carried between Spark epochs.
+     *
+     * <p>Implementations may validate or flush buffered input, but must not commit external
+     * transactions or release resources. Repeated calls must be safe. Failures must propagate and
+     * prevent the final commit. The default preserves existing writers' behavior.
+     *
+     * @throws IOException if the input cannot be completed
+     */
+    default void finish() throws IOException {}
+
+    /**
      * call it when SinkWriter close
      *
      * @throws IOException if close failed
