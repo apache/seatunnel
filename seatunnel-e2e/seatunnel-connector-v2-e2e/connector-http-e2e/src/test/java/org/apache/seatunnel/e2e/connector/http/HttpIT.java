@@ -461,6 +461,21 @@ public class HttpIT extends TestSuiteBase implements TestResource {
         mockServerClient.verify(request().withPath("/v0/appTEST123/SinkTable").withMethod("POST"));
     }
 
+    /** Runs the packaged source with page_field omitted and verifies actual page advancement. */
+    @TestTemplate
+    public void testDefaultPageField(TestContainer container)
+            throws IOException, InterruptedException {
+        String path = "/query/pagesNoPageNum";
+        mockServerClient.clear(request().withPath(path), ClearType.LOG);
+        Container.ExecResult result = container.executeJob("/http_page_increase_no_page_num.conf");
+        Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
+        org.mockserver.model.HttpRequest[] requests =
+                mockServerClient.retrieveRecordedRequests(request().withPath(path));
+        Assertions.assertEquals(2, requests.length);
+        Assertions.assertEquals("1", requests[0].getFirstQueryStringParameter("page"));
+        Assertions.assertEquals("2", requests[1].getFirstQueryStringParameter("page"));
+    }
+
     @TestTemplate
     public void testMultiTableHttp(TestContainer container)
             throws IOException, InterruptedException {

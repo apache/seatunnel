@@ -522,6 +522,9 @@ source {
 
 
 #### 1. PageNumber
+
+在 `PageNumber` 分页中，省略 `page_field` 时使用 `page`。请在 `params`、`headers` 或 `body` 中配置该字段，或设置 `keep_page_param_as_http_param = true` 将其自动加入 `params`。显式设置 `page_field` 会覆盖该默认值。`Cursor` 分页默认不会添加页码字段。
+
 使用 `PageNumber` 分页时，您可以在 HTTP 请求的不同部分包含页面参数：
 
 - **在 URL 参数中**：将页面参数添加到 `params` 部分

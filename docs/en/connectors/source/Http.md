@@ -528,6 +528,9 @@ existing JSON-size calculation is retained for non-empty bodies. Empty-body pagi
 
 
 #### 1. PageNumber
+
+For `PageNumber` pagination, omitting `page_field` uses `page`. Configure that field in `params`, `headers`, or `body`, or set `keep_page_param_as_http_param = true` to add it to `params` automatically. An explicit `page_field` overrides this default. `Cursor` pagination does not add a page-number field by default.
+
 When using `PageNumber` pagination, you can include page parameters in different parts of your HTTP request:
 
 - **In URL parameters**: Add the page parameter to the `params` section
