@@ -557,6 +557,11 @@ The Zeta SQL ARRAY function now declares TINYINT elements as `ARRAY<TINYINT>`, m
 - **Behavior change**: Replace resolves `replace_fields` against the refreshed input schema after schema changes and checkpoint restoration. Previously cached positions could replace an unrelated column or leave the configured field unchanged after column positions shifted.
 - **Impact and migration**: If a configured field was dropped or renamed, schema refresh now fails with the existing missing-field error instead of processing subsequent rows with stale positions. Update `replace_fields` to match the source schema before restarting. No option, default, API, or checkpoint format changes are introduced.
 
+### Split Transform Schema Refresh
+
+- **Behavior change**: Split resolves `split_field` against the refreshed input schema after column changes and checkpoint restoration. Previously it could split the value of another column after the configured field moved.
+- **Impact and migration**: If the configured field was dropped or renamed, schema refresh fails with the existing missing-field error. Set `split_field` to an existing source column before restarting the job.
+
 ### SQL and Calcite Vector Arithmetic
 
 - **Behavior correction**: `VECTOR_NORM`, `INNER_PRODUCT`, `COSINE_DISTANCE`,

@@ -325,7 +325,7 @@ public class MysqlCDCWithSchemaChangeIT extends TestSuiteBase implements TestRes
     /** Verifies field binding after a live position shift and subsequent checkpoint restoration. */
     @Order(5)
     @TestTemplate
-    public void testReplaceFieldBindingAfterSchemaChangeAndRestore(TestContainer container)
+    public void testReplaceAndSplitFieldBindingAfterSchemaChangeAndRestore(TestContainer container)
             throws Exception {
         try (Connection connection = getJdbcConnection();
                 Statement statement = connection.createStatement()) {
@@ -340,6 +340,10 @@ public class MysqlCDCWithSchemaChangeIT extends TestSuiteBase implements TestRes
                             + REPLACE_SINK_TABLE
                             + " LIKE shop."
                             + REPLACE_SOURCE_TABLE);
+            statement.execute(
+                    "ALTER TABLE shop."
+                            + REPLACE_SINK_TABLE
+                            + " ADD COLUMN name_prefix VARCHAR(64), ADD COLUMN name_value VARCHAR(64)");
             statement.execute(
                     "INSERT INTO shop."
                             + REPLACE_SOURCE_TABLE
@@ -359,7 +363,7 @@ public class MysqlCDCWithSchemaChangeIT extends TestSuiteBase implements TestRes
                         });
         Throwable testFailure = null;
         try {
-            assertReplaceRow(execution, "'before prefix'", "after name", "after title");
+            assertReplaceAndSplitRow(execution, "'before prefix'", "name", "after title");
             waitForReplaceIncrementalRead(container, execution);
             try (Connection connection = getJdbcConnection();
                     Statement statement = connection.createStatement()) {
@@ -372,7 +376,7 @@ public class MysqlCDCWithSchemaChangeIT extends TestSuiteBase implements TestRes
                                 + REPLACE_SOURCE_TABLE
                                 + " SET name='before live', title='before changed' WHERE id=1");
             }
-            assertReplaceRow(execution, "prefix", "after live", "after changed");
+            assertReplaceAndSplitRow(execution, "prefix", "live", "after changed");
             Assertions.assertEquals(0, container.savepointJob(jobId).getExitCode());
             execution.get(60, TimeUnit.SECONDS);
             try (Connection connection = getJdbcConnection();
@@ -392,7 +396,7 @@ public class MysqlCDCWithSchemaChangeIT extends TestSuiteBase implements TestRes
                                     throw new RuntimeException(e);
                                 }
                             });
-            assertReplaceRow(execution, "prefix", "after restored", "after recovered");
+            assertReplaceAndSplitRow(execution, "prefix", "restored", "after recovered");
         } catch (Exception | AssertionError failure) {
             testFailure = failure;
             throw failure;
@@ -434,8 +438,11 @@ public class MysqlCDCWithSchemaChangeIT extends TestSuiteBase implements TestRes
                         });
     }
 
-    private void assertReplaceRow(
-            CompletableFuture<?> execution, String prefixExpression, String name, String title) {
+    private void assertReplaceAndSplitRow(
+            CompletableFuture<?> execution,
+            String prefixExpression,
+            String nameValue,
+            String title) {
         await().atMost(STRUCTURE_AND_DATA_ASSERT_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)
                 .ignoreExceptionsMatching(
                         error ->
@@ -451,13 +458,15 @@ public class MysqlCDCWithSchemaChangeIT extends TestSuiteBase implements TestRes
                                             Arrays.asList(
                                                     "before prefix",
                                                     "before guard",
-                                                    name,
+                                                    "after " + nameValue,
                                                     title,
-                                                    1)),
+                                                    1,
+                                                    "after",
+                                                    nameValue)),
                                     query(
                                             "SELECT "
                                                     + prefixExpression
-                                                    + ",guard_value,name,title,id FROM shop."
+                                                    + ",guard_value,name,title,id,name_prefix,name_value FROM shop."
                                                     + REPLACE_SINK_TABLE
                                                     + " ORDER BY id"));
                         });

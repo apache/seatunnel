@@ -21,8 +21,17 @@ import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.configuration.util.ConfigValidator;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
 import org.apache.seatunnel.api.configuration.util.OptionValidationException;
+import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.TableIdentifier;
+import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.schema.event.AlterTableAddColumnEvent;
+import org.apache.seatunnel.api.table.schema.event.RestoreTableSchemaEvent;
+import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.transform.common.TransformCommonOptions;
 import org.apache.seatunnel.transform.common.TransformLevelRuleAssertions;
+import org.apache.seatunnel.transform.exception.TransformException;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -121,6 +130,81 @@ class SplitTransformFactoryTest {
         cfg.put(TransformCommonOptions.MULTI_TABLES.key(), Collections.singletonList(tableRule()));
         cfg.put("separator", " ");
         Assertions.assertThrows(OptionValidationException.class, () -> validate(cfg));
+    }
+
+    @Test
+    void testSplitFieldAfterColumnAddedBeforeIt() {
+        PhysicalColumn id = PhysicalColumn.of("id", BasicType.INT_TYPE, 0, false, null, null);
+        PhysicalColumn name =
+                PhysicalColumn.of("name", BasicType.STRING_TYPE, 32, true, null, null);
+        CatalogTable table = catalogTable(id, name);
+        SplitMultiCatalogTransform transform =
+                new SplitMultiCatalogTransform(
+                        Collections.singletonList(table), ReadonlyConfig.fromMap(validConfig()));
+
+        Assertions.assertArrayEquals(
+                new Object[] {1, "Ada Lovelace", "Ada", "Lovelace"},
+                transform.map(new SeaTunnelRow(new Object[] {1, "Ada Lovelace"})).getFields());
+
+        transform.mapSchemaChangeEvent(
+                AlterTableAddColumnEvent.addFirst(
+                        table.getTableId(),
+                        PhysicalColumn.of("prefix", BasicType.STRING_TYPE, 32, true, null, null)));
+
+        Assertions.assertArrayEquals(
+                new Object[] {"guard", 1, "Grace Hopper", "Grace", "Hopper"},
+                transform
+                        .map(new SeaTunnelRow(new Object[] {"guard", 1, "Grace Hopper"}))
+                        .getFields());
+    }
+
+    @Test
+    void testSplitFieldAfterRestoringReorderedSchema() {
+        PhysicalColumn id = PhysicalColumn.of("id", BasicType.INT_TYPE, 0, false, null, null);
+        PhysicalColumn name =
+                PhysicalColumn.of("name", BasicType.STRING_TYPE, 32, true, null, null);
+        SplitMultiCatalogTransform transform =
+                new SplitMultiCatalogTransform(
+                        Collections.singletonList(catalogTable(id, name)),
+                        ReadonlyConfig.fromMap(validConfig()));
+        transform.mapSchemaChangeEvent(new RestoreTableSchemaEvent(catalogTable(name, id)));
+
+        Assertions.assertArrayEquals(
+                new Object[] {"Grace Hopper", 1, "Grace", "Hopper"},
+                transform.map(new SeaTunnelRow(new Object[] {"Grace Hopper", 1})).getFields());
+    }
+
+    @Test
+    void testMissingSplitFieldAfterRestoringSchema() {
+        PhysicalColumn id = PhysicalColumn.of("id", BasicType.INT_TYPE, 0, false, null, null);
+        PhysicalColumn name =
+                PhysicalColumn.of("name", BasicType.STRING_TYPE, 32, true, null, null);
+        PhysicalColumn title =
+                PhysicalColumn.of("title", BasicType.STRING_TYPE, 32, true, null, null);
+        SplitMultiCatalogTransform transform =
+                new SplitMultiCatalogTransform(
+                        Collections.singletonList(catalogTable(id, name)),
+                        ReadonlyConfig.fromMap(validConfig()));
+
+        TransformException exception =
+                Assertions.assertThrows(
+                        TransformException.class,
+                        () ->
+                                transform.mapSchemaChangeEvent(
+                                        new RestoreTableSchemaEvent(catalogTable(id, title))));
+        Assertions.assertTrue(
+                exception
+                        .getMessage()
+                        .contains("The input field 'name' of 'Split' transform not found"));
+    }
+
+    private static CatalogTable catalogTable(PhysicalColumn first, PhysicalColumn second) {
+        return CatalogTable.of(
+                TableIdentifier.of("test", "test", "xyz"),
+                TableSchema.builder().column(first).column(second).build(),
+                Collections.emptyMap(),
+                Collections.emptyList(),
+                null);
     }
 
     /** A complete rule for a single table, used as a {@code table_transform} entry. */

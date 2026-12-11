@@ -62,6 +62,8 @@ The name of the input field to split. The value is converted with `toString()` b
 
 The field must exist in the input table. Otherwise the job fails with error code `TRANSFORM_COMMON-01`: `The input field 'name' of 'Split' transform not found in upstream schema`.
 
+Split looks up `split_field` again when the input schema changes or is restored from a checkpoint. If the source column is renamed or removed, the schema refresh fails with the same error. Update `split_field` to match the source schema before restarting the job.
+
 ### output_fields [Array&lt;String&gt;]
 
 The names of the fields produced by the transform, in order. The list must not be empty.

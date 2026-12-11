@@ -20,6 +20,7 @@ package org.apache.seatunnel.transform.split;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.Column;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowAccessor;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
@@ -33,26 +34,31 @@ import java.util.Arrays;
 public class SplitTransform extends MultipleFieldOutputTransform {
     public static String PLUGIN_NAME = "Split";
     private final SplitTransformConfig splitTransformConfig;
-    private final int splitFieldIndex;
+    private int splitFieldIndex;
 
     public SplitTransform(
             @NonNull SplitTransformConfig splitTransformConfig,
             @NonNull CatalogTable catalogTable) {
         super(catalogTable);
         this.splitTransformConfig = splitTransformConfig;
-        SeaTunnelRowType seaTunnelRowType = catalogTable.getTableSchema().toPhysicalRowDataType();
-        try {
-            splitFieldIndex = seaTunnelRowType.indexOf(splitTransformConfig.getSplitField());
-        } catch (IllegalArgumentException e) {
-            throw TransformCommonError.cannotFindInputFieldError(
-                    getPluginName(), splitTransformConfig.getSplitField());
-        }
         this.outputCatalogTable = getProducedCatalogTable();
     }
 
     @Override
     public String getPluginName() {
         return "Split";
+    }
+
+    @Override
+    protected TableSchema transformTableSchema() {
+        SeaTunnelRowType rowType = inputCatalogTable.getTableSchema().toPhysicalRowDataType();
+        String splitField = splitTransformConfig.getSplitField();
+        int fieldIndex = rowType.indexOf(splitField, false);
+        if (fieldIndex < 0) {
+            throw TransformCommonError.cannotFindInputFieldError(getPluginName(), splitField);
+        }
+        splitFieldIndex = fieldIndex;
+        return super.transformTableSchema();
     }
 
     @Override
