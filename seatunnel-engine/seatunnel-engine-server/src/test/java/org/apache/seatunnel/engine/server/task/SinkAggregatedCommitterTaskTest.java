@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.task;
 
 import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.dag.actions.SinkAction;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
@@ -28,6 +29,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
+import java.io.IOException;
 import java.lang.reflect.Field;
 import java.util.Collections;
 import java.util.List;
@@ -235,6 +237,48 @@ public class SinkAggregatedCommitterTaskTest {
     }
 
     @SuppressWarnings("unchecked")
+    /**
+     * A checkpoint written while the sink had no aggregated committer stores the writer state under
+     * the sink's key but no coordinator state, so the restore passes a null state for this task.
+     * The restore must go on with nothing to commit again.
+     */
+    @Test
+    void testRestoreWithoutAggregatedCommitterStateCommitsNothing() throws Exception {
+        Mockito.when(mockAggregatedCommitter.restoreCommit(Mockito.anyList()))
+                .thenReturn(Collections.emptyList());
+        // Created by init(), which this test does not run.
+        Field restoreCompleteField = AbstractTask.class.getDeclaredField("restoreComplete");
+        restoreCompleteField.setAccessible(true);
+        restoreCompleteField.set(task, new CompletableFuture<Void>());
+
+        task.restoreState(Collections.singletonList(null));
+
+        Mockito.verify(mockAggregatedCommitter).restoreCommit(Collections.emptyList());
+        Assertions.assertTrue(((CompletableFuture<?>) restoreCompleteField.get(task)).isDone());
+    }
+
+    /**
+     * The committer cannot commit the restored checkpoint's commit info again, for example because
+     * the transaction's outcome is unknown. The restore must fail and stay incomplete, so the job
+     * does not move past that checkpoint.
+     */
+    @Test
+    void testRestoreFailsWhenTheRestoredCommitInfoCannotBeCommitted() throws Exception {
+        Mockito.when(mockAggregatedCommitter.restoreCommit(Mockito.anyList()))
+                .thenThrow(new IOException("outcome unknown"));
+        Field restoreCompleteField = AbstractTask.class.getDeclaredField("restoreComplete");
+        restoreCompleteField.setAccessible(true);
+        restoreCompleteField.set(task, new CompletableFuture<Void>());
+
+        IOException e =
+                Assertions.assertThrows(
+                        IOException.class,
+                        () -> task.restoreState(Collections.singletonList(null)));
+
+        Assertions.assertEquals("outcome unknown", e.getMessage());
+        Assertions.assertFalse(((CompletableFuture<?>) restoreCompleteField.get(task)).isDone());
+    }
+
     private ConcurrentMap<Long, List<String>> getCommitInfoCache() throws Exception {
         Field field = SinkAggregatedCommitterTask.class.getDeclaredField("commitInfoCache");
         field.setAccessible(true);

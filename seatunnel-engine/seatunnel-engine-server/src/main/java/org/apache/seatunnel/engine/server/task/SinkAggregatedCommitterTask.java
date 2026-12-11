@@ -261,6 +261,9 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
         log.debug("restoreState for sink agg committer [{}]", actionStateList);
         List<AggregatedCommitInfoT> aggregatedCommitInfos =
                 actionStateList.stream()
+                        // Null when the checkpoint was written while the sink had no aggregated
+                        // committer: the sink's key then holds writer state only.
+                        .filter(Objects::nonNull)
                         .map(ActionSubtaskState::getState)
                         .flatMap(Collection::stream)
                         .filter(Objects::nonNull)
