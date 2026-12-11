@@ -32,7 +32,7 @@ Run all benchmarks with their configured forks and iterations:
 
 ```bash
 java -jar seatunnel-benchmarks/target/benchmarks.jar \
-  'org.apache.seatunnel.benchmark.*'
+  '.*'
 ```
 
 Run only the `SeaTunnelRow` benchmarks:
@@ -55,6 +55,18 @@ java -jar seatunnel-benchmarks/target/benchmarks.jar IncrementalSourceRecordEmit
 
 The default uses 20 columns and covers INSERT/UPDATE with exactly-once disabled/enabled (4 cases).
 Override the row width with `-p columns=40`.
+
+Run a short comparison of synchronous and parallel MySQL CDC binlog decoding:
+
+```bash
+java -jar seatunnel-benchmarks/target/benchmarks.jar ParallelBinlogDecoderBenchmark \
+  -p decodeThreads=1,2 -p payloadBytes=24 -wi 1 -i 1 -w 1s -r 1s
+```
+
+This benchmark uses identical prepared MySQL row-event bodies for both paths and measures
+decoded rows per second. It verifies identifiers, payloads, and row order in both modes.
+The default matrix uses one, two, and three decode threads and 24-byte and 460-byte values.
+Run it explicitly by name. It needs no MySQL server, checkpoint coordinator, or sink.
 
 Run the `MultiTableSink` record handoff benchmark without starting an engine or database:
 
