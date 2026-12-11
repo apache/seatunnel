@@ -75,7 +75,7 @@ SeaTunnel 面向的是数据团队最常见、也最先要交付的几类任务�
 ### 2. 连接器决定读什么、写到哪里
 
 SeaTunnel 提供了丰富的 [源连接器](../connectors/source-overview.md)、
-[目标连接器](../connectors/sink-overview.md) 和 [数据转换](../transforms)。
+[目标连接器](../connectors/sink-overview.md) 和 [数据转换](../transforms/overview.md)。
 如果有特殊需求，您也可以自行扩展这些插件类型。
 
 ### 3. 引擎决定这条作业跑在哪儿
@@ -95,7 +95,7 @@ SeaTunnel 提供了丰富的 [源连接器](../connectors/source-overview.md)、
 
 - [工作原理](how-it-works.md)：以新手能接受的层次理解运行模型
 - [配置文件简介](concepts/config.md)：开始写真实作业
-- [数据连接器总览](../connectors)：先确认读写方向，再进入具体连接器参数页
+- [数据连接器总览](../connectors/overview.md)：先确认读写方向，再进入具体连接器参数页
 - [系统架构概览](../architecture/overview.md)：当您需要深入内部设计时再继续往下读
 - [常见问题](../faq.md)：快速处理常见使用、CDC 与配置问题
 
