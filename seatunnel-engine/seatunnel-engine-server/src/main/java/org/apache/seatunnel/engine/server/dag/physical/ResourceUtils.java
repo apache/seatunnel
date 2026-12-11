@@ -21,6 +21,7 @@ import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.resourcemanager.AbstractResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.NoEnoughResourceException;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
@@ -30,7 +31,9 @@ import com.hazelcast.logging.ILogger;
 import com.hazelcast.logging.Logger;
 import lombok.NonNull;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletionException;
@@ -107,6 +110,68 @@ public class ResourceUtils {
                     String.format(
                             "Job Resource not enough, jobId: %s, message: %s",
                             task.getTaskGroupLocation().getJobId(), ExceptionUtils.getMessage(e)));
+            return null;
+        }
+    }
+
+    /**
+     * Requests slots for a whole pipeline's task groups in one aggregate allocation.
+     *
+     * <p>Requesting each task group separately lets a pipeline win some slots and hand them back on
+     * partial failure, so under fixed-slot contention pipelines can starve forever. One aggregate
+     * request makes each pipeline either keep all of its slots or none: on failure the request
+     * handler releases any partial allocation, so no slot survives a failed attempt. The request is
+     * not atomic on the workers, though — individual {@code RequestSlotOperation}s can be granted
+     * and then released while the handler retries — only the outcome is all-or-nothing.
+     *
+     * @param taskGroupLocations task groups of the pipeline, in stable index order
+     * @return future completed with the granted slot profiles in task-group order, or {@code null}
+     *     when the manager rejects the request synchronously (no matching worker), matching the
+     *     null-future convention of {@link #applyResourceForTask}
+     */
+    public static CompletableFuture<List<SlotProfile>> applyResourceForSubPlan(
+            @NonNull ResourceManager resourceManager,
+            long jobId,
+            @NonNull List<TaskGroupLocation> taskGroupLocations,
+            Map<String, String> tags) {
+        return applyResourceForSubPlan(resourceManager, jobId, taskGroupLocations, tags, false);
+    }
+
+    /**
+     * Aggregate request variant for the declarative wait loop. {@code quietFailure} demotes the
+     * expected "cannot fit yet" logging: the matcher re-evaluates a waiter on every worker-truth
+     * update, so an unsuccessful attempt is normal there and only a submission-time diagnostic.
+     */
+    public static CompletableFuture<List<SlotProfile>> applyResourceForSubPlan(
+            @NonNull ResourceManager resourceManager,
+            long jobId,
+            @NonNull List<TaskGroupLocation> taskGroupLocations,
+            Map<String, String> tags,
+            boolean quietFailure) {
+        if (taskGroupLocations.isEmpty()) {
+            return CompletableFuture.completedFuture(new ArrayList<>());
+        }
+        // TODO custom resource size — same default profile as applyResourceForTask
+        List<ResourceProfile> resourceProfiles = new ArrayList<>();
+        for (int i = 0; i < taskGroupLocations.size(); i++) {
+            resourceProfiles.add(new ResourceProfile());
+        }
+        try {
+            if (quietFailure && resourceManager instanceof AbstractResourceManager) {
+                return ((AbstractResourceManager) resourceManager)
+                        .applyResourcesQuietly(jobId, resourceProfiles, tags);
+            }
+            return resourceManager.applyResources(jobId, resourceProfiles, tags);
+        } catch (NoEnoughResourceException e) {
+            String message =
+                    String.format(
+                            "Pipeline resource not enough, jobId: %s, taskGroups: %s, message: %s",
+                            jobId, taskGroupLocations, ExceptionUtils.getMessage(e));
+            if (quietFailure) {
+                LOGGER.fine(message);
+            } else {
+                LOGGER.severe(message);
+            }
             return null;
         }
     }

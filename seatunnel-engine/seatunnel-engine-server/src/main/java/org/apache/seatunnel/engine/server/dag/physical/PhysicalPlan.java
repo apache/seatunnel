@@ -92,15 +92,23 @@ public class PhysicalPlan {
      * ResourceUtils} reads an entry for a third pipeline and {@code PendingDiagnosticsCollector}
      * copies the whole map from a REST thread.
      *
-     * <p>The keys are installed once, by the whole-job pre-apply before the job runs, and nothing
-     * removes them, so a restoring pipeline only ever replaces values. That makes the hazard here
-     * <em>visibility</em>, not structure: an unsynchronized {@code HashMap} gives a reader on
-     * another thread no happens-before guarantee, so it may still observe the future a restore has
-     * already replaced. That stale future carries the slot profile the restore released, so the
-     * pipeline can be handed a slot that is no longer held.
+     * <p>The keys are installed by the whole-job pre-apply before the job runs, and the slot
+     * release paths remove the futures whose slots they returned to the pool, so a restoring
+     * pipeline both replaces and finds absent entries. That makes the hazard visibility
+     * <em>and</em> structure, which the concurrent map covers; the check-grant-publish sequence
+     * itself is serialized by {@link #getAllocationLock()}, so a slot set is never written twice
+     * for one attempt.
      */
     private Map<TaskGroupLocation, CompletableFuture<SlotProfile>> preApplyResourceFutures =
             new ConcurrentHashMap<>();
+
+    /**
+     * Guards one pipeline's check-grant-publish allocation sequence inside this plan: the whole-job
+     * pre-apply, per-pipeline restore and the declarative matcher all reach the same allocation
+     * routine, and without this lock two of them can take the same missing-slot decision
+     * concurrently and overwrite each other's futures.
+     */
+    private final Object allocationLock = new Object();
 
     /** Whether we make the job end when pipeline turn to end state. */
     private boolean makeJobEndWhenPipelineEnded = true;
@@ -480,5 +488,10 @@ public class PhysicalPlan {
                 preApplyResourceFutures == null
                         ? new ConcurrentHashMap<>()
                         : new ConcurrentHashMap<>(preApplyResourceFutures);
+    }
+
+    /** Monitor serializing one pipeline's check-grant-publish allocation inside this plan. */
+    public Object getAllocationLock() {
+        return allocationLock;
     }
 }

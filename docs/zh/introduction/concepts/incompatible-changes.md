@@ -4,6 +4,13 @@
 
 ## dev
 
+### Zeta 固定 slot：`WAIT` 按 pipeline 逐个启动超容量作业
+
+- **影响组件**：Zeta 引擎，固定 slot 模式（`dynamic-slot: false`）。
+- **变更说明**：在 `job-schedule-strategy: WAIT` 下，整体 slot 需求能放进其 resource tag 所选 worker 固定 slot 容量的作业保持原有的全有或全无准入语义：作业保持 `PENDING` 并重试，直到所有 pipeline 都能一次性分配才启动。需求超过可用固定 slot 容量的作业永远无法整体分配，现在只要至少一个 pipeline 能够分配就会启动，其余 pipeline 停留在 `SCHEDULED` 等待空闲固定 slot。此前这类作业会永远保持 `PENDING`。`REJECT` 行为不变：无法整体分配的作业立即失败，部分准入会被回滚。
+- **兼容性影响**：需求超过可用固定 slot 容量的作业不再永远 `PENDING`，会按 pipeline 逐个推进，状态变为 `RUNNING` 时仍有部分 pipeline 在等待 slot。容量足够的作业保持原有的等待行为。
+- **迁移指南**：无需修改配置。在 `REJECT` 下超容量作业仍会立即失败，如需永不部分启动，请将集群容量规划到能容纳整个作业。 (#13838)
+
 ### 文件连接器：ORC ZSTD 输出需要兼容的读取器
 
 - **影响组件**：`connector-file-base` 及使用其 ORC 读写实现的文件连接器。

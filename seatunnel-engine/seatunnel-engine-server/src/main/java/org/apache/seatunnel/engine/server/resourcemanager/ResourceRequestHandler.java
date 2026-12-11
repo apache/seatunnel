@@ -78,12 +78,35 @@ public class ResourceRequestHandler {
 
     private final AtomicBoolean completionStarted = new AtomicBoolean(false);
 
+    /**
+     * When {@code true}, an attempt that cannot fit yet is logged at FINE: the declarative wait
+     * loop re-runs the attempt on every worker-truth update, so an unsuccessful attempt is the
+     * expected case there, not an error.
+     */
+    private final boolean quietFailures;
+
     public ResourceRequestHandler(
             long jobId,
             List<ResourceProfile> resourceProfile,
             ConcurrentMap<Address, WorkerProfile> registerWorker,
             AbstractResourceManager resourceManager,
             SlotAllocationStrategy slotAllocationStrategy) {
+        this(
+                jobId,
+                resourceProfile,
+                registerWorker,
+                resourceManager,
+                slotAllocationStrategy,
+                false);
+    }
+
+    public ResourceRequestHandler(
+            long jobId,
+            List<ResourceProfile> resourceProfile,
+            ConcurrentMap<Address, WorkerProfile> registerWorker,
+            AbstractResourceManager resourceManager,
+            SlotAllocationStrategy slotAllocationStrategy,
+            boolean quietFailures) {
         this.completableFuture = new CompletableFuture<>();
         this.resultSlotProfiles = new ConcurrentHashMap<>();
         this.jobId = jobId;
@@ -93,6 +116,18 @@ public class ResourceRequestHandler {
         this.allocateStrategy =
                 resourceManager.getEngineConfig().getSlotServiceConfig().getAllocateStrategy();
         this.slotAllocationStrategy = slotAllocationStrategy;
+        this.quietFailures = quietFailures;
+    }
+
+    /**
+     * Logs a failed attempt according to the caller's expectations (see {@link #quietFailures}).
+     */
+    private void logAttemptFailure(String message) {
+        if (quietFailures) {
+            LOGGER.fine(message);
+        } else {
+            LOGGER.warning(message);
+        }
     }
 
     public CompletableFuture<List<SlotProfile>> request(Map<String, String> tags) {
@@ -152,7 +187,7 @@ public class ResourceRequestHandler {
                                                                 tags)
                                                         .get();
                                             } catch (Exception e) {
-                                                LOGGER.warning(
+                                                logAttemptFailure(
                                                         "request slot with retry error: "
                                                                 + e.getMessage());
                                                 requestSlotWithRetryError = e;
@@ -174,7 +209,7 @@ public class ResourceRequestHandler {
                                                                     failedIndex,
                                                                     resourceProfile.get(
                                                                             failedIndex));
-                                                    LOGGER.warning(failureMessage);
+                                                    logAttemptFailure(failureMessage);
                                                     completeRequestWithException(
                                                             toExternalException(
                                                                     failureMessage,
@@ -367,7 +402,7 @@ public class ResourceRequestHandler {
                                                 "Slot-%d@%s", slot.getSlotID(), slot.getWorker()))
                         .collect(Collectors.joining(", "));
 
-        LOGGER.warning(
+        logAttemptFailure(
                 String.format(
                         "Apply resource not success for job: %d, required: %d slots, applied: %d slots, "
                                 + "releasing slots: [%s], remaining: %d slots not assigned",
