@@ -21,6 +21,8 @@ import org.apache.seatunnel.shade.com.typesafe.config.ConfigException;
 
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.config.server.CheckpointStorageConfig;
+import org.apache.seatunnel.engine.common.config.server.HttpConfig;
+import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions;
 import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
 
 import org.junit.jupiter.api.Test;
@@ -31,6 +33,7 @@ import com.hazelcast.config.JoinConfig;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -205,5 +208,181 @@ class SeatunnelApplicationConfigTest {
         assertThrows(
                 IllegalArgumentException.class,
                 () -> SeatunnelApplicationConfig.configure(config, "app", "", 1));
+    }
+
+    @Test
+    void preservesMasterHttpConfigAndValidatesServicePortWhileWorkerDisablesHttp() {
+        Map<String, String> enabledOptions = new HashMap<>();
+        enabledOptions.put("application.master.port", "5901");
+        enabledOptions.put("application.worker.slots", "4");
+        enabledOptions.put("application.master.http-port", "18080");
+        ApplicationSpecification enabledSpec =
+                SeatunnelApplicationConfig.parse("source {}", enabledOptions);
+
+        SeaTunnelConfig matchingMaster = new SeaTunnelConfig();
+        HttpConfig matchingHttp = new HttpConfig();
+        matchingHttp.setEnabled(true);
+        matchingHttp.setPort(18080);
+        matchingHttp.setEnableDynamicPort(false);
+        matchingHttp.setPortRange(50);
+        matchingHttp.setContextPath("/st");
+        matchingHttp.setEnableHttps(true);
+        matchingHttp.setHttpsPort(18443);
+        matchingHttp.setKeyStorePath("/tmp/ks");
+        matchingHttp.setKeyStorePassword("ksp");
+        matchingHttp.setKeyManagerPassword("kmp");
+        matchingHttp.setTrustStorePath("/tmp/ts");
+        matchingHttp.setTrustStorePassword("tsp");
+        matchingHttp.setEnableBasicAuth(true);
+        matchingHttp.setBasicAuthUsername("admin");
+        matchingHttp.setBasicAuthPassword("secret");
+        matchingHttp.setUploadMaxFileSizeMb(20);
+        matchingHttp.setUploadMaxRequestSizeMb(30);
+        matchingHttp.setLogResponseMaxSizeMb(128);
+        matchingMaster.getEngineConfig().setHttpConfig(matchingHttp);
+
+        SeatunnelApplicationConfig.configureMaster(
+                matchingMaster, "unique-application", enabledSpec);
+        assertEquals("unique-application", matchingMaster.getHazelcastConfig().getClusterName());
+        assertEquals(
+                EngineConfig.ClusterRole.MASTER, matchingMaster.getEngineConfig().getClusterRole());
+        assertEquals(4, matchingMaster.getEngineConfig().getSlotServiceConfig().getSlotNum());
+        assertTrue(
+                matchingMaster.getEngineConfig().getCheckpointConfig().isRetainAfterJobCancelled());
+        assertEquals(5901, matchingMaster.getHazelcastConfig().getNetworkConfig().getPort());
+        assertFalse(matchingMaster.getHazelcastConfig().getNetworkConfig().isPortAutoIncrement());
+        HttpConfig configuredMasterHttp = matchingMaster.getEngineConfig().getHttpConfig();
+        assertTrue(configuredMasterHttp.isEnabled());
+        assertEquals(18080, configuredMasterHttp.getPort());
+        assertFalse(configuredMasterHttp.isEnableDynamicPort());
+        assertEquals(50, configuredMasterHttp.getPortRange());
+        assertEquals("/st", configuredMasterHttp.getContextPath());
+        assertTrue(configuredMasterHttp.isEnableHttps());
+        assertEquals(18443, configuredMasterHttp.getHttpsPort());
+        assertEquals("/tmp/ks", configuredMasterHttp.getKeyStorePath());
+        assertEquals("ksp", configuredMasterHttp.getKeyStorePassword());
+        assertEquals("kmp", configuredMasterHttp.getKeyManagerPassword());
+        assertEquals("/tmp/ts", configuredMasterHttp.getTrustStorePath());
+        assertEquals("tsp", configuredMasterHttp.getTrustStorePassword());
+        assertTrue(configuredMasterHttp.isEnableBasicAuth());
+        assertEquals("admin", configuredMasterHttp.getBasicAuthUsername());
+        assertEquals("secret", configuredMasterHttp.getBasicAuthPassword());
+        assertEquals(20, configuredMasterHttp.getUploadMaxFileSizeMb());
+        assertEquals(30, configuredMasterHttp.getUploadMaxRequestSizeMb());
+        assertEquals(128, configuredMasterHttp.getLogResponseMaxSizeMb());
+        assertFalse(ServerConfigOptions.MasterServerConfigOptions.HTTP.defaultValue().isEnabled());
+        assertEquals(
+                8080, ServerConfigOptions.MasterServerConfigOptions.HTTP.defaultValue().getPort());
+
+        // When HTTP is enabled in seatunnel.yaml and application.master.http-port is unset, the
+        // master keeps listening on its YAML-configured port while the Service omits the http port.
+        ApplicationSpecification unsetServicePortSpec =
+                SeatunnelApplicationConfig.parse("source {}", new HashMap<>());
+        SeaTunnelConfig yamlEnabledMaster = new SeaTunnelConfig();
+        HttpConfig enabledInYaml = new HttpConfig();
+        enabledInYaml.setEnabled(true);
+        enabledInYaml.setPort(18080);
+        enabledInYaml.setEnableHttps(true);
+        enabledInYaml.setHttpsPort(8443);
+        yamlEnabledMaster.getEngineConfig().setHttpConfig(enabledInYaml);
+        SeatunnelApplicationConfig.configureMaster(
+                yamlEnabledMaster, "unique-application", unsetServicePortSpec);
+        assertTrue(yamlEnabledMaster.getEngineConfig().getHttpConfig().isEnabled());
+        assertEquals(18080, yamlEnabledMaster.getEngineConfig().getHttpConfig().getPort());
+        assertTrue(yamlEnabledMaster.getEngineConfig().getHttpConfig().isEnableHttps());
+        assertEquals(8443, yamlEnabledMaster.getEngineConfig().getHttpConfig().getHttpsPort());
+
+        // Direct master configure() also preserves the YAML HttpConfig.
+        SeaTunnelConfig directMaster = new SeaTunnelConfig();
+        HttpConfig directMasterHttp = new HttpConfig();
+        directMasterHttp.setEnabled(true);
+        directMasterHttp.setPort(18081);
+        directMasterHttp.setEnableHttps(true);
+        directMaster.getEngineConfig().setHttpConfig(directMasterHttp);
+        SeatunnelApplicationConfig.configure(directMaster, "unique-application", null, 2);
+        assertTrue(directMaster.getEngineConfig().getHttpConfig().isEnabled());
+        assertEquals(18081, directMaster.getEngineConfig().getHttpConfig().getPort());
+        assertTrue(directMaster.getEngineConfig().getHttpConfig().isEnableHttps());
+
+        // Workers unconditionally disable HTTP and HTTPS without mutating defaults or prior config.
+        SeaTunnelConfig worker = new SeaTunnelConfig();
+        HttpConfig workerHttp = new HttpConfig();
+        workerHttp.setEnabled(true);
+        workerHttp.setEnableHttps(true);
+        workerHttp.setPort(18080);
+        worker.getEngineConfig().setHttpConfig(workerHttp);
+        SeatunnelApplicationConfig.configure(worker, "unique-application", "master:5801", 3);
+        assertFalse(worker.getEngineConfig().getHttpConfig().isEnabled());
+        assertFalse(worker.getEngineConfig().getHttpConfig().isEnableHttps());
+        assertTrue(workerHttp.isEnabled());
+        assertTrue(workerHttp.isEnableHttps());
+    }
+
+    @Test
+    void rejectsMismatchedOrCollidingMasterHttpConfiguration() {
+        Map<String, String> options = new HashMap<>();
+        options.put("application.master.port", "5901");
+        options.put("application.master.http-port", "18080");
+        ApplicationSpecification withHttpPort =
+                SeatunnelApplicationConfig.parse("source {}", options);
+
+        SeaTunnelConfig disabledHttpMaster = new SeaTunnelConfig();
+        HttpConfig disabledHttp = new HttpConfig();
+        disabledHttp.setEnabled(false);
+        disabledHttp.setPort(18080);
+        disabledHttpMaster.getEngineConfig().setHttpConfig(disabledHttp);
+        IllegalArgumentException disabledFailure =
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () ->
+                                SeatunnelApplicationConfig.configureMaster(
+                                        disabledHttpMaster, "unique-application", withHttpPort));
+        assertTrue(
+                disabledFailure.getMessage().contains("application.master.http-port"),
+                disabledFailure.getMessage());
+        assertFalse(disabledHttp.isEnabled());
+
+        SeaTunnelConfig mismatchedPortMaster = new SeaTunnelConfig();
+        HttpConfig mismatchedHttp = new HttpConfig();
+        mismatchedHttp.setEnabled(true);
+        mismatchedHttp.setPort(8080);
+        mismatchedPortMaster.getEngineConfig().setHttpConfig(mismatchedHttp);
+        IllegalArgumentException mismatchFailure =
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () ->
+                                SeatunnelApplicationConfig.configureMaster(
+                                        mismatchedPortMaster, "unique-application", withHttpPort));
+        assertTrue(
+                mismatchFailure.getMessage().contains("18080")
+                        && mismatchFailure.getMessage().contains("8080"),
+                mismatchFailure.getMessage());
+        assertEquals(8080, mismatchedHttp.getPort());
+
+        ApplicationSpecification unsetHttpPort =
+                SeatunnelApplicationConfig.parse(
+                        "source {}", Collections.singletonMap("application.master.port", "5901"));
+        SeaTunnelConfig collidingHttpMaster = new SeaTunnelConfig();
+        HttpConfig collidingHttp = new HttpConfig();
+        collidingHttp.setEnabled(true);
+        collidingHttp.setPort(5901);
+        collidingHttpMaster.getEngineConfig().setHttpConfig(collidingHttp);
+        assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                        SeatunnelApplicationConfig.configureMaster(
+                                collidingHttpMaster, "unique-application", unsetHttpPort));
+
+        SeaTunnelConfig collidingHttpsMaster = new SeaTunnelConfig();
+        HttpConfig collidingHttps = new HttpConfig();
+        collidingHttps.setEnabled(false);
+        collidingHttps.setEnableHttps(true);
+        collidingHttps.setHttpsPort(5901);
+        collidingHttpsMaster.getEngineConfig().setHttpConfig(collidingHttps);
+        assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                        SeatunnelApplicationConfig.configureMaster(
+                                collidingHttpsMaster, "unique-application", unsetHttpPort));
     }
 }

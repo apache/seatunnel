@@ -81,6 +81,7 @@ Command-line overrides (`-Dkey=value`) may be visible to other users on the subm
 | `application.master.memory-mb` | int | no | `1024` | Master memory request and limit in MiB. |
 | `application.master.cpu-cores` | int | no | `1` | Master CPU request and limit. |
 | `application.master.port` | int | no | `5801` | Master Hazelcast TCP port. |
+| `application.master.http-port` | int | no | - | Optional `http` port on the master headless Service; must match `seatunnel.engine.http.port` in `seatunnel.yaml`. |
 | `application.startup-timeout-millis` | long | no | `120000` | Applied to worker creation and registration on the master and to client connection setup; submission does not wait for master startup. |
 
 :::note
@@ -93,6 +94,14 @@ overhead.
 The submitter returns as soon as the API accepts the started Job, so slow image pulls, admission,
 or scheduling problems never fail the submit command; observe them with `status` and Pod events.
 The master uses the same timeout separately for workers.
+:::
+
+:::note
+Master HTTP/HTTPS follows `seatunnel.yaml` (workers always disable both). Unlike
+`application.master.port`, `application.master.http-port` only publishes the headless Service
+port and fails master startup if HTTP is disabled or on a different port. The bundled
+`seatunnel.yaml` enables HTTP on `8080` without auth; disable it when unused, or enable basic
+auth from a Secret (not a ConfigMap) with `NetworkPolicy`.
 :::
 
 ## Images and registry credentials

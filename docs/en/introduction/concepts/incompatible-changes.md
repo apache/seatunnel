@@ -5,6 +5,13 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Zeta Application Mode: master HTTP/HTTPS now follows `seatunnel.yaml`
+
+- **Affected component**: Zeta Application Mode (`seatunnel-engine-common`, Kubernetes Application Mode).
+- **Description**: Only workers now unconditionally disable HTTP and HTTPS; the application master preserves `HttpConfig` from `seatunnel.yaml`. `application.master.http-port` only publishes the matching `http` port on the headless Service.
+- **Impact**: Deployments using the bundled `config/seatunnel.yaml` (`enable-http: true`, port `8080`, no basic auth) start an unauthenticated HTTP listener on the master Pod IP even when `application.master.http-port` is unset.
+- **Migration Guide**: Set `seatunnel.engine.http.enable-http: false` in `seatunnel.yaml` to keep the 3.1.0 disabled behavior, or enable basic auth from a Secret (not a ConfigMap) and restrict Pod access with `NetworkPolicy`. (#13277)
+
 ### File connectors: ORC ZSTD output requires compatible readers
 
 - **Affected component**: `connector-file-base` and file connectors using its ORC reader/writer.
