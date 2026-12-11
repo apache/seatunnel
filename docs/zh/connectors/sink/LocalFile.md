@@ -136,7 +136,7 @@ import ChangeLog from '../changelog/connector-file-local.md';
 
 ### field_delimiter [string]
 
-数据行中列之间的分隔符。仅在 `text` 文件格式下需要。
+数据行中列之间的分隔符。仅在 `text` 和 `csv` 文件格式下需要。
 
 ### row_delimiter [string]
 
