@@ -19,32 +19,45 @@ package org.apache.seatunnel.connectors.seatunnel.databend.sink;
 
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
 
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TablePath;
+import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.LocalTimeType;
+import org.apache.seatunnel.api.table.type.PrimitiveByteArrayType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.connectors.seatunnel.databend.config.DatabendSinkConfig;
+import org.apache.seatunnel.connectors.seatunnel.databend.exception.DatabendConnectorException;
 
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import com.databend.jdbc.DatabendConnection;
+
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Timestamp;
+import java.sql.Types;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.TimeZone;
 import java.util.function.Supplier;
 
@@ -57,6 +70,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -534,6 +548,51 @@ public class DatabendSinkWriterTest {
     }
 
     /**
+     * Goes through write() of a real writer in traditional mode. databend-jdbc 0.3.7 sends a byte[]
+     * parameter as the raw bytes, which a BINARY column parses as hex: {0x00, 0xFF, 0x10} fails the
+     * insert, and the four bytes of the text "CAFE" are stored as the two bytes 0xCA 0xFE. So a
+     * BYTES value is bound as its hex text.
+     */
+    @Test
+    public void testWriteBindsBytesAsHexText() throws Exception {
+        Connection connection = mock(Connection.class);
+        PreparedStatement preparedStatement = mock(PreparedStatement.class);
+        when(connection.prepareStatement(startsWith("INSERT INTO test_db.target_table")))
+                .thenReturn(preparedStatement);
+        DatabendSinkWriter sinkWriter =
+                traditionalWriter(
+                        connection,
+                        new SeaTunnelRowType(
+                                new String[] {"id", "payload", "hex_digit_bytes", "empty", "none"},
+                                new SeaTunnelDataType<?>[] {
+                                    BasicType.INT_TYPE,
+                                    PrimitiveByteArrayType.INSTANCE,
+                                    PrimitiveByteArrayType.INSTANCE,
+                                    PrimitiveByteArrayType.INSTANCE,
+                                    PrimitiveByteArrayType.INSTANCE
+                                }));
+
+        sinkWriter.write(
+                new SeaTunnelRow(
+                        new Object[] {
+                            1,
+                            new byte[] {0x00, (byte) 0xFF, 0x10},
+                            "CAFE".getBytes(StandardCharsets.US_ASCII),
+                            new byte[0],
+                            null
+                        }));
+
+        verify(preparedStatement).setObject(1, 1);
+        verify(preparedStatement).setString(2, "00FF10");
+        verify(preparedStatement).setString(3, "43414645");
+        verify(preparedStatement).setString(4, "");
+        verify(preparedStatement).setNull(5, Types.VARCHAR);
+        verify(preparedStatement, never()).setObject(anyInt(), any(byte[].class));
+        verify(preparedStatement, never()).setBytes(anyInt(), any());
+        verify(preparedStatement).addBatch();
+    }
+
+    /**
      * A real writer in traditional mode, with its insert statement prepared on {@code connection}.
      */
     private static DatabendSinkWriter traditionalWriter(
@@ -602,5 +661,77 @@ public class DatabendSinkWriterTest {
         Field field = target.getClass().getDeclaredField(fieldName);
         field.setAccessible(true);
         field.set(target, value);
+    }
+
+    /**
+     * A writer the sink cannot create, here because the url sets a rejected binary_format, must not
+     * leave its connection open: the factory closes it once and rethrows the original error.
+     */
+    @Test
+    public void testRejectedWriterClosesItsConnection() throws Exception {
+        DatabendConnection connection = connectionWithBinaryFormat("base64");
+
+        DatabendConnectorException e =
+                assertThrows(
+                        DatabendConnectorException.class,
+                        () -> bytesSink().createWriter(mock(SinkWriter.Context.class), connection));
+
+        assertTrue(e.getMessage().contains("binary_format=base64"), e.getMessage());
+        verify(connection, times(1)).close();
+    }
+
+    /** A failing close is kept as suppressed, so the original error still reaches the user. */
+    @Test
+    public void testRejectedWriterKeepsItsErrorWhenTheCloseFails() throws Exception {
+        DatabendConnection connection = connectionWithBinaryFormat("base64");
+        doThrow(new SQLException("close failed")).when(connection).close();
+
+        DatabendConnectorException e =
+                assertThrows(
+                        DatabendConnectorException.class,
+                        () -> bytesSink().createWriter(mock(SinkWriter.Context.class), connection));
+
+        assertTrue(e.getMessage().contains("binary_format=base64"), e.getMessage());
+        assertEquals(1, e.getSuppressed().length);
+        assertEquals("close failed", e.getSuppressed()[0].getMessage());
+        verify(connection, times(1)).close();
+    }
+
+    private static DatabendSink bytesSink() {
+        Map<String, Object> options = new HashMap<>();
+        options.put("url", "jdbc:databend://localhost:8000");
+        options.put("username", "root");
+        options.put("password", "");
+        options.put("database", "db");
+        options.put("table", "t");
+        CatalogTable table =
+                CatalogTable.of(
+                        TableIdentifier.of("databend", "db", "t"),
+                        TableSchema.builder()
+                                .column(
+                                        PhysicalColumn.of(
+                                                "id", BasicType.INT_TYPE, 0, true, null, null))
+                                .column(
+                                        PhysicalColumn.of(
+                                                "payload",
+                                                PrimitiveByteArrayType.INSTANCE,
+                                                0,
+                                                true,
+                                                null,
+                                                null))
+                                .build(),
+                        Collections.emptyMap(),
+                        Collections.emptyList(),
+                        "");
+        return new DatabendSink(table, ReadonlyConfig.fromMap(options));
+    }
+
+    /** A databend-jdbc connection whose binary_format url property is the given value. */
+    private static DatabendConnection connectionWithBinaryFormat(String format) throws Exception {
+        DatabendConnection connection = mock(DatabendConnection.class);
+        when(connection.isWrapperFor(DatabendConnection.class)).thenReturn(true);
+        when(connection.unwrap(DatabendConnection.class)).thenReturn(connection);
+        when(connection.binaryFormat()).thenReturn(format);
+        return connection;
     }
 }
