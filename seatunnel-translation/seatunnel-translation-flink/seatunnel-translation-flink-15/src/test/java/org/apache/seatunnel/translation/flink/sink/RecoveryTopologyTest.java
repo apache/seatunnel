@@ -189,6 +189,48 @@ class RecoveryTopologyTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
+    void testFailoverRecoveryCommitsRestoredPendingExactlyOnceWithoutLossOrDuplication(
+            boolean localCommitter) throws Exception {
+        RecordingCommitter.reset();
+        OperatorSubtaskState checkpointOne;
+        try (OneInputStreamOperatorTestHarness<CommittableMessage<CommitWrapper<String>>, Void>
+                harness = openHarness(null, localCommitter)) {
+            receive(harness, "tx-1", 1L, 0, 2);
+            receive(harness, "tx-2", 1L, 1, 2);
+            checkpointOne = harness.snapshot(1L, 1L);
+        }
+        RecordingCommitter.failRestore = true;
+        try (OneInputStreamOperatorTestHarness<CommittableMessage<CommitWrapper<String>>, Void>
+                firstFailover = openHarness(checkpointOne, localCommitter)) {
+            Assertions.assertThrows(
+                    IOException.class, () -> firstFailover.notifyOfCompletedCheckpoint(1L));
+            Assertions.assertEquals(
+                    Collections.singletonList("tx-1"), RecordingCommitter.commitHistory);
+            Assertions.assertTrue(RecordingCommitter.live.isEmpty());
+        }
+        RecordingCommitter.failRestore = false;
+        OperatorSubtaskState checkpointAfterRecovery;
+        try (OneInputStreamOperatorTestHarness<CommittableMessage<CommitWrapper<String>>, Void>
+                secondFailover = openHarness(checkpointOne, localCommitter)) {
+            secondFailover.notifyOfCompletedCheckpoint(1L);
+            receive(secondFailover, "tx-3", 2L, 0, 1);
+            secondFailover.snapshot(2L, 2L);
+            secondFailover.notifyOfCompletedCheckpoint(2L);
+            checkpointAfterRecovery = secondFailover.snapshot(3L, 3L);
+        }
+        try (OneInputStreamOperatorTestHarness<CommittableMessage<CommitWrapper<String>>, Void>
+                thirdFailover = openHarness(checkpointAfterRecovery, localCommitter)) {
+            thirdFailover.notifyOfCompletedCheckpoint(3L);
+        }
+        Assertions.assertEquals(
+                Arrays.asList("tx-1", "tx-2", "tx-3"), RecordingCommitter.commitHistory);
+        Assertions.assertEquals(
+                Arrays.asList("tx-1", "tx-2", "tx-1", "tx-2"), RecordingCommitter.recovered);
+        Assertions.assertEquals(Collections.singletonList("tx-3"), RecordingCommitter.live);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
     void testRealOperatorPermanentEndOfInputFailureStopsWithoutBusyLoop(boolean localCommitter)
             throws Exception {
         RecordingCommitter.reset();
@@ -398,13 +440,17 @@ class RecoveryTopologyTest {
         private static final List<String> live = new ArrayList<>();
         private static final List<String> recovered = new ArrayList<>();
         private static final Set<String> committed = new LinkedHashSet<>();
+        private static final List<String> commitHistory = new ArrayList<>();
         private static boolean fail;
+        private static boolean failRestore;
 
         static void reset() {
             live.clear();
             recovered.clear();
             committed.clear();
+            commitHistory.clear();
             fail = false;
+            failRestore = false;
         }
 
         @Override
@@ -418,10 +464,14 @@ class RecoveryTopologyTest {
                 if (fail) {
                     if (transactions.length > 1) {
                         committed.add(transactions[0]);
+                        commitHistory.add(transactions[0]);
                     }
                     return values;
                 }
-                committed.addAll(Arrays.asList(transactions));
+                for (String transaction : transactions) {
+                    committed.add(transaction);
+                    commitHistory.add(transaction);
+                }
             }
             return Collections.emptyList();
         }
@@ -429,6 +479,14 @@ class RecoveryTopologyTest {
         @Override
         public List<String> restoreCommit(List<String> values) {
             recovered.addAll(values);
+            if (failRestore && values.size() > 1) {
+                for (String transaction : values.get(0).split("\\|")) {
+                    if (committed.add(transaction)) {
+                        commitHistory.add(transaction);
+                    }
+                }
+                return new ArrayList<>(values.subList(1, values.size()));
+            }
             for (String value : values) {
                 String[] transactions = value.split("\\|");
                 boolean preparedSeen = false;
@@ -440,7 +498,11 @@ class RecoveryTopologyTest {
                         preparedSeen = true;
                     }
                 }
-                committed.addAll(Arrays.asList(transactions));
+                for (String transaction : transactions) {
+                    if (committed.add(transaction)) {
+                        commitHistory.add(transaction);
+                    }
+                }
             }
             return Collections.emptyList();
         }

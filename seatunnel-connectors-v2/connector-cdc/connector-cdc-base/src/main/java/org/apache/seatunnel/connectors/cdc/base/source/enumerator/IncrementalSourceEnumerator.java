@@ -106,7 +106,9 @@ public class IncrementalSourceEnumerator
     @Override
     public synchronized void addSplitsBack(List<SourceSplitBase> splits, int subtaskId) {
         LOG.debug("Incremental Source Enumerator adds splits back: {}", splits);
-        splitAssigner.addSplits(splits);
+        synchronized (context) {
+            splitAssigner.addSplits(splits);
+        }
         // running == false: the engine delivers the checkpoint-restored splits of a restarting
         // reader before it invokes run() (run() waits for every reader to register), so the
         // returned splits are still queued in the assigner and get dispatched by run()'s first
