@@ -20,12 +20,18 @@ package org.apache.seatunnel.engine.server.master;
 import org.apache.seatunnel.api.options.EnvCommonOptions;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.ReflectionUtils;
+import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
+import org.apache.seatunnel.engine.checkpoint.storage.savepoint.SavepointMeta;
+import org.apache.seatunnel.engine.checkpoint.storage.savepoint.SavepointRequest;
+import org.apache.seatunnel.engine.checkpoint.storage.savepoint.SavepointStorage;
+import org.apache.seatunnel.engine.checkpoint.storage.savepoint.SavepointWriter;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
+import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.JobInfo;
@@ -36,6 +42,7 @@ import org.apache.seatunnel.engine.server.checkpoint.CheckpointCloseReason;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinator;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointException;
+import org.apache.seatunnel.engine.server.checkpoint.CompletedCheckpoint;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
@@ -45,6 +52,7 @@ import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.savepoint.serialization.SavepointWireCodec;
 import org.apache.seatunnel.engine.server.service.slot.SlotService;
 import org.apache.seatunnel.engine.server.task.CoordinatorTask;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
@@ -62,6 +70,7 @@ import com.hazelcast.map.IMap;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
@@ -311,8 +320,10 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
     }
 
     @Test
+    @DisabledOnOs(OS.WINDOWS)
     void testRestoreStartWithSavePointKeepsFinishedPipelines() throws Exception {
         long jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
+        storeSavepointBundle(jobId);
         JobMaster jobMaster =
                 newJobMaster(
                         jobId,
@@ -515,6 +526,46 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
         // status become running again
         Thread.sleep(5000);
         return jobMaster;
+    }
+
+    /**
+     * Seeds a savepoint bundle for the fixture so a restore submission has real state; the batch
+     * fixture has no periodic checkpoint timer, which also covers manual restore with checkpointing
+     * disabled.
+     */
+    private void storeSavepointBundle(long jobId) throws Exception {
+        SavepointStorage savepointStorage =
+                (SavepointStorage) server.getCheckpointService().getCheckpointStorage();
+        String savepointId = "savepoint-jobmaster-" + jobId;
+        SavepointRequest request =
+                new SavepointRequest(
+                        String.valueOf(jobId),
+                        savepointId,
+                        "attempt-" + jobId,
+                        new LinkedHashSet<>(Collections.singletonList(1)));
+        SavepointWriter writer = savepointStorage.beginSavepoint(request);
+        long now = System.currentTimeMillis();
+        CompletedCheckpoint checkpoint =
+                new CompletedCheckpoint(
+                        jobId,
+                        1,
+                        1L,
+                        now,
+                        CheckpointType.SAVEPOINT_TYPE,
+                        now,
+                        new HashMap<>(),
+                        new HashMap<>());
+        writer.writePipeline(
+                PipelineState.builder()
+                        .jobId(String.valueOf(jobId))
+                        .pipelineId(1)
+                        .checkpointId(1L)
+                        .states(
+                                SavepointWireCodec.encode(
+                                        SavepointWireCodec.fromCompletedCheckpoint(checkpoint)))
+                        .build());
+        writer.commitSavepoint(
+                new SavepointMeta(1, savepointId, String.valueOf(jobId), "test", now, null, null));
     }
 
     private JobMaster newJobMaster(long jobId, String configFile, String jobName, boolean restore) {

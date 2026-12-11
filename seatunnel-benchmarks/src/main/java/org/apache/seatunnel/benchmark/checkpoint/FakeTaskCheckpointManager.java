@@ -102,6 +102,8 @@ final class FakeTaskCheckpointManager extends CheckpointManager {
                 Collections.singletonMap(plan.getPipelineId(), plan),
                 checkpointConfig,
                 checkpointStorage,
+                // The benchmark does not exercise savepoint bundles.
+                null,
                 executorService,
                 runningJobStateIMap,
                 engineContext,
