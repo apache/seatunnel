@@ -24,6 +24,10 @@ on:
         required: false
         type: string
         default: 'true'
+      EXTENDED_ENGINES_ONLY:
+        description: Run only the extra engine versions in the long-running connector jobs.
+        type: boolean
+        default: false
 
 concurrency:
   # Include the caller's event so the scheduled run on dev and push builds of dev
@@ -1289,6 +1293,7 @@ jobs:
       RUN_ALL_CONTAINER: ${{ needs.changes.outputs.api }}
       RUN_ZETA_CONTAINER: ${{ needs.changes.outputs.engine }}
       RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
+      EXTENDED_ENGINES_ONLY: ${{ inputs.EXTENDED_ENGINES_ONLY }}
     strategy:
       fail-fast: false
       matrix:
@@ -1327,6 +1332,7 @@ jobs:
       RUN_ALL_CONTAINER: ${{ needs.changes.outputs.api }}
       RUN_ZETA_CONTAINER: ${{ needs.changes.outputs.engine }}
       RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
+      EXTENDED_ENGINES_ONLY: ${{ inputs.EXTENDED_ENGINES_ONLY }}
     strategy:
       fail-fast: false
       matrix:
@@ -1365,6 +1371,7 @@ jobs:
       RUN_ALL_CONTAINER: ${{ needs.changes.outputs.api }}
       RUN_ZETA_CONTAINER: ${{ needs.changes.outputs.engine }}
       RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
+      EXTENDED_ENGINES_ONLY: ${{ inputs.EXTENDED_ENGINES_ONLY }}
     strategy:
       fail-fast: false
       matrix:
@@ -1403,6 +1410,7 @@ jobs:
       RUN_ALL_CONTAINER: ${{ needs.changes.outputs.api }}
       RUN_ZETA_CONTAINER: ${{ needs.changes.outputs.engine }}
       RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
+      EXTENDED_ENGINES_ONLY: ${{ inputs.EXTENDED_ENGINES_ONLY }}
     strategy:
       fail-fast: false
       matrix:
@@ -1441,6 +1449,7 @@ jobs:
       RUN_ALL_CONTAINER: ${{ needs.changes.outputs.api }}
       RUN_ZETA_CONTAINER: ${{ needs.changes.outputs.engine }}
       RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
+      EXTENDED_ENGINES_ONLY: ${{ inputs.EXTENDED_ENGINES_ONLY }}
     strategy:
       fail-fast: false
       matrix:
@@ -1479,6 +1488,7 @@ jobs:
       RUN_ALL_CONTAINER: ${{ needs.changes.outputs.api }}
       RUN_ZETA_CONTAINER: ${{ needs.changes.outputs.engine }}
       RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
+      EXTENDED_ENGINES_ONLY: ${{ inputs.EXTENDED_ENGINES_ONLY }}
     strategy:
       fail-fast: false
       matrix:
@@ -1517,6 +1527,7 @@ jobs:
       RUN_ALL_CONTAINER: ${{ needs.changes.outputs.api }}
       RUN_ZETA_CONTAINER: ${{ needs.changes.outputs.engine }}
       RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
+      EXTENDED_ENGINES_ONLY: ${{ inputs.EXTENDED_ENGINES_ONLY }}
     strategy:
       fail-fast: false
       matrix:
@@ -1590,6 +1601,7 @@ jobs:
       RUN_ALL_CONTAINER: ${{ needs.changes.outputs.api }}
       RUN_ZETA_CONTAINER: ${{ needs.changes.outputs.engine }}
       RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
+      EXTENDED_ENGINES_ONLY: ${{ inputs.EXTENDED_ENGINES_ONLY }}
     strategy:
       fail-fast: false
       matrix:
@@ -1625,6 +1637,7 @@ jobs:
       RUN_ALL_CONTAINER: ${{ needs.changes.outputs.api }}
       RUN_ZETA_CONTAINER: ${{ needs.changes.outputs.engine }}
       RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
+      EXTENDED_ENGINES_ONLY: ${{ inputs.EXTENDED_ENGINES_ONLY }}
     strategy:
       fail-fast: false
       matrix:
@@ -2006,6 +2019,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
+      EXTENDED_ENGINES_ONLY: ${{ inputs.EXTENDED_ENGINES_ONLY }}
     strategy:
       fail-fast: false
       matrix:
@@ -2072,6 +2086,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
+      EXTENDED_ENGINES_ONLY: ${{ inputs.EXTENDED_ENGINES_ONLY }}
     strategy:
       fail-fast: false
       matrix:
@@ -2105,6 +2120,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
+      EXTENDED_ENGINES_ONLY: ${{ inputs.EXTENDED_ENGINES_ONLY }}
     strategy:
       fail-fast: false
       matrix:
@@ -2242,6 +2258,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
+      EXTENDED_ENGINES_ONLY: ${{ inputs.EXTENDED_ENGINES_ONLY }}
     strategy:
       fail-fast: false
       matrix:
@@ -2308,6 +2325,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
+      EXTENDED_ENGINES_ONLY: ${{ inputs.EXTENDED_ENGINES_ONLY }}
     strategy:
       fail-fast: false
       matrix:

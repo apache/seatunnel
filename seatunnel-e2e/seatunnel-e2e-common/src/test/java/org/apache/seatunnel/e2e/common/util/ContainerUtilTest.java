@@ -265,6 +265,25 @@ class ContainerUtilTest {
                     container(TestContainerId.SEATUNNEL));
 
     @Test
+    void shouldKeepOnlyTheExtraEngineVersionsInTheExtendedRun() {
+        List<TestContainer> available =
+                Arrays.stream(TestContainerId.values())
+                        .map(ContainerUtilTest::container)
+                        .collect(Collectors.toList());
+
+        assertEquals(
+                Arrays.asList(
+                        TestContainerId.FLINK_1_14,
+                        TestContainerId.FLINK_1_16,
+                        TestContainerId.FLINK_1_17,
+                        TestContainerId.SPARK_3_5),
+                identifiers(ContainerUtil.filterExtendedContainers(available, "flink,spark,zeta")));
+        assertEquals(
+                Arrays.asList(TestContainerId.SPARK_3_5),
+                identifiers(ContainerUtil.filterExtendedContainers(available, "spark")));
+    }
+
+    @Test
     void shouldKeepEveryContainerWhenRunEnginesIsUnset() {
         assertEquals(CONTAINERS, ContainerUtil.filterByRunEngines(CONTAINERS, null));
         assertEquals(CONTAINERS, ContainerUtil.filterByRunEngines(CONTAINERS, " "));
