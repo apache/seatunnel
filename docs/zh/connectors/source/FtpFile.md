@@ -83,6 +83,7 @@ import ChangeLog from '../changelog/connector-file-ftp.md';
 | compress_codec              | string  | 否    | none                |
 | archive_compress_codec      | string  | 否    | none                |
 | encoding                    | string  | 否    | UTF-8               |
+| parse_error_handle_way      | string  | 否    | FAIL                |
 | null_format                 | string  | 否    | -                   |
 | binary_chunk_size           | int     | 否    | 1024                |
 | binary_complete_file_mode   | boolean | 否    | false               |
@@ -489,6 +490,25 @@ POI 引擎允许读取的最大 Excel 文件大小，单位为字节。默认值
 
 仅在文件格式类型为 json、text、csv、xml 时使用。
 读取文件的编码。此参数将通过 `Charset.forName(encoding)` 解析。
+
+### parse_error_handle_way [string]
+
+某一行转换为 `SeaTunnelRow` 失败时的处理方式。支持的值：`FAIL`（默认）和 `SKIP`。
+
+- `FAIL`：遇到第一行无法转换的数据时任务失败。
+- `SKIP`：跳过该行并读取下一行。任务不会失败，也不会触发重试。
+
+仅当 `file_format_type` 为 `text`、`json` 或 `csv` 时支持 `SKIP`。对其他格式使用 `SKIP` 会在创建任务时被拒绝。
+
+**行为说明**
+- `SKIP` 只作用于把已经切分好的记录（文本行、JSON 行或 CSV 记录）转换为数据行的过程，例如某个值与列类型不匹配。
+- 以下情况仍会使任务失败：I/O、字符集和解压错误，配置和 schema 错误，CSV 解析器错误（例如引号未闭合），以及数据行转换完成之后的失败（列投影、分区合并、写入下游）。
+- 对每个 split，日志会为前 10 个被跳过的行各输出一条 `WARN`（包含文件名、split 起始偏移、行在 split 内的序号和异常类名，不包含行内容和异常信息），并输出一条包含跳过行数和输出行数的汇总日志。
+
+**限制说明**
+- `SKIP` 可能没有任何输出。如果 schema、格式或分隔符与数据不匹配，所有行都可能转换失败，任务仍会成功结束且结果为空。当空结果会造成破坏时（例如下游写入会覆盖或清空目标），请不要使用 `SKIP`。
+- `SKIP` 只跳过被检测为失败的行，不保证数据完整性。值内部的换行会把一条记录切成多行，这些行不一定无效；对于 `text`，缺少的末尾字段会被读作 `null`。这类文件请使用数据中不会出现的 `row_delimiter`。
+- 结果不受 `enable_file_split` 设置的影响。
 
 ### null_format [string]
 

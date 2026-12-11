@@ -81,6 +81,7 @@ For bounded Zeta jobs, restore resumes pending file splits after readers registe
 | compress_codec             | string  | no       | none                                 |
 | archive_compress_codec     | string  | no       | none                                 |
 | encoding                   | string  | no       | UTF-8                                |
+| parse_error_handle_way     | string  | no       | FAIL                                 |
 | null_format                | string  | no       | -                                    |
 | binary_chunk_size          | int     | no       | 1024                                 |
 | binary_complete_file_mode  | boolean | no       | false                                |
@@ -484,6 +485,25 @@ Note: gz compressed excel file needs to compress the original file or specify th
 
 Only used when file_format_type is json,text,csv,xml.
 The encoding of the file to read. This param will be parsed by `Charset.forName(encoding)`.
+
+### parse_error_handle_way [string]
+
+How to handle a row that fails to be converted into a `SeaTunnelRow`. Supported values: `FAIL` (default) and `SKIP`.
+
+- `FAIL`: the job fails on the first row that cannot be converted.
+- `SKIP`: the row is skipped and the next row is read. The job does not fail and no retry is triggered.
+
+Only `file_format_type` = `text`, `json` or `csv` supports `SKIP`. Using `SKIP` with any other format is rejected when the job is created.
+
+**Behavior**
+- `SKIP` only applies to converting an already-delimited record (a text line, a JSON line or a CSV record) into a row, for example a value that does not match its column type.
+- The following still fail the job: I/O, charset and decompression errors, configuration and schema errors, CSV parser errors (for example an unterminated quote), and failures after the row is converted (column projection, partition merge, writing to the downstream).
+- For each split, the log contains a `WARN` line for each of the first 10 skipped rows (file name, split start offset, row number in the split and exception class; never the row content or the exception message) and one summary line with the skipped and emitted row counts.
+
+**Limitations**
+- `SKIP` can produce no output. If the schema, the format or the delimiter does not match the data, every row can fail to convert and the job still succeeds with an empty result. Do not use `SKIP` where an empty result would be destructive, for example when the sink overwrites or truncates its target.
+- `SKIP` only skips rows that are detected as failing and is not a data-integrity guarantee. A record cut by a line break inside a value becomes several lines that are not necessarily invalid; for `text`, a missing trailing field is read as `null`. Use a `row_delimiter` that does not occur in the data for such files.
+- The result does not depend on the `enable_file_split` setting.
 
 ### null_format [string]
 
