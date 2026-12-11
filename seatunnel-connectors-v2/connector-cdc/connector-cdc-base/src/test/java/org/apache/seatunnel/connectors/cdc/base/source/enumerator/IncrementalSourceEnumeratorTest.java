@@ -277,6 +277,111 @@ public class IncrementalSourceEnumeratorTest {
         }
     }
 
+    @Test
+    void shouldSnapshotConsistentStateDuringAddSplitsBack() throws Exception {
+        SourceSplitEnumerator.Context<SourceSplitBase> context =
+                mock(SourceSplitEnumerator.Context.class, CALLS_REAL_METHODS);
+        when(context.registeredReaders()).thenReturn(Collections.singleton(0));
+        Offset staleOffset = new TestOffset(10L);
+        Offset returnedOffset = new TestOffset(50L);
+        Offset stopOffset = new TestOffset(Long.MAX_VALUE);
+        IncrementalSplit staleSplit =
+                new IncrementalSplit(
+                        "incremental-split-0",
+                        Collections.singletonList(TABLE_ID),
+                        staleOffset,
+                        stopOffset,
+                        Collections.emptyList());
+        SplitAssigner.Context<SourceConfig> assignerContext =
+                new SplitAssigner.Context<>(
+                        new TestSourceConfig(),
+                        Collections.singleton(TABLE_ID),
+                        new HashMap<>(),
+                        new HashMap<>());
+        OffsetFactory offsetFactory = new TestOffsetFactory();
+        IncrementalPhaseState initialState =
+                new IncrementalPhaseState(
+                        staleOffset,
+                        stopOffset,
+                        true,
+                        Collections.singletonList(staleSplit),
+                        Collections.singleton(TABLE_ID));
+        IncrementalSplitAssigner<SourceConfig> assigner =
+                new IncrementalSplitAssigner<>(assignerContext, 1, offsetFactory, initialState);
+        IncrementalSourceEnumerator enumerator = new IncrementalSourceEnumerator(context, assigner);
+
+        CountDownLatch returnInProgress = new CountDownLatch(1);
+        CountDownLatch allowReturnToFinish = new CountDownLatch(1);
+        IncrementalSplit returnedSplit =
+                new IncrementalSplit(
+                        "incremental-split-0",
+                        Collections.singletonList(TABLE_ID),
+                        returnedOffset,
+                        stopOffset,
+                        Collections.emptyList()) {
+                    @Override
+                    public Map<TableId, Offset> getTableStartupOffsets() {
+                        returnInProgress.countDown();
+                        try {
+                            Assertions.assertTrue(allowReturnToFinish.await(10, TimeUnit.SECONDS));
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            throw new RuntimeException(e);
+                        }
+                        return super.getTableStartupOffsets();
+                    }
+                };
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        AtomicReference<Thread> checkpointThread = new AtomicReference<>();
+        try {
+            Future<?> returnFuture =
+                    executor.submit(
+                            () ->
+                                    enumerator.addSplitsBack(
+                                            Collections.singletonList(returnedSplit), 0));
+            Assertions.assertTrue(returnInProgress.await(10, TimeUnit.SECONDS));
+            Future<IncrementalPhaseState> checkpoint =
+                    executor.submit(
+                            () -> {
+                                checkpointThread.set(Thread.currentThread());
+                                synchronized (context) {
+                                    return (IncrementalPhaseState) enumerator.snapshotState(1L);
+                                }
+                            });
+            Assertions.assertTimeoutPreemptively(
+                    Duration.ofSeconds(10),
+                    () -> {
+                        while (!checkpoint.isDone()
+                                && (checkpointThread.get() == null
+                                        || checkpointThread.get().getState()
+                                                != Thread.State.BLOCKED)) {
+                            Thread.sleep(10);
+                        }
+                    });
+            Assertions.assertFalse(checkpoint.isDone());
+
+            allowReturnToFinish.countDown();
+            returnFuture.get(10, TimeUnit.SECONDS);
+            IncrementalPhaseState state = checkpoint.get(10, TimeUnit.SECONDS);
+
+            Assertions.assertEquals(1, state.getRemainingSplits().size());
+            IncrementalSplitAssigner<SourceConfig> restored =
+                    new IncrementalSplitAssigner<>(assignerContext, 1, offsetFactory, state);
+            Optional<SourceSplitBase> next = restored.getNext();
+            Assertions.assertTrue(next.isPresent());
+            IncrementalSplit restoredSplit = next.get().asIncrementalSplit();
+            Assertions.assertEquals(
+                    Collections.singletonList(TABLE_ID), restoredSplit.getTableIds());
+            Assertions.assertEquals(returnedOffset, restoredSplit.getStartupOffset());
+            Assertions.assertFalse(restored.getNext().isPresent());
+        } finally {
+            allowReturnToFinish.countDown();
+            executor.shutdownNow();
+            Assertions.assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
     private static final class TestingSplitAssigner implements SplitAssigner {
         private List<SourceSplitBase> addedSplits = Collections.emptyList();
         private List<SourceSplitBase> restoredSplits = Collections.emptyList();
