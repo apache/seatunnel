@@ -135,6 +135,8 @@ Set to `true` to replace all data on the target table or branch in one Iceberg s
 
 Use `job.mode = BATCH` without periodic checkpoints. The input must contain only `INSERT` rows. Keep `data_save_mode = APPEND_DATA` and `iceberg.table.upsert-mode-enabled = false`. Choose a schema save mode other than `RECREATE_SCHEMA`, which drops the existing table before writing.
 
+The target table or branch must be owned by this job alone while it runs: the replacement is validated against the branch snapshot seen at commit time, and the job fails with a concurrent-commit conflict if another writer appends to or deletes from the same branch before the replacement is published. The competing data is preserved; re-run the job after the other writer stops.
+
 ### iceberg.table.commit-branch [string]
 
 Write commits to the specified Iceberg branch. Leave it empty to commit to the table's default branch.

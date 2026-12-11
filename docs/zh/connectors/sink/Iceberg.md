@@ -137,6 +137,8 @@ iceberg.table.auto-create-props = {
 
 此模式要求使用 `job.mode = BATCH` 并关闭周期性检查点，输入只能包含 `INSERT` 行。请保持 `data_save_mode = APPEND_DATA` 和 `iceberg.table.upsert-mode-enabled = false`。请选择其他 schema 保存模式，因为 `RECREATE_SCHEMA` 会在写入前删除已有表。
 
+任务运行期间，目标表或分支必须由该任务独占使用：替换操作会以提交时看到的分支快照为基准进行校验，若其他写入者在替换发布前向同一分支追加了数据或删除了数据，任务将以并发提交冲突失败。冲突方的数据会被保留，请在其他写入者停止后重新运行任务。
+
 ### iceberg.table.commit-branch [string]
 
 将提交写入指定的 Iceberg 分支。不配置时写入表的默认分支。

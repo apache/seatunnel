@@ -36,6 +36,7 @@ import org.apache.iceberg.Snapshot;
 import org.apache.iceberg.SnapshotRef;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.catalog.TableIdentifier;
+import org.apache.iceberg.exceptions.ValidationException;
 import org.apache.iceberg.expressions.Expressions;
 import org.apache.iceberg.io.CloseableIterable;
 import org.apache.iceberg.util.DataFileSet;
@@ -525,6 +526,8 @@ public class IcebergFilesCommitter implements Serializable {
     /**
      * Replaces the whole table content in a single snapshot: all current data files are dropped by
      * an always-true row filter, and the files written by this job are added in the same commit.
+     * The replacement is fenced to the branch head read here: if a competing writer commits to the
+     * branch before this operation applies, the commit fails instead of discarding that payload.
      */
     private void overwriteAll(
             Table table, List<DataFile> dataFiles, long checkpointId, String ids) {
@@ -552,6 +555,11 @@ public class IcebergFilesCommitter implements Serializable {
         ow.set(SNAPSHOT_PROPERTY_COMMIT_ID, ids);
         ow.overwriteByRowFilter(Expressions.alwaysTrue());
         ow.deleteFiles(DataFileSet.create(), staleDeletes);
+        if (snapshot != null) {
+            ow.validateFromSnapshot(snapshot.snapshotId());
+        }
+        ow.validateNoConflictingData();
+        ow.validateNoConflictingDeletes();
         if (branch != null) {
             ow.toBranch(branch);
         }
@@ -559,6 +567,19 @@ public class IcebergFilesCommitter implements Serializable {
             ow.set(SNAPSHOT_PROPERTY_CHECKPOINT_ID, String.valueOf(checkpointId));
         }
         dataFiles.forEach(ow::addFile);
-        ow.commit();
+        try {
+            ow.commit();
+        } catch (ValidationException e) {
+            throw new IcebergConnectorException(
+                    IcebergConnectorErrorCode.CONCURRENT_COMMIT_CONFLICT,
+                    String.format(
+                            "Cannot overwrite table %s on branch %s because concurrent commits moved the branch "
+                                    + "from the planned snapshot %s; the competing data is preserved, "
+                                    + "re-run the job after the other writer stops",
+                            table.name(),
+                            branchName(),
+                            snapshot != null ? snapshot.snapshotId() : "<empty branch>"),
+                    e);
+        }
     }
 }
