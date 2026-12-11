@@ -78,6 +78,7 @@
         <module>connector-azure-event-hubs</module>
         <module>connector-google-ads</module>
         <module>connector-google-analytics4</module>
+        <module>connector-google-search-console</module>
         <module>connector-facebook-ads</module>
         <module>connector-tiktok-ads</module>
         <module>connector-azure-queue-storage</module>
