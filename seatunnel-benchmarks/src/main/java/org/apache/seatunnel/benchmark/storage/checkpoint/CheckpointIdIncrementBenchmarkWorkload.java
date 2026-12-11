@@ -73,7 +73,7 @@ public class CheckpointIdIncrementBenchmarkWorkload {
     public void validateAndCleanIteration() {
         try {
             requireCompletedInvocation();
-            fixture.reloadCounterSamples(operations);
+            // Checkpoint ID counters are not persisted, so validate them without evicting them.
             for (int index = 0; index < CHECKPOINT_OPERATIONS_PER_INVOCATION; index++) {
                 fixture.validateCounter(operations[index], allocatedCheckpointIds[index]);
             }

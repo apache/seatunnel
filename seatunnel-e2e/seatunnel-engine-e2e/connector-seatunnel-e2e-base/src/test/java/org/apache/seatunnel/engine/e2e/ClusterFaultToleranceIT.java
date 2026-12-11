@@ -23,6 +23,8 @@ import org.apache.seatunnel.common.constants.JobMode;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.FileUtils;
 import org.apache.seatunnel.e2e.sink.inmemory.InMemoryAggregatedCommitter;
+import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
+import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobExecutionEnvironment;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
@@ -35,6 +37,7 @@ import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointInfo;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
+import org.apache.seatunnel.engine.core.checkpoint.InProgressCheckpoint;
 import org.apache.seatunnel.engine.core.checkpoint.PipelineCheckpointOverview;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
@@ -212,6 +215,27 @@ public class ClusterFaultToleranceIT {
                 "cluster_batch_fake_to_localfile_template.conf", valueMap, targetConfigFilePath);
 
         return new ImmutablePair<>(targetDir, targetConfigFilePath);
+    }
+
+    /** Returns the checkpoint storage of a node. It stays readable after the node shuts down. */
+    private static CheckpointStorage checkpointStorage(HazelcastInstanceImpl node) {
+        SeaTunnelServer server = node.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+        return server.getCheckpointService().getCheckpointStorage();
+    }
+
+    /** Returns the ID of the latest completed checkpoint of the job's only pipeline, or null. */
+    private static Long latestCheckpointId(CheckpointStorage checkpointStorage, long jobId)
+            throws Exception {
+        PipelineState state =
+                checkpointStorage.getLatestCheckpointByJobIdAndPipelineId(
+                        String.valueOf(jobId), "1");
+        return state == null ? null : state.getCheckpointId();
+    }
+
+    /** Returns the IMap storage directory of a map, under the namespace the test cluster uses. */
+    private static File imapStorageDir(String testClusterName, String mapName) {
+        return new File(
+                "/tmp/seatunnel/imap/" + TestUtils.getClusterName(testClusterName), mapName);
     }
 
     @Test
@@ -1236,6 +1260,21 @@ public class ClusterFaultToleranceIT {
                     new File(imapStorageRoot, EngineStateStoreNames.CHECKPOINT_MONITOR).exists());
 
             Thread.sleep(5000);
+            // Wait for a few completed checkpoints, so that a restore that started the checkpoint
+            // IDs again from 1 would be told apart by the check after the restart.
+            CheckpointStorage checkpointStorage = checkpointStorage(finalNode);
+            Awaitility.await()
+                    .atMost(60, TimeUnit.SECONDS)
+                    .pollInterval(1, TimeUnit.SECONDS)
+                    .until(
+                            () -> latestCheckpointId(checkpointStorage, jobId),
+                            checkpointId -> checkpointId != null && checkpointId >= 2);
+            // engine_checkpoint-id-map matches the engine* map-store config, but it is not written
+            // to the IMap storage, next to the engine maps that are persisted.
+            Assertions.assertTrue(
+                    imapStorageDir(testClusterName, Constant.IMAP_RUNNING_JOB_STATE).isDirectory());
+            Assertions.assertFalse(
+                    imapStorageDir(testClusterName, EngineStateStoreNames.CHECKPOINT_ID).exists());
             // shutdown all node
             node1.shutdown();
             node2.shutdown();
@@ -1244,6 +1283,9 @@ public class ClusterFaultToleranceIT {
             log.warn(
                     "==========================================All node is done========================================");
             Thread.sleep(10000);
+            // Read the baseline while no node is running: a checkpoint can still complete between
+            // an earlier read and the shutdown, and would then be taken for one of the restart.
+            long checkpointIdBeforeRestart = latestCheckpointId(checkpointStorage, jobId);
 
             node1 = SeaTunnelServerStarter.createHazelcastInstance(seaTunnelConfig);
 
@@ -1277,6 +1319,36 @@ public class ClusterFaultToleranceIT {
                                 }
                                 Assertions.assertEquals(JobStatus.RUNNING, jobStatus);
                             });
+            // The checkpoint ID counter was not persisted, so the restore rebuilds it from the
+            // latest completed checkpoint: the first checkpoint after the restart takes the next
+            // ID instead of starting again from 1. The overview counts the triggers since the
+            // restart, so this holds however many checkpoints ran before the check.
+            Awaitility.await()
+                    .atMost(60, TimeUnit.SECONDS)
+                    .pollInterval(1, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            Long.valueOf(checkpointIdBeforeRestart + 1),
+                                            firstCheckpointIdSinceStart(restoreFinalNode, jobId)));
+            // A checkpoint of the restart is also written to the storage with a continuing ID.
+            // The storage returns the checkpoint written last, so the first ID that differs from
+            // the baseline is one of the restart.
+            long checkpointIdAfterRestore =
+                    Awaitility.await()
+                            .atMost(60, TimeUnit.SECONDS)
+                            .pollInterval(1, TimeUnit.SECONDS)
+                            .until(
+                                    () -> latestCheckpointId(checkpointStorage, jobId),
+                                    checkpointId ->
+                                            checkpointId != null
+                                                    && checkpointId != checkpointIdBeforeRestart);
+            Assertions.assertTrue(
+                    checkpointIdAfterRestore > checkpointIdBeforeRestart,
+                    "checkpoint "
+                            + checkpointIdAfterRestore
+                            + " after the restart does not continue from checkpoint "
+                            + checkpointIdBeforeRestart);
             // In the restore case, ensure that JabStatus is in the RUNNING state before calling
             // waitForJobComplete.
             CompletableFuture<JobStatus> waitForCompletableFuture =
@@ -1661,6 +1733,39 @@ public class ClusterFaultToleranceIT {
      */
     private static CheckpointInfo latestCompletedCheckpoint(
             HazelcastInstanceImpl node, long jobId) {
+        PipelineCheckpointOverview pipeline = pipelineCheckpointOverview(node, jobId);
+        return pipeline == null ? null : pipeline.getLatestCompleted();
+    }
+
+    /**
+     * Returns the ID of the first checkpoint that pipeline 1 triggered since the cluster started,
+     * or null before the first trigger. The checkpoint overview is not persisted, so after a
+     * restart it counts only the new triggers, and every trigger takes the next checkpoint ID.
+     */
+    private static Long firstCheckpointIdSinceStart(HazelcastInstanceImpl node, long jobId) {
+        PipelineCheckpointOverview pipeline = pipelineCheckpointOverview(node, jobId);
+        if (pipeline == null || pipeline.getCounts().getTriggered() == 0) {
+            return null;
+        }
+        long latestTriggeredId =
+                pipeline.getInProgress().stream()
+                        .mapToLong(InProgressCheckpoint::getCheckpointId)
+                        .max()
+                        .orElse(0L);
+        if (pipeline.getLatestCompleted() != null) {
+            latestTriggeredId =
+                    Math.max(latestTriggeredId, pipeline.getLatestCompleted().getCheckpointId());
+        }
+        if (pipeline.getLatestFailed() != null) {
+            latestTriggeredId =
+                    Math.max(latestTriggeredId, pipeline.getLatestFailed().getCheckpointId());
+        }
+        return latestTriggeredId - pipeline.getCounts().getTriggered() + 1;
+    }
+
+    /** Reads the checkpoint overview of pipeline 1, or null before the job has one. */
+    private static PipelineCheckpointOverview pipelineCheckpointOverview(
+            HazelcastInstanceImpl node, long jobId) {
         SeaTunnelServer server = node.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
         CheckpointOverview overview =
                 server.getEngineContext()
@@ -1668,8 +1773,6 @@ public class ClusterFaultToleranceIT {
                         .auxiliary()
                         .checkpointOverviewStateStore()
                         .get(jobId);
-        PipelineCheckpointOverview pipeline =
-                overview == null ? null : overview.getPipelines().get(1);
-        return pipeline == null ? null : pipeline.getLatestCompleted();
+        return overview == null ? null : overview.getPipelines().get(1);
     }
 }
