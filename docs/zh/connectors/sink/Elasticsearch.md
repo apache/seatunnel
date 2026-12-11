@@ -168,6 +168,8 @@ sink {
 
 批次批量请求最大尝试大小
 
+Sink 保留 Bulk 响应的整体状态和每个失败操作的错误详情。写入过程不使用成功操作的明细，因此响应会省略这些字段。
+
 ### vectorization_fields [array]
 需要向量转换的字段名，Elasticsearch 7.3及以后的版本支持
 
