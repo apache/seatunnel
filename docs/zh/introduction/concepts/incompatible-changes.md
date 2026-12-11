@@ -4,6 +4,16 @@
 
 ## dev
 
+### Zeta REST API：`/submit-jobs` 按原样使用 `params` 中的值
+
+- **行为变更：`POST /submit-jobs` 与 `POST /hazelcast/rest/maps/submit-jobs` 不再对 `params` 中的值进行 URL 解码**
+  - **影响组件**：Zeta REST API（v1 与 v2）的批量提交接口
+  - **描述**：此前每个条目的 `params` 对象会被拼接成未编码的 `?k=v&k=v` 字符串，再按 URL 解码解析回来。缺少 `params` 的条目会抛出 `NullPointerException`，包含 `&`、`=`、`%` 或 `+` 的值会被拒绝或被改写（`a+b` 变成 `a b`，`x=y` 变成 `x`）。现在这些值按 JSON 中给出的原样使用，空字符串以及数字或布尔值（例如 `"jobId": 123`）也会被接受。值为 `null` 的项会被跳过并使用默认值，而不再变成字符串 `"null"`；`params` 不是 JSON 对象时返回 HTTP 400，而不再以 HTTP 500 失败。`params` 中嵌套的对象或数组同样返回 HTTP 400，而不再被转换成错乱的字符串。不是 `long` 范围内整数的数字（例如 `1.5`、`1e3`）同样返回 HTTP 400。提交第一个作业之前会先校验所有条目的 `params`，包括 `jobId` 和 `restoreSourceJobId` 必须是整数，因此任一条目的 `params` 不合法都会拒绝整个请求，而不会让它之前的作业已经开始运行。依赖作业配置或集群状态的错误仍可能在提交作业时出现。
+  - **影响**：为绕过旧的解析逻辑而对 `params` 值做了百分号编码的客户端（例如 `"jobName": "sales%26ops"`），现在会原样得到编码后的文本（`sales%26ops`，而不是 `sales&ops`）。`POST /submit-job` 不受影响，仍会对查询字符串进行 URL 解码。
+  - **迁移指南**：去掉 `params` 值上的 URL 编码，直接以普通 JSON 字符串发送。
+
+批量请求体必须是仅包含作业对象的数组；非法元素现在返回 HTTP 400，不再静默跳过。恢复预校验与实际提交共用规则：`SAVEPOINT` 在 `restoreSourceJobId` 缺失或空白时使用 `jobId`，`CHECKPOINT` 必须指定来源 ID。未知恢复模式和非法 ID 会被拒绝，错误信息不回显客户端值。
+
 ### 文件连接器：ORC ZSTD 输出需要兼容的读取器
 
 - **影响组件**：`connector-file-base` 及使用其 ORC 读写实现的文件连接器。
