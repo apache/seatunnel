@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.resourcemanager;
 
+import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
@@ -36,6 +37,7 @@ import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 import com.hazelcast.cluster.Address;
 import com.hazelcast.cluster.Member;
 import com.hazelcast.internal.services.MembershipServiceEvent;
+import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngine;
 import com.hazelcast.spi.impl.operationservice.Operation;
 import lombok.Getter;
@@ -47,6 +49,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -58,6 +61,9 @@ public abstract class AbstractResourceManager implements ResourceManager {
     private static final long DEFAULT_WORKER_CHECK_INTERVAL = 500;
 
     @Getter public final ConcurrentMap<Address, WorkerProfile> registerWorker;
+
+    // Workers whose slots of finished jobs are not reclaimed yet; retried on their next heartbeat.
+    private final Set<Address> workersToReclaim = ConcurrentHashMap.newKeySet();
 
     protected final NodeEngine nodeEngine;
 
@@ -181,6 +187,7 @@ public abstract class AbstractResourceManager implements ResourceManager {
                         + "Node Address: "
                         + event.getMember().getAddress());
         registerWorker.remove(event.getMember().getAddress());
+        workersToReclaim.remove(event.getMember().getAddress());
     }
 
     @Override
@@ -322,7 +329,8 @@ public abstract class AbstractResourceManager implements ResourceManager {
 
     @Override
     public void heartbeat(WorkerProfile workerProfile) {
-        if (!registerWorker.containsKey(workerProfile.getAddress())) {
+        boolean newWorker = !registerWorker.containsKey(workerProfile.getAddress());
+        if (newWorker) {
             log.info("received new worker register: " + workerProfile.getAddress());
             sendToMember(new ResetResourceOperation(), workerProfile.getAddress()).join();
         } else {
@@ -331,6 +339,63 @@ public abstract class AbstractResourceManager implements ResourceManager {
         registerWorker.put(workerProfile.getAddress(), workerProfile);
 
         this.updateWorkerLoad(workerProfile);
+        if (newWorker) {
+            workersToReclaim.add(workerProfile.getAddress());
+        }
+        // Removed before running, so overlapping heartbeats cannot reclaim the same worker twice.
+        if (workersToReclaim.remove(workerProfile.getAddress())) {
+            releaseSlotsOfFinishedJobs(workerProfile);
+        }
+    }
+
+    /**
+     * Releases slots that a newly registered worker still holds for jobs that are no longer
+     * running.
+     *
+     * <p>A busy worker skips {@link ResetResourceOperation}, so after a master switch it can keep
+     * slots whose owner job ended while no master tracked them. A job is put into the running job
+     * info IMap before it requests any slot, so a slot whose owner is absent from that IMap cannot
+     * belong to a live job. Slots of running jobs are kept for failover restore to reuse.
+     *
+     * <p>If the lookup or any release fails, the worker is reclaimed again on its next heartbeat.
+     * Each attempt uses the slots, owners and sequences that heartbeat reports, so a slot that was
+     * released and reassigned to a running job in between is kept.
+     */
+    private void releaseSlotsOfFinishedJobs(WorkerProfile workerProfile) {
+        Address worker = workerProfile.getAddress();
+        List<CompletableFuture<Void>> releases = new ArrayList<>();
+        try {
+            if (workerProfile.getAssignedSlots() == null) {
+                return;
+            }
+            IMap<Long, ?> runningJobInfo =
+                    nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
+            for (SlotProfile slot : workerProfile.getAssignedSlots()) {
+                if (slot != null && !runningJobInfo.containsKey(slot.getOwnerJobID())) {
+                    log.warn(
+                            String.format(
+                                    "Release slot %s on worker %s, its owner job %s is no longer running",
+                                    slot.getSlotID(), worker, slot.getOwnerJobID()));
+                    releases.add(releaseResource(slot.getOwnerJobID(), slot));
+                }
+            }
+        } catch (Exception e) {
+            log.warn("Reclaim slots on worker " + worker + " failed, retry on next heartbeat", e);
+            workersToReclaim.add(worker);
+            return;
+        }
+        CompletableFuture.allOf(releases.toArray(new CompletableFuture[0]))
+                .whenComplete(
+                        (r, e) -> {
+                            if (e != null) {
+                                log.warn(
+                                        "Release slots on worker "
+                                                + worker
+                                                + " failed, retry on next heartbeat",
+                                        e);
+                                workersToReclaim.add(worker);
+                            }
+                        });
     }
 
     /** Update worker load info. */
