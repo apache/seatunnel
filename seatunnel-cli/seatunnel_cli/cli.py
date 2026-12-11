@@ -346,6 +346,8 @@ class SeaTunnelCLI:
             )
 
     def _cmd_resume(self, session_id: str):
+        from .memory import SessionLoadError
+
         if not session_id:
             sessions = self.session_manager.list_sessions(limit=5)
             for s in sessions:
@@ -368,6 +370,15 @@ class SeaTunnelCLI:
             )
         except FileNotFoundError:
             self.console.print(f"  Session not found: {session_id}", style="error")
+        except SessionLoadError:
+            # A kill mid-save can truncate a session file. json.load() would
+            # otherwise raise a bare JSONDecodeError here, which escapes this
+            # method uncaught and crashes the whole CLI process -- the main
+            # loop only guards the prompt call, not command handling.
+            self.console.print(
+                f"  Session {session_id} is damaged and cannot be resumed.",
+                style="error",
+            )
 
     def _cmd_new_session(self):
         if self.orchestrator.conversation_history:
