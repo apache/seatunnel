@@ -99,7 +99,7 @@ public class SparkDataWriter<CommitInfoT, StateT> implements DataWriter<Internal
         }
         SparkWriterCommitMessage<CommitInfoT> sparkWriterCommitMessage =
                 new SparkWriterCommitMessage<>(latestCommitInfoT);
-        cleanCommitInfo();
+        latestCommitInfoT = null;
         sinkWriter.close();
         context.getEventListener().onEvent(new WriterCloseEvent());
         try {
@@ -114,18 +114,29 @@ public class SparkDataWriter<CommitInfoT, StateT> implements DataWriter<Internal
 
     @Override
     public void abort() throws IOException {
-        sinkWriter.abortPrepare();
-        if (sinkCommitter != null) {
-            if (latestCommitInfoT == null) {
-                sinkCommitter.abort(Collections.emptyList());
-            } else {
-                sinkCommitter.abort(Collections.singletonList(latestCommitInfoT));
+        Throwable abortFailure = null;
+        try {
+            sinkWriter.abortPrepare();
+        } catch (Throwable e) {
+            abortFailure = e;
+            throw e;
+        } finally {
+            CommitInfoT commitInfo = latestCommitInfoT;
+            latestCommitInfoT = null;
+            if (sinkCommitter != null) {
+                try {
+                    sinkCommitter.abort(
+                            commitInfo == null
+                                    ? Collections.emptyList()
+                                    : Collections.singletonList(commitInfo));
+                } catch (Throwable e) {
+                    if (abortFailure != null) {
+                        abortFailure.addSuppressed(e);
+                    } else {
+                        throw e;
+                    }
+                }
             }
         }
-        cleanCommitInfo();
-    }
-
-    private void cleanCommitInfo() {
-        latestCommitInfoT = null;
     }
 }

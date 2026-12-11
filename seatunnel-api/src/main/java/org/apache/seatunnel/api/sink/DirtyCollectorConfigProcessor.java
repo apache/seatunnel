@@ -188,6 +188,10 @@ public class DirtyCollectorConfigProcessor {
                         "dirty.validator requires an active dirty.collector.");
             }
             validator = createValidator(mergedConfig, catalogTable);
+            if (validator == null && !(collector instanceof NoOpDirtyRecordCollector)) {
+                log.warn(
+                        "dirty.collector is configured without dirty.validator; no records will be collected unless the sink explicitly invokes SinkWriter.Context.getDirtyRecordCollector().");
+            }
             return validator == null
                     ? collector
                     : new ValidatingDirtyRecordCollector(collector, validator);
@@ -234,31 +238,6 @@ public class DirtyCollectorConfigProcessor {
                             + "without row-error routing or deferred terminal outcomes; "
                             + "multi-table-capable sinks are unsupported even for one input table. "
                             + "Disable dirty handling for this sink before using its save mode.");
-        }
-    }
-
-    /**
-     * Releases a prepared policy when sink planning fails or skips every output. Cleanup preserves
-     * the primary planning failure so a secondary close error cannot hide its actionable cause.
-     *
-     * @param collector the prepared policy, or null when preparation has not completed
-     * @param failure the primary planning failure, or null when no output was planned
-     */
-    public static void closeAfterPlanningFailure(
-            DirtyRecordCollector collector, Throwable failure) {
-        if (collector == null || collector instanceof NoOpDirtyRecordCollector) {
-            return;
-        }
-        try {
-            collector.close();
-        } catch (Throwable closeFailure) {
-            if (failure == null) {
-                throw new IllegalStateException(
-                        "Could not close dirty data handling after sink planning", closeFailure);
-            }
-            if (closeFailure != failure) {
-                failure.addSuppressed(closeFailure);
-            }
         }
     }
 
