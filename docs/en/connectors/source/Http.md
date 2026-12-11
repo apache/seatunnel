@@ -504,8 +504,27 @@ source {
 - See this link for task configuration [http_jsonpath_to_assert.conf](../../../../seatunnel-e2e/seatunnel-connector-v2-e2e/connector-http-e2e/src/test/resources/http_jsonpath_to_assert.conf).
 
 ### pageing
+
+A successful response with an empty body (including HTTP 204) emits no rows and still updates pagination. With a positive `total_page_size`, `PageNumber` pagination continues through empty intermediate pages and stops at the configured final page. With an unknown total (`total_page_size = 0`), an empty response ends pagination. In `Cursor` mode, an empty response has no next cursor and ends pagination.
+
 The current supported pagination type are `PageNumber` and `Cursor`.
 if you need to use pagination, you need to configure `pageing`. the default pagination type is `PageNumber`.
+
+
+#### Multiline pagination
+
+With `enable_multi_lines = true`, page-number pagination without
+`pageing.total_page_size` compares `pageing.batch_size` with the total number of
+records emitted from the entire HTTP response, after `content_field` or
+`json_field` extraction. Blank separator lines are ignored for paginated
+responses. A full page continues; a shorter or empty page stops. An explicit
+total page count remains authoritative even for short or empty pages.
+For cursor pagination, the cursor from the last nonblank response line is
+compared with the cursor used for the request, once per response. Repeated
+cursor values within one response do not stop pagination. A missing, empty,
+or unchanged final cursor ends pagination. For non-multiline responses, the
+existing JSON-size calculation is retained for non-empty bodies. Empty-body pagination handling also applies when
+`enable_multi_lines = false`.
 
 
 #### 1. PageNumber
