@@ -733,7 +733,7 @@ export default defineComponent({
             class="job-detail-drawer"
             show={select.value === 'Overview' && drawerShow.value}
             showMask={false}
-            width={'40%'}
+            width={'min(760px, max(520px, 60%))'}
             to=".tab-wrap"
             style="top:42px"
             closeOnEsc={false}
