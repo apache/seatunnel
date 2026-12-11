@@ -76,6 +76,7 @@ connector-http-asana
 connector-http-datadog
 connector-http-intercom
 connector-http-typeform
+connector-http-harvest
 connector-http-matomo
 connector-http-mailchimp
 connector-http-amplitude

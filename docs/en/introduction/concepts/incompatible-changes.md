@@ -5,6 +5,12 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Harvest source: bound successful response pages
+
+The unreleased Harvest source now rejects a decoded HTTP response larger than `max_response_bytes` (default 8388608, range 1024–16777216), including compressed or chunked responses, before JSON parsing. It also rejects pages with more entries than the configured `page_size` before converting or emitting rows. These failures stop the job without emitting data from the rejected page and are not retried. Existing option names, defaults and checkpoint semantics are unchanged.
+
+For users testing the unreleased connector with large pages, reduce `page_size` or raise `max_response_bytes` within its allowed range after checking worker memory. The byte limit does not include the additional memory for JSON and converted rows. Correct a proxy or server that returns more than the requested number of entries. No released Harvest connector is affected by this change.
+
 ### File connectors: ORC ZSTD output requires compatible readers
 
 - **Affected component**: `connector-file-base` and file connectors using its ORC reader/writer.

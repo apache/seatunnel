@@ -58,6 +58,7 @@
         <module>connector-http-aws-cloudtrail</module>
         <module>connector-http-intercom</module>
         <module>connector-http-typeform</module>
+        <module>connector-http-harvest</module>
         <module>connector-http-matomo</module>
         <module>connector-http-mailchimp</module>
         <module>connector-http-amplitude</module>
