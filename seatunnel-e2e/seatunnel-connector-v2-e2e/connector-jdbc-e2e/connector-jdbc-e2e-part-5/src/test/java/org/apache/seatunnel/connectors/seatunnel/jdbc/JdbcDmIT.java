@@ -21,15 +21,21 @@ package org.apache.seatunnel.connectors.seatunnel.jdbc;
 import org.apache.seatunnel.shade.com.google.common.collect.Lists;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.tuple.Pair;
 
+import org.apache.seatunnel.api.sink.DataSaveMode;
+import org.apache.seatunnel.api.sink.SchemaSaveMode;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.Column;
+import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TablePath;
+import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.LocalTimeType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.common.utils.JdbcUrlUtil;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.dm.DamengCatalog;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.dm.DmdbJdbcRowConverter;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.sink.savemode.JdbcSaveModeHandler;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
 
 import org.junit.jupiter.api.Assertions;
@@ -286,6 +292,107 @@ public class JdbcDmIT extends AbstractJdbcIT {
                 + String.join(", ", VIEW_COLUMNS)
                 + " FROM "
                 + buildTableInfoWithSchema(DM_DATABASE, DM_SOURCE);
+    }
+
+    /**
+     * The JDBC sink resolves the configured {@code database} option into {@code
+     * TablePath.databaseName}, and {@code DmdbDialect.tableIdentifier(database, table)} quotes it
+     * as a schema. A schema name is therefore what the save-mode pre-check asks {@code
+     * databaseExists} about, while {@code v$database} only holds the single instance database name.
+     * Reporting the schema as missing routed the pre-check into {@code createDatabase()}, which
+     * throws {@code UnsupportedOperationException} because Dameng cannot create a database.
+     */
+    @Test
+    public void testDatabaseExistsAcceptsSchemaAndInstanceDatabase() throws Exception {
+        String jdbcUrl = jdbcCase.getJdbcUrl().replace(HOST, dbServer.getHost());
+        DamengCatalog catalog =
+                new DamengCatalog(
+                        "dameng",
+                        jdbcCase.getUserName(),
+                        jdbcCase.getPassword(),
+                        JdbcUrlUtil.getUrlInfo(jdbcUrl),
+                        DM_USERNAME,
+                        DRIVER_CLASS);
+        catalog.open();
+        try {
+            // An existing schema: absent from v$database, present in ALL_USERS.
+            Assertions.assertTrue(catalog.databaseExists(DM_USERNAME));
+            // The instance database name still resolves, so existing configs keep working.
+            List<String> instanceDatabases = catalog.listDatabases();
+            Assertions.assertFalse(instanceDatabases.isEmpty());
+            Assertions.assertTrue(instanceDatabases.stream().allMatch(catalog::databaseExists));
+            // A name matching neither stays non-existent, so the caller still fails loudly.
+            Assertions.assertFalse(catalog.databaseExists("E2E_DM_NO_SUCH_NAME"));
+            Assertions.assertFalse(catalog.databaseExists(" "));
+        } finally {
+            catalog.close();
+        }
+    }
+
+    /**
+     * The generated-SQL sink resolves {@code database} into the table path database and leaves the
+     * schema null, and the save-mode pre-check then asks {@code databaseExists} about that name. An
+     * ordinary schema owner, without the SYSDBA role, must be able to create a missing table in its
+     * own schema through the pre-check instead of the pre-check attempting to create a database.
+     */
+    @Test
+    public void testSaveModePreCheckAcceptsASchemaOwnedByARegularAccount() throws Exception {
+        String jdbcUrl = jdbcCase.getJdbcUrl().replace(HOST, dbServer.getHost());
+        String owner = "E2E_DM_OWNER";
+        String ownerPassword = "Owner123456";
+        String tableName = "E2E_DM_SAVEMODE";
+        try (Connection conn = connect(jdbcUrl, DM_USERNAME, DM_PASSWORD);
+                Statement statement = conn.createStatement()) {
+            statement.execute("CREATE USER " + owner + " IDENTIFIED BY \"" + ownerPassword + "\"");
+            statement.execute("GRANT RESOURCE TO " + owner);
+            try {
+                DamengCatalog ownerCatalog =
+                        new DamengCatalog(
+                                "dameng",
+                                owner,
+                                ownerPassword,
+                                JdbcUrlUtil.getUrlInfo(jdbcUrl),
+                                owner,
+                                DRIVER_CLASS);
+                ownerCatalog.open();
+                try {
+                    TablePath tablePath = TablePath.of(owner, null, tableName);
+                    CatalogTable catalogTable =
+                            CatalogTable.of(
+                                    TableIdentifier.of("dameng", tablePath),
+                                    TableSchema.builder()
+                                            .column(
+                                                    PhysicalColumn.of(
+                                                            "ID",
+                                                            BasicType.INT_TYPE,
+                                                            0L,
+                                                            true,
+                                                            null,
+                                                            null))
+                                            .build(),
+                                    new HashMap<>(),
+                                    new ArrayList<>(),
+                                    null);
+                    JdbcSaveModeHandler handler =
+                            new JdbcSaveModeHandler(
+                                    SchemaSaveMode.CREATE_SCHEMA_WHEN_NOT_EXIST,
+                                    DataSaveMode.APPEND_DATA,
+                                    ownerCatalog,
+                                    tablePath,
+                                    catalogTable,
+                                    null,
+                                    false);
+                    handler.handleSchemaSaveMode();
+                    Assertions.assertTrue(
+                            ownerCatalog.tableExists(TablePath.of(owner, owner, tableName)),
+                            "The pre-check should create the missing table in the configured schema");
+                } finally {
+                    ownerCatalog.close();
+                }
+            } finally {
+                statement.execute("DROP USER IF EXISTS " + owner + " CASCADE");
+            }
+        }
     }
 
     @Test

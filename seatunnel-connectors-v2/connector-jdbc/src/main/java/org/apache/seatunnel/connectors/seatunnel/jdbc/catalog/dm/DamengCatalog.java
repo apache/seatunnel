@@ -18,6 +18,8 @@
 
 package org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.dm;
 
+import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
+
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.Column;
 import org.apache.seatunnel.api.table.catalog.TablePath;
@@ -27,6 +29,7 @@ import org.apache.seatunnel.api.table.converter.BasicTypeDefine;
 import org.apache.seatunnel.common.utils.JdbcUrlUtil;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.AbstractJdbcCatalog;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.utils.CatalogUtils;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.dm.DmdbDialect;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.dm.DmdbTypeConverter;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.dm.DmdbTypeMapper;
 
@@ -108,6 +111,59 @@ public class DamengCatalog extends AbstractJdbcCatalog {
     @Override
     protected String getDatabaseWithConditionSql(String databaseName) {
         return String.format(getListDatabaseSql() + " where name = '%s'", databaseName);
+    }
+
+    /**
+     * Existence check behind the save-mode pre-check, which calls {@link #createDatabase} for a
+     * name this method reports as missing.
+     *
+     * <p>A Dameng instance exposes exactly one database ({@code v$database} always has a single
+     * row) and does not support {@code CREATE DATABASE}; schemas are users listed in {@code
+     * ALL_USERS}. The JDBC sink resolves the configured {@code database} option into {@link
+     * TablePath#getDatabaseName()} while {@link DmdbDialect#tableIdentifier(String, String)} quotes
+     * it as a schema, so a schema name arrives here and a {@code v$database} lookup alone reports
+     * it as missing. The pre-check then reaches {@link #createDatabaseInternal}, which throws
+     * {@link UnsupportedOperationException} because a database cannot be created.
+     *
+     * <p>Accept both the instance database name and an existing schema so a valid schema name is no
+     * longer routed into {@link #createDatabaseInternal}. A name matching neither stays
+     * non-existent, and the caller keeps failing with the same {@link
+     * UnsupportedOperationException} as before.
+     *
+     * <p>A denied instance probe must not block the schema lookup: an account that may create the
+     * target table can still be restricted from the dynamic view, so a failure of {@code
+     * v$database} falls through to {@code ALL_USERS}. If both probes fail, the exception is
+     * reported with the instance probe failure attached.
+     */
+    @Override
+    public boolean databaseExists(String databaseName) throws CatalogException {
+        if (StringUtils.isBlank(databaseName)) {
+            return false;
+        }
+        SQLException instanceProbeFailure = null;
+        try {
+            if (querySQLResultExists(defaultUrl, getDatabaseWithConditionSql(databaseName))) {
+                return true;
+            }
+        } catch (SQLException e) {
+            instanceProbeFailure = e;
+        }
+        try {
+            return querySQLResultExists(defaultUrl, getSchemaWithConditionSql(databaseName));
+        } catch (SQLException e) {
+            if (instanceProbeFailure != null) {
+                e.addSuppressed(instanceProbeFailure);
+            }
+            throw new CatalogException(
+                    String.format(
+                            "Failed to check whether %s exists in catalog %s",
+                            databaseName, catalogName),
+                    e);
+        }
+    }
+
+    private static String getSchemaWithConditionSql(String schemaName) {
+        return String.format("SELECT USERNAME FROM ALL_USERS WHERE USERNAME = '%s'", schemaName);
     }
 
     /**
