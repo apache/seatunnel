@@ -722,12 +722,19 @@ public class CoordinatorService {
         if (pipelineLocation == null || record == null) {
             return;
         }
-        JobMaster owner = runningJobMasterMap.get(pipelineLocation.getJobId());
+        JobMaster owner = runningCleanupOwner(pipelineLocation.getJobId());
         if (owner != null) {
-            owner.tryRunAfterTerminalHistory(() -> cleanPendingPipeline(pipelineLocation, record));
+            owner.tryRunAfterTerminalHistory(
+                    pipelineLocation, () -> cleanPendingPipeline(pipelineLocation, record));
         } else {
             cleanPendingPipeline(pipelineLocation, record);
         }
+    }
+
+    /** Only a running owner can be persisting terminal history for the scanner's record. */
+    @VisibleForTesting
+    JobMaster runningCleanupOwner(long jobId) {
+        return runningJobMasterMap.get(jobId);
     }
 
     private void cleanPendingPipeline(
@@ -782,8 +789,13 @@ public class CoordinatorService {
                                         nodeEngine,
                                         new CleanTaskGroupContextOperation(taskGroupLocation),
                                         workerAddress)
-                                .get();
+                                .get(
+                                        CleanTaskGroupContextOperation.ACK_TIMEOUT_SECONDS,
+                                        TimeUnit.SECONDS);
                         updated.getCleanedTaskGroups().add(taskGroupLocation);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        return;
                     } catch (HazelcastInstanceNotActiveException e) {
                         logger.warning(
                                 String.format(

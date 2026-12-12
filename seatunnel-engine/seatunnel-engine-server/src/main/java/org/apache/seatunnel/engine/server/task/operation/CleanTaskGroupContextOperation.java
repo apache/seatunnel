@@ -30,6 +30,9 @@ import java.io.IOException;
 public class CleanTaskGroupContextOperation extends TracingOperation
         implements IdentifiedDataSerializable {
 
+    /** Limit one worker acknowledgement so a stalled metrics RPC cannot block recovery forever. */
+    public static final long ACK_TIMEOUT_SECONDS = 5L;
+
     private TaskGroupLocation taskGroupLocation;
 
     public CleanTaskGroupContextOperation() {}
@@ -49,8 +52,12 @@ public class CleanTaskGroupContextOperation extends TracingOperation
                     .notifyCleanTaskGroupContext(taskGroupLocation)
                     .whenComplete(
                             (ignored, failure) -> {
-                                service.getLiveOperationRegistry().deregister(this);
-                                sendResponse(failure);
+                                // A failed metrics report has also drained. Cleanup may proceed.
+                                try {
+                                    service.getLiveOperationRegistry().deregister(this);
+                                } finally {
+                                    sendResponse(null);
+                                }
                             });
         } catch (RuntimeException | Error failure) {
             service.getLiveOperationRegistry().deregister(this);

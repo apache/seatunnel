@@ -386,6 +386,7 @@ public class SubPlan {
         try {
             // Keep the durable cleanup record ahead of history, including across retry delays.
             jobMaster.runWithTerminalHistoryLock(
+                    getPipelineLocation(),
                     () -> {
                         RetryUtils.retryWithException(
                                 () -> {
@@ -401,8 +402,6 @@ public class SubPlan {
                                                 pipelineFullName,
                                                 ExceptionUtils.getMessage(e));
                                     }
-                                    notifyCheckpointManagerPipelineEnd(pipelineStatus);
-                                    jobMaster.releasePipelineResource(this);
                                     return null;
                                 },
                                 new RetryUtils.RetryMaterial(
@@ -411,6 +410,18 @@ public class SubPlan {
                                         ExceptionUtil::isOperationNeedRetryException,
                                         Constant.OPERATION_RETRY_SLEEP));
                     });
+            // A checkpoint join or release retry must not hold the history guard.
+            RetryUtils.retryWithException(
+                    () -> {
+                        notifyCheckpointManagerPipelineEnd(pipelineStatus);
+                        jobMaster.releasePipelineResource(this);
+                        return null;
+                    },
+                    new RetryUtils.RetryMaterial(
+                            Constant.OPERATION_RETRY_TIME,
+                            true,
+                            ExceptionUtil::isOperationNeedRetryException,
+                            Constant.OPERATION_RETRY_SLEEP));
         } catch (Exception e) {
             log.warn(
                     "The cleaning operation before pipeline {} completion is not completed, with exception: {} ",

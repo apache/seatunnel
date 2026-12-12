@@ -117,6 +117,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Collectors;
@@ -130,7 +131,9 @@ public class JobMaster {
 
     private final Object metricsLock = new Object();
 
-    private final ReentrantLock terminalHistoryLock = new ReentrantLock();
+    /** One guard per pipeline for the lifetime of this job, shared across its restore attempts. */
+    private final Map<PipelineLocation, ReentrantLock> terminalHistoryLocks =
+            new ConcurrentHashMap<>();
 
     private PhysicalPlan physicalPlan;
 
@@ -1186,7 +1189,10 @@ public class JobMaster {
     }
 
     /** Serializes the local owner's terminal history retries with pending cleanup. */
-    public void runWithTerminalHistoryLock(RunnableWithException action) throws Exception {
+    public void runWithTerminalHistoryLock(PipelineLocation pipeline, RunnableWithException action)
+            throws Exception {
+        ReentrantLock terminalHistoryLock =
+                terminalHistoryLocks.computeIfAbsent(pipeline, ignored -> new ReentrantLock());
         terminalHistoryLock.lock();
         try {
             action.run();
@@ -1196,7 +1202,9 @@ public class JobMaster {
     }
 
     /** Lets the cleanup loop move on to other jobs if terminal history is still in progress. */
-    public void tryRunAfterTerminalHistory(Runnable cleanup) {
+    public void tryRunAfterTerminalHistory(PipelineLocation pipeline, Runnable cleanup) {
+        ReentrantLock terminalHistoryLock =
+                terminalHistoryLocks.computeIfAbsent(pipeline, ignored -> new ReentrantLock());
         if (terminalHistoryLock.tryLock()) {
             try {
                 cleanup.run();
@@ -1304,9 +1312,9 @@ public class JobMaster {
      * replacement attempt continue counting from the failed attempt's values.
      *
      * <p>The failed attempt's task-group contexts are cleaned first: a context that survives the
-     * wipe can re-populate the metrics store afterwards, defeating the reset. The reset is best
-     * effort: a worker report that was collected before its context was cleaned can still land
-     * right after the wipe, so at most such a millisecond-scale window can carry stale values.
+     * wipe can re-populate the metrics store afterwards. A worker acknowledges removal after its
+     * earlier reports have drained. If a worker is unreachable or the wait times out, restore
+     * continues best effort and a late report from that worker may still arrive.
      *
      * @param pipelineLocation pipeline that is about to be restored
      */
@@ -1348,7 +1356,9 @@ public class JobMaster {
                                             nodeEngine,
                                             new CleanTaskGroupContextOperation(taskGroupLocation),
                                             slotProfile.getWorker())
-                                    .get();
+                                    .get(
+                                            CleanTaskGroupContextOperation.ACK_TIMEOUT_SECONDS,
+                                            TimeUnit.SECONDS);
                         }
                     } catch (Exception e) {
                         // Best effort per task group: one unreachable worker must not stop the

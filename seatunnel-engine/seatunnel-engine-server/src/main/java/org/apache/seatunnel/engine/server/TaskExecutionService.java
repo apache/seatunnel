@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server;
 
+import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
 import org.apache.seatunnel.shade.com.google.common.collect.Lists;
 
 import org.apache.seatunnel.api.common.metrics.MetricTags;
@@ -960,6 +961,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         }
     }
 
+    @VisibleForTesting
     void updateMetricsContextInImap() {
         if (!nodeEngine.getNode().getState().equals(NodeState.ACTIVE)) {
             logger.warning(
@@ -1034,6 +1036,8 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         this.printTaskExecutionRuntimeInfo();
     }
 
+    /** Dispatch one snapshot outside the registration lock. Tests can delay its acknowledgement. */
+    @VisibleForTesting
     CompletionStage<Object> sendMetricsReport(Map<TaskLocation, SeaTunnelMetricsContext> metrics) {
         return nodeEngine
                 .getOperationService()

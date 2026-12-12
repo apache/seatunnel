@@ -1007,7 +1007,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
 
             assertTrue(
                     worker.notifyCleanTaskGroupContext(unrelated).toCompletableFuture().isDone());
-            java.util.concurrent.CompletableFuture<Void> cleanup =
+            Future<Void> cleanup =
                     worker.notifyCleanTaskGroupContext(completed).toCompletableFuture();
             Assertions.assertFalse(cleanup.isDone());
             Assertions.assertFalse(finished.containsKey(completed));

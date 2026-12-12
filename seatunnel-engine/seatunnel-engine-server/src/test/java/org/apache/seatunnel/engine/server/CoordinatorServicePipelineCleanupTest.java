@@ -37,16 +37,13 @@ import org.mockito.Mockito;
 import com.hazelcast.cluster.Address;
 import com.hazelcast.map.IMap;
 
-import java.lang.reflect.Field;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.concurrent.locks.ReentrantLock;
 
 import static org.awaitility.Awaitility.await;
 
@@ -394,45 +391,26 @@ class CoordinatorServicePipelineCleanupTest extends AbstractSeaTunnelServerTest 
         IMap<PipelineLocation, PipelineCleanupRecord> pending =
                 nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_PIPELINE_CLEANUP);
 
-        JobMaster owner = Mockito.mock(JobMaster.class, Mockito.CALLS_REAL_METHODS);
-        ReentrantLock historyLock = new ReentrantLock();
-        Field lockField = JobMaster.class.getDeclaredField("terminalHistoryLock");
-        lockField.setAccessible(true);
-        lockField.set(owner, historyLock);
-        Field ownersField = CoordinatorService.class.getDeclaredField("runningJobMasterMap");
-        ownersField.setAccessible(true);
-        @SuppressWarnings("unchecked")
-        Map<Long, JobMaster> owners = (Map<Long, JobMaster>) ownersField.get(coordinator);
+        // Simulate an occupied pipeline guard without editing the live coordinator's owner map.
+        CoordinatorService scanner = Mockito.spy(coordinator);
+        JobMaster owner = Mockito.mock(JobMaster.class);
+        Mockito.doReturn(owner).when(scanner).runningCleanupOwner(jobId);
+        upsertMetricsForPipeline(busy);
+        upsertMetricsForPipeline(unrelated);
+        pending.put(busy, busyRecord);
+        pending.put(unrelated, unrelatedRecord);
+        scanner.processPendingPipelineCleanup(busy, busyRecord);
+        Mockito.verify(owner)
+                .tryRunAfterTerminalHistory(Mockito.eq(busy), Mockito.any(Runnable.class));
+        scanner.processPendingPipelineCleanup(unrelated, unrelatedRecord);
+        Assertions.assertEquals(busyRecord, pending.get(busy));
+        Assertions.assertTrue(hasMetricsForPipeline(busy));
+        Assertions.assertFalse(pending.containsKey(unrelated));
+        Assertions.assertFalse(hasMetricsForPipeline(unrelated));
 
-        owners.put(jobId, owner);
-        try {
-            upsertMetricsForPipeline(busy);
-            upsertMetricsForPipeline(unrelated);
-            historyLock.lock();
-            try {
-                pending.put(busy, busyRecord);
-                pending.put(unrelated, unrelatedRecord);
-                CompletableFuture.runAsync(
-                                () -> {
-                                    coordinator.processPendingPipelineCleanup(busy, busyRecord);
-                                    coordinator.processPendingPipelineCleanup(
-                                            unrelated, unrelatedRecord);
-                                })
-                        .get(5, TimeUnit.SECONDS);
-                Assertions.assertEquals(busyRecord, pending.get(busy));
-                Assertions.assertTrue(hasMetricsForPipeline(busy));
-                Assertions.assertFalse(pending.containsKey(unrelated));
-                Assertions.assertFalse(hasMetricsForPipeline(unrelated));
-            } finally {
-                historyLock.unlock();
-            }
-
-            coordinator.processPendingPipelineCleanup(busy, busyRecord);
-            Assertions.assertFalse(pending.containsKey(busy));
-            Assertions.assertFalse(hasMetricsForPipeline(busy));
-        } finally {
-            owners.remove(jobId, owner);
-        }
+        coordinator.processPendingPipelineCleanup(busy, busyRecord);
+        Assertions.assertFalse(pending.containsKey(busy));
+        Assertions.assertFalse(hasMetricsForPipeline(busy));
     }
 
     private void upsertMetricsForPipeline(PipelineLocation pipelineLocation) {
