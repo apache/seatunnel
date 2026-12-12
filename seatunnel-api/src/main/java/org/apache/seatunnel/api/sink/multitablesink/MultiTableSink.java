@@ -270,7 +270,19 @@ public class MultiTableSink
                                         LinkedHashMap::new))
                         .values()
                         .stream()
+                        .filter(table -> !sinks.containsKey(table.getTablePath()))
+                        .filter(
+                                table ->
+                                        !shouldSkipFailedTable(
+                                                effectiveFailedTables, table.getTablePath()))
                         .collect(Collectors.toList());
+        if (restoredRuntimeTables.size() > MultiTableSinkWriter.MAX_RUNTIME_TABLES) {
+            throw new IOException(
+                    "Checkpoint contains "
+                            + restoredRuntimeTables.size()
+                            + " runtime sink tables; the limit is "
+                            + MultiTableSinkWriter.MAX_RUNTIME_TABLES);
+        }
 
         for (int i = 0; i < replicaNum; i++) {
             int index = context.getIndexOfSubtask() * replicaNum + i;
@@ -304,10 +316,6 @@ public class MultiTableSink
             }
             for (CatalogTable catalogTable : restoredRuntimeTables) {
                 TablePath tablePath = catalogTable.getTablePath();
-                if (sinks.containsKey(tablePath)
-                        || shouldSkipFailedTable(effectiveFailedTables, tablePath)) {
-                    continue;
-                }
                 SinkIdentifier sinkIdentifier = SinkIdentifier.of(tablePath.getFullName(), index);
                 SinkContextProxy proxy = new SinkContextProxy(index, replicaNum, context);
                 List<?> state =

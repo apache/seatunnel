@@ -251,7 +251,7 @@ JDBC 运行期新表要求 `is_exactly_once = false`、`generate_sink_sql = true
 
 等价的 CREATE 重放会复用已有的运行期新表路由。如果运行期接纳的表收到后续 CREATE，但表结构不同或不受支持，任务会在旧转换器和 Sink writer 处理新表数据前失败。DROP 和 RENAME 不会注销已有路由，也不会移除目标表的数据。
 
-每张接纳的表会按 Sink replica 数增加 writer，并增加 checkpoint 元数据。单个任务最多接纳 1,000 张运行期新表；达到上限后，再接纳不同的表会在发出 CREATE 或数据行前使任务失败。CREATE 重放不会额外占用名额。请限定捕获范围并监控表数、内存和 checkpoint 大小。
+每张接纳的表会按 Sink replica 数增加 writer，并增加 checkpoint 元数据。单个源端 reader 或多表 Sink writer 最多跟踪 1,000 张运行期新表；Sink 上限同时计入从 checkpoint 恢复的路由和新接纳的表。超过上限会在写入该表数据前使任务失败。CREATE 重放不会额外占用名额。请限定捕获范围并监控表数、内存和 checkpoint 大小。
 
 下面的配置会在任务运行后捕获 `source` 中新建的表，并在 `sink` 中创建对应的目标表：
 

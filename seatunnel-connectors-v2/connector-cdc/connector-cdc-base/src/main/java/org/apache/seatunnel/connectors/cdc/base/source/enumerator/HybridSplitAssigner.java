@@ -102,6 +102,14 @@ public class HybridSplitAssigner<C extends SourceConfig> implements SplitAssigne
         awaitingRestoredIncrementalSplit = awaitSplit;
     }
 
+    void finishRestoreHandoff() {
+        if (awaitingRestoredIncrementalSplit) {
+            throw new IllegalStateException(
+                    "Cannot restore runtime CDC tables: the enumerator checkpoint reports an "
+                            + "assigned binlog split, but no reader returned it");
+        }
+    }
+
     @Override
     public void open() {
         snapshotSplitAssigner.open();

@@ -114,6 +114,8 @@ public class MultiTableSinkWriter
     private final Map<String, List<SchemaChangeType>> supportedSchemaChangeTypesByTable;
     private final Map<String, List<SinkIdentifier>> sinkIdentifiersByTable =
             new ConcurrentHashMap<>();
+    static final int MAX_RUNTIME_TABLES = 1000;
+
     // Keyed by the source route, with the schema last applied to all its writer replicas.
     private final ConcurrentMap<String, CatalogTable> runtimeCreatedTables =
             new ConcurrentHashMap<>();
@@ -532,23 +534,24 @@ public class MultiTableSinkWriter
         if (event instanceof CreateTableEvent && failurePolicy.continueOtherTables()) {
             // CREATE is idempotent. Back off on the caller so no queue worker holds its
             // monitor between attempts. The caller still orders CREATE before its rows.
-            int retries = 0;
+            Map<SinkIdentifier, Integer> retries = new HashMap<>();
+            Set<SinkIdentifier> completedTargets = new HashSet<>();
             do {
-                failures = enqueueSchemaChangeBarrier(event);
+                failures = enqueueSchemaChangeBarrier(event, completedTargets);
                 if (failures.isEmpty()
-                        || retries >= tableRetryTimes
                         || failures.stream()
                                 .anyMatch(
                                         failure ->
-                                                containsFatalRowErrorHandlingFailure(
-                                                        failure.getError()))) {
+                                                retries.getOrDefault(failure.target, 0)
+                                                                >= tableRetryTimes
+                                                        || containsFatalRowErrorHandlingFailure(
+                                                                failure.getError()))) {
                     break;
                 }
-                retries++;
+                failures.forEach(failure -> retries.merge(failure.target, 1, Integer::sum));
                 log.warn(
-                        "Retry runtime CREATE for {} ({}/{})",
+                        "Retry runtime CREATE for {} (up to {} retries per operation)",
                         event.tablePath(),
-                        retries,
                         tableRetryTimes,
                         failures.get(0).getError());
                 try {
@@ -560,7 +563,7 @@ public class MultiTableSinkWriter
                 }
             } while (true);
         } else {
-            failures = enqueueSchemaChangeBarrier(event);
+            failures = enqueueSchemaChangeBarrier(event, Collections.emptySet());
         }
         for (SchemaChangeFailure failure : failures) {
             handleTableFailure(
@@ -581,6 +584,16 @@ public class MultiTableSinkWriter
             if (table == null || !event.tablePath().equals(table.getTablePath())) {
                 throw new IOException(
                         "CreateTableEvent identity does not match its catalog table: " + tableId);
+            }
+            if (!runtimeCreatedTables.containsKey(tableId)
+                    && runtimeCreatedTables.size() >= MAX_RUNTIME_TABLES
+                    && sinkWriters.keySet().stream()
+                            .noneMatch(key -> tableId.equals(key.getTableIdentifier()))) {
+                throw new IOException(
+                        "Runtime sink table limit ("
+                                + MAX_RUNTIME_TABLES
+                                + ") reached while registering "
+                                + tableId);
             }
             // Runtime table creation is driven by the configured factory and the writer templates,
             // not by the startup writer map. A job that starts with no tables at all has an empty
@@ -642,7 +655,7 @@ public class MultiTableSinkWriter
                 if (failurePolicy.continueOtherTables()) {
                     // Cleanup may take the monitors held by parked workers. As for DDL errors,
                     // let the caller quarantine the table after the barrier releases them.
-                    schemaChangeFailures.add(new SchemaChangeFailure(tableId, error));
+                    schemaChangeFailures.add(new SchemaChangeFailure(tableId, null, error));
                     return Collections.emptyList();
                 }
                 throwAsIOException(error);
@@ -701,8 +714,8 @@ public class MultiTableSinkWriter
      * drain older rows, then all workers stop at the shared barrier, and only then does one worker
      * mutate the shared sink schema.
      */
-    private List<SchemaChangeFailure> enqueueSchemaChangeBarrier(SchemaChangeEvent event)
-            throws IOException {
+    private List<SchemaChangeFailure> enqueueSchemaChangeBarrier(
+            SchemaChangeEvent event, Set<SinkIdentifier> completedTargets) throws IOException {
         List<SchemaChangeFailure> schemaChangeFailures =
                 Collections.synchronizedList(new ArrayList<>());
         SchemaChangeBarrier schemaChangeBarrier =
@@ -711,7 +724,7 @@ public class MultiTableSinkWriter
                         runnable.size(),
                         schemaChangeEvent ->
                                 dispatchSchemaChangeToTargets(
-                                        schemaChangeEvent, schemaChangeFailures));
+                                        schemaChangeEvent, schemaChangeFailures, completedTargets));
         try {
             for (BlockingQueue<MultiTableWriterRunnable.QueueElement> blockingQueue :
                     blockingQueues) {
@@ -737,22 +750,29 @@ public class MultiTableSinkWriter
      * rows and reached the shared barrier.
      */
     private void dispatchSchemaChangeToTargets(
-            SchemaChangeEvent event, List<SchemaChangeFailure> schemaChangeFailures)
+            SchemaChangeEvent event,
+            List<SchemaChangeFailure> schemaChangeFailures,
+            Set<SinkIdentifier> completedTargets)
             throws IOException {
         List<SchemaChangeDispatchTarget> dispatchTargets =
                 collectSchemaChangeDispatchTargets(event, schemaChangeFailures);
         for (SchemaChangeDispatchTarget dispatchTarget : dispatchTargets) {
+            SinkIdentifier target = dispatchTarget.getSinkIdentifier();
+            if (completedTargets.contains(target)) {
+                continue;
+            }
             try {
                 applySchemaChangeToTarget(event, dispatchTarget);
+                if (event instanceof CreateTableEvent && failurePolicy.continueOtherTables()) {
+                    completedTargets.add(target);
+                }
             } catch (InterruptedException error) {
                 Thread.currentThread().interrupt();
                 throwAsIOException(error);
             } catch (Throwable error) {
                 if (failurePolicy.continueOtherTables()) {
                     schemaChangeFailures.add(
-                            new SchemaChangeFailure(
-                                    dispatchTarget.getSinkIdentifier().getTableIdentifier(),
-                                    error));
+                            new SchemaChangeFailure(target.getTableIdentifier(), target, error));
                     continue;
                 }
                 throwAsIOException(error);
@@ -1918,10 +1938,12 @@ public class MultiTableSinkWriter
     private static class SchemaChangeFailure {
 
         private final String tableId;
+        private final SinkIdentifier target;
         private final Throwable error;
 
-        private SchemaChangeFailure(String tableId, Throwable error) {
+        private SchemaChangeFailure(String tableId, SinkIdentifier target, Throwable error) {
             this.tableId = tableId;
+            this.target = target;
             this.error = error;
         }
 

@@ -73,6 +73,9 @@ public class IncrementalSourceEnumerator
 
     @Override
     public synchronized void run() throws Exception {
+        if (splitAssigner instanceof HybridSplitAssigner) {
+            ((HybridSplitAssigner<?>) splitAssigner).finishRestoreHandoff();
+        }
         this.running = true;
         // Dispatch the splits that addSplitsBack() returned before run() executed: the engine
         // hands the checkpoint-restored splits of a restarting reader to the enumerator and only

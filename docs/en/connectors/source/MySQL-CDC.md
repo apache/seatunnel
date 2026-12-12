@@ -252,7 +252,7 @@ Old-format `MultiTableState` checkpoints restore with an empty runtime-table lis
 
 An equivalent CREATE replay reuses an existing runtime table route. If a later CREATE for a runtime-admitted table has different or unsupported schema metadata, the task fails before emitting rows through the old converter and sink writer. DROP and RENAME do not retire an existing route or remove its target data.
 
-Each admitted table adds one writer per sink replica and metadata to checkpoints. A single job can admit up to 1,000 runtime tables; the next distinct admission fails the job before emitting CREATE or its rows. Replayed CREATE does not consume an additional slot. Use bounded capture patterns and monitor table count, memory and checkpoint size.
+Each admitted table adds one writer per sink replica and metadata to checkpoints. A source reader or multi-table sink writer can track up to 1,000 runtime tables. The sink applies its limit to retained checkpoint routes as well as new admissions. An admission over the limit fails the job before rows for that table are written. Replayed CREATE does not consume an additional slot. Use bounded capture patterns and monitor table count, memory and checkpoint size.
 
 For example, this job registers tables created under `source` after the job starts and creates matching tables in `sink`:
 

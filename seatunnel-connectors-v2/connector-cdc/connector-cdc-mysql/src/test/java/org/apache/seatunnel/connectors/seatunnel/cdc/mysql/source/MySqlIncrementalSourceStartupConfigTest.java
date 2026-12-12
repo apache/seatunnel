@@ -96,6 +96,24 @@ public class MySqlIncrementalSourceStartupConfigTest {
         Mockito.when(context.currentParallelism()).thenReturn(1);
         SourceSplitEnumerator<SourceSplitBase, PendingSplitsState> enumerator =
                 source.restoreEnumerator(context, checkpoint);
+        HybridPendingSplitsState missingReaderState =
+                new HybridPendingSplitsState(
+                        new SnapshotPhaseState(
+                                new ArrayList<>(Collections.singletonList(startup)),
+                                new ArrayList<>(),
+                                new HashMap<>(),
+                                new HashMap<>(),
+                                true,
+                                new ArrayList<>(),
+                                true,
+                                true),
+                        new IncrementalPhaseState(null, null, true));
+        SourceSplitEnumerator<SourceSplitBase, PendingSplitsState> missingReader =
+                source.restoreEnumerator(context, missingReaderState);
+        IllegalStateException missingSplit =
+                Assertions.assertThrows(IllegalStateException.class, missingReader::run);
+        Assertions.assertTrue(missingSplit.getMessage().contains("no reader returned it"));
+
         CatalogTable admitted =
                 CatalogTable.of(
                         TableIdentifier.of("MySQL", runtimePath),

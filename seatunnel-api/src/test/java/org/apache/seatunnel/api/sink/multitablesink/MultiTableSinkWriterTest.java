@@ -477,6 +477,7 @@ public class MultiTableSinkWriterTest {
         Map<SinkIdentifier, SinkWriter.Context> sinkWritersContext = new HashMap<>();
         SinkWriter.Context context = new TestSinkWriterContext();
         AtomicInteger attempts = new AtomicInteger();
+        AtomicInteger ddlAttempts = new AtomicInteger();
         MultiTableSinkWriter.SinkWriterTemplate sinkWriterTemplate =
                 new MultiTableSinkWriter.SinkWriterTemplate(null, context, 0);
         MultiTableSinkWriter multiTableSinkWriter =
@@ -487,15 +488,24 @@ public class MultiTableSinkWriterTest {
                         MultiTableFailurePolicy.CONTINUE_OTHER_TABLES,
                         JobMode.STREAMING,
                         Collections.emptyList(),
-                        2,
+                        1,
                         0,
                         Collections.singletonList(sinkWriterTemplate),
                         (runtimeCatalogTable, runtimeContext) -> {
-                            if (attempts.incrementAndGet() < 3) {
+                            if (attempts.incrementAndGet() == 1) {
                                 throw new IOException("transient runtime writer creation failure");
                             }
                             return new DynamicTestSinkWriter(
-                                    runtimeCatalogTable.getTablePath().getFullName());
+                                    runtimeCatalogTable.getTablePath().getFullName()) {
+                                @Override
+                                public void applySchemaChange(SchemaChangeEvent event) {
+                                    if (ddlAttempts.incrementAndGet() == 1) {
+                                        throw new IllegalStateException(
+                                                "transient runtime DDL failure");
+                                    }
+                                    super.applySchemaChange(event);
+                                }
+                            };
                         });
 
         CatalogTable catalogTable = catalogTable(TablePath.of("db1", "retry_runtime_table"));
@@ -509,7 +519,8 @@ public class MultiTableSinkWriterTest {
         multiTableSinkWriter.write(row);
         multiTableSinkWriter.close();
 
-        Assertions.assertEquals(3, attempts.get());
+        Assertions.assertEquals(2, attempts.get());
+        Assertions.assertEquals(3, ddlAttempts.get());
         Assertions.assertEquals(
                 Collections.singletonList(row),
                 DynamicTestSinkWriter.WRITTEN_ROWS.get(row.getTableId()));
@@ -1052,6 +1063,33 @@ public class MultiTableSinkWriterTest {
         Assertions.assertSame(restoredWriter, actual);
         Assertions.assertEquals(states, runtimeSink.getRestoredStates());
         Assertions.assertEquals(0, runtimeSink.getCreateCalls());
+    }
+
+    @Test
+    public void testRestoreRejectsTooManyRuntimeRoutesBeforeCreatingWriters() {
+        List<CatalogTable> routes = new ArrayList<>();
+        for (int i = 0; i <= MultiTableSinkWriter.MAX_RUNTIME_TABLES; i++) {
+            routes.add(catalogTable(TablePath.of("db1", "runtime_" + i)));
+        }
+        MultiTableSink sink =
+                new MultiTableSink(
+                        new MultiTableFactoryContext(
+                                ReadonlyConfig.fromMap(Collections.emptyMap()),
+                                Thread.currentThread().getContextClassLoader(),
+                                Collections.emptyMap()));
+        MultiTableState state =
+                new MultiTableState(Collections.emptyMap(), Collections.emptyList(), routes);
+
+        IOException failure =
+                Assertions.assertThrows(
+                        IOException.class,
+                        () ->
+                                sink.restoreWriter(
+                                        new TestSinkWriterContext(),
+                                        Collections.singletonList(state)));
+        Assertions.assertTrue(
+                failure.getMessage()
+                        .contains("the limit is " + MultiTableSinkWriter.MAX_RUNTIME_TABLES));
     }
 
     @Test

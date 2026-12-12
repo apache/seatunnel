@@ -1550,6 +1550,9 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
 
             Assertions.assertEquals(0, container.savepointJob(jobId).getExitCode());
             Assertions.assertEquals(0, job.get(120, TimeUnit.SECONDS).getExitCode());
+            // Remove the target row only. An unintended snapshot would reinsert it, but
+            // resuming from the saved binlog position must leave it absent.
+            executeSql("DELETE FROM " + sinkTable + " WHERE id = 2002");
             job =
                     CompletableFuture.supplyAsync(
                             () -> {
@@ -1559,6 +1562,22 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
                                     throw new RuntimeException(error);
                                 }
                             });
+            String restoreMarker = newlyAddedWildcardSourceTable + "_restored";
+            executeSql(
+                    "UPDATE source.products SET description = '"
+                            + restoreMarker
+                            + "' WHERE id = 101");
+            await().atMost(120, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            Collections.singletonList(
+                                                    Collections.singletonList(restoreMarker)),
+                                            query(
+                                                    "SELECT description FROM sink.source_products WHERE id = 101")));
+            Assertions.assertTrue(
+                    queryNewlyAddedWildcardSinkTable(newlyAddedWildcardSinkTable).isEmpty());
+
             executeSql("UPDATE " + sourceTable + " SET restored_amount = 42 WHERE id = 2002");
             await().atMost(120, TimeUnit.SECONDS)
                     .untilAsserted(
