@@ -65,6 +65,9 @@ class CdcReaderProgressTrackerTest {
         Assertions.assertEquals(
                 "10",
                 tracker.current().getCurrentConsumedPosition().getValue().getValues().get("pos"));
+        Assertions.assertEquals(
+                CdcProgressAccuracy.BEST_EFFORT,
+                tracker.current().getCurrentConsumedPosition().getAccuracy());
         nanos.set(TimeUnit.SECONDS.toNanos(1) - 1);
         Assertions.assertFalse(tracker.shouldRecordEmission(state));
         nanos.incrementAndGet();

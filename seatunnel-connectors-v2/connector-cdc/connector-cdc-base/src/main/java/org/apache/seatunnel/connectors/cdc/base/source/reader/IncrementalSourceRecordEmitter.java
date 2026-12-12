@@ -124,11 +124,21 @@ public class IncrementalSourceRecordEmitter<T>
                 reportMetrics(next);
                 resolvedPositionRecord = null;
                 resolvedPosition = null;
+                IncrementalSplitState stream =
+                        cdcProgressTracker != null && splitState.isIncrementalSplitState()
+                                ? splitState.asIncrementalSplitState()
+                                : null;
+                long previousRevision = stream == null ? 0 : stream.getPositionRevision();
+                boolean wasCatchingUp = stream != null && !stream.isEnterPureIncrementPhase();
                 processElement(next, collector, splitState);
                 markEnterPureIncrementPhase(next, splitState);
                 if (cdcProgressTracker != null) {
                     try {
-                        if (cdcProgressTracker.shouldRecordEmission(splitState)) {
+                        if (stream != null && stream.getPositionRevision() == previousRevision) {
+                            if (wasCatchingUp && stream.isEnterPureIncrementPhase()) {
+                                cdcProgressTracker.recordSplitState(splitState);
+                            }
+                        } else if (cdcProgressTracker.shouldRecordEmission(splitState)) {
                             cdcProgressTracker.recordEmission(
                                     splitState,
                                     metricsTimestampAvailable

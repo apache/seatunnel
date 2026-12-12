@@ -72,6 +72,8 @@ Coordinator generation 失效并删除本地作用域；旧 generation 捕获的
 重建作用域。已完成 checkpoint 位置和恢复位置在对应生命周期回调证明之前保持 `UNSUPPORTED`。
 当前消费位置不能当作已完成 checkpoint 位置，普通 split 分配也不能证明恢复来源。
 
+后续消费到新的 offset 时，旧样本标记为 `BEST_EFFORT`，直到发布新样本。没有更新原生 offset 的控制记录不能将恢复位置标记为精确值。
+
 Reader 进度在成功处理记录后采样独立的 offset 坐标，通常每秒最多一次；首次成功发送、split
 或 Reader 生命周期变化时立即采样。采样间隔使用单调时钟，报告时间戳仍为 epoch 时间戳。
 轮询不会读取 Connector 的可变 offset 对象，因此后续原地更新或发送失败不会推进已发布的位置。
@@ -82,7 +84,7 @@ Reader 进度在成功处理记录后采样独立的 offset 坐标，通常每�
 
 Enumerator 计数不一致时报告 `BEST_EFFORT`，不改变分配或 checkpoint 行为。普通诊断转换异常
 发布不可用的计数，避免将之前的精确分配快照当作新状态，不使分配或恢复失败。尚未完成分块的表计数
-包括当前正在分块的表，但不会为此将该表保留在 assigner 的生产队列中。
+包括正在分块的表。只有成功生成分块后才从队列中移除该表，因此分块期间或失败后的 checkpoint 会保留该表。
 
 ## 当前限制
 

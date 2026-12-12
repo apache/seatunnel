@@ -211,7 +211,8 @@ public class SnapshotSplitAssigner<C extends SourceConfig>
                 if (chunkingTable || remainingTables.isEmpty()) {
                     return Optional.empty();
                 }
-                nextTable = remainingTables.pollFirst();
+                // Keep the table checkpointable while its split plan is being built.
+                nextTable = remainingTables.getFirst();
                 splitter = chunkSplitter;
                 chunkingTable = true;
                 publishProgress();
@@ -228,6 +229,7 @@ public class SnapshotSplitAssigner<C extends SourceConfig>
             }
             synchronized (this) {
                 remainingSplits.addAll(splits);
+                remainingTables.removeFirst();
                 alreadyProcessedTables.add(nextTable);
                 chunkingTable = false;
                 publishProgress();
@@ -433,7 +435,7 @@ public class SnapshotSplitAssigner<C extends SourceConfig>
                         ? CdcProgressValue.exact(activeSplitCount)
                         : CdcProgressValue.bestEffort(activeSplitCount),
                 CdcProgressValue.exact(remainingSplits.size()),
-                CdcProgressValue.exact(remainingTables.size() + (chunkingTable ? 1 : 0)),
+                CdcProgressValue.exact(remainingTables.size()),
                 activeSplitProgress,
                 activeSplitCount > activeSplitProgress.size());
     }

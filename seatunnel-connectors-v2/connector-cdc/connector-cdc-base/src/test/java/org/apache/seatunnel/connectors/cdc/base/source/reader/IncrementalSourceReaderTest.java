@@ -200,6 +200,21 @@ class IncrementalSourceReaderTest {
                     CdcProgressAccuracy.BEST_EFFORT,
                     reader.getCdcProgress().getCurrentConsumedPosition().getAccuracy());
             Assertions.assertEquals(0L, reader.getCdcProgress().getLastPositionChangeAt());
+            Schema signal = SchemaBuilder.struct().name("transaction.Metadata").build();
+            SourceRecord boundary =
+                    new SourceRecord(
+                            Collections.emptyMap(),
+                            Collections.singletonMap("pos", 19L),
+                            "transaction",
+                            null,
+                            null,
+                            signal,
+                            new Struct(signal));
+            emitter.emitRecord(SourceRecords.fromSingleRecord(boundary), collector, restored);
+            Assertions.assertEquals(
+                    CdcProgressAccuracy.BEST_EFFORT,
+                    reader.getCdcProgress().getCurrentConsumedPosition().getAccuracy());
+            Assertions.assertEquals(0L, reader.getCdcProgress().getLastPositionChangeAt());
             Mockito.doThrow(new IllegalStateException("downstream failed"))
                     .when(schema)
                     .deserialize(Mockito.any(), Mockito.any());

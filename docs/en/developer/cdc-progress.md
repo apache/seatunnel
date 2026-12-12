@@ -85,6 +85,9 @@ remain `UNSUPPORTED` until their corresponding lifecycle callbacks prove them. T
 position is not a completed-checkpoint position, and normal split assignment does not prove restore
 origin.
 
+A later consumed offset makes the previous sample `BEST_EFFORT` until the next publication.
+A control record that does not update the native stream offset cannot promote a restored position.
+
 Reader progress samples detached offset coordinates after successful processing, at most once per
 second unless the split or reader lifecycle changes or this is its first successful emission.
 The sampling budget uses a monotonic clock; report timestamps remain epoch timestamps. Polling never
@@ -99,8 +102,8 @@ small sampling check remains on the record path.
 Enumerator count mismatches are reported as `BEST_EFFORT` rather than changing assignment or
 checkpoint behavior. Ordinary diagnostic-conversion failures publish unavailable counts instead of
 presenting an older exact assignment snapshot as fresh; they do not fail assignment or restore.
-The remaining-unchunked-table count includes a table currently being chunked, without retaining it
-in the assigner's production queue.
+A table stays at the head of the assignment queue until chunk generation succeeds. A checkpoint
+taken during generation or after failure therefore retains that table for recovery.
 
 ## Current limitations
 

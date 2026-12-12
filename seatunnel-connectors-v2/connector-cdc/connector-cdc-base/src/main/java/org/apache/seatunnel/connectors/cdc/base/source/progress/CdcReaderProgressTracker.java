@@ -75,11 +75,19 @@ public final class CdcReaderProgressTracker {
      */
     public boolean shouldRecordEmission(SourceSplitStateBase splitState) {
         ReaderState previous = latestState.get();
-        return previous == null
+        if (previous == null
                 || !previous.emissionObserved
                 || !Objects.equals(previous.splitId, splitState.splitId())
                 || previous.lifecycle != lifecycle(splitState)
-                || nanoClock.getAsLong() - previous.publishedAtNanos >= PUBLICATION_INTERVAL_NANOS;
+                || nanoClock.getAsLong() - previous.publishedAtNanos
+                        >= PUBLICATION_INTERVAL_NANOS) {
+            return true;
+        }
+        // A later successful observation supersedes the sample even if no further record arrives.
+        if (!previous.superseded) {
+            latestState.compareAndSet(previous, previous.supersededSample());
+        }
+        return false;
     }
 
     /** Publishes a selected successful observation as one detached position/lifecycle tuple. */
@@ -98,7 +106,7 @@ public final class CdcReaderProgressTracker {
         CdcProgressValue<CdcProgressPosition> consumedPosition =
                 position == null
                         ? CdcProgressValue.unavailable()
-                        : state.emissionObserved
+                        : state.emissionObserved && !state.superseded
                                 ? CdcProgressValue.exact(position)
                                 : CdcProgressValue.bestEffort(position);
         return new CdcReaderProgressReport(
@@ -184,6 +192,7 @@ public final class CdcReaderProgressTracker {
                 lastPositionChangeAt,
                 latestSourceEventAt,
                 emissionObserved || (previous != null && previous.emissionObserved),
+                false,
                 publishedAtNanos);
     }
 
@@ -194,6 +203,7 @@ public final class CdcReaderProgressTracker {
         private final long lastPositionChangeAt;
         private final Long latestSourceEventAt;
         private final boolean emissionObserved;
+        private final boolean superseded;
         private final long publishedAtNanos;
 
         private ReaderState(
@@ -203,6 +213,7 @@ public final class CdcReaderProgressTracker {
                 long lastPositionChangeAt,
                 Long latestSourceEventAt,
                 boolean emissionObserved,
+                boolean superseded,
                 long publishedAtNanos) {
             this.splitId = splitId;
             this.lifecycle = lifecycle;
@@ -210,7 +221,20 @@ public final class CdcReaderProgressTracker {
             this.lastPositionChangeAt = lastPositionChangeAt;
             this.latestSourceEventAt = latestSourceEventAt;
             this.emissionObserved = emissionObserved;
+            this.superseded = superseded;
             this.publishedAtNanos = publishedAtNanos;
+        }
+
+        private ReaderState supersededSample() {
+            return new ReaderState(
+                    splitId,
+                    lifecycle,
+                    position,
+                    lastPositionChangeAt,
+                    latestSourceEventAt,
+                    emissionObserved,
+                    true,
+                    publishedAtNanos);
         }
     }
 }
