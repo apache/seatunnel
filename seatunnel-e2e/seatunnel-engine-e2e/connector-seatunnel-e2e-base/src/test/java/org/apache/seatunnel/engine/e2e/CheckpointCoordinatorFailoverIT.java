@@ -736,6 +736,17 @@ public class CheckpointCoordinatorFailoverIT {
                                         checkpoint.getCheckpointTimestamp() > failoverCompletedAt,
                                         "A checkpoint triggered after master shutdown must complete");
                             });
+            // Registration must remain available after the first recovery checkpoint drains.
+            long recoveredId = latestCompletedCheckpoint(newMaster, jobId).getCheckpointId();
+            Awaitility.await()
+                    .atMost(2, TimeUnit.MINUTES)
+                    .untilAsserted(
+                            () -> {
+                                CompletedCheckpoint next =
+                                        latestCompletedCheckpoint(newMaster, jobId);
+                                Assertions.assertNotNull(next);
+                                Assertions.assertTrue(next.getCheckpointId() > recoveredId);
+                            });
             Assertions.assertEquals(20, FileUtils.getFileLineNumberFromDir(resources.getLeft()));
             job.cancelJob();
             Assertions.assertEquals(JobStatus.CANCELED, job.waitForJobComplete());

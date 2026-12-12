@@ -67,6 +67,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArraySet;
@@ -170,9 +171,14 @@ public class CheckpointCoordinator {
 
     private final AtomicInteger pendingCounter = new AtomicInteger(0);
 
-    // A savepoint can hold lock while waiting for pendingCounter to drain. Never take that
-    // coordinator-wide lock from completion; pair removal/decrement with cleanup's clear/reset.
+    /**
+     * Guards reservation and generation capture, registration, removal with decrement, and reset.
+     * Completion must not take the coordinator lock because a savepoint can hold it while waiting
+     * for the count to drain. Never call storage or a checkpoint listener under this monitor.
+     */
     private final Object pendingAccountingLock = new Object();
+
+    private long pendingGeneration;
 
     /**
      * Indicates whether a schema change operation (e.g., DDL event) is currently in progress.
@@ -996,8 +1002,6 @@ public class CheckpointCoordinator {
 
     private void startTriggerPendingCheckpoint(
             CompletableFuture<PendingCheckpoint> pendingCompletableFuture) {
-        // Reserve before asynchronous completion can release this checkpoint.
-        pendingCounter.incrementAndGet();
         pendingCompletableFuture.thenAccept(
                 pendingCheckpoint -> {
                     LOG.info(
@@ -1091,9 +1095,19 @@ public class CheckpointCoordinator {
                 });
     }
 
-    private CompletableFuture<PendingCheckpoint> createPendingCheckpoint(
+    /**
+     * Reserve before dispatch. A reset invalidates the reservation even if ID allocation is
+     * blocked.
+     */
+    @VisibleForTesting
+    CompletableFuture<PendingCheckpoint> createPendingCheckpoint(
             long triggerTimestamp, CheckpointType checkpointType) {
         synchronized (lock) {
+            final long generation;
+            synchronized (pendingAccountingLock) {
+                generation = pendingGeneration;
+                pendingCounter.incrementAndGet();
+            }
             CompletableFuture<Long> idFuture;
             if (checkpointType.notCompletedCheckpoint()) {
                 idFuture =
@@ -1118,14 +1132,15 @@ public class CheckpointCoordinator {
                         CompletableFuture.supplyAsync(
                                 () -> Barrier.PREPARE_CLOSE_BARRIER_ID, executorService);
             }
-            return triggerPendingCheckpoint(triggerTimestamp, idFuture, checkpointType);
+            return triggerPendingCheckpoint(triggerTimestamp, idFuture, checkpointType, generation);
         }
     }
 
     private CompletableFuture<PendingCheckpoint> triggerPendingCheckpoint(
             long triggerTimestamp,
             CompletableFuture<Long> idFuture,
-            CheckpointType checkpointType) {
+            CheckpointType checkpointType,
+            long generation) {
         if (!Thread.holdsLock(lock)) {
             throw new RuntimeException(
                     String.format(
@@ -1148,8 +1163,14 @@ public class CheckpointCoordinator {
                         executorService)
                 .thenApplyAsync(
                         pendingCheckpoint -> {
-                            pendingCheckpoints.put(
-                                    pendingCheckpoint.getCheckpointId(), pendingCheckpoint);
+                            synchronized (pendingAccountingLock) {
+                                if (generation != pendingGeneration || shutdown) {
+                                    throw new CancellationException(
+                                            "Checkpoint registration invalidated by coordinator cleanup");
+                                }
+                                pendingCheckpoints.put(
+                                        pendingCheckpoint.getCheckpointId(), pendingCheckpoint);
+                            }
                             if (checkpointMonitorService != null) {
                                 checkpointMonitorService.onCheckpointTriggered(
                                         jobId,
@@ -1252,6 +1273,11 @@ public class CheckpointCoordinator {
         shutdown = true;
         isAllTaskReady.set(false);
         synchronized (lock) {
+            // Fence delayed registrations before walking the map. Aborts can call back into
+            // completion, so run them outside the accounting monitor.
+            synchronized (pendingAccountingLock) {
+                pendingGeneration++;
+            }
             LOG.info("start clean pending checkpoint cause {}", closedReason.message());
             if (!pendingCheckpoints.isEmpty()) {
                 pendingCheckpoints
@@ -1383,7 +1409,8 @@ public class CheckpointCoordinator {
      * </ul>
      *
      * <p>The method is {@code synchronized} to ensure thread safety, since checkpoint completion
-     * may be triggered concurrently by multiple task acknowledgements.
+     * may be triggered concurrently by multiple task acknowledgements. Only a removal under {@code
+     * pendingAccountingLock} can release a reservation. Cleanup may already have reset it.
      *
      * <p>If the checkpoint type is not marked as a completed-only checkpoint (e.g., not a final
      * checkpoint marker), its serialized state will be stored in the configured {@code

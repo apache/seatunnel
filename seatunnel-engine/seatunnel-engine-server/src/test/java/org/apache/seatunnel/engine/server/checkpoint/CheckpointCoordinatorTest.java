@@ -61,6 +61,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -1295,17 +1296,67 @@ public class CheckpointCoordinatorTest
         }
     }
 
+    /** Delay the ID lookup past a real restore and let a new reservation register first. */
+    @Test
+    void testLateRegistrationCannotUseNewReservation() throws Exception {
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        CountDownLatch allocating = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        try {
+            CheckpointCoordinator coordinator = buildMinimalCoordinator(executor);
+            AtomicLong ids = new AtomicLong();
+            Mockito.when(coordinator.getCheckpointIdCounter().getAndIncrement())
+                    .thenAnswer(
+                            invocation -> {
+                                long id = ids.incrementAndGet();
+                                if (id == 1L) {
+                                    allocating.countDown();
+                                    Assertions.assertTrue(resume.await(30, TimeUnit.SECONDS));
+                                }
+                                return id;
+                            });
+            Future<PendingCheckpoint> stale =
+                    coordinator.createPendingCheckpoint(
+                            System.currentTimeMillis(), CheckpointType.CHECKPOINT_TYPE);
+            Assertions.assertTrue(allocating.await(10, TimeUnit.SECONDS));
+            coordinator.restoreCoordinator(false);
+            PendingCheckpoint current =
+                    coordinator
+                            .createPendingCheckpoint(
+                                    System.currentTimeMillis(), CheckpointType.CHECKPOINT_TYPE)
+                            .get(10, TimeUnit.SECONDS);
+            resume.countDown();
+            ExecutionException rejected =
+                    Assertions.assertThrows(
+                            ExecutionException.class, () -> stale.get(10, TimeUnit.SECONDS));
+            Assertions.assertTrue(rejected.getCause() instanceof CancellationException);
+            Assertions.assertEquals(2L, current.getCheckpointId());
+            Assertions.assertEquals(
+                    Collections.singletonMap(2L, current),
+                    ReflectionUtils.getField(coordinator, "pendingCheckpoints").get());
+            Assertions.assertEquals(
+                    1,
+                    ((AtomicInteger) ReflectionUtils.getField(coordinator, "pendingCounter").get())
+                            .get());
+        } finally {
+            resume.countDown();
+            executor.shutdownNow();
+        }
+    }
+
     /** A completion callback must not discharge a checkpoint that cleanup already removed. */
     @Test
-    void testCompletePendingCheckpointShouldNotThrowWhenPendingCheckpointRemovedConcurrently() {
+    void testCompletionAfterResetPreservesNewReservation() {
         assertPendingAccountingAfterNotification(true);
     }
 
+    /** Normal completion releases exactly one registered checkpoint. */
     @Test
     void testCompletePendingCheckpointDischargesOneLiveReservation() {
         assertPendingAccountingAfterNotification(false);
     }
 
+    /** Optionally reset and reserve a new checkpoint between notification and removal. */
     private void assertPendingAccountingAfterNotification(boolean resetBeforeRemoval) {
         ExecutorService executorService = Executors.newCachedThreadPool();
         try {
@@ -1348,6 +1399,7 @@ public class CheckpointCoordinatorTest
                                 if (resetBeforeRemoval) {
                                     spy.cleanPendingCheckpoint(
                                             CheckpointCloseReason.CHECKPOINT_COORDINATOR_RESET);
+                                    pendingCounter.incrementAndGet();
                                 }
                                 return true;
                             })
@@ -1368,7 +1420,9 @@ public class CheckpointCoordinatorTest
             Assertions.assertDoesNotThrow(() -> spy.completePendingCheckpoint(completedCheckpoint));
             Assertions.assertTrue(pendingCheckpoints.isEmpty());
             Assertions.assertEquals(
-                    0, pendingCounter.get(), "each reservation must be released once");
+                    resetBeforeRemoval ? 1 : 0,
+                    pendingCounter.get(),
+                    "only release the original reservation");
         } finally {
             executorService.shutdownNow();
         }
