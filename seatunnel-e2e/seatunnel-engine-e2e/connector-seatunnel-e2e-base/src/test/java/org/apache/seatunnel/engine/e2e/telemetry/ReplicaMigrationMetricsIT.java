@@ -24,9 +24,9 @@ import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 
 import org.junit.jupiter.api.Test;
 
+import com.hazelcast.cluster.ClusterState;
 import com.hazelcast.cluster.Member;
 import com.hazelcast.config.JoinConfig;
-import com.hazelcast.config.ListenerConfig;
 import com.hazelcast.config.NetworkConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import com.hazelcast.internal.partition.InternalPartitionService;
@@ -38,7 +38,7 @@ import com.hazelcast.spi.impl.eventservice.EventRegistration;
 import io.prometheus.client.Collector.MetricFamilySamples;
 import io.prometheus.client.Collector.MetricFamilySamples.Sample;
 
-import java.time.Duration;
+import java.lang.reflect.Field;
 import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.Map;
@@ -64,11 +64,12 @@ class ReplicaMigrationMetricsIT {
             "seatunnel_engine_replica_migration_duration_seconds_total";
 
     @Test
-    void membersObserveReplicaOutcomesAfterRedistributingPartitions() {
+    void membersObserveReplicaOutcomesAfterRedistributingPartitions()
+            throws ReflectiveOperationException {
         String clusterName = "replica-migration-metrics-" + UUID.randomUUID();
         MigrationEvents firstEvents = new MigrationEvents();
         MigrationEvents secondEvents = new MigrationEvents();
-        HazelcastInstanceImpl first = startMember(clusterName, null, firstEvents);
+        HazelcastInstanceImpl first = startMember(clusterName, null, true);
         try {
             IMap<Integer, Integer> data = first.getMap("rebalance-data");
             for (int key = 0; key < 64; key++) {
@@ -79,11 +80,48 @@ class ReplicaMigrationMetricsIT {
                             () ->
                                     ownsPartition(first)
                                             && first.getPartitionService().isLocalMemberSafe());
-            double firstBaseline = successCount(first);
-
+            // Allow the second member to join while deferring the initial two-member rebalance.
+            first.getCluster().changeClusterState(ClusterState.NO_MIGRATION);
             String seed = "127.0.0.1:" + first.getCluster().getLocalMember().getAddress().getPort();
-            HazelcastInstanceImpl second = startMember(clusterName, seed, secondEvents);
+            HazelcastInstanceImpl second = startMember(clusterName, seed, true);
             try {
+                assertTrue(first.node.isMaster());
+                assertFalse(second.node.isMaster());
+                UUID firstProduction = productionListenerId(first);
+                UUID secondProduction = productionListenerId(second);
+                UUID firstReference = first.getPartitionService().addMigrationListener(firstEvents);
+                UUID secondReference =
+                        second.getPartitionService().addMigrationListener(secondEvents);
+                await().atMost(10, TimeUnit.SECONDS)
+                        .untilAsserted(
+                                () -> {
+                                    assertTrue(
+                                            migrationRegistrations(first, first)
+                                                    .containsAll(
+                                                            Set.of(
+                                                                    firstProduction,
+                                                                    firstReference)));
+                                    assertTrue(
+                                            migrationRegistrations(first, second)
+                                                    .containsAll(
+                                                            Set.of(
+                                                                    secondProduction,
+                                                                    secondReference)));
+                                });
+
+                // Hazelcast rejects a state change while a join-triggered task is still queued
+                // or while the two members disagree on the partition table's stamp.
+                InternalPartitionService firstPartitions = first.node.getPartitionService();
+                InternalPartitionService secondPartitions = second.node.getPartitionService();
+                await().atMost(30, TimeUnit.SECONDS)
+                        .until(
+                                () ->
+                                        !firstPartitions.hasOnGoingMigrationLocal()
+                                                && !secondPartitions.hasOnGoingMigrationLocal()
+                                                && firstPartitions.getPartitionStateStamp()
+                                                        == secondPartitions
+                                                                .getPartitionStateStamp());
+                first.getCluster().changeClusterState(ClusterState.ACTIVE);
                 await().atMost(30, TimeUnit.SECONDS)
                         .until(
                                 () ->
@@ -92,40 +130,32 @@ class ReplicaMigrationMetricsIT {
                                                 && first.getPartitionService().isLocalMemberSafe()
                                                 && second.getPartitionService()
                                                         .isLocalMemberSafe());
-                await().atMost(30, TimeUnit.SECONDS)
-                        .until(
-                                () ->
-                                        firstEvents.finishedPlans.get() > 0
-                                                && successCount(first) > firstBaseline);
+                awaitCompletedPlan(firstEvents, 0);
+                awaitCompletedPlan(secondEvents, 0);
+                OutcomeCounts firstBaseline = new OutcomeCounts(first, firstEvents);
+                OutcomeCounts secondBaseline = new OutcomeCounts(second, secondEvents);
 
-                // A joining observer can miss events before its registration reaches the master.
-                if (secondEvents.finishedPlans.get() == 0 || secondEvents.successes.get() == 0) {
-                    long firstPlans = firstEvents.finishedPlans.get();
-                    HazelcastInstanceImpl third = startMember(clusterName, seed, null);
-                    try {
-                        await().atMost(30, TimeUnit.SECONDS)
-                                .until(
-                                        () ->
-                                                ownsPartition(third)
-                                                        && firstEvents.finishedPlans.get()
-                                                                > firstPlans
-                                                        && secondEvents.finishedPlans.get() > 0
-                                                        && first.getPartitionService()
-                                                                .isLocalMemberSafe()
-                                                        && second.getPartitionService()
-                                                                .isLocalMemberSafe());
-                        assertObservedEvents(first, firstEvents);
-                        assertObservedEvents(second, secondEvents);
-                    } finally {
-                        third.shutdown();
-                    }
-                } else {
-                    assertObservedEvents(first, firstEvents);
-                    assertObservedEvents(second, secondEvents);
+                HazelcastInstanceImpl third = startMember(clusterName, seed, false);
+                try {
+                    await().atMost(30, TimeUnit.SECONDS)
+                            .until(
+                                    () ->
+                                            first.getCluster().getMembers().size() == 3
+                                                    && ownsPartition(third)
+                                                    && first.getPartitionService()
+                                                            .isLocalMemberSafe()
+                                                    && second.getPartitionService()
+                                                            .isLocalMemberSafe()
+                                                    && third.getPartitionService()
+                                                            .isLocalMemberSafe());
+                    awaitCompletedPlan(firstEvents, firstBaseline.finishedPlans);
+                    awaitCompletedPlan(secondEvents, secondBaseline.finishedPlans);
+                    assertObservedEvents(first, firstEvents, firstBaseline);
+                    assertObservedEvents(second, secondEvents, secondBaseline);
+                    assertDiagnosticsDeregister(first, second, secondProduction, secondReference);
+                } finally {
+                    third.shutdown();
                 }
-                assertTrue(first.node.isMaster());
-                assertFalse(second.node.isMaster());
-                assertDiagnosticsDeregister(first, second);
             } finally {
                 second.shutdown();
             }
@@ -135,17 +165,13 @@ class ReplicaMigrationMetricsIT {
     }
 
     private static HazelcastInstanceImpl startMember(
-            String clusterName, String seed, MigrationEvents events) {
+            String clusterName, String seed, boolean telemetryEnabled) {
         SeaTunnelConfig config = ConfigProvider.locateAndGetSeaTunnelConfig();
         config.getHazelcastConfig().setClusterName(clusterName);
         config.getHazelcastConfig().setLiteMember(false);
         config.getEngineConfig().getHttpConfig().setEnabled(false);
-        config.getEngineConfig().getTelemetryConfig().getMetric().setEnabled(events != null);
+        config.getEngineConfig().getTelemetryConfig().getMetric().setEnabled(telemetryEnabled);
         config.getHazelcastConfig().setProperty("hazelcast.partition.count", "17");
-        if (events != null) {
-            config.getHazelcastConfig()
-                    .addListenerConfig(new ListenerConfig().setImplementation(events));
-        }
         NetworkConfig network = new NetworkConfig().setPort(0);
         network.getInterfaces().setEnabled(true).addInterface("127.0.0.1");
         JoinConfig join = network.getJoin();
@@ -165,31 +191,44 @@ class ReplicaMigrationMetricsIT {
                 .anyMatch(partition -> local.equals(partition.getOwner()));
     }
 
-    private static double successCount(HazelcastInstanceImpl member) {
-        Map<String, Double> success = scrape(member).get("success");
-        assertNotNull(success);
-        assertNotNull(success.get(OUTCOMES));
-        return success.get(OUTCOMES);
+    private static void awaitCompletedPlan(MigrationEvents events, long previousPlans) {
+        // Hazelcast 5.1.7 publishes a plan's outcomes before its finish event, using the same
+        // migration-topic order key for every registration. When this member's reference callback
+        // runs, the earlier outcomes have also passed through its production listener's event
+        // queue.
+        await().atMost(30, TimeUnit.SECONDS)
+                .until(() -> events.finishedPlans.get() > previousPlans);
+    }
+
+    private static UUID productionListenerId(HazelcastInstanceImpl member)
+            throws ReflectiveOperationException {
+        Field field = NodeExtension.class.getDeclaredField("replicaMigrationListenerId");
+        field.setAccessible(true);
+        UUID id = (UUID) field.get(member.node.getNodeExtension());
+        assertNotNull(id, "Missing production migration listener registration");
+        return id;
     }
 
     private static void assertDiagnosticsDeregister(
-            HazelcastInstanceImpl peer, HazelcastInstanceImpl member) {
-        Set<UUID> registrations = migrationRegistrations(member, member);
-        assertEquals(2, registrations.size());
-        await().atMost(10, TimeUnit.SECONDS)
-                .untilAsserted(
-                        () -> assertEquals(registrations, migrationRegistrations(peer, member)));
-
+            HazelcastInstanceImpl peer,
+            HazelcastInstanceImpl member,
+            UUID production,
+            UUID reference) {
         // Keep the member connected so cluster departure cannot account for the removal.
         member.node.getNodeExtension().beforeShutdown(false);
         assertTrue(member.getLifecycleService().isRunning());
         assertTrue(scrape(member).isEmpty());
 
         Set<UUID> remaining = migrationRegistrations(member, member);
-        assertEquals(1, remaining.size());
-        assertTrue(registrations.containsAll(remaining));
+        assertFalse(remaining.contains(production));
+        assertTrue(remaining.contains(reference));
         await().atMost(10, TimeUnit.SECONDS)
-                .untilAsserted(() -> assertEquals(remaining, migrationRegistrations(peer, member)));
+                .untilAsserted(
+                        () -> {
+                            Set<UUID> peerRegistrations = migrationRegistrations(peer, member);
+                            assertFalse(peerRegistrations.contains(production));
+                            assertTrue(peerRegistrations.contains(reference));
+                        });
     }
 
     private static Set<UUID> migrationRegistrations(
@@ -208,31 +247,27 @@ class ReplicaMigrationMetricsIT {
                 .collect(Collectors.toSet());
     }
 
-    private static void assertObservedEvents(HazelcastInstanceImpl member, MigrationEvents events) {
-        // The finish event follows that plan's outcomes on Hazelcast's ordered event topic.
-        // Keep checking briefly to catch a duplicate dispatch queued behind the reference listener.
-        await().during(Duration.ofMillis(300))
-                .atMost(10, TimeUnit.SECONDS)
-                .untilAsserted(
-                        () -> {
-                            Map<String, Map<String, Double>> metrics = scrape(member);
-                            assertTrue(events.successes.get() > 0);
-                            assertEquals(
-                                    (double) events.successes.get(),
-                                    metrics.get("success").get(OUTCOMES));
-                            assertEquals(
-                                    (double) events.failures.get(),
-                                    metrics.get("failure").get(OUTCOMES));
-                        });
+    private static void assertObservedEvents(
+            HazelcastInstanceImpl member, MigrationEvents events, OutcomeCounts baseline) {
         Map<String, Map<String, Double>> metrics = scrape(member);
+        OutcomeCounts current = new OutcomeCounts(metrics, events);
+        long observedSuccesses = current.observedSuccesses - baseline.observedSuccesses;
+        long observedFailures = current.observedFailures - baseline.observedFailures;
+        double exportedSuccesses = current.exportedSuccesses - baseline.exportedSuccesses;
+        double exportedFailures = current.exportedFailures - baseline.exportedFailures;
         System.out.printf(
-                "Hazelcast member %s (master=%s) received %d successful and %d failed "
-                        + "replica migrations. Exported metrics %s%n",
+                "Hazelcast member %s (master=%s) measured rebalance: "
+                        + "observed success=%d, failure=%d; exported success=%.0f, failure=%.0f%n",
                 member.getCluster().getLocalMember().getAddress(),
                 member.node.isMaster(),
-                events.successes.get(),
-                events.failures.get(),
-                metrics);
+                observedSuccesses,
+                observedFailures,
+                exportedSuccesses,
+                exportedFailures);
+        assertTrue(
+                observedSuccesses > 0, "No successful replica migrations in the measured window");
+        assertEquals((double) observedSuccesses, exportedSuccesses);
+        assertEquals((double) observedFailures, exportedFailures);
         assertEquals(Set.of("success", "failure"), metrics.keySet());
         for (Map<String, Double> outcome : metrics.values()) {
             assertEquals(Set.of(OUTCOMES, SAMPLES, SECONDS), outcome.keySet());
@@ -264,6 +299,26 @@ class ReplicaMigrationMetricsIT {
         return metrics;
     }
 
+    private static final class OutcomeCounts {
+        private final long observedSuccesses;
+        private final long observedFailures;
+        private final double exportedSuccesses;
+        private final double exportedFailures;
+        private final long finishedPlans;
+
+        private OutcomeCounts(HazelcastInstanceImpl member, MigrationEvents events) {
+            this(scrape(member), events);
+        }
+
+        private OutcomeCounts(Map<String, Map<String, Double>> metrics, MigrationEvents events) {
+            observedSuccesses = events.successes.get();
+            observedFailures = events.failures.get();
+            exportedSuccesses = metrics.get("success").get(OUTCOMES);
+            exportedFailures = metrics.get("failure").get(OUTCOMES);
+            finishedPlans = events.finishedPlans.get();
+        }
+    }
+
     private static final class MigrationEvents implements MigrationListener {
         private final AtomicLong successes = new AtomicLong();
         private final AtomicLong failures = new AtomicLong();
@@ -274,7 +329,9 @@ class ReplicaMigrationMetricsIT {
 
         @Override
         public void migrationFinished(MigrationState state) {
-            finishedPlans.incrementAndGet();
+            if (state.getPlannedMigrations() > 0 && state.getRemainingMigrations() == 0) {
+                finishedPlans.incrementAndGet();
+            }
         }
 
         @Override
