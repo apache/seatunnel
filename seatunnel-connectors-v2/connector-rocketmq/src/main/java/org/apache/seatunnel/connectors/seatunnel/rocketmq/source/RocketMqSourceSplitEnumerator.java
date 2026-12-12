@@ -60,6 +60,10 @@ public class RocketMqSourceSplitEnumerator
     private final Map<String, TopicTableConfig> topicConfigs;
     private final Context<RocketMqSourceSplit> context;
     private final Map<MessageQueue, RocketMqSourceSplit> pendingSplit;
+    private final boolean bounded;
+    // An empty captured batch is distinct from legacy/restored state with no captured bounds.
+    // Accessed under lock, or during construction before the enumerator is published.
+    private boolean batchSnapshotCaptured;
     private ScheduledExecutorService executor;
     private ScheduledFuture scheduledFuture;
     private final Object lock = new Object();
@@ -90,7 +94,18 @@ public class RocketMqSourceSplitEnumerator
             ConsumerMetadata metadata,
             Map<String, TopicTableConfig> topicConfigs,
             SourceSplitEnumerator.Context<RocketMqSourceSplit> context) {
+        this(metadata, topicConfigs, context, DEFAULT_DISCOVERY_INTERVAL_MILLIS, false);
+    }
+
+    RocketMqSourceSplitEnumerator(
+            ConsumerMetadata metadata,
+            Map<String, TopicTableConfig> topicConfigs,
+            SourceSplitEnumerator.Context<RocketMqSourceSplit> context,
+            long discoveryIntervalMillis,
+            boolean bounded) {
         this.metadata = metadata;
+        this.bounded = bounded;
+        this.discoveryIntervalMillis = discoveryIntervalMillis;
         this.topicConfigs = topicConfigs;
         this.context = context;
         this.assignedSplit = new HashMap<>();
@@ -105,8 +120,7 @@ public class RocketMqSourceSplitEnumerator
             Map<String, TopicTableConfig> topicConfigs,
             SourceSplitEnumerator.Context<RocketMqSourceSplit> context,
             long discoveryIntervalMillis) {
-        this(metadata, topicConfigs, context);
-        this.discoveryIntervalMillis = discoveryIntervalMillis;
+        this(metadata, topicConfigs, context, discoveryIntervalMillis, false);
     }
 
     /**
@@ -131,8 +145,29 @@ public class RocketMqSourceSplitEnumerator
             SourceSplitEnumerator.Context<RocketMqSourceSplit> context,
             long discoveryIntervalMillis,
             RocketMqSourceState sourceState) {
-        this(metadata, topicConfigs, context, discoveryIntervalMillis);
+        this(metadata, topicConfigs, context, discoveryIntervalMillis, sourceState, false);
+    }
+
+    RocketMqSourceSplitEnumerator(
+            ConsumerMetadata metadata,
+            Map<String, TopicTableConfig> topicConfigs,
+            SourceSplitEnumerator.Context<RocketMqSourceSplit> context,
+            long discoveryIntervalMillis,
+            RocketMqSourceState sourceState,
+            boolean bounded) {
+        this(metadata, topicConfigs, context, discoveryIntervalMillis, bounded);
         this.isRestored = true;
+        if (bounded && sourceState != null && sourceState.getPendingBatchSplits() != null) {
+            batchSnapshotCaptured = true;
+            // Flink restores the already assigned splits at the reader. Zeta returns them via
+            // addSplitsBack with their checkpointed positions before starting the enumerator.
+            sourceState
+                    .getAssignSplits()
+                    .forEach(split -> assignedSplit.put(split.getMessageQueue(), split.copy()));
+            sourceState
+                    .getPendingBatchSplits()
+                    .forEach(split -> pendingSplit.put(split.getMessageQueue(), split.copy()));
+        }
     }
 
     private static int getSplitOwner(MessageQueue messageQueue, int numReaders) {
@@ -142,6 +177,9 @@ public class RocketMqSourceSplitEnumerator
 
     @Override
     public void open() {
+        if (bounded) {
+            return;
+        }
         discoveryIntervalMillis =
                 discoveryIntervalMillis > 0
                         ? discoveryIntervalMillis
@@ -176,16 +214,17 @@ public class RocketMqSourceSplitEnumerator
     @Override
     public void run() throws Exception {
         synchronized (lock) {
-            fetchPendingPartitionSplit();
-            setPartitionStartOffset();
-            restoredSplits.clear();
-        }
-
-        synchronized (lock) {
-            assignSplit();
-        }
-
-        if (!initialized) {
+            if (!batchSnapshotCaptured) {
+                fetchPendingPartitionSplit();
+                setPartitionStartOffset();
+                restoredSplits.clear();
+            }
+            if (bounded) {
+                batchSnapshotCaptured = true;
+                context.registeredReaders().forEach(this::assignBoundedSplits);
+            } else {
+                assignSplit();
+            }
             initialized = true;
         }
     }
@@ -204,11 +243,22 @@ public class RocketMqSourceSplitEnumerator
     public void addSplitsBack(List<RocketMqSourceSplit> splits, int subtaskId) {
         if (!splits.isEmpty()) {
             synchronized (lock) {
+                if (bounded) {
+                    for (RocketMqSourceSplit split : splits) {
+                        MessageQueue queue = split.getMessageQueue();
+                        assignedSplit.remove(queue);
+                        pendingSplit.put(queue, split.copy());
+                        if (!batchSnapshotCaptured) {
+                            restoredSplits.add(queue);
+                        }
+                    }
+                    if (initialized && context.registeredReaders().contains(subtaskId)) {
+                        assignBoundedSplits(subtaskId);
+                    }
+                    return;
+                }
                 if (isRestored && !initialized) {
-                    // During checkpoint recovery the engine returns previously assigned splits
-                    // to the enumerator before run() is called. These splits already have the
-                    // correct startOffset from the checkpoint snapshot, so we must NOT call
-                    // convertToNextSplit() (which resets offset to the broker's latest value).
+                    // A restored split already carries the checkpoint position.
                     splits.forEach(
                             split -> {
                                 restoredSplits.add(split.getMessageQueue());
@@ -260,6 +310,14 @@ public class RocketMqSourceSplitEnumerator
 
     @Override
     public void registerReader(int subtaskId) {
+        if (bounded) {
+            synchronized (lock) {
+                if (initialized) {
+                    assignBoundedSplits(subtaskId);
+                }
+            }
+            return;
+        }
         if (!pendingSplit.isEmpty() && initialized) {
             assignSplit();
         }
@@ -268,6 +326,11 @@ public class RocketMqSourceSplitEnumerator
     @Override
     public RocketMqSourceState snapshotState(long checkpointId) throws Exception {
         synchronized (lock) {
+            if (batchSnapshotCaptured) {
+                return new RocketMqSourceState(
+                        new HashSet<>(assignedSplit.values()),
+                        new HashSet<>(pendingSplit.values()));
+            }
             return new RocketMqSourceState(new HashSet<>(assignedSplit.values()));
         }
     }
@@ -456,6 +519,28 @@ public class RocketMqSourceSplitEnumerator
             Collection<MessageQueue> messageQueues) {
         return RocketMqAdminUtil.currentOffsets(
                 metadata.getBaseConfig(), metadata.getTopics(), new HashSet<>(messageQueues));
+    }
+
+    /** Sends this reader's frozen ranges before signalling that no more assignments will arrive. */
+    private void assignBoundedSplits(int subtaskId) {
+        List<RocketMqSourceSplit> splits =
+                pendingSplit.values().stream()
+                        .filter(
+                                split ->
+                                        getSplitOwner(
+                                                        split.getMessageQueue(),
+                                                        context.currentParallelism())
+                                                == subtaskId)
+                        .collect(Collectors.toList());
+        if (!splits.isEmpty()) {
+            context.assignSplit(subtaskId, splits);
+            for (RocketMqSourceSplit split : splits) {
+                MessageQueue queue = split.getMessageQueue();
+                assignedSplit.put(queue, split);
+                pendingSplit.remove(queue);
+            }
+        }
+        context.signalNoMoreSplits(subtaskId);
     }
 
     private synchronized void assignSplit() {

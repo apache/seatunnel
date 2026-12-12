@@ -70,7 +70,7 @@ Start here:
 
 - [Contribute Transform-V2 Plugins](./contribute-transform-v2-guide.md)
 - [Transform Plugin System](../architecture/transform-plugin-system.md)
-- [Transforms Catalog](../transforms)
+- [Transforms Catalog](../transforms/overview.md)
 
 ### Performance Contribution
 
@@ -131,6 +131,16 @@ A contribution is much easier to review when it includes:
 - matching documentation updates in English and Chinese
 
 For code contributions, avoid mixing unrelated cleanup with the real fix.
+
+### Advisory review policy on `dev`
+
+The existing approval, `Build`, and merge queue rules continue to apply. The advisory `Review Policy` status reports whether two SeaTunnel Committers have approved the current PR head for a protected change. The status does not affect merge eligibility. It is published to PR heads, and the existing merge queue continues to use its own checks.
+
+Protected paths include production code and startup configuration for Zeta, Flink and Spark adapters and launchers, shared runtime APIs, selected read, write, recovery and commit paths in JDBC, Kafka, MySQL CDC, and the shared CDC and file modules. The PostgreSQL family includes PostgreSQL and openGauss CDC, the shared PostgreSQL CDC base, and the JDBC dialects and any catalogs for PostgreSQL (including legacy mode), openGauss, Kingbase, HighGo, Greenplum, CockroachDB, Aurora DSQL, and Redshift. ASF rulesets, CI workflows and actions, and the review policy files also count as protected. Ordinary connector changes, documentation, most tests, and the Zeta Web UI use the existing approval rule.
+
+The workflow uses the ASF-managed SeaTunnel Committer team to count approvals. Repository maintainers must configure the `REVIEW_POLICY_MEMBERS_TOKEN` Actions secret with read access to that team's membership for protected PRs to receive a count. A missing secret or inaccessible roster produces an unavailable report. To refresh any open `dev` PR, run **SeaTunnel review policy** with its PR number. The status is event-driven per PR head, so a change to the team membership alone does not re-evaluate an unchanged head: run that manual refresh for the affected open `dev` PRs after the Committer roster changes, otherwise the advisory count can keep reporting the earlier roster until the next review event.
+
+During the advisory rollout, check that a protected fork PR refreshes after approval and dismissal and that ordinary PRs remain under the existing rule. Refresh existing open PRs using the same workflow. Any future enforcement change needs separate validation of current approvals at merge time, including the merge queue and the project team's fallback.
 
 ## Understand Backend CI Coverage
 
