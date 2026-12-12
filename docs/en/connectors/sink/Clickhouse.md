@@ -84,7 +84,7 @@ Scalar `TIMESTAMP_TZ` values can be written to existing `DateTime` and `DateTime
 
 The sink uses explicit UTC conversions for these fields, including update and delete conditions. Inserts containing these fields use the driver's SQL-based batching instead of its binary input path. Inserts without these fields retain the existing path.
 
-Create the target table before running the job. Automatic table creation for `TIMESTAMP_TZ` and timezone-aware timestamps inside arrays or maps are not supported by this mapping.
+When the sink creates a table, scalar `TIMESTAMP_TZ` fields use `DateTime64(scale, 'UTC')`. The source column's scale must be between 0 and 9. The sink uses scale 9 when the source provides no scale. The generated column uses the selected `DateTime64` scale's supported range.
 
 ## Sink Options
 
@@ -97,7 +97,7 @@ Create the target table before running the job. Automatic table creation for `TI
 | password                              | String  | Yes      | -       | `ClickHouse` user password.                                                                                                                                                                                                                                                                                 |
 | clickhouse.config                     | Map     | No       |         | In addition to the above mandatory parameters that must be specified by `clickhouse-jdbc` , users can also specify multiple optional parameters, which cover all the [parameters](https://github.com/ClickHouse/clickhouse-jdbc/tree/master/clickhouse-client#configuration) provided by `clickhouse-jdbc`. |
 | bulk_size                             | int     | No       | 20000   | The number of rows written through [Clickhouse-jdbc](https://github.com/ClickHouse/clickhouse-jdbc) each time, the `default is 20000`.                                                                                                                                                                      |
-| split_mode                            | Boolean | No       | false   | Only applies when the target ClickHouse table uses the `Distributed` engine and `internal_replication` is `true`. SeaTunnel splits distributed-table writes and writes directly to each shard.                                                                                                               |
+| split_mode                            | Boolean | No       | false   | Only applies when the target ClickHouse table uses the `Distributed` engine. SeaTunnel splits distributed-table writes and writes directly to the shard-local table of one replica (`replica_num = 1`) of each shard. The connector does not verify the table layout: when a shard has multiple replicas that must stay consistent, the shard-local tables must be replicated (for example `ReplicatedMergeTree`) so that a direct write reaches the other replicas of the shard. `internal_replication` only controls how the `Distributed` engine forwards inserts; it is bypassed in `split_mode` and does not replicate a direct write to a shard-local table. Leave `split_mode` off when a shard has multiple replicas and its shard-local tables are not replicated; a shard with a single replica needs no replication. |
 | sharding_key                          | String  | No       | -       | Field used by the sharding algorithm when `split_mode=true`. If it is not configured, the target shard is selected randomly.                                                                                                                                                                                |
 | primary_key                           | String  | No       | -       | Primary key column list used to handle INSERT/UPDATE/DELETE changelog rows. Use commas for multiple columns, for example `id,name`.                                                                                                                                                                         |
 | support_upsert                        | Boolean | No       | false   | Whether to query by `primary_key` before writing and perform upsert-style writes.                                                                                                                                                                                                                           |
@@ -165,7 +165,7 @@ The connector will automatically retrieve the corresponding types from the upstr
 The following placeholders can be used:
 
 - `database`: Retrieves the database from the upstream schema.
-- `table_name`: Retrieves the table name from the upstream schema.
+- `table`: Retrieves the table name from the upstream schema. (`table_name` is a deprecated alias that still works.)
 - `rowtype_fields`: Retrieves all fields from the upstream schema and automatically maps them to Clickhouse field descriptions.
 - `rowtype_primary_key`: Retrieves the primary key from the upstream schema (this may be a list).
 - `rowtype_unique_key`: Retrieves the unique key from the upstream schema (this may be a list).

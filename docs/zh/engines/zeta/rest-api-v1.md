@@ -1109,7 +1109,7 @@ network:
 #### 响应大小限制
 
 读取日志文件时最多返回 `seatunnel.engine.http.log-response-max-size-mb` 大小的内容（默认 64 MB），
-规则与 [v2 接口](rest-api-v2.md#log-response-size-limit) 完全一致：超过限制的日志文件只返回末尾内容，
+规则与 [v2 接口](rest-api-v2.md#响应大小限制) 完全一致：超过限制的日志文件只返回末尾内容，
 并在响应开头附上一行截断提示。把该项设为 `0` 可恢复不限制读取。
 
 #### 例子

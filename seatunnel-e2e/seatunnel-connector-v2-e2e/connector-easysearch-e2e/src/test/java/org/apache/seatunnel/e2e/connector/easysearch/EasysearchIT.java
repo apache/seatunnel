@@ -328,6 +328,9 @@ public class EasysearchIT extends TestSuiteBase implements TestResource {
                 };
         List<String> documents = new ArrayList<>();
         ObjectMapper objectMapper = new ObjectMapper();
+        // 2^53 + 1 is not representable as a double, so the round trip only keeps it when the
+        // native response reaches the BIGINT column through its integral node instead of a double.
+        long bigintBoundary = 9007199254740993L;
         for (int i = 0; i < 100; i++) {
             Map<String, Object> doc = new HashMap<>();
             Object[] crow_values =
@@ -345,7 +348,7 @@ public class EasysearchIT extends TestSuiteBase implements TestResource {
                         Byte.parseByte("1"),
                         Short.parseShort("1"),
                         i,
-                        Long.parseLong("1"),
+                        i == 15 ? bigintBoundary : Long.parseLong("1"),
                         Float.parseFloat("1.1"),
                         Double.parseDouble("1.1"),
                         BigDecimal.valueOf(11, 1),
