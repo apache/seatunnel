@@ -98,7 +98,7 @@ SELECT MASK_HASH(phone) AS phone_hash FROM t
 
 ```DES_ENCRYPT(password, data) -> STRING```
 
-Encrypts `data` with DES (CBC/PKCS5Padding) using `password` (must be >= 8 chars). Returns versioned ciphertext containing a fresh per-value IV. See [incompatible changes](../introduction/concepts/incompatible-changes.md) for the format and migration requirements.
+Encrypts `data` with DES (CBC/PKCS5Padding) using `password` (must be >= 8 chars). Each actual evaluation returns versioned ciphertext with a fresh random IV. Calcite may reuse one result for identical expressions in the same row. See [incompatible changes](../introduction/concepts/incompatible-changes.md) for the format and migration requirements.
 
 Example:
 

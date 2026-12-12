@@ -44,7 +44,7 @@
 
 ### DES SQL 函数：包含逐值 IV 的版本化密文
 
-SQL/Zeta 和 Calcite 的 `DES_ENCRYPT` 现在返回 `STDES1:` 前缀，随后是拼接字节 `IV || ciphertext` 的标准 Base64 编码。解码后的前 8 字节是 IV，其余字节是 DES/CBC/PKCS5Padding 密文。每次调用生成新的随机 IV，同一密码加密相同内容将得到不同输出。`DES_DECRYPT` 同时读取新格式和历史 Base64 密文；旧运行时无法解密新输出。
+SQL/Zeta 和 Calcite 的 `DES_ENCRYPT` 现在返回 `STDES1:` 前缀，随后是拼接字节 `IV || ciphertext` 的标准 Base64 编码。解码后的前 8 字节是 IV，其余字节是 DES/CBC/PKCS5Padding 密文。每次实际求值都会生成随机 IV。Calcite 可能在同一行内复用相同表达式的求值结果，请勿依赖重复投影产生不同密文。`DES_DECRYPT` 同时读取新格式和历史 Base64 密文；旧运行时无法解密新输出。
 
 升级写入端前，请先升级所有读取端（包括 SeaTunnel 外部的消费者），并为前缀和 IV 预留足够的目标字段长度。不要将密文用作确定性的关联键、去重键或重放标识。已有密文不会自动改写。加密异常现在直接失败，不再返回未加密输入；格式错误的版本化密文也会失败，不再返回输入值。旧格式无效密文的处理方式保持不变。
 
