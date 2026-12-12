@@ -34,9 +34,14 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.transform.SeaTunnelMapTransform;
 import org.apache.seatunnel.common.utils.SerializationUtils;
 import org.apache.seatunnel.transform.exception.TransformException;
+import org.apache.seatunnel.transform.nlpmodel.ModelInvocationErrorType;
+import org.apache.seatunnel.transform.nlpmodel.ModelInvocationException;
+import org.apache.seatunnel.transform.nlpmodel.llm.LLMDiagnostics;
 import org.apache.seatunnel.transform.nlpmodel.llm.LLMTransform;
 import org.apache.seatunnel.transform.nlpmodel.llm.LLMTransformFactory;
 import org.apache.seatunnel.transform.nlpmodel.llm.remote.Model;
+
+import org.apache.http.conn.ConnectTimeoutException;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
@@ -342,6 +347,34 @@ class LLMBooleanOutputTest {
     }
 
     @Test
+    void reportsSafeInitializationHints() {
+        configureOverride("model_provider", "QIANFAN");
+        RuntimeException unsupported =
+                Assertions.assertThrows(RuntimeException.class, transform::open);
+        Assertions.assertTrue(unsupported.getMessage().contains("Unsupported model provider"));
+        assertSafe(unsupported, "test-key");
+
+        configureOverride("model_provider", "CUSTOM");
+        RuntimeException missing = Assertions.assertThrows(RuntimeException.class, transform::open);
+        Assertions.assertTrue(missing.getMessage().contains("custom_config"));
+        assertSafe(missing, "test-key");
+        Assertions.assertEquals(0, server.getRequestCount());
+    }
+
+    @Test
+    void reportsConnectTimeoutWithoutTheEndpoint() {
+        ModelInvocationException sanitized =
+                LLMDiagnostics.sanitize(
+                        new ConnectTimeoutException("private-endpoint"),
+                        "OPENAI",
+                        "test-model",
+                        ModelInvocationErrorType.UNKNOWN_REMOTE_ERROR);
+        Assertions.assertEquals(ModelInvocationErrorType.TIMEOUT, sanitized.getErrorType());
+        Assertions.assertFalse(sanitized.isRetryable());
+        assertSafe(sanitized, "private-endpoint");
+    }
+
+    @Test
     void initializationDoesNotExposeInvalidProjection() {
         configureOverride(
                 "inference_columns", Collections.singletonList("private-projection-marker"));
@@ -364,16 +397,16 @@ class LLMBooleanOutputTest {
         Assertions.assertTrue(stack.toString().contains("CONFIGURATION_ERROR"), stack.toString());
     }
 
-    @Test
-    void customAuthorizationCredentialIsNotEchoedAsModelMetadata() {
+    @ParameterizedTest
+    @ValueSource(strings = {"Bearer private-credential-marker", "token=private-credential-marker"})
+    void customAuthorizationCredentialIsNotEchoedAsModelMetadata(String authorization) {
         TableTransformFactoryContext context = configuration("STRING", false, true);
         Map<String, Object> options = new HashMap<>(context.getOptions().getSourceMap());
         options.put("model", "private-credential-marker");
         Map<String, Object> custom =
                 new HashMap<>((Map<String, Object>) options.get("custom_config"));
         custom.put(
-                "custom_request_headers",
-                Collections.singletonMap("Authorization", "Bearer private-credential-marker"));
+                "custom_request_headers", Collections.singletonMap("Authorization", authorization));
         options.put("custom_config", custom);
         transform =
                 new LLMTransform(
@@ -417,7 +450,11 @@ class LLMBooleanOutputTest {
             Assertions.assertFalse(stack.toString().contains(marker), stack.toString());
         }
         Assertions.assertTrue(stack.toString().contains("provider="), stack.toString());
-        Assertions.assertTrue(stack.toString().contains("model=test-model"), stack.toString());
+        String expectedModel =
+                stack.toString().contains("provider=CUSTOM")
+                        ? "model=[omitted]"
+                        : "model=test-model";
+        Assertions.assertTrue(stack.toString().contains(expectedModel), stack.toString());
     }
 
     @Test

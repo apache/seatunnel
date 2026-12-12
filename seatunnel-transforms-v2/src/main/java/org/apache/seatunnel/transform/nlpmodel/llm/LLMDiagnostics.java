@@ -20,6 +20,8 @@ package org.apache.seatunnel.transform.nlpmodel.llm;
 import org.apache.seatunnel.transform.nlpmodel.ModelInvocationErrorType;
 import org.apache.seatunnel.transform.nlpmodel.ModelInvocationException;
 
+import org.apache.http.conn.ConnectTimeoutException;
+
 import java.net.SocketTimeoutException;
 import java.util.regex.Pattern;
 
@@ -30,11 +32,21 @@ public final class LLMDiagnostics {
 
     private LLMDiagnostics() {}
 
+    /**
+     * Builds a cause-free diagnostic from a trusted provider name and a credential-free model id.
+     * Preserves typed failure metadata over the fallback and discards nested and suppressed errors.
+     */
     public static ModelInvocationException sanitize(
             Exception failure, String provider, String model, ModelInvocationErrorType fallback) {
         return sanitize(failure, provider, model, fallback, null);
     }
 
+    /**
+     * Uses the supplied HTTP status and fallback category for untyped failures, classifying socket
+     * and connect timeouts separately. A typed failure supplies its own category, status and retry
+     * flag. Callers must supply safe provider and model metadata. Causes and suppressed exceptions
+     * are never copied.
+     */
     public static ModelInvocationException sanitize(
             Exception failure,
             String provider,
@@ -49,7 +61,8 @@ public final class LLMDiagnostics {
             type = invocation.getErrorType();
             status = invocation.getHttpStatus();
             retryable = invocation.isRetryable();
-        } else if (failure instanceof SocketTimeoutException) {
+        } else if (failure instanceof SocketTimeoutException
+                || failure instanceof ConnectTimeoutException) {
             type = ModelInvocationErrorType.TIMEOUT;
         }
         // Even a typed failure may carry unsafe causes or suppressed cleanup exceptions.

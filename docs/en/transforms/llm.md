@@ -200,6 +200,7 @@ Diagnostics retain safe metadata such as `provider`, a validated model identifie
 `errorType`, and `httpStatus` when available. For example, an HTTP 503 failure includes
 `provider=OPENAI, model=test-model, errorType=TEMPORARY_REMOTE_ERROR` and `httpStatus=503`.
 Invalid or overly long model identifiers are not echoed verbatim.
+For `CUSTOM`, diagnostics always omit the model identifier because arbitrary request headers and parameters may contain credentials.
 
 Successful output, configuration options, and LLM invocation attempt behavior are
 unchanged. Error classification does not add retries. Update monitoring that relied

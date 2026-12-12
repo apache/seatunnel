@@ -189,6 +189,7 @@ transform {
 `errorType` 以及可用时的 `httpStatus` 等安全元数据。例如，HTTP 503 失败包含
 `provider=OPENAI, model=test-model, errorType=TEMPORARY_REMOTE_ERROR` 和 `httpStatus=503`。
 无效或过长的模型标识符不会原样输出。
+使用 `CUSTOM` 时，请求头和参数可能包含凭据，因此诊断信息始终省略模型标识符。
 
 成功输出、配置选项及 LLM 调用尝试行为保持不变，错误分类不会新增重试。
 依赖原始响应文本或嵌套异常消息的监控应改为使用安全元数据。

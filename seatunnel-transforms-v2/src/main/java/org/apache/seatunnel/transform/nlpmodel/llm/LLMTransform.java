@@ -43,7 +43,6 @@ import lombok.SneakyThrows;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import java.util.Map;
 
 public class LLMTransform extends SingleFieldOutputTransform {
     // Implicit UID at 8bea8c681cacccbd99fa642ca0853718980b9234, before strictBooleanOutput.
@@ -205,37 +204,27 @@ public class LLMTransform extends SingleFieldOutputTransform {
 
     private RuntimeException inferenceFailure(
             Exception failure, ModelInvocationErrorType fallback) {
+        boolean initializing = fallback == ModelInvocationErrorType.CONFIGURATION_ERROR;
+        String message = initializing ? "LLM initialization failed" : "LLM inference failed";
         String providerName = "UNKNOWN";
         String modelName = null;
         try {
             ModelProvider provider = config.get(ModelTransformConfig.MODEL_PROVIDER);
             providerName = provider.name();
-            modelName = config.getOptional(LLMTransformConfig.MODEL).orElse(null);
-            String apiKey = config.getOptional(LLMTransformConfig.API_KEY).orElse(null);
-            if (containsCredential(modelName, apiKey)) {
-                modelName = null;
+            if (initializing && provider == ModelProvider.QIANFAN) {
+                message = "LLM initialization failed: Unsupported model provider";
+            } else if (initializing
+                    && provider == ModelProvider.CUSTOM
+                    && !config.getOptional(ModelTransformConfig.CustomRequestConfig.CUSTOM_CONFIG)
+                            .isPresent()) {
+                message = "LLM initialization failed: CUSTOM requires custom_config";
             }
-            if (provider == ModelProvider.CUSTOM && modelName != null) {
-                ReadonlyConfig custom =
-                        config.getOptional(ModelTransformConfig.CustomRequestConfig.CUSTOM_CONFIG)
-                                .map(ReadonlyConfig::fromMap)
-                                .orElse(null);
-                if (custom != null) {
-                    Map<String, String> headers =
-                            custom.getOptional(
-                                            ModelTransformConfig.CustomRequestConfig
-                                                    .CUSTOM_REQUEST_HEADERS)
-                                    .orElse(Collections.emptyMap());
-                    for (String value : headers.values()) {
-                        if (value == null) {
-                            continue;
-                        }
-                        for (String part : value.split("\\s+")) {
-                            if (containsCredential(modelName, part)) {
-                                modelName = null;
-                            }
-                        }
-                    }
+            // A custom provider accepts arbitrary authentication headers and request parameters.
+            if (provider != ModelProvider.CUSTOM) {
+                modelName = config.getOptional(LLMTransformConfig.MODEL).orElse(null);
+                String apiKey = config.getOptional(LLMTransformConfig.API_KEY).orElse(null);
+                if (containsCredential(modelName, apiKey)) {
+                    modelName = null;
                 }
             }
         } catch (Exception ignored) {
@@ -243,8 +232,7 @@ public class LLMTransform extends SingleFieldOutputTransform {
             modelName = null;
         }
         return new RuntimeException(
-                "LLM inference failed",
-                LLMDiagnostics.sanitize(failure, providerName, modelName, fallback));
+                message, LLMDiagnostics.sanitize(failure, providerName, modelName, fallback));
     }
 
     private static boolean containsCredential(String modelName, String credential) {
