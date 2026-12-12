@@ -1073,10 +1073,6 @@ sink {
 `access_key_id`, `secret_access_key`, and `region` to generate the IAM token it supplies as the JDBC password.
 Leave `is_exactly_once` at its default of `false` because Aurora DSQL does not support XA.
 
-### multi_table_sink_replica [int]
-
-The replica number of the multi-table sink writer. Must be at least 1. The default value is `1`.
-
 ## Troubleshooting
 
 ### Does JDBC Sink support automatic table creation?

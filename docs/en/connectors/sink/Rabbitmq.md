@@ -49,7 +49,7 @@ using the standard AMQP recovery options (`network_recovery_interval`,
 | durable                    | boolean | no       | true          | Whether the queue survives a server restart. Used when the connector declares the target queue.                             |
 | exclusive                  | boolean | no       | false         | Whether the queue is used only by the current connection and is deleted when the connection closes.                         |
 | auto_delete                | boolean | no       | false         | Whether the queue is deleted automatically when the last consumer unsubscribes.                                             |
-| format | string | no | json | The message payload format: `json` or `protobuf`. |
+| format | enum | no | json | The message payload format: `json` or `protobuf`. |
 | protobuf_schema | string | no | - | Protobuf schema used when `format` is `protobuf`. |
 | protobuf_message_name | string | no | - | Protobuf message name used when `format` is `protobuf`. |
 | uri | string | no | - | Legacy alias for `url`; configure only one. |
@@ -96,7 +96,7 @@ When `url` uses an `amqps://` URI, the broker certificate is verified against th
 
 the queue to write the message to. The value must not be empty or whitespace-only. If `routing_key` is not configured, the connector publishes messages to this queue through the default exchange.
 
-### format [string]
+### format [enum]
 
 The message payload format. Supported values are `json` and `protobuf`. The default value is `json`.
 
