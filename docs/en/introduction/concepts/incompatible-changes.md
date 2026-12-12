@@ -114,6 +114,20 @@ for connector requirements and the restrictions on shared physical destinations.
   - **Impact**: A dataset created by this version has an `int64` column where an earlier version created `int32`. A dataset that already exists keeps its column types, because the sink writes to the schema it finds, so its `int32` column still wraps large values.
   - **Migration Guide**: No configuration change is needed. If a consumer expects `int32` for these columns, update it to read `int64`. To store large values in a dataset created by an earlier version, recreate the dataset and write the rows again from the source.
 
+### Embedding: honor provider Retry-After without retrying early
+
+- **Affected jobs**: `Embedding` transforms using `OPENAI`, `DOUBAO`, `QIANFAN`, `ZHIPU`, or `CUSTOM`
+  with `model_retry_max_attempts > 1` and a retryable HTTP embedding invocation response carrying a valid `Retry-After` header.
+- **Behavior change**: SeaTunnel now waits for the longer of local backoff and the provider delay
+  (integer seconds or HTTP-date). If the provider delay exceeds a positive `model_retry_max_backoff_ms`,
+  the invocation fails without retrying, rather than retrying before the provider permits it.
+  Missing or malformed headers retain the local backoff behavior.
+- **Migration**: allow for longer waits when retries are enabled. Raise `model_retry_max_backoff_ms`
+  to accommodate the provider's delay, or set it to `0` to remove the limit. With `0`, local backoff
+  remains `model_retry_backoff_ms`. No option names or defaults change; the default single attempt
+  and SDK-managed `AMAZON` Bedrock HTTP retries are unchanged. Qianfan constructor-time OAuth token
+  acquisition does not gain retries.
+
 ### Databend: BINARY and VARBINARY columns are read and written as bytes
 
 - **Behavior change: a Databend `BINARY` or `VARBINARY` column is `BYTES` in the job, and the sink writes a `BYTES` value as its bytes**
