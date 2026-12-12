@@ -19,20 +19,27 @@ package org.apache.seatunnel.connectors.seatunnel.kafka.source;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.serialization.DeserializationSchema;
+import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
+import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.format.avro.AvroDeserializationSchema;
 import org.apache.seatunnel.format.avro.AvroFormatOptions;
 import org.apache.seatunnel.format.avro.AvroSerializationSchema;
 import org.apache.seatunnel.format.json.debezium.DebeziumJsonDeserializationSchemaDispatcher;
 
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.common.TopicPartition;
+
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -43,7 +50,9 @@ import static org.apache.seatunnel.api.options.ConnectorCommonOptions.DATABASE_N
 import static org.apache.seatunnel.api.options.ConnectorCommonOptions.SCHEMA_NAME;
 import static org.apache.seatunnel.api.options.ConnectorCommonOptions.TABLE_NAME;
 import static org.apache.seatunnel.api.options.table.TableIdentifierOptions.TABLE;
+import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSourceOptions.DEBEZIUM_RECORD_INCLUDE_SCHEMA;
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSourceOptions.DEBEZIUM_RECORD_TABLE_FILTER;
+import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSourceOptions.MESSAGE_FORMAT_ERROR_HANDLE_WAY_OPTION;
 
 public class KafkaSourceConfigTest {
 
@@ -357,5 +366,252 @@ public class KafkaSourceConfigTest {
         Assertions.assertEquals(1, row.getField(rowType.indexOf("id")));
         Assertions.assertEquals(
                 42, ((SeaTunnelRow) row.getField(rowType.indexOf("payload"))).getField(0));
+    }
+
+    /** CDC JSON formats whose deserializer owns an ignore-parse-errors switch. */
+    private static final List<String> CDC_FORMATS =
+            Arrays.asList("canal_json", "ogg_json", "maxwell_json", "debezium_json");
+
+    private static final byte[] NOT_JSON = "{not json".getBytes(StandardCharsets.UTF_8);
+
+    @Test
+    void testCdcFormatDeserializersSurfaceParseErrors() throws IOException {
+        for (String format : CDC_FORMATS) {
+            for (String errorHandleWay : Arrays.asList(null, "fail", "skip")) {
+                DeserializationSchema<SeaTunnelRow> schema =
+                        cdcConfig(format, errorHandleWay, false)
+                                .getMapMetadata()
+                                .get(TablePath.of("test"))
+                                .getDeserializationSchema();
+                String label = format + " / " + errorHandleWay;
+                RowCollector collector = new RowCollector();
+                Assertions.assertThrows(
+                        SeaTunnelRuntimeException.class,
+                        () -> schema.deserialize(NOT_JSON, collector),
+                        label + ": malformed JSON must reach the emitter");
+                Assertions.assertThrows(
+                        SeaTunnelRuntimeException.class,
+                        () -> schema.deserialize(unknownOperation(format), collector),
+                        label + ": unknown operation must reach the emitter");
+                Assertions.assertTrue(collector.rows.isEmpty(), label);
+                schema.deserialize(insert(format), collector);
+                Assertions.assertEquals(1, collector.rows.size(), label);
+                Assertions.assertEquals(1, collector.rows.get(0).getField(0), label);
+                Assertions.assertEquals("a", collector.rows.get(0).getField(1), label);
+            }
+        }
+    }
+
+    @Test
+    void testFormatErrorHandleWayFailRejectsMalformedCdcMessages() {
+        for (String format : CDC_FORMATS) {
+            for (String errorHandleWay : Arrays.asList(null, "fail")) {
+                KafkaSourceConfig config = cdcConfig(format, errorHandleWay, false);
+                String label = format + " / " + errorHandleWay;
+                RowCollector collector = new RowCollector();
+                KafkaSourceSplitState state = emitterState();
+                Assertions.assertThrows(
+                        SeaTunnelRuntimeException.class,
+                        () -> emit(config, 7L, NOT_JSON, collector, state),
+                        label);
+                Assertions.assertThrows(
+                        SeaTunnelRuntimeException.class,
+                        () -> emit(config, 8L, unknownOperation(format), collector, state),
+                        label);
+                Assertions.assertTrue(collector.rows.isEmpty(), label);
+                Assertions.assertEquals(
+                        -1L, state.getCurrentOffset(), label + ": offset not advanced");
+            }
+        }
+    }
+
+    @Test
+    void testFormatErrorHandleWaySkipDropsMalformedCdcMessages() throws Exception {
+        for (String format : CDC_FORMATS) {
+            KafkaSourceConfig config = cdcConfig(format, "skip", false);
+            RowCollector collector = new RowCollector();
+            KafkaSourceSplitState state = emitterState();
+            emit(config, 7L, NOT_JSON, collector, state);
+            Assertions.assertEquals(
+                    8L, state.getCurrentOffset(), format + ": skipped offset advanced");
+            emit(config, 8L, unknownOperation(format), collector, state);
+            Assertions.assertTrue(collector.rows.isEmpty(), format + ": bad messages are dropped");
+            emit(config, 9L, insert(format), collector, state);
+            Assertions.assertEquals(1, collector.rows.size(), format + ": good message still read");
+            Assertions.assertEquals(10L, state.getCurrentOffset(), format);
+        }
+    }
+
+    @Test
+    void testFormatErrorHandleWayAppliesToDebeziumTableFilterDispatcher() throws Exception {
+        KafkaSourceConfig failing = cdcConfig("debezium_json", null, true);
+        Assertions.assertTrue(
+                ((KafkaEventTimeDeserializationSchema)
+                                        failing.getMapMetadata()
+                                                .get(TablePath.of("test"))
+                                                .getDeserializationSchema())
+                                .getDelegate()
+                        instanceof DebeziumJsonDeserializationSchemaDispatcher);
+        Assertions.assertThrows(
+                SeaTunnelRuntimeException.class,
+                () -> emit(failing, 1L, NOT_JSON, new RowCollector(), emitterState()));
+        Assertions.assertThrows(
+                SeaTunnelRuntimeException.class,
+                () ->
+                        emit(
+                                failing,
+                                1L,
+                                unknownOperation("debezium_json"),
+                                new RowCollector(),
+                                emitterState()));
+
+        KafkaSourceConfig skipping = cdcConfig("debezium_json", "skip", true);
+        RowCollector collector = new RowCollector();
+        KafkaSourceSplitState state = emitterState();
+        emit(skipping, 1L, NOT_JSON, collector, state);
+        emit(skipping, 2L, unknownOperation("debezium_json"), collector, state);
+        Assertions.assertTrue(collector.rows.isEmpty());
+        emit(skipping, 3L, insert("debezium_json"), collector, state);
+        Assertions.assertEquals(1, collector.rows.size());
+        Assertions.assertEquals(4L, state.getCurrentOffset());
+    }
+
+    @Test
+    void strictDebeziumFilterSkipsTablelessLogicalMessageThenEmitsNextRow() throws Exception {
+        KafkaSourceConfig config = cdcConfig("debezium_json", null, true);
+        RowCollector collector = new RowCollector();
+        KafkaSourceSplitState state = emitterState();
+        emit(
+                config,
+                6L,
+                bytes(
+                        "{\"op\":\"m\",\"source\":{\"connector\":\"postgresql\",\"schema\":null,\"table\":null}}"),
+                collector,
+                state);
+        Assertions.assertTrue(collector.rows.isEmpty());
+        Assertions.assertEquals(7L, state.getCurrentOffset());
+        emit(config, 7L, insert("debezium_json"), collector, state);
+        Assertions.assertEquals(1, collector.rows.size());
+        Assertions.assertEquals(8L, state.getCurrentOffset());
+        Assertions.assertThrows(
+                SeaTunnelRuntimeException.class,
+                () ->
+                        emit(
+                                config,
+                                8L,
+                                bytes(
+                                        "{\"op\":\"c\",\"source\":{\"connector\":\"postgresql\"},\"after\":{\"id\":2}}"),
+                                collector,
+                                state));
+        Assertions.assertEquals(8L, state.getCurrentOffset());
+        Assertions.assertEquals(1, collector.rows.size());
+    }
+
+    private static KafkaSourceConfig cdcConfig(
+            String format, String errorHandleWay, boolean debeziumTableFilter) {
+        Map<String, Object> fields = new LinkedHashMap<>();
+        fields.put("id", "int");
+        fields.put("name", "string");
+        Map<String, Object> schema = new HashMap<>();
+        schema.put("fields", fields);
+
+        Map<String, Object> configMap = new HashMap<>();
+        configMap.put("bootstrap.servers", "localhost:9092");
+        configMap.put("topic", "test");
+        configMap.put("schema", schema);
+        configMap.put("format", format);
+        configMap.put(DEBEZIUM_RECORD_INCLUDE_SCHEMA.key(), false);
+        if (errorHandleWay != null) {
+            configMap.put(MESSAGE_FORMAT_ERROR_HANDLE_WAY_OPTION.key(), errorHandleWay);
+        }
+        if (debeziumTableFilter) {
+            Map<String, Object> filter = new HashMap<>();
+            filter.put(DATABASE_NAME.key(), "db");
+            filter.put(TABLE_NAME.key(), "t");
+            configMap.put(DEBEZIUM_RECORD_TABLE_FILTER.key(), filter);
+        }
+        return new KafkaSourceConfig(ReadonlyConfig.fromMap(configMap));
+    }
+
+    /** Runs one record through {@link KafkaRecordEmitter} exactly as the source reader does. */
+    private static void emit(
+            KafkaSourceConfig config,
+            long offset,
+            byte[] value,
+            RowCollector collector,
+            KafkaSourceSplitState state)
+            throws Exception {
+        KafkaRecordEmitter emitter =
+                new KafkaRecordEmitter(
+                        config.getMapMetadata(), config.getMessageFormatErrorHandleWay());
+        emitter.emitRecord(new ConsumerRecord<>("test", 0, offset, null, value), collector, state);
+    }
+
+    private static KafkaSourceSplitState emitterState() {
+        return new KafkaSourceSplitState(
+                new KafkaSourceSplit(TablePath.of("test"), new TopicPartition("test", 0)));
+    }
+
+    private static byte[] insert(String format) {
+        switch (format) {
+            case "canal_json":
+                return bytes(
+                        "{\"data\":[{\"id\":1,\"name\":\"a\"}],\"database\":\"db\",\"table\":\"t\","
+                                + "\"type\":\"INSERT\",\"ts\":1,\"isDdl\":false,\"old\":null}");
+            case "ogg_json":
+                return bytes(
+                        "{\"table\":\"DB.T\",\"op_type\":\"I\",\"op_ts\":\"2020-05-13 15:40:07.000000\","
+                                + "\"after\":{\"id\":1,\"name\":\"a\"}}");
+            case "maxwell_json":
+                return bytes(
+                        "{\"database\":\"db\",\"table\":\"t\",\"type\":\"insert\",\"ts\":1,"
+                                + "\"data\":{\"id\":1,\"name\":\"a\"}}");
+            case "debezium_json":
+                return bytes(
+                        "{\"before\":null,\"after\":{\"id\":1,\"name\":\"a\"},"
+                                + "\"source\":{\"connector\":\"mysql\",\"db\":\"db\",\"table\":\"t\"},"
+                                + "\"op\":\"c\",\"ts_ms\":1}");
+            default:
+                throw new IllegalArgumentException(format);
+        }
+    }
+
+    private static byte[] unknownOperation(String format) {
+        switch (format) {
+            case "canal_json":
+                return bytes(
+                        "{\"data\":[{\"id\":1,\"name\":\"a\"}],\"database\":\"db\",\"table\":\"t\","
+                                + "\"type\":\"XX\",\"isDdl\":false}");
+            case "ogg_json":
+                return bytes("{\"table\":\"DB.T\",\"op_type\":\"X\",\"after\":{\"id\":1}}");
+            case "maxwell_json":
+                return bytes(
+                        "{\"database\":\"db\",\"table\":\"t\",\"type\":\"bogus\",\"data\":{\"id\":1}}");
+            case "debezium_json":
+                return bytes(
+                        "{\"after\":{\"id\":1,\"name\":\"a\"},"
+                                + "\"source\":{\"connector\":\"mysql\",\"db\":\"db\",\"table\":\"t\"},"
+                                + "\"op\":\"x\"}");
+            default:
+                throw new IllegalArgumentException(format);
+        }
+    }
+
+    private static byte[] bytes(String json) {
+        return json.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static class RowCollector implements Collector<SeaTunnelRow> {
+        private final List<SeaTunnelRow> rows = new ArrayList<>();
+
+        @Override
+        public void collect(SeaTunnelRow record) {
+            rows.add(record);
+        }
+
+        @Override
+        public Object getCheckpointLock() {
+            return this;
+        }
     }
 }

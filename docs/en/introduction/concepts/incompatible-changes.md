@@ -5,6 +5,13 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Kafka source: `format_error_handle_way` now applies to Canal, Ogg, Maxwell and Debezium JSON
+
+- **Affected component**: `connector-kafka` source with `format` set to `canal_json`, `ogg_json`, `maxwell_json` or `debezium_json`.
+- **Description**: The deserializers of these four formats were created with parse errors always ignored, so `format_error_handle_way` had no effect on them and its default `fail` behaved as `skip`: a message that could not be parsed, or carried an unknown operation type, was dropped without a log line. The deserializers no longer swallow such messages; the Kafka source applies the option itself, as it already did for `json` and `text`. Messages that carry no row image are not parse errors and produce no rows: Canal DDL events (`"isDdl": true`), Maxwell `bootstrap-start`, `bootstrap-complete` and DDL types, Ogg `T` and Debezium `t` and `m`. Maxwell `bootstrap-insert` rows, which were dropped before, are now read as inserts.
+- **Impact**: With the default `format_error_handle_way = fail`, a job reading one of these formats now fails on the first message it cannot parse, and the error names the message, instead of silently losing it. With `skip`, the message is dropped and logged at WARN with its topic, partition, offset and content (rows already emitted from a multi-row Canal batch before the failing row are not retracted); previously a message whose JSON parsed but whose field could not be converted was kept with that field set to `null`, and a message that could not be parsed at all was dropped without a log line.
+- **Migration Guide**: To keep dropping unparseable messages, set `format_error_handle_way = skip` on the Kafka source. (#13722)
+
 ### HTTP Source pagination with empty and multiline responses
 
 - Successful empty responses, including HTTP 200 with no body and HTTP 204, now update pagination even when `enable_multi_lines = false`. Previously, an empty body skipped the pagination state update and could keep the request loop running. An empty response now ends `PageNumber` pagination with an unknown total (`pageing.total_page_size = 0`) and ends `Cursor` pagination because it has no next cursor. A positive `pageing.total_page_size` still makes `PageNumber` continue through empty intermediate pages to the configured final page.

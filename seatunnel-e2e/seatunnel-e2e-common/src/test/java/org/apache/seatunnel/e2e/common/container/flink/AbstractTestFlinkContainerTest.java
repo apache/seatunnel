@@ -23,13 +23,52 @@ import org.mockito.Mockito;
 import org.testcontainers.containers.Container;
 import org.testcontainers.containers.GenericContainer;
 
+import com.sun.net.httpserver.HttpServer;
+
 import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeoutException;
 
 class AbstractTestFlinkContainerTest {
+
+    @Test
+    void readsExceptionsForTheJobReportedByThisInvocation() throws Exception {
+        String jobId = "1234567890abcdef1234567890abcdef";
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext(
+                "/jobs/" + jobId + "/exceptions",
+                exchange -> {
+                    byte[] failure =
+                            "{\"root-exception\":\"COMMON-02 Canal JSON\"}"
+                                    .getBytes(StandardCharsets.UTF_8);
+                    exchange.sendResponseHeaders(200, failure.length);
+                    try (var response = exchange.getResponseBody()) {
+                        response.write(failure);
+                    }
+                });
+        server.start();
+        try {
+            GenericContainer<?> jobManager = runningContainer();
+            Mockito.when(jobManager.getHost()).thenReturn("127.0.0.1");
+            Mockito.when(jobManager.getMappedPort(8081)).thenReturn(server.getAddress().getPort());
+            TestFlinkContainer container = new TestFlinkContainer(jobManager, runningContainer());
+            Container.ExecResult result = execResult(1);
+            Mockito.when(result.getStdout())
+                    .thenReturn("Job has been submitted with JobID " + jobId);
+            Mockito.when(result.getStderr()).thenReturn("");
+            Assertions.assertTrue(
+                    container.getJobExceptions(result).contains("COMMON-02 Canal JSON"));
+            Mockito.when(result.getStdout()).thenReturn("");
+            Assertions.assertThrows(
+                    IllegalStateException.class, () -> container.getJobExceptions(result));
+        } finally {
+            server.stop(0);
+        }
+    }
 
     /** Generous host-side budget for the whole timeout path; the stubbed deadlines are 200 ms. */
     private static final Duration TEST_BUDGET = Duration.ofSeconds(10);
