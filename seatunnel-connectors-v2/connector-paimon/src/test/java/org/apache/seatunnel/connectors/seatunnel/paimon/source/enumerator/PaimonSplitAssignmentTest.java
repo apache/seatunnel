@@ -38,13 +38,15 @@ import org.apache.paimon.table.sink.BatchWriteBuilder;
 import org.apache.paimon.table.source.DataSplit;
 import org.apache.paimon.table.source.ReadBuilder;
 import org.apache.paimon.types.DataTypes;
+import org.apache.paimon.utils.ManifestReadThreadPool;
 
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -54,6 +56,12 @@ import java.util.Collections;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Properties;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RunnableFuture;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -71,8 +79,9 @@ class PaimonSplitAssignmentTest {
     @TempDir private Path directory;
 
     @ParameterizedTest
-    @ValueSource(ints = {1, 2})
-    void independentJvmPlansAssignEveryRowExactlyOnce(int parallelism) throws Exception {
+    @CsvSource({"1, false", "2, false", "1, true", "2, true"})
+    void independentJvmPlansAssignEveryRowExactlyOnce(int parallelism, boolean reverseCompletion)
+            throws Exception {
         Path warehouse = directory.resolve("warehouse");
         try (Catalog catalog = openCatalog(warehouse.toString())) {
             catalog.createDatabase("default", false);
@@ -84,18 +93,22 @@ class PaimonSplitAssignmentTest {
                             .partitionKeys("part")
                             .option("bucket", "-1")
                             .option("file.format", "avro")
+                            .option("manifest.target-file-size", "1 b")
+                            .option("manifest.merge-min-count", "1000")
                             .build(),
                     false);
             FileStoreTable table =
                     (FileStoreTable)
                             catalog.getTable(Identifier.create("default", "split_assignment"));
-            BatchWriteBuilder builder = table.newBatchWriteBuilder();
-            try (BatchTableWrite writer = builder.newWrite();
-                    BatchTableCommit commit = builder.newCommit()) {
-                for (int id = 0; id < 64; id++) {
-                    writer.write(GenericRow.of(id, id % 8));
+            for (int batch = 0; batch < 4; batch++) {
+                BatchWriteBuilder builder = table.newBatchWriteBuilder();
+                try (BatchTableWrite writer = builder.newWrite();
+                        BatchTableCommit commit = builder.newCommit()) {
+                    for (int id = batch * 16; id < (batch + 1) * 16; id++) {
+                        writer.write(GenericRow.of(id, id % 8));
+                    }
+                    commit.commit(writer.prepareCommit());
                 }
-                commit.commit(writer.prepareCommit());
             }
         }
 
@@ -116,7 +129,9 @@ class PaimonSplitAssignmentTest {
                                     warehouse.toString(),
                                     Integer.toString(reader),
                                     result.toString(),
-                                    Integer.toString(parallelism))
+                                    Integer.toString(parallelism),
+                                    Boolean.toString(
+                                            reverseCompletion && reader == parallelism - 1))
                             .redirectErrorStream(true)
                             .redirectOutput(log.toFile())
                             .start();
@@ -171,11 +186,62 @@ class PaimonSplitAssignmentTest {
         return CatalogFactory.createCatalog(CatalogContext.create(options));
     }
 
+    /**
+     * Completes submitted task pairs backwards; a final unpaired task runs when awaited. Paimon
+     * 1.1.1's AbstractFileStoreScan uses ManifestReadThreadPool.randomlyExecuteSequentialReturn,
+     * which retains submission order even when manifest tasks complete out of order. The real
+     * SnapshotReaderImpl then groups files with insertion-ordered maps before generating splits.
+     * This tests that concrete fixed-snapshot path, not arbitrary permutations of finished plans.
+     */
+    private static class ReversedCompletionExecutor extends ThreadPoolExecutor {
+        private Runnable pending;
+        private int reversedPairs;
+
+        ReversedCompletionExecutor() {
+            super(1, Integer.MAX_VALUE, 0, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+        }
+
+        @Override
+        public void execute(Runnable task) {
+            if (pending == null) {
+                pending = task;
+            } else {
+                Runnable first = pending;
+                pending = null;
+                task.run();
+                first.run();
+                reversedPairs++;
+            }
+        }
+
+        @Override
+        protected <T> RunnableFuture<T> newTaskFor(Callable<T> task) {
+            return new FutureTask<T>(task) {
+                @Override
+                public T get() throws InterruptedException, ExecutionException {
+                    if (pending == this) {
+                        pending = null;
+                        run();
+                    }
+                    return super.get();
+                }
+            };
+        }
+    }
+
     /** A fresh JVM plans the same snapshot and runs the connector's real assignment path. */
     public static class Planner {
         public static void main(String[] args) throws Exception {
             int reader = Integer.parseInt(args[1]);
             int parallelism = Integer.parseInt(args[3]);
+            ReversedCompletionExecutor reversed = null;
+            if (Boolean.parseBoolean(args[4])) {
+                // Only this short-lived child JVM is modified; the production scan is unchanged.
+                reversed = new ReversedCompletionExecutor();
+                Field executor = ManifestReadThreadPool.class.getDeclaredField("executorService");
+                executor.setAccessible(true);
+                executor.set(null, reversed);
+            }
             // DataFileMeta.hashCode includes the FileSource enum identity. Executors can
             // initialize that hash after different allocation histories; do not alter split IDs.
             for (int i = 0; i < reader * 64; i++) {
@@ -187,7 +253,7 @@ class PaimonSplitAssignmentTest {
                         ((FileStoreTable)
                                         catalog.getTable(
                                                 Identifier.create("default", "split_assignment")))
-                                .copy(Collections.singletonMap("scan.snapshot-id", "1"));
+                                .copy(Collections.singletonMap("scan.snapshot-id", "4"));
                 ReadBuilder readBuilder = table.newReadBuilder();
                 Properties result = new Properties();
                 List<PaimonSourceSplit> assigned = new ArrayList<>();
@@ -238,6 +304,10 @@ class PaimonSplitAssignmentTest {
                                 "Duplicate physical split: " + physicalKey);
                     }
                 }
+                if (reversed != null) {
+                    assertTrue(
+                            reversed.reversedPairs > 0, "Fixture must reverse real manifest reads");
+                }
                 List<Integer> rows = new ArrayList<>();
                 for (PaimonSourceSplit split : assigned) {
                     try (RecordReader<InternalRow> input =
@@ -253,7 +323,7 @@ class PaimonSplitAssignmentTest {
                         "rows",
                         rows.stream().map(String::valueOf).collect(Collectors.joining(",")));
                 try (OutputStream output = Files.newOutputStream(Paths.get(args[2]))) {
-                    result.store(output, "Fixed snapshot 1, independently planned in this JVM");
+                    result.store(output, "Fixed snapshot 4, independently planned in this JVM");
                 }
             }
         }
