@@ -39,6 +39,7 @@ public class ClickhouseSourceConfig implements Serializable {
     private String password;
     private Map<String, String> clickhouseConfig;
     private String serverTimeZone;
+    private boolean readTimestampTz;
     private List<ClickhouseTableConfig> tableconfigList;
 
     public static ClickhouseSourceConfig of(ReadonlyConfig config) {
@@ -48,6 +49,7 @@ public class ClickhouseSourceConfig implements Serializable {
         builder.password(config.get(ClickhouseBaseOptions.PASSWORD));
         builder.clickhouseConfig(config.get(ClickhouseBaseOptions.CLICKHOUSE_CONFIG));
         builder.serverTimeZone(config.get(ClickhouseBaseOptions.SERVER_TIME_ZONE));
+        builder.readTimestampTz(config.get(ClickhouseSourceOptions.READ_TIMESTAMP_TZ));
 
         builder.tableconfigList(ClickhouseTableConfig.of(config));
 
