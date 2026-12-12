@@ -4,9 +4,11 @@ import ChangeLog from '../changelog/connector-mem0.md';
 
 The Mem0 sink sends SeaTunnel rows to the hosted Mem0 Platform V3 asynchronous
 add API. Phase 1 supports `ADD` only. A row is acknowledged only when the API
-returns a non-empty `event_id`; this is accepted at-least-once delivery, not
+returns a valid JSON object with a nonblank string `event_id`; this is accepted at-least-once delivery, not
 completion of asynchronous processing.
 
+Malformed success responses fail the write without being retried by the connector's
+HTTP-status retry loop. Diagnostics do not include the response body or JSON parser cause.
 
 ## Sink Options
 
@@ -20,7 +22,7 @@ completion of asynchronous processing.
 | app_id_field   | String | No       | -                     | Input row field mapped to Mem0 `app_id`.                                                                                                                           |
 | run_id_field   | String | No       | -                     | Input row field mapped to Mem0 `run_id`.                                                                                                                           |
 | metadata_field | String | No       | -                     | Input row field mapped to Mem0 `metadata`. It must resolve to a JSON object.                                                                                       |
-| retry                        | Integer | No       | -                     | Maximum number of retries when an HTTP request fails with an `IOException`.                                                                                       |
+| retry                        | Integer | No       | -                     | Maximum number of retry attempts for a failed request. For `IOException` failures the shared HTTP retryer counts the initial attempt toward this limit; for retryable HTTP responses (`408`, `429`, `5xx`) it is the maximum number of additional attempts. |
 | retry_backoff_multiplier_ms  | Integer | No       | `100`                 | Retry-backoff interval in milliseconds used as the multiplier when a request fails.                                                                               |
 | retry_backoff_max_ms         | Integer | No       | `10000`               | Maximum retry-backoff interval in milliseconds when a request fails.                                                                                              |
 | common-options |        | No       | -                     | Sink plugin common parameters, please refer to [Sink Common Options](../common-options/sink-common-options.md) for details.                                        |
