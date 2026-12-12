@@ -28,7 +28,7 @@ minikube start --kubernetes-version=v1.23.3
 
 ## 安装
 
-3.1.0 版 Chart 默认使用 3.0.0 镜像。部署 SeaTunnel 3.1.0 时，请指定 `image.tag`。
+Chart 的默认镜像 tag 跟随其 `appVersion`（3.1.1 版 Chart 默认使用 3.1.0 镜像）。请显式指定 `image.tag` 以固定 SeaTunnel 版本。
 ```bash
 # 自行选择对应版本
 export VERSION=3.1.0

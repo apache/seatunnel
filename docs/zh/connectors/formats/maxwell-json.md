@@ -39,7 +39,7 @@ Maxwell 为变更日志提供了一种统一的格式，以下是一个从 MySQL
 ```bash
 {
     "database":"test",
-    "table":"product",
+    "table":"products",
     "type":"insert",
     "ts":1596684904,
     "xid":7201,
@@ -59,7 +59,7 @@ Maxwell 为变更日志提供了一种统一的格式，以下是一个从 MySQL
 注意：请参考 Maxwell 文档了解每个字段的含义。
 
 MySQL products 表有 4 列（id、name、description 和 weight）。
-上面的 JSON 消息是 products 表上的一个更新变更事件，其中 id = 111 的行的 weight 值从 5.18 更改为 5.15。
+上面的 JSON 消息是 products 表上的一个插入变更事件，插入了 id = 111、weight = 5.18 的行。
 假设消息已同步到 Kafka 主题 products_binlog，那么我们可以使用以下 SeaTunnel 来消费此主题并解释变更事件。
 
 ```bash
