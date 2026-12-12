@@ -19,13 +19,11 @@ LLM 转换插件利用大型语言模型（LLM）的能力处理数据，将输�
 | model                  | string | yes      |             |
 | api_key                    | string | 条件必填（OPENAI、DOUBAO、MICROSOFT 时必填） |             |
 | api_path               | string | no       |             |
-| process_batch_size     | int    | no       | 100         |
+| process_batch_size     | int    | no       | 1           |
 | custom_config          | map    | no       |             |
 | custom_response_parse  | string | no       |             |
 | custom_request_headers | map    | no       |             |
 | custom_request_body    | map    | no       |             |
-
-> 注意：`process_batch_size` 仅为兼容保留并被 LLM 转换工厂接受，默认值为 `100`，但当前 LLM 转换并未使用该配置：每行数据都会以单条请求发送给模型，调整该值不会改变批处理行为。
 
 ### model_provider
 
@@ -123,6 +121,29 @@ transform {
 
 用于模型提供者的 API 路径。在大多数情况下，您不需要更改此配置。如果使用 API 代理的服务，您可能需要将其配置为代理的 API 地址。
 
+### process_batch_size
+
+每次请求发送给模型的行数。默认值 `1` 表示每行发送一次请求。
+
+设置为更大的值时，transform 会先缓存行，待批次满后一起发送；模型按顺序为每一行返回一个结果，各行分别得到自己的结果。
+未满的批次会在输入结束时发送，在此之前则在引擎的 flush 时机发送：Zeta 上为每次 checkpoint（`checkpoint.interval`，默认 5 分钟）以及设置了 `sink.flush.interval` 时的每次 flush 信号；Flink 流模式下为每次 checkpoint；Spark 上为每个分区或微批结束时。
+因此流式作业中一行最多可能等待一个这样的间隔，对延迟敏感时请设置 `sink.flush.interval`（Zeta）或缩短 checkpoint 间隔。
+请求次数越少，被限流拒绝的概率越低；每次请求的行数受模型上下文长度限制。
+
+如果模型响应无法解析或返回的结果数量与行数不符，转换会记录错误类别，并逐行重试。认证、限流、网络及其他请求错误会直接使任务失败。
+批处理不改变行的顺序和行的元数据（表、RowKind）。`inference_batch_size` 是该选项的别名。
+当两个键均配置时，优先使用 `process_batch_size`。Java 扩展应使用
+`LLMTransformConfig.PROCESS_BATCH_SIZE`，针对早期版本编译的代码仍可使用
+`INFERENCE_BATCH_SIZE` 字段。
+
+如果 Zeta 定时刷新的批次失败，源任务会失败，后续检查点不会确认这些缓冲的输入。刷新与检查点同步执行。检查点超时应覆盖一次批量请求，以及在响应无效时每条缓冲记录各一次的后备请求。批量大小超过 100 会在启动时发出警告。请根据模型上下文窗口和检查点超时时间设置批量大小。
+
+```hocon
+process_batch_size = 20
+```
+
+`process_batch_size` 大于 1 时为对应规则启用批量缓冲，包括 `table_transform` 中的规则。默认值 1 保留逐行处理。请求失败时会报告错误类别及可用的 HTTP 状态码，错误详情不会包含输入行或服务端响应体。
+
 ### custom_config
 
 `custom_config` 选项允许您为模型提供额外的自定义配置。这是一个 Map，您可以在其中定义特定模型可能需要的各种设置。
@@ -182,7 +203,7 @@ transform {
 转换插件的常见参数, 请参考  [Transform Plugin](common-options/common-options.md) 了解详情
 
 ## tips
-大模型API接口通常会有速率限制，可以配合Seatunnel的限速配置，已确保任务顺利运行。
+大模型API接口通常会有速率限制。通过 `process_batch_size` 让一次请求携带多行可以减少请求次数，再配合Seatunnel的限速配置限制行速率，以确保任务顺利运行。
 Seatunnel限速配置,请参考[speed-limit](../introduction/configuration/speed-limit.md)了解详情
 
 ## 示例 OPENAI

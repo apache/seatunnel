@@ -52,6 +52,24 @@ public class LLMTransformConfig extends ModelTransformConfig {
                                     + "Matching is case-insensitive and does not trim whitespace. "
                                     + "The default false preserves legacy boolean conversion.");
 
+    /**
+     * Rows per model request. Hides {@link ModelTransformConfig#PROCESS_BATCH_SIZE} (default 100)
+     * because the LLM transform used to send one request per row whatever the option said; the
+     * default of 1 keeps that behaviour and larger values are opt-in.
+     */
+    public static final Option<Integer> PROCESS_BATCH_SIZE =
+            Options.key("process_batch_size")
+                    .intType()
+                    .defaultValue(1)
+                    .withFallbackKeys("inference_batch_size")
+                    .withDescription(
+                            "The number of rows sent to the model in one request. The default 1 "
+                                    + "sends one request per row. Rows are held back until the "
+                                    + "batch is full, a checkpoint, a flush signal or the end of "
+                                    + "the input.");
+
+    /** @deprecated Use {@link #PROCESS_BATCH_SIZE} when reading LLM configuration. */
+    @Deprecated
     public static final Option<Integer> INFERENCE_BATCH_SIZE =
             Options.key("inference_batch_size")
                     .intType()

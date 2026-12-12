@@ -23,11 +23,15 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.transform.SeaTunnelFlatMapTransform;
 import org.apache.seatunnel.api.transform.SeaTunnelTransform;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /** Abstract class for multi-table flat map transform. */
 public abstract class AbstractMultiCatalogFlatMapTransform extends AbstractMultiCatalogTransform
         implements SeaTunnelFlatMapTransform<SeaTunnelRow> {
+
+    // Preserve the descriptor used by 3.1.0 plans when adding the flush method.
+    private static final long serialVersionUID = -7262605268768191912L;
 
     public AbstractMultiCatalogFlatMapTransform(
             List<CatalogTable> inputCatalogTables, ReadonlyConfig config) {
@@ -52,5 +56,15 @@ public abstract class AbstractMultiCatalogFlatMapTransform extends AbstractMulti
         }
         return ((SeaTunnelFlatMapTransform<SeaTunnelRow>) transformMap.get(row.getTableId()))
                 .flatMap(row);
+    }
+
+    /** Flushes every per-table transform; the rows of each table stay in their input order. */
+    @Override
+    public List<SeaTunnelRow> flush() {
+        List<SeaTunnelRow> rows = new ArrayList<>();
+        for (SeaTunnelTransform<SeaTunnelRow> transform : transformMap.values()) {
+            rows.addAll(((SeaTunnelFlatMapTransform<SeaTunnelRow>) transform).flush());
+        }
+        return rows;
     }
 }

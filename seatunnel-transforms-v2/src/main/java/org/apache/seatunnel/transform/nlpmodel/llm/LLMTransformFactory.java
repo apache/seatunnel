@@ -19,6 +19,7 @@ package org.apache.seatunnel.transform.nlpmodel.llm;
 
 import org.apache.seatunnel.shade.com.google.common.collect.Lists;
 
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
 import org.apache.seatunnel.api.table.connector.TableTransform;
 import org.apache.seatunnel.api.table.factory.Factory;
@@ -73,6 +74,24 @@ public class LLMTransformFactory implements TableTransformFactory {
 
     @Override
     public TableTransform createTransform(TableTransformFactoryContext context) {
-        return () -> new LLMMultiCatalogTransform(context.getCatalogTables(), context.getOptions());
+        ReadonlyConfig options = context.getOptions();
+        return () -> {
+            if (enablesBatching(options)
+                    || options.get(TransformCommonOptions.MULTI_TABLES).stream()
+                            .map(ReadonlyConfig::fromMap)
+                            .anyMatch(LLMTransformFactory::enablesBatching)) {
+                return new LLMBatchMultiCatalogTransform(context.getCatalogTables(), options);
+            }
+            return new LLMMultiCatalogTransform(context.getCatalogTables(), options);
+        };
+    }
+
+    private static boolean enablesBatching(ReadonlyConfig options) {
+        try {
+            return options.get(LLMTransformConfig.PROCESS_BATCH_SIZE) > 1;
+        } catch (IllegalArgumentException ignored) {
+            // Only selected per-table rules should validate their values during construction.
+            return false;
+        }
     }
 }

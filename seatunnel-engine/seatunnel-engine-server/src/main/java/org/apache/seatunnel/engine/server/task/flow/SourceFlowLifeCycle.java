@@ -136,6 +136,10 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
 
     private transient volatile ScheduledFuture<?> flushFuture;
 
+    // Set under the checkpoint lock before any later barrier can snapshot or acknowledge. The
+    // source task thread reads it without taking the lock so it can report the original failure.
+    private volatile Throwable timerFlushFailure;
+
     public SourceFlowLifeCycle(
             SourceAction<T, SplitT, ?> sourceAction,
             int indexID,
@@ -208,10 +212,12 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
      *
      * <p>Acquires the {@code checkpointLock} (the same monitor that {@link #triggerBarrier} uses)
      * so that flush signals and barriers are strictly serialized — a FlushSignal either completes
-     * entirely before a Barrier or queues behind it, never crossing it.
+     * entirely before a Barrier or queues behind it, never crossing it. A failed flush may have
+     * removed buffered rows, so it must fail the source instead of allowing a later checkpoint to
+     * acknowledge them.
      */
     private void onTimerTick() {
-        if (prepareClose) {
+        if (prepareClose || timerFlushFailure != null) {
             return;
         }
         // Timer ticks contend on the same monitor as barriers. Register before contending so a
@@ -220,15 +226,32 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
         try {
             synchronized (collector.getCheckpointLock()) {
                 // A closing barrier may have acquired the monitor while this tick was waiting.
-                if (!prepareClose) {
-                    collector.sendFlushSignal(
-                            currentTaskLocation.getJobId(), currentTaskLocation.getTaskID());
+                if (!prepareClose && timerFlushFailure == null) {
+                    try {
+                        collector.sendFlushSignal(
+                                currentTaskLocation.getJobId(), currentTaskLocation.getTaskID());
+                    } catch (Exception | Error failure) {
+                        timerFlushFailure = failure;
+                        log.error(
+                                "Timer flush failed for source task {} ({}); the task will fail before acknowledging another checkpoint",
+                                currentTaskLocation,
+                                failure.getClass().getName());
+                    }
                 }
             }
-        } catch (Exception e) {
-            log.warn("Failed to broadcast FlushSignal from task {}", currentTaskLocation, e);
         } finally {
             checkpointLockHandoff.injectorFinished();
+        }
+    }
+
+    /** Transfers a timer-thread failure to the source task or the checkpoint caller. */
+    private void checkTimerFlushFailure() throws Exception {
+        Throwable failure = timerFlushFailure;
+        if (failure instanceof Error) {
+            throw (Error) failure;
+        }
+        if (failure != null) {
+            throw (Exception) failure;
         }
     }
 
@@ -283,6 +306,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
      * @throws Exception if polling or schema-change triggering fails
      */
     public void collect() throws Exception {
+        checkTimerFlushFailure();
         boolean metricsEnabled = runningTask != null && runningTask.isObservabilityEnabled();
         if (!prepareClose) {
             if (schemaChanging()) {
@@ -324,6 +348,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
                 }
             }
 
+            checkTimerFlushFailure();
             if (collector.captureSchemaChangeBeforeCheckpointSignal()) {
                 if (schemaChangePhase.get() != null) {
                     throw new IllegalStateException(
@@ -533,6 +558,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
         try {
             // Block the reader from adding barrier to the collector.
             synchronized (collector.getCheckpointLock()) {
+                checkTimerFlushFailure();
                 if (barrier.prepareClose(this.currentTaskLocation)) {
                     this.prepareClose = true;
                 }

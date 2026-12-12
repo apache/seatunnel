@@ -11,6 +11,10 @@ You need to check this document before you upgrade to related version.
 - With `enable_multi_lines = true`, pagination now advances once per complete response. Unknown-total `PageNumber` pagination compares `pageing.batch_size` with the number of rows emitted from the whole response after field extraction, so a full page continues and a short or empty page stops. Cursor pagination uses the last nonblank line's cursor and stops when it is missing, empty or equal to the request cursor. Previously, updating progress per line could stop pagination prematurely. Non-multiline, non-empty responses retain the existing JSON-size calculation.
 - For APIs that return empty intermediate pages, configure a known positive `pageing.total_page_size` in `PageNumber` mode. For unknown-total or cursor pagination, adjust the API to return a non-empty page while more data is available, including a usable next cursor for `Cursor` mode. For multiline responses, set `pageing.batch_size` to the expected number of emitted rows per full response, including rows expanded by field extraction, and ensure the final nonblank line carries the next cursor when using `Cursor` mode.
 
+### LLM transform batch settings now take effect
+
+An explicitly configured `process_batch_size` or its alias `inference_batch_size` above 1 now buffers rows per table and sends them in a single model request. Previously both options were accepted and ignored. To retain one request per row and immediate output, set the value to 1 or omit both keys. Larger batches can delay rows and checkpoint acknowledgements. Model failures now report a category and an HTTP status when available without including row contents or response bodies.
+
 ### File connectors: ORC ZSTD output requires compatible readers
 
 - **Affected component**: `connector-file-base` and file connectors using its ORC reader/writer.
