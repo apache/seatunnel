@@ -48,7 +48,6 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
-import static org.awaitility.Awaitility.await;
 import static org.awaitility.Awaitility.given;
 
 @Slf4j
@@ -60,8 +59,6 @@ public class AmazonsqsIT extends TestSuiteBase implements TestResource {
     private static final String AMAZONSQS_JOB_CONFIG = "/amazonsqsIT_source_to_sink.conf";
     private static final String AMAZONSQS_CONTAINER_HOST = "sqs-host";
     private static final int AMAZONSQS_CONTAINER_PORT = 4566;
-    private static final String SINK_QUEUE = "sink_queue";
-    private static final String SOURCE_QUEUE = "source_queue";
     private static final String LOCALSTACK_STARTER_READY = "/testcontainers_start.ready";
 
     private static final String TEST_MESSAGE = "{\"name\":\"test_name\"}";
@@ -104,16 +101,6 @@ public class AmazonsqsIT extends TestSuiteBase implements TestResource {
         Startables.deepStart(Stream.of(localstack)).join();
 
         log.info("localstack container started");
-        given().ignoreExceptions()
-                .await()
-                .atLeast(100, TimeUnit.MILLISECONDS)
-                .pollInterval(500, TimeUnit.MILLISECONDS)
-                .atMost(120, TimeUnit.SECONDS)
-                .untilAsserted(this::initializeSqsClient);
-    }
-
-    private void initializeSqsClient() {
-        // create a sqs client
         sqsClient =
                 SqsClient.builder()
                         .endpointOverride(
@@ -124,41 +111,45 @@ public class AmazonsqsIT extends TestSuiteBase implements TestResource {
                                         AwsBasicCredentials.create("1234", "abcd")))
                         .build();
 
-        // create source and sink queue
-        sqsClient.createQueue(r -> r.queueName(SOURCE_QUEUE));
-        sqsClient.createQueue(r -> r.queueName(SINK_QUEUE));
-        // wait for create complete
-        await().atMost(10, TimeUnit.SECONDS)
-                .pollInterval(1, TimeUnit.SECONDS)
-                .ignoreExceptionsInstanceOf(Exception.class)
-                .untilAsserted(
-                        () -> {
-                            getQueueUrl(SOURCE_QUEUE);
-                            getQueueUrl(SINK_QUEUE);
-                        });
-
-        // insert message to source queue
-        String sourceQueueUrl = getQueueUrl(SOURCE_QUEUE);
-        sqsClient.sendMessage(r -> r.queueUrl(sourceQueueUrl).messageBody(TEST_MESSAGE));
-    }
-
-    private String getQueueUrl(String queueName) {
-        return sqsClient.getQueueUrl(r -> r.queueName(queueName)).queueUrl();
+        given().ignoreExceptions()
+                .await()
+                .pollInterval(500, TimeUnit.MILLISECONDS)
+                .atMost(120, TimeUnit.SECONDS)
+                .untilAsserted(() -> sqsClient.listQueues());
     }
 
     @AfterAll
     @Override
     public void tearDown() throws Exception {
-        if (localstack != null) {
-            localstack.close();
+        try {
+            if (sqsClient != null) {
+                sqsClient.close();
+            }
+        } finally {
+            if (localstack != null) {
+                localstack.close();
+            }
         }
     }
 
     @TestTemplate
     public void testAmazonSqs(TestContainer container) throws Exception {
-        Container.ExecResult execResult = container.executeJob(AMAZONSQS_JOB_CONFIG);
-        Assertions.assertEquals(0, execResult.getExitCode());
-        assertHasDataAndCompareResult();
+        String suffix = UUID.randomUUID().toString();
+        String sourceQueue = "smoke_source_" + suffix;
+        String sinkQueue = "smoke_sink_" + suffix;
+        String inputUrl = sqsClient.createQueue(r -> r.queueName(sourceQueue)).queueUrl();
+        String outputUrl = sqsClient.createQueue(r -> r.queueName(sinkQueue)).queueUrl();
+        sqsClient.sendMessage(r -> r.queueUrl(inputUrl).messageBody(TEST_MESSAGE));
+
+        Container.ExecResult result =
+                container.executeJob(
+                        AMAZONSQS_JOB_CONFIG,
+                        Arrays.asList("source_queue=" + sourceQueue, "sink_queue=" + sinkQueue));
+        Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
+        List<Message> messages =
+                sqsClient.receiveMessage(r -> r.queueUrl(outputUrl).waitTimeSeconds(5)).messages();
+        Assertions.assertEquals(1, messages.size());
+        Assertions.assertEquals(TEST_MESSAGE, messages.get(0).body());
     }
 
     @TestTemplate
@@ -191,15 +182,5 @@ public class AmazonsqsIT extends TestSuiteBase implements TestResource {
         BigDecimal amount =
                 JsonUtils.parseObject(messages.get(0).body()).get("amount").decimalValue();
         Assertions.assertEquals(0, expected.compareTo(amount));
-    }
-
-    private void assertHasDataAndCompareResult() {
-        // check if there is message in sink queue, and compare the sink record with the source
-        // record
-        // the message is invisible after reception, so don't call it twice.
-        String sinkQueueUrl = getQueueUrl(SINK_QUEUE);
-        List<Message> messages = sqsClient.receiveMessage(r -> r.queueUrl(sinkQueueUrl)).messages();
-        Assertions.assertEquals(1, messages.size());
-        Assertions.assertEquals(TEST_MESSAGE, messages.get(0).body());
     }
 }

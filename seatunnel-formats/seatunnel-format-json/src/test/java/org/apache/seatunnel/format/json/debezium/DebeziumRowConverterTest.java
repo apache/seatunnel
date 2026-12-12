@@ -100,7 +100,8 @@ public class DebeziumRowConverterTest {
                 Assertions.assertThrows(
                         RuntimeException.class, () -> amount(converter, "\"AQ==\""));
         Assertions.assertTrue(thrown.getMessage().contains("amount"), thrown.getMessage());
-        Assertions.assertTrue(thrown.getMessage().contains("AQ=="), thrown.getMessage());
+        Assertions.assertTrue(thrown.getMessage().contains("decimal.handling.mode=string"));
+        assertNoValueInCauseChain(thrown, "AQ==");
     }
 
     @Test
@@ -140,9 +141,17 @@ public class DebeziumRowConverterTest {
                 Assertions.assertThrows(
                         RuntimeException.class, () -> amount(converter, "\"123.45\""));
         Assertions.assertTrue(thrown.getMessage().contains("amount"), thrown.getMessage());
-        Assertions.assertTrue(thrown.getMessage().contains("123.45"), thrown.getMessage());
+        assertNoValueInCauseChain(thrown, "123.45");
+        Assertions.assertTrue(thrown.getMessage().contains("base64"));
+        Assertions.assertTrue(thrown.getMessage().contains("debezium_decimal_handling_mode"));
         Assertions.assertTrue(
                 thrown.getMessage().contains("decimal.handling.mode"), thrown.getMessage());
+    }
+
+    private static void assertNoValueInCauseChain(Throwable error, String value) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            Assertions.assertFalse(String.valueOf(cause.getMessage()).contains(value));
+        }
     }
 
     private static Object amount(DebeziumRowConverter converter, String amountJson)

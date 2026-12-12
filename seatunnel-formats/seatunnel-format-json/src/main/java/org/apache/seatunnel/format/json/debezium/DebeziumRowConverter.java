@@ -256,35 +256,50 @@ public class DebeziumRowConverter implements Serializable {
             try {
                 return new BigDecimal(value.textValue());
             } catch (NumberFormatException e) {
-                throw new SeaTunnelJsonFormatException(
-                        CommonErrorCodeDeprecated.UNSUPPORTED_DATA_TYPE,
+                throw new InvalidDecimalException(
                         String.format(
-                                "Invalid decimal literal [%s] of field [%s] for Debezium decimal.handling.mode=%s",
-                                value.textValue(),
-                                fieldName,
-                                decimalHandlingMode.name().toLowerCase(Locale.ROOT)),
-                        e);
+                                "Expected a decimal literal for field [%s] with Debezium decimal.handling.mode=%s",
+                                fieldName, decimalHandlingMode.name().toLowerCase(Locale.ROOT)));
             }
         }
         if (value.isBinary() || value.isTextual()) {
             try {
                 return new BigDecimal(new BigInteger(value.binaryValue()), dataType.getScale());
-            } catch (Exception e) {
-                throw new SeaTunnelJsonFormatException(
-                        CommonErrorCodeDeprecated.UNSUPPORTED_DATA_TYPE,
+            } catch (IOException | NumberFormatException e) {
+                throw new InvalidDecimalException(
                         String.format(
-                                "Invalid bytes [%s] of Decimal field [%s] for Debezium decimal.handling.mode=precise;"
+                                "Expected base64 unscaled bytes for decimal field [%s] with Debezium decimal.handling.mode=precise;"
                                         + " set debezium_decimal_handling_mode to string or double"
                                         + " if the connector encodes decimals that way",
-                                value.asText(), fieldName),
-                        e);
+                                fieldName));
             }
         }
-        if (value.has(DECIMAL_SCALE_KEY)) {
-            return new BigDecimal(
-                    new BigInteger(value.get(DECIMAL_VALUE_KEY).binaryValue()),
-                    value.get(DECIMAL_SCALE_KEY).intValue());
+        JsonNode scale = value.get(DECIMAL_SCALE_KEY);
+        JsonNode unscaled = value.get(DECIMAL_VALUE_KEY);
+        if (scale != null
+                && scale.isIntegralNumber()
+                && scale.canConvertToInt()
+                && unscaled != null
+                && (unscaled.isTextual() || unscaled.isBinary())) {
+            try {
+                return new BigDecimal(new BigInteger(unscaled.binaryValue()), scale.intValue());
+            } catch (IOException | NumberFormatException ignored) {
+                // The parser may include field contents. Use the same safe error as malformed
+                // structs.
+            }
         }
-        return new BigDecimal(value.asText());
+        throw new InvalidDecimalException(
+                String.format(
+                        "Expected a decimal or a variable-scale struct with integer scale and base64 value for field [%s] with Debezium decimal.handling.mode=%s",
+                        fieldName,
+                        decimalHandlingMode == null
+                                ? "precise"
+                                : decimalHandlingMode.name().toLowerCase(Locale.ROOT)));
+    }
+
+    static final class InvalidDecimalException extends SeaTunnelJsonFormatException {
+        private InvalidDecimalException(String message) {
+            super(CommonErrorCodeDeprecated.UNSUPPORTED_DATA_TYPE, message);
+        }
     }
 }
