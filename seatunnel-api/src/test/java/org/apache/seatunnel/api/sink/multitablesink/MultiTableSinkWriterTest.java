@@ -1262,17 +1262,19 @@ public class MultiTableSinkWriterTest {
                     Assertions.assertThrows(
                             FactoryException.class,
                             () -> createMultiTableSink(options, singleSink()));
-            Assertions.assertInstanceOf(OptionValidationException.class, exception.getCause());
+            OptionValidationException cause =
+                    Assertions.assertInstanceOf(
+                            OptionValidationException.class, exception.getCause());
             Assertions.assertTrue(
-                    exception
-                            .getMessage()
+                    cause.getMessage()
                             .contains(
                                     "'"
                                             + SinkConnectorCommonOptions.MULTI_TABLE_SINK_REPLICA
                                                     .key()
-                                            + "' = "
-                                            + replicaNum),
-                    exception.getMessage());
+                                            + "' > 0 (was "
+                                            + replicaNum
+                                            + ")"),
+                    cause.getMessage());
         }
     }
 

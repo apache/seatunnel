@@ -51,7 +51,8 @@ public class MultiTableSinkFactory implements TableSinkFactory {
                 .optional(
                         SinkConnectorCommonOptions.MULTI_TABLE_SINK_REPLICA,
                         Conditions.greaterThan(
-                                SinkConnectorCommonOptions.MULTI_TABLE_SINK_REPLICA, 0))
+                                        SinkConnectorCommonOptions.MULTI_TABLE_SINK_REPLICA, 0)
+                                .withValueInError())
                 .build();
     }
 }
