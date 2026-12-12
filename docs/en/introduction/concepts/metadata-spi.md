@@ -54,7 +54,8 @@ sink {
 When `metadata_datasource_id` is specified, the connector will:
 1. Use the `metadata_datasource_id` to fetch connection details from the external metadata service
 2. Merge the fetched configuration with any additional parameters in the job config
-3. Job-level parameters take precedence over fetched configuration
+3. Fetched metadata service configuration overrides job-level parameters for the same keys
+   (the fetched datasource settings are merged last)
 
 ## Using metadata_table_id
 
@@ -370,7 +371,7 @@ seatunnel:
 
 4. **Configuration Merge**
    - Merges fetched configuration with job-level parameters
-   - Job-level parameters take precedence
+   - Fetched configuration takes precedence for the same keys
 
 5. **Schema Retrieval** (when applicable)
    - Calls `provider.tableSchema(metaDataTableId)` to fetch table schema

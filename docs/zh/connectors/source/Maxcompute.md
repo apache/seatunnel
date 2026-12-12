@@ -105,13 +105,13 @@ import ChangeLog from '../changelog/connector-maxcompute.md';
 
 ### read_columns [Array]
 
-`read_columns` 要读取的列，如果未设置，则将读取所有列。例如. ["col1", "col2"]
+`read_columns` 要读取的列，例如. ["col1", "col2"]。对于通过 catalog 发现读取的表（未声明内联 `schema`），未设置 `read_columns` 时读取该表的全部列；对于配置项自带内联 `schema` 的表，schema 中的字段就是输出字段列表，`read_columns` 不会应用到它。
 
 ### table_list [Array]
 
 要读取的表列表，您可以使用此配置代替 `table_name`。
 
-每个表配置项都必须包含 `table_name`，也可以单独覆盖 `project`、`schema_name`、`partition_spec`、`split_row` 和 `read_columns`。如果表配置项没有设置 `project`、`schema_name`、`partition_spec` 或 `split_row`，连接器会使用顶层配置。`split_row` 的顶层回退有一个例外：自带内联 `schema` 的表配置项只使用自身的 `split_row`，不会继承顶层的 `split_row`；此时若配置项未设置 `split_row`，则使用选项默认值 10000。注意 `read_columns` 是例外：它必须在每个 `table_list` 配置项中单独设置，顶层的 `read_columns` 不会应用到 `table_list` 的表上。
+每个表配置项都必须包含 `table_name`，也可以单独覆盖 `project`、`schema_name`、`partition_spec`、`split_row` 和 `read_columns`。如果表配置项没有设置 `project`、`schema_name`、`partition_spec` 或 `split_row`，连接器会使用顶层配置。`split_row` 的顶层回退有一个例外：自带内联 `schema` 的表配置项只使用自身的 `split_row`，不会继承顶层的 `split_row`；此时若配置项未设置 `split_row`，则使用选项默认值 10000。注意 `read_columns` 是回退规则的例外：顶层的 `read_columns` 不会应用到 `table_list` 的表上。每个表配置项可以单独设置 `read_columns`，它只对没有内联 `schema` 的配置项生效：依赖 catalog 发现的配置项未设置 `read_columns` 时读取该表的全部列，而自带内联 `schema` 的配置项输出 schema 中的字段。
 
 当一个任务需要用同一组账号、endpoint 和默认 project 读取多张 MaxCompute 表时，可以使用该模式。
 

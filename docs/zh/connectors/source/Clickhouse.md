@@ -94,7 +94,7 @@ Clickhouse源连接器支持并行读取数据。
 ## Tips
 当指定`table_path`参数时，如果不想读取整个表，可以指定`partition_list`或`filter_query`参数过滤指定条件或分区的数据。
 * `partition_list`: 过滤指定分区的数据
-* `filter_query`: 根据指定条件对数据进行过滤。它也可以和 `sql` 一起使用，SeaTunnel 会把它作为额外的 ClickHouse 侧过滤条件。
+* `filter_query`: 根据指定条件对数据进行过滤。当读取走批量 SQL 路径时，它可以和 `sql` 一起使用，SeaTunnel 会把它作为额外的 ClickHouse 侧过滤条件；当读取走流式 SQL 路径（复杂 SQL、表没有排序键、或投影列中缺少排序键列）时，`filter_query` 不会被应用，此时应把过滤条件直接写进 `sql` 查询里。
 * `split.size`: 使用 `table_path` 读取时，控制每个 SeaTunnel split 包含多少个 ClickHouse part
 
 `batch_size`参数可用于控制每次查询读取的数据量，以避免在读取大量数据时出现OOM异常。适当增加这个值将有助于提高读取过程的性能。
@@ -252,7 +252,10 @@ sink {
 ### 如何只读取 ClickHouse 表的部分分区或部分行？
 
 优先使用 `partition_list` 按分区过滤，或使用 `filter_query` 在服务端下推谓词；这两种方式都能在大表上避免全表扫描。
-当同时需要投影特定列时，可以把它们和 `sql` 一起配置；此时连接器会进入 SQL 模式，并结合分区/过滤提示一起执行用户查询。
+`partition_list` 仅在查表模式（配置 `table_path`）下生效；如果还需要投影特定列，可以配置 `sql` 并配合 `filter_query` 使用，
+批量 SQL 读取器会把 `filter_query` 作为额外的服务端过滤条件附加到用户查询上。当连接器走流式读取分支
+（复杂查询、表没有排序键、或投影列中缺少排序键列）时，`filter_query` 不会被应用，此时应把过滤条件直接写进 `sql` 查询。
+SQL 模式下 `partition_list` 会被忽略。
 
 ### 什么时候使用 SQL 模式，什么时候使用查表模式？
 

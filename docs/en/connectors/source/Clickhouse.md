@@ -87,7 +87,7 @@ The Clickhouse source connector supports parallel reading of data.
 
 For query table mode, the `table_path` parameter is set and the parallel reading is implemented based on the part file of table, which is obtained from the `system.parts` table.
 
-For sql mode, the parallel reading is implemented based on the parallelism execution of local table-based queries on each shard of the cluster. If the `sql` parameter specifies a distributed table, the corresponding local table will be automatically converted to execute the query. If the `sql` specifies a local table, the node configured by the `host` parameter will be used as the shard to perform parallelism reading.
+For sql mode, the parallel reading is implemented based on the parallelism execution of local table-based queries on each shard of the cluster. If the `sql` parameter specifies a distributed table, the corresponding local table will be automatically converted to execute the query. If the `sql` specifies a local table, the nodes configured by the `host` parameter are each treated as a shard to perform parallelism reading.
 
 If both the `table_path` and `sql` parameters are set, it will be executed in sql mode, and the `table_path` parameter can be used to better identify the metadata of the table.
 
@@ -95,7 +95,7 @@ If both the `table_path` and `sql` parameters are set, it will be executed in sq
 ## Tips
 In query table mode, if you don't want to read the entire table, you can specify the `partition_list` or `filter_query` parameter. 
 * `partition_list`: filter the data of the specified partition
-* `filter_query`: filter the data based on the specified conditions. It can also be used together with `sql`; SeaTunnel applies it as an additional ClickHouse-side filter.
+* `filter_query`: filter the data based on the specified conditions. It can also be used together with `sql` when the reader takes the batch SQL path; SeaTunnel applies it as an additional ClickHouse-side filter. When the reader takes the streaming SQL path (complex SQL, a table without a sorting key, or a projection that omits a sorting-key column), `filter_query` is not applied, so put the predicate directly into the `sql` query.
 * `split.size`: control how many ClickHouse parts are grouped into one SeaTunnel split when reading by `table_path`
 
 The `batch_size` parameter can be used to control the amount of data read each time to avoid OOM exception when reading a large amount of data. Appropriately increasing this value will help to improve the performance of the reading process.
@@ -254,8 +254,11 @@ sink {
 ### How do I read only some partitions or rows of a ClickHouse table?
 
 Prefer `partition_list` to filter partitions or `filter_query` to apply a server-side predicate. Both avoid full-table
-scans when the upstream table is large. Combine them with `sql` if you also need to project specific columns; in that
-case the connector runs in SQL mode and uses the partition/filter hints alongside the user query.
+scans when the upstream table is large. `partition_list` only takes effect in query table mode (`table_path`);
+if you also need to project specific columns, set `sql` and combine it with `filter_query`, which the batch SQL
+reader applies as an additional server-side filter to the user query. When the connector takes the streaming reader
+branch (a complex query, a table without a sorting key, or a projection that omits a sorting-key column),
+`filter_query` is not applied, so put the predicate directly into the `sql` query. In SQL mode `partition_list` is ignored.
 
 ### When should I use SQL mode vs query table mode?
 

@@ -36,15 +36,17 @@ Phase 2: Incremental CDC (streaming)
   ──> Write to sink via 2PC (if sink supports exactly-once)
 ```
 
-This lifecycle is controlled by `startup.mode`:
+This lifecycle is controlled by `startup.mode`. The supported values differ per connector:
 
-| `startup.mode` | Behavior |
-|---|---|
-| `initial` | Run full snapshot, then switch to incremental (recommended for production) |
-| `earliest` | Skip snapshot, start from the oldest available binlog/WAL position |
-| `latest` | Skip snapshot, start from the current binlog/WAL position |
-| `specific` | Start from a user-specified binlog file+offset or LSN/SCN |
-| `timestamp` | Start from the binlog/WAL position at a given timestamp |
+| `startup.mode` | Behavior | MySQL CDC | PostgreSQL CDC | Oracle CDC |
+|---|---|---|---|---|
+| `initial` | Run full snapshot, then switch to incremental (recommended for production) | Supported | Supported | Supported |
+| `snapshot-only` | Run only the full snapshot, then finish as a bounded job | Supported | Supported | Not supported |
+| `earliest` | Skip snapshot, start from the oldest available binlog/WAL position | Supported | Supported | Not supported |
+| `latest` | Skip snapshot, start from the current binlog/WAL position | Supported | Supported | Supported |
+| `specific` | Start from a user-specified binlog file+offset or LSN/SCN | Supported | Not supported | Supported |
+| `timestamp` | Start from the binlog/WAL position at a given timestamp | Supported | Not supported | Supported |
+| `committed-offset` | Skip snapshot, start WAL streaming from the replication slot's committed LSN | Not supported | Supported | Not supported |
 
 **Production recommendation**: always use `startup.mode=initial` unless you are resuming a failed
 incremental job. Starting from `latest` silently skips existing data.
@@ -121,7 +123,7 @@ env {
 
 source {
   MySQL-CDC {
-    base-url = "jdbc:mysql://mysql-host:3306/orders_db"
+    url = "jdbc:mysql://mysql-host:3306/orders_db"
     username = "cdc_user"
     password = "password"
     database-names = ["orders_db"]
@@ -168,7 +170,7 @@ env {
 
 source {
   MySQL-CDC {
-    base-url = "jdbc:mysql://mysql-host:3306/inventory"
+    url = "jdbc:mysql://mysql-host:3306/inventory"
     username = "cdc_user"
     password = "password"
     database-names = ["inventory"]
@@ -207,7 +209,7 @@ env {
 
 source {
   MySQL-CDC {
-    base-url = "jdbc:mysql://mysql-host:3306/app_db"
+    url = "jdbc:mysql://mysql-host:3306/app_db"
     username = "cdc_user"
     password = "password"
     database-names = ["app_db"]
@@ -247,12 +249,12 @@ env {
 
 source {
   Postgres-CDC {
-    base-url = "jdbc:postgresql://pg-host:5432/mydb"
+    url = "jdbc:postgresql://pg-host:5432/mydb"
     username = "cdc_user"
     password = "password"
     database-names = ["mydb"]
     schema-name = ["public"]
-    table-names = ["public.orders", "public.customers"]
+    table-names = ["mydb.public.orders", "mydb.public.customers"]
     startup.mode = "initial"
     slot.name = "seatunnel_slot"
     decoding.plugin.name = "pgoutput"
@@ -289,12 +291,12 @@ env {
 
 source {
   Oracle-CDC {
-    base-url = "jdbc:oracle:thin:@oracle-host:1521:ORCL"
+    url = "jdbc:oracle:thin:@oracle-host:1521:ORCL"
     username = "logminer_user"
     password = "password"
     database-names = ["ORCL"]
     schema-names = ["HR"]
-    table-names = ["HR.EMPLOYEES", "HR.DEPARTMENTS"]
+    table-names = ["ORCL.HR.EMPLOYEES", "ORCL.HR.DEPARTMENTS"]
     startup.mode = "initial"
   }
 }
@@ -352,7 +354,7 @@ On failure and restore:
 |---|---|---|---|
 | ADD COLUMN | Supported (since 2.3.x) | Supported | Limited |
 | DROP COLUMN | Not propagated by default | Not propagated | Not propagated |
-| RENAME COLUMN | Not supported | Not supported | Not supported |
+| RENAME COLUMN | Supported with `schema-changes.enabled = true` | Not supported (only `ADD COLUMN`) | Supported with `schema-changes.enabled = true` |
 | ALTER COLUMN TYPE | Risky — may cause deserialization errors | Risky | Risky |
 | TRUNCATE TABLE | Not captured | Not captured | Not captured |
 | DROP TABLE | Not captured | Not captured | Not captured |
@@ -372,28 +374,39 @@ coordinated schema migration plan. For complex DDL changes, use the following pr
 ### Query running job metrics via REST API
 
 ```bash
-# Get current CDC lag (record count behind)
-curl http://<master>:8080/hazelcast/rest/maps/running-job-metrics/<job-id>
+# Get the record counts of a running job (REST API v2, default port 8080)
+curl http://<master>:8080/job-info/<job-id>
 ```
 
 ### Key metrics to watch
+
+The `metrics` object of the response contains the engine counters:
 
 | Metric | Meaning |
 |---|---|
 | `SourceReceivedCount` | Total records read from source (snapshot + incremental) |
 | `SinkWriteCount` | Total records written to sink |
-| `lag` | Binlog offset lag in MySQL terms |
 
-### Lag monitoring script
+SeaTunnel does not publish a dedicated binlog/WAL `lag` metric over REST. `SourceReceivedCount` and
+`SinkWriteCount` are cumulative progress counters: they keep rising while a job stays healthy, but
+they say nothing about how far the reader is behind the source, because a busy source keeps
+producing changes at the same time. Do not use the row counts to estimate replication delay.
+
+To measure delay, use a source-specific position or timestamp comparison as a separate check: for
+example, compare the binlog position or `Seconds_Behind_Master`/`pg_replication_slots` lag reported
+by the source database with the position the job has consumed. The script below is only a progress
+check that the counters keep moving.
+
+### Progress monitoring script
 
 ```bash
 #!/bin/bash
 JOB_ID=$1
 MASTER=$2
 while true; do
-  echo "$(date) --- CDC lag:"
-  curl -s http://$MASTER:8080/hazelcast/rest/maps/running-job-metrics/$JOB_ID | \
-    python3 -c "import sys,json; d=json.load(sys.stdin); print(d)"
+  echo "$(date) --- CDC progress:"
+  curl -s http://$MASTER:8080/job-info/$JOB_ID | \
+    python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('metrics'))"
   sleep 30
 done
 ```
