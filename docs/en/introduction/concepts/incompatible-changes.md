@@ -5,6 +5,12 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Kubernetes Application Mode: optional native master HA
+
+HA is opt-in: two native masters, one synchronous metadata backup and fixed worker Pods. The provider deploys the cluster and uses one owner Job as the native submission client. Election, recovery, checkpoint storage and task protocols are unchanged. Single-master deployment defaults are unchanged. Worker replacement, Operator behavior, strict partition protection and connector fencing are excluded.
+
+Both single-master and HA `cancel` now require Job `get` before `delete`; grant it to cancellation identities when upgrading. HA `retrieve` also requires Service `get`. See the [RBAC manifests](../../getting-started/application/kubernetes/architecture.md#ha-permissions).
+
 ### HTTP Source pagination with empty and multiline responses
 
 - Successful empty responses, including HTTP 200 with no body and HTTP 204, now update pagination even when `enable_multi_lines = false`. Previously, an empty body skipped the pagination state update and could keep the request loop running. An empty response now ends `PageNumber` pagination with an unknown total (`pageing.total_page_size = 0`) and ends `Cursor` pagination because it has no next cursor. A positive `pageing.total_page_size` still makes `PageNumber` continue through empty intermediate pages to the configured final page.

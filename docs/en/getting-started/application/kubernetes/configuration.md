@@ -31,11 +31,14 @@ Command-line overrides (`-Dkey=value`) may be visible to other users on the subm
 
 | Name | Type | Required | Default value | Description |
 | --- | --- | --- | --- | --- |
+| `kubernetes.ha.enabled` | boolean | no | `false` | Enable dual-master native Zeta HA; see [HA architecture](architecture.md#opt-in-application-ha). |
+| `kubernetes.master.replicas` | int | no | `1` | Exactly 1 without HA; exactly 2 with HA. |
+| `kubernetes.ha.backup-count` | int | no | `1` in HA | Accepted only when `kubernetes.ha.enabled` is `true`. The only supported value is `1`. Omit this setting in single-master mode. |
 | `kubernetes.namespace` | string | no | `default` | Existing namespace containing all application resources. |
 | `kubernetes.image` | string | yes | - | Image containing SeaTunnel, the provider, and job plugins. |
 | `kubernetes.image-pull-policy` | enum | no | `IfNotPresent` | `Always`, `IfNotPresent`, or `Never`. |
 | `kubernetes.image-pull-secrets` | list | no | - | Comma-separated existing Secret names used to pull images from private registries. |
-| `kubernetes.service-account` | string | no | `default` | Existing ServiceAccount used by the master. |
+| `kubernetes.service-account` | string | no | `default` | Existing ServiceAccount assigned to application Pods. SeaTunnel enables automatic API token mounting on the single-master Pod or the HA owner Pod only. |
 | `kubernetes.seatunnel-home` | string | no | `/opt/seatunnel` | Absolute distribution path in the image, without `:`. |
 | `kubernetes.configmap.<entry>` | map | no | - | ConfigMap mount entry: `ref` references an existing ConfigMap and mounts declared keys through `subPath`, while `data` entries are written into a ConfigMap SeaTunnel creates and owns. An optional `name` overrides the default `<application-id>-<entry>` so other options can reference it. |
 | `kubernetes.secret-ref` | string | no | - | Existing Secret mounted read-only at `/etc/seatunnel-secrets/application`; never created or deleted. Point `kubernetes.job-config-file` at `<secret-directory>/job.conf` when it carries the job configuration. |
@@ -84,8 +87,8 @@ Command-line overrides (`-Dkey=value`) may be visible to other users on the subm
 | `application.startup-timeout-millis` | long | no | `120000` | Applied to worker creation and registration on the master and to client connection setup; submission does not wait for master startup. |
 
 :::note
-Pod JVM heap uses 75% of the memory limit, leaving the remainder for off-heap allocations and JVM
-overhead.
+Master and Worker JVM heaps use 75% of the memory limit, leaving the remainder for off-heap
+allocations and JVM overhead. The HA owner client uses the configured master resources with at least 512Mi memory and the same heap ratio.
 :::
 
 :::note
@@ -94,6 +97,13 @@ The submitter returns as soon as the API accepts the started Job, so slow image 
 or scheduling problems never fail the submit command; observe them with `status` and Pod events.
 The master uses the same timeout separately for workers.
 :::
+
+## HA engine settings
+
+On HA masters and workers, SeaTunnel sets `job-schedule-strategy` to `WAIT`, sets the engine backup
+count to `1`, and configures each Hazelcast map with one synchronous backup and zero asynchronous
+backups. These values override the corresponding settings in the mounted engine and Hazelcast
+configuration. A job waits for available slots even if the mounted configuration specifies `REJECT`.
 
 ## Images and registry credentials
 
@@ -107,7 +117,8 @@ image.
 
 ## Permissions
 
-Two identities access the Kubernetes API.
+In single-master mode, two identities access the Kubernetes API. For HA, see the separate
+[submitter and owner permissions](architecture.md#ha-permissions).
 
 The **master Pod** runs with `kubernetes.service-account` and needs:
 
@@ -515,3 +526,7 @@ bin/seatunnel-application.sh submit --target kubernetes -a kubernetes.conf
 Pod requests equal limits. Plan worker count, worker slots, job parallelism, ResourceQuota,
 LimitRange, and node capacity together. The master does not provide task slots.
 :::
+
+In HA mode masters and workers use the shared runtime decorators. Only masters mount the checkpoint PVC.
+The owner client receives the job specification and required environment/Secret/ConfigMap mounts.
+Use the dedicated [HA permissions](architecture.md#ha-permissions) when enabling HA.
