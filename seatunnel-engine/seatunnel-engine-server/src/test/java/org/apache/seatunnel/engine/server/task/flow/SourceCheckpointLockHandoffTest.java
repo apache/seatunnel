@@ -561,6 +561,7 @@ public class SourceCheckpointLockHandoffTest {
             SourceAction<SeaTunnelRow, SourceSplit, ?> action =
                     new SourceAction<>(
                             1L, "source", source, Collections.emptySet(), Collections.emptySet());
+            // Plain source: no dynamic lookup fact-gate or dimension role.
             flow =
                     new SourceFlowLifeCycle<>(
                             action,
