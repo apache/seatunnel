@@ -17,7 +17,9 @@
 
 package org.apache.seatunnel.connectors.seatunnel.file.ftp.system;
 
+import org.apache.seatunnel.connectors.seatunnel.file.ftp.config.FtpConf;
 import org.apache.seatunnel.connectors.seatunnel.file.ftp.config.FtpFileBaseOptions;
+import org.apache.seatunnel.connectors.seatunnel.file.ftp.config.FtpFileBaseOptions.FtpsMode;
 import org.apache.seatunnel.connectors.seatunnel.file.hadoop.FileStatusListingSession;
 import org.apache.seatunnel.connectors.seatunnel.file.hadoop.StreamingFileSystem;
 
@@ -46,6 +48,8 @@ import org.apache.hadoop.net.NetUtils;
 import org.apache.hadoop.util.Progressable;
 
 import lombok.extern.slf4j.Slf4j;
+
+import javax.net.ssl.SSLContext;
 
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -79,6 +83,9 @@ public class SeaTunnelFTPFileSystem extends FileSystem implements StreamingFileS
     public static final String E_SAME_DIRECTORY_ONLY = "only same directory renames are supported";
 
     private URI uri;
+    // Trust roots are local to this filesystem and shared only by its own FTP connections.
+    private FtpsMode ftpsMode;
+    private SSLContext ftpsContext;
 
     /**
      * Return the protocol scheme for the FileSystem.
@@ -92,8 +99,12 @@ public class SeaTunnelFTPFileSystem extends FileSystem implements StreamingFileS
         return "ftp";
     }
 
+    /**
+     * Resolve credentials and initialize TLS once per filesystem, before any network operation can
+     * send a login.
+     */
     @Override
-    public void initialize(URI uri, Configuration conf) throws IOException { // get
+    public void initialize(URI uri, Configuration conf) throws IOException {
         super.initialize(uri, conf);
         // get host information from uri (overrides info in conf)
         String host = uri.getHost();
@@ -125,6 +136,10 @@ public class SeaTunnelFTPFileSystem extends FileSystem implements StreamingFileS
         } else {
             conf.set(FS_FTP_PASSWORD_PREFIX + host, null);
         }
+        ftpsMode = FtpsMode.valueOf(conf.get(FtpConf.FTPS_MODE, FtpsMode.NONE.name()));
+        if (ftpsMode != FtpsMode.NONE) {
+            ftpsContext = SecureFtpClient.createContext(conf.get(FtpConf.FTPS_CA_CERT_PATH));
+        }
         setConf(conf);
         this.uri = uri;
     }
@@ -136,7 +151,10 @@ public class SeaTunnelFTPFileSystem extends FileSystem implements StreamingFileS
      * @throws IOException IOException
      */
     private FTPClient connect() throws IOException {
-        FTPClient client = new FTPClient();
+        FTPClient client =
+                ftpsMode == FtpsMode.NONE
+                        ? new FTPClient()
+                        : new SecureFtpClient(ftpsMode == FtpsMode.IMPLICIT, ftpsContext);
         Configuration conf = getConf();
         // Get the connection mode from configuration, default to passive_local mode
         String connectionMode =
@@ -192,10 +210,20 @@ public class SeaTunnelFTPFileSystem extends FileSystem implements StreamingFileS
                                 host, port, user, client.getReplyCode()));
             }
 
+            // RFC 4217 requires PBSZ before PROT. Reject failures before any listing or transfer.
+            if (client instanceof SecureFtpClient) {
+                SecureFtpClient secureClient = (SecureFtpClient) client;
+                secureClient.execPBSZ(0);
+                secureClient.execPROT("P");
+            }
+
             // Set the file type to binary and buffer size
             client.setFileType(FTP.BINARY_FILE_TYPE);
             client.setBufferSize(DEFAULT_BUFFER_SIZE);
-            client.setFileTransferMode(FTP.BLOCK_TRANSFER_MODE);
+            // Leave FTPS in stream mode so each transfer closes its own TLS data connection.
+            if (ftpsMode == FtpsMode.NONE) {
+                client.setFileTransferMode(FTP.BLOCK_TRANSFER_MODE);
+            }
 
             // Set the connection mode
             setFsFtpConnectionMode(client, connectionMode);

@@ -33,12 +33,14 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.TestTemplate;
+import org.junit.jupiter.api.io.TempDir;
 import org.testcontainers.containers.Container;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.output.Slf4jLogConsumer;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.lifecycle.Startables;
 import org.testcontainers.shaded.com.github.dockerjava.core.command.ExecStartResultCallback;
+import org.testcontainers.utility.MountableFile;
 
 import com.github.dockerjava.api.command.ExecCreateCmdResponse;
 import lombok.SneakyThrows;
@@ -46,9 +48,16 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.security.KeyStore;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
 import java.util.Properties;
@@ -175,6 +184,130 @@ public class FtpFileIT extends TestSuiteBase implements TestResource {
 
         ftpContainer.execInContainer("sh", "-c", "chmod -R 777 " + ftpHomeDir + "/");
         ftpContainer.execInContainer("sh", "-c", "chown -R ftp:ftp " + ftpHomeDir + "/");
+    }
+
+    @TempDir static Path directory;
+
+    private boolean ftpsStarted;
+
+    /**
+     * Exercise both TLS handshakes with a server that refuses cleartext logins and transfers,
+     * comparing the complete output to the source file.
+     */
+    @TestTemplate
+    public void testFtpsReadAndWrite(TestContainer container) throws Exception {
+        startFtpsListeners();
+        container.copyAbsolutePathToContainer(
+                directory.resolve("cert.pem").toString(), "/tmp/seatunnel_mnt/ftp-ca.pem");
+        for (String mode : Arrays.asList("EXPLICIT", "IMPLICIT")) {
+            int port = "EXPLICIT".equals(mode) ? 2121 : 2990;
+            String destination = "/uploads/ftps-" + mode;
+            assertJobExecution(
+                    container,
+                    "/text/ftps_binary.conf",
+                    Arrays.asList(
+                            "ftpsMode=" + mode, "ftpsPort=" + port, "destination=" + destination));
+            String source =
+                    ftpHomeDir + "/tmp/seatunnel/read/text/name=tyrantlucifer/hobby=coding/e2e.txt";
+            Container.ExecResult hashes =
+                    ftpContainer.execInContainer(
+                            "sha256sum", source, ftpHomeDir + destination + "/e2e.txt");
+            Assertions.assertEquals(0, hashes.getExitCode(), hashes.getStderr());
+            String[] lines = hashes.getStdout().trim().split("\\R");
+            Assertions.assertEquals(2, lines.length);
+            Assertions.assertEquals(lines[0].split(" ")[0], lines[1].split(" ")[0]);
+            deleteFileFromContainer(ftpHomeDir + destination);
+        }
+    }
+
+    private synchronized void startFtpsListeners() throws Exception {
+        if (ftpsStarted) {
+            return;
+        }
+        createCertificate();
+        for (String file : Arrays.asList("cert.pem", "key.pem")) {
+            ftpContainer.copyFileToContainer(
+                    MountableFile.forHostPath(directory.resolve(file)), "/tmp/" + file);
+        }
+        for (int port : new int[] {2121, 2990}) {
+            Container.ExecResult listener =
+                    ftpContainer.execInContainer(
+                            "/usr/sbin/vsftpd",
+                            "/etc/vsftpd/vsftpd.conf",
+                            "-obackground=YES",
+                            "-olisten_port=" + port,
+                            "-ossl_enable=YES",
+                            "-ossl_ciphers=HIGH",
+                            "-oimplicit_ssl=" + (port == 2990 ? "YES" : "NO"),
+                            "-oforce_local_logins_ssl=YES",
+                            "-oforce_local_data_ssl=YES",
+                            "-orequire_ssl_reuse=NO",
+                            "-orsa_cert_file=/tmp/cert.pem",
+                            "-orsa_private_key_file=/tmp/key.pem");
+            Assertions.assertEquals(0, listener.getExitCode(), listener.getStderr());
+        }
+        ftpsStarted = true;
+    }
+
+    private static void createCertificate() throws Exception {
+        Path keyStore = directory.resolve("ftp.jks");
+        List<String> command = new ArrayList<>();
+        Collections.addAll(
+                command,
+                Paths.get(System.getProperty("java.home"), "bin", "keytool").toString(),
+                "-genkeypair",
+                "-alias",
+                "ftp",
+                "-keyalg",
+                "RSA",
+                "-keysize",
+                "2048",
+                "-sigalg",
+                "SHA256withRSA",
+                "-dname",
+                "CN=ftp",
+                "-ext",
+                "SAN=dns:ftp",
+                "-ext",
+                "EKU=serverAuth",
+                "-validity",
+                "7",
+                "-storetype",
+                "JKS",
+                "-keystore",
+                keyStore.toString(),
+                "-storepass",
+                "test-password",
+                "-keypass",
+                "test-password",
+                "-noprompt");
+        Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
+        try {
+            Assertions.assertTrue(process.waitFor(30, TimeUnit.SECONDS), "keytool timed out");
+            Assertions.assertEquals(0, process.exitValue(), "keytool fixture generation failed");
+        } finally {
+            process.destroyForcibly();
+        }
+        KeyStore store = KeyStore.getInstance("JKS");
+        try (InputStream input = Files.newInputStream(keyStore)) {
+            store.load(input, "test-password".toCharArray());
+        }
+        writePem(
+                directory.resolve("key.pem"),
+                "PRIVATE KEY",
+                store.getKey("ftp", "test-password".toCharArray()).getEncoded());
+        writePem(
+                directory.resolve("cert.pem"),
+                "CERTIFICATE",
+                store.getCertificate("ftp").getEncoded());
+    }
+
+    private static void writePem(Path path, String label, byte[] der) throws Exception {
+        String encoded = Base64.getMimeEncoder(64, new byte[] {'\n'}).encodeToString(der);
+        Files.write(
+                path,
+                ("-----BEGIN " + label + "-----\n" + encoded + "\n-----END " + label + "-----\n")
+                        .getBytes(StandardCharsets.US_ASCII));
     }
 
     @TestTemplate
