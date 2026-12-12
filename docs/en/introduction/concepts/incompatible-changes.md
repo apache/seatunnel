@@ -5,12 +5,6 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
-### Zeta HTTP Basic Auth requires explicit credentials
-
-The management HTTP and HTTPS listeners no longer supply a default username or password. When Basic Auth is enabled, either value being absent or blank prevents the service from starting.
-
-Before upgrading, set both `basic-auth-username` and `basic-auth-password` under `seatunnel.engine.http` on each affected node. Replace any credentials copied from older examples. Update clients at the same time and verify Web UI and REST access over HTTPS after restart. Deployments with Basic Auth disabled need no change.
-
 ### MongoDB sink: omitted buffer and retry options now use their documented defaults
 
 - **Behavior change: a non-transactional MongoDB sink without `buffer-flush.*` or `retry.*` options writes in batches and retries failed writes**
@@ -46,6 +40,12 @@ Before upgrading, set both `basic-auth-username` and `basic-auth-password` under
   - **Description**: Without `partition_column`, the JDBC source takes the split key from the primary key and then the unique indexes. Range and hash split conditions never match NULL (CockroachDB hash splits excepted), and a unique index can hold NULL values, so when a nullable key column was chosen and the table was split by it, the rows with NULL in it were read by no split and the job finished without an error. The automatic selection now skips nullable primary key and unique key columns, as the CDC sources do, and logs a WARN naming each skipped column.
   - **Impact**: A table that was split on a nullable primary key or unique key column is now split on the next NOT NULL key column, or read as one split if it has none, so all its rows are read, with less parallelism if it falls back to one split. Tables split on a NOT NULL primary key or unique key column, `query` sources without `partition_column`, and jobs that set `partition_column` are not affected. A job restored from a checkpoint keeps the splits it had already planned; the change applies to the tables it splits after the restore.
   - **Migration Guide**: No configuration change is needed. To read such a table in parallel again, declare the key column `NOT NULL`, or set `partition_column` to a column without NULL values. If a downstream table was loaded by an affected job, reload it to get the rows that were skipped.
+
+### Zeta HTTP Basic Auth requires explicit credentials
+
+The management HTTP and HTTPS listeners no longer supply a default username or password. When Basic Auth is enabled, either value being absent or blank prevents the service from starting.
+
+Before upgrading, set both `basic-auth-username` and `basic-auth-password` under `seatunnel.engine.http` on each affected node. Replace any credentials copied from older examples. Update clients at the same time and verify Web UI and REST access over HTTPS after restart. Deployments with Basic Auth disabled need no change.
 
 ### JDBC Sink: fail safely after losing uncommitted work
 

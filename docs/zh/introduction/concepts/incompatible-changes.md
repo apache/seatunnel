@@ -4,12 +4,6 @@
 
 ## dev
 
-### Zeta HTTP Basic Auth 需要显式配置凭据
-
-管理端 HTTP 和 HTTPS 监听不再提供默认用户名或密码。启用 Basic Auth 后，任一项缺失或为空白都会导致服务无法启动。
-
-升级前，在每个受影响节点的 `seatunnel.engine.http` 下设置 `basic-auth-username` 和 `basic-auth-password`。请更换从旧示例复制的凭据，并同步更新客户端。重启后通过 HTTPS 验证 Web UI 和 REST 访问。未启用 Basic Auth 的部署无需调整。
-
 ### MongoDB Sink：未配置的缓冲与重试选项使用文档中的默认值
 
 - **行为变更：未设置 `buffer-flush.*` 或 `retry.*` 选项的非事务 MongoDB Sink 会按批写入，并重试失败的写入**
@@ -45,6 +39,12 @@
   - **描述**：未配置 `partition_column` 时，JDBC Source 依次从主键和唯一索引中选择分片键。范围和哈希分片条件都不会匹配 NULL（CockroachDB 的哈希分片除外），而唯一索引可以包含 NULL 值，因此当选中可空的键列并按其分片时，该列为 NULL 的行不会被任何分片读取，作业也不会报错。现在自动选择会跳过可空的主键列和唯一键列，与 CDC Source 的做法一致，并为每个被跳过的列输出一条 WARN 日志。
   - **影响**：之前按可空主键列或唯一键列分片的表，现在会按下一个 NOT NULL 的键列分片；如果没有这样的列，则作为一个分片读取。这样表中的所有行都会被读取，回退为单个分片时并行度会降低。按 NOT NULL 主键或唯一键列分片的表、未配置 `partition_column` 的 `query` 数据源，以及配置了 `partition_column` 的作业不受影响。从 checkpoint 恢复的作业会保留已生成的分片，此变化只作用于恢复后才分片的表。
   - **迁移指南**：无需修改配置。如需重新并行读取这类表，请将该键列声明为 `NOT NULL`，或将 `partition_column` 设置为不含 NULL 值的列。如果下游表由受影响的作业写入，请重新加载以补齐被跳过的行。
+
+### Zeta HTTP Basic Auth 需要显式配置凭据
+
+管理端 HTTP 和 HTTPS 监听不再提供默认用户名或密码。启用 Basic Auth 后，任一项缺失或为空白都会导致服务无法启动。
+
+升级前，在每个受影响节点的 `seatunnel.engine.http` 下设置 `basic-auth-username` 和 `basic-auth-password`。请更换从旧示例复制的凭据，并同步更新客户端。重启后通过 HTTPS 验证 Web UI 和 REST 访问。未启用 Basic Auth 的部署无需调整。
 
 ### JDBC Sink：未提交数据丢失后拒绝提交
 
