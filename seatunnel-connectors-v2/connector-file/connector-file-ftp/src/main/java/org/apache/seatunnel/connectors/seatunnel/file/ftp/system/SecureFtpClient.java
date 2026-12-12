@@ -17,15 +17,21 @@
 
 package org.apache.seatunnel.connectors.seatunnel.file.ftp.system;
 
+import org.apache.commons.net.ftp.FTPCommand;
 import org.apache.commons.net.ftp.FTPSClient;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLHandshakeException;
+import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.TrustManagerFactory;
 
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
 import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.Paths;
@@ -39,14 +45,18 @@ import java.security.cert.CertificateFactory;
  * server supplies an IP address.
  */
 final class SecureFtpClient extends FTPSClient {
+    // Some Hadoop distributions use Commons Net 3.1, which layers TLS using only the IP.
+    private final String serverName;
+    private final SSLContext context;
     // Commons Net starts the handshake before returning the socket to the caller.
     private Socket pendingDataSocket;
     // The handshake deadline must not change the timeout for ongoing file transfers.
     private int originalTimeout;
 
-    SecureFtpClient(boolean implicit, SSLContext context) {
+    SecureFtpClient(boolean implicit, SSLContext context, String serverName) {
         super(implicit, context);
-        setEndpointCheckingEnabled(true);
+        this.serverName = serverName;
+        this.context = context;
     }
 
     /**
@@ -81,13 +91,37 @@ final class SecureFtpClient extends FTPSClient {
     }
 
     /**
-     * Implicit FTPS negotiates TLS before Commons Net applies the greeting timeout, so bound the
-     * socket read here as well.
+     * Use JSSE endpoint identification before sending credentials. Commons Net 3.1 lacks the
+     * endpoint checking API and does not pass the configured DNS name to its TLS socket. Implicit
+     * TLS also needs a timeout before the server greeting.
      */
     @Override
     protected void sslNegotiation() throws IOException {
-        _socket_.setSoTimeout(getDefaultTimeout());
-        super.sslNegotiation();
+        SSLSocket socket =
+                (SSLSocket)
+                        context.getSocketFactory()
+                                .createSocket(_socket_, serverName, _socket_.getPort(), true);
+        _socket_ = socket;
+        socket.setSoTimeout(getDefaultTimeout());
+        SSLParameters parameters = socket.getSSLParameters();
+        parameters.setEndpointIdentificationAlgorithm("HTTPS");
+        socket.setSSLParameters(parameters);
+        socket.startHandshake();
+        _controlInput_ =
+                new BufferedReader(
+                        new InputStreamReader(socket.getInputStream(), getControlEncoding()));
+        _controlOutput_ =
+                new BufferedWriter(
+                        new OutputStreamWriter(socket.getOutputStream(), getControlEncoding()));
+    }
+
+    /**
+     * Older Commons Net versions dispatch LIST, RETR and STOR by command number. Route them through
+     * the same peer checks without starting a second handshake in the legacy overload.
+     */
+    @Override
+    protected Socket _openDataConnection_(int command, String argument) throws IOException {
+        return _openDataConnection_(FTPCommand.getCommand(command), argument);
     }
 
     /**
@@ -111,7 +145,21 @@ final class SecureFtpClient extends FTPSClient {
         try {
             Socket data = super._openDataConnection_(command, argument);
             if (data == null) {
-                return null;
+                // A missing parent directory is expected during recursive creation. The
+                // filesystem checks the LIST reply and verifies whether the parent exists.
+                if ("LIST".equals(command) && getReplyCode() == 550) {
+                    return null;
+                }
+                throw new IOException(
+                        "FTPS " + command + " rejected, reply code " + getReplyCode());
+            }
+            if (pendingDataSocket == null) {
+                // Commons Net 3.1 inherits the String overload from FTPClient. PROT P already
+                // installed the TLS socket factory, but no handshake has run on this path.
+                _prepareDataSocket_(data);
+                if (data instanceof SSLSocket) {
+                    ((SSLSocket) data).startHandshake();
+                }
             }
             if (!(data instanceof SSLSocket)
                     || !((SSLSocket) _socket_)

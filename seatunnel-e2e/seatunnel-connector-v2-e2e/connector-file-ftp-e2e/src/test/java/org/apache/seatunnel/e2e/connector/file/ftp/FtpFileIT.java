@@ -107,7 +107,7 @@ public class FtpFileIT extends TestSuiteBase implements TestResource {
                 new GenericContainer<>(FTP_IMAGE)
                         .withNetwork(NETWORK)
                         .withExposedPorts(FTP_PORT)
-                        .withNetworkAliases(FTP_CONTAINER_HOST)
+                        .withNetworkAliases(FTP_CONTAINER_HOST, "ftp-wrong-host")
                         .withEnv("FILE_OPEN_MODE", "0666")
                         .withEnv("WRITE_ENABLE", "YES")
                         .withEnv("ALLOW_WRITEABLE_CHROOT", "YES")
@@ -206,7 +206,10 @@ public class FtpFileIT extends TestSuiteBase implements TestResource {
                     container,
                     "/text/ftps_binary.conf",
                     Arrays.asList(
-                            "ftpsMode=" + mode, "ftpsPort=" + port, "destination=" + destination));
+                            "ftpsHost=" + FTP_CONTAINER_HOST,
+                            "ftpsMode=" + mode,
+                            "ftpsPort=" + port,
+                            "destination=" + destination));
             String source =
                     ftpHomeDir + "/tmp/seatunnel/read/text/name=tyrantlucifer/hobby=coding/e2e.txt";
             Container.ExecResult hashes =
@@ -218,6 +221,27 @@ public class FtpFileIT extends TestSuiteBase implements TestResource {
             Assertions.assertEquals(lines[0].split(" ")[0], lines[1].split(" ")[0]);
             deleteFileFromContainer(ftpHomeDir + destination);
         }
+    }
+
+    /** A trusted certificate issued to the other alias must still be rejected before login. */
+    @TestTemplate
+    public void testFtpsRejectsWrongHostname(TestContainer container) throws Exception {
+        startFtpsListeners();
+        container.copyAbsolutePathToContainer(
+                directory.resolve("cert.pem").toString(), "/tmp/seatunnel_mnt/ftp-ca.pem");
+        Container.ExecResult result =
+                container.executeJob(
+                        "/text/ftps_binary.conf",
+                        Arrays.asList(
+                                "ftpsHost=ftp-wrong-host",
+                                "ftpsMode=EXPLICIT",
+                                "ftpsPort=2121",
+                                "destination=/uploads/wrong-host"));
+        Assertions.assertNotEquals(0, result.getExitCode());
+        String diagnostics = result.getStdout() + result.getStderr() + container.getServerLogs();
+        Assertions.assertTrue(
+                diagnostics.contains("No subject alternative DNS name matching ftp-wrong-host")
+                        || diagnostics.contains("No name matching ftp-wrong-host"));
     }
 
     private synchronized void startFtpsListeners() throws Exception {

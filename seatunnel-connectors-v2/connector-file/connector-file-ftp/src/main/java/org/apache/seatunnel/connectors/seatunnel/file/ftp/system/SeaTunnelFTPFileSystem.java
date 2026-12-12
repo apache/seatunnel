@@ -129,7 +129,7 @@ public class SeaTunnelFTPFileSystem extends FileSystem implements StreamingFileS
             }
             userAndPassword = user + ":" + password;
         }
-        String[] userPasswdInfo = userAndPassword.split(":");
+        String[] userPasswdInfo = userAndPassword.split(":", 2);
         conf.set(FS_FTP_USER_PREFIX + host, userPasswdInfo[0]);
         if (userPasswdInfo.length > 1) {
             conf.set(FS_FTP_PASSWORD_PREFIX + host, userPasswdInfo[1]);
@@ -151,12 +151,13 @@ public class SeaTunnelFTPFileSystem extends FileSystem implements StreamingFileS
      * @throws IOException IOException
      */
     private FTPClient connect() throws IOException {
+        Configuration conf = getConf();
+        String host = conf.get(FS_FTP_HOST);
         FTPClient client =
                 ftpsMode == FtpsMode.NONE
                         ? new FTPClient()
-                        : new SecureFtpClient(ftpsMode == FtpsMode.IMPLICIT, ftpsContext);
-        Configuration conf = getConf();
-        // Get the connection mode from configuration, default to passive_local mode
+                        : new SecureFtpClient(ftpsMode == FtpsMode.IMPLICIT, ftpsContext, host);
+        // Preserve the historical active default for plain FTP.
         String connectionMode =
                 conf.get(FS_FTP_CONNECTION_MODE, FtpConnectionMode.ACTIVE_LOCAL.getMode());
 
@@ -171,8 +172,6 @@ public class SeaTunnelFTPFileSystem extends FileSystem implements StreamingFileS
                         FtpFileBaseOptions.FTP_REMOTE_VERIFICATION_ENABLED.defaultValue());
         client.setRemoteVerificationEnabled(remoteVerificationEnabled);
 
-        // Retrieve host, port, user, and password from configuration
-        String host = conf.get(FS_FTP_HOST);
         int port = conf.getInt(FS_FTP_HOST_PORT, FTP.DEFAULT_PORT);
         String user = conf.get(FS_FTP_USER_PREFIX + host);
         String password = conf.get(FS_FTP_PASSWORD_PREFIX + host);
@@ -218,7 +217,10 @@ public class SeaTunnelFTPFileSystem extends FileSystem implements StreamingFileS
             }
 
             // Set the file type to binary and buffer size
-            client.setFileType(FTP.BINARY_FILE_TYPE);
+            if (!client.setFileType(FTP.BINARY_FILE_TYPE) && ftpsMode != FtpsMode.NONE) {
+                throw new IOException(
+                        "FTPS server refused binary mode, reply code " + client.getReplyCode());
+            }
             client.setBufferSize(DEFAULT_BUFFER_SIZE);
             // Leave FTPS in stream mode so each transfer closes its own TLS data connection.
             if (ftpsMode == FtpsMode.NONE) {
@@ -375,14 +377,37 @@ public class SeaTunnelFTPFileSystem extends FileSystem implements StreamingFileS
         return new Path(workDir, path);
     }
 
+    /**
+     * A transfer uses only the basename. A rejected CWD must not redirect an FTPS transfer to a
+     * file of the same name in the previous directory.
+     */
+    private void enterTransferDirectory(FTPClient client, Path parent) throws IOException {
+        if (!client.changeWorkingDirectory(parent.toUri().getPath()) && ftpsMode != FtpsMode.NONE) {
+            throw new IOException(
+                    "FTPS CWD failed for "
+                            + mask(parent)
+                            + ", reply code "
+                            + client.getReplyCode());
+        }
+    }
+
     @Override
     public FSDataInputStream open(Path file, int bufferSize) throws IOException {
         FTPClient client = connect();
+        try {
+            return openTransfer(client, file, bufferSize);
+        } catch (IOException | RuntimeException failure) {
+            disconnect(client);
+            throw failure;
+        }
+    }
+
+    private FSDataInputStream openTransfer(FTPClient client, Path file, int bufferSize)
+            throws IOException {
         Path workDir = new Path(client.printWorkingDirectory());
         Path absolute = makeAbsolute(workDir, file);
         FileStatus fileStat = getFileStatus(client, absolute);
         if (fileStat.isDirectory()) {
-            disconnect(client);
             throw new FileNotFoundException("Path " + file + " is a directory.");
         }
         client.allocate(bufferSize);
@@ -394,7 +419,7 @@ public class SeaTunnelFTPFileSystem extends FileSystem implements StreamingFileS
         // directory on the server is changed to the parent directory of the file.
         // The FTP client connection is closed when close() is called on the
         // FSDataInputStream.
-        client.changeWorkingDirectory(parent.toUri().getPath());
+        enterTransferDirectory(client, parent);
         InputStream is = client.retrieveFileStream(file.getName());
         FSDataInputStream fis = new FSDataInputStream(new FTPInputStream(is, client, statistics));
         if (!FTPReply.isPositivePreliminary(client.getReplyCode())) {
@@ -421,6 +446,16 @@ public class SeaTunnelFTPFileSystem extends FileSystem implements StreamingFileS
             Progressable progress)
             throws IOException {
         final FTPClient client = connect();
+        try {
+            return createTransfer(client, file, overwrite, bufferSize);
+        } catch (IOException | RuntimeException failure) {
+            disconnect(client);
+            throw failure;
+        }
+    }
+
+    private FSDataOutputStream createTransfer(
+            FTPClient client, Path file, boolean overwrite, int bufferSize) throws IOException {
         Path workDir = new Path(client.printWorkingDirectory());
         Path absolute = makeAbsolute(workDir, file);
         FileStatus status;
@@ -433,7 +468,6 @@ public class SeaTunnelFTPFileSystem extends FileSystem implements StreamingFileS
             if (overwrite && !status.isDirectory()) {
                 delete(client, file, false);
             } else {
-                disconnect(client);
                 throw new FileAlreadyExistsException("File already exists: " + file);
             }
         }
@@ -441,7 +475,6 @@ public class SeaTunnelFTPFileSystem extends FileSystem implements StreamingFileS
         Path parent = absolute.getParent();
         if (parent == null || !mkdirs(client, parent, FsPermission.getDirDefault())) {
             parent = (parent == null) ? new Path("/") : parent;
-            disconnect(client);
             throw new IOException("create(): Mkdirs failed to create: " + parent);
         }
         client.allocate(bufferSize);
@@ -450,21 +483,23 @@ public class SeaTunnelFTPFileSystem extends FileSystem implements StreamingFileS
         // working directory on the server is changed to the parent directory of the
         // file. The FTP client connection is closed when close() is called on the
         // FSDataOutputStream.
-        client.changeWorkingDirectory(parent.toUri().getPath());
+        enterTransferDirectory(client, parent);
         FSDataOutputStream fos =
                 new FSDataOutputStream(client.storeFileStream(file.getName()), statistics) {
                     @Override
                     public void close() throws IOException {
-                        super.close();
-                        if (!client.isConnected()) {
-                            throw new FTPException("Client not connected");
-                        }
-                        boolean cmdCompleted = client.completePendingCommand();
-                        disconnect(client);
-                        if (!cmdCompleted) {
-                            throw new FTPException(
-                                    "Could not complete transfer, Reply Code - "
-                                            + client.getReplyCode());
+                        try {
+                            super.close();
+                            if (!client.isConnected()) {
+                                throw new FTPException("Client not connected");
+                            }
+                            if (!client.completePendingCommand()) {
+                                throw new FTPException(
+                                        "Could not complete transfer, Reply Code - "
+                                                + client.getReplyCode());
+                            }
+                        } finally {
+                            disconnect(client);
                         }
                     }
                 };
@@ -487,23 +522,26 @@ public class SeaTunnelFTPFileSystem extends FileSystem implements StreamingFileS
     public FSDataOutputStream append(Path file, int bufferSize, Progressable progress)
             throws IOException {
         final FTPClient client = connect();
+        try {
+            return appendTransfer(client, file, bufferSize);
+        } catch (IOException | RuntimeException failure) {
+            disconnect(client);
+            throw failure;
+        }
+    }
+
+    private FSDataOutputStream appendTransfer(FTPClient client, Path file, int bufferSize)
+            throws IOException {
         Path workDir = new Path(client.printWorkingDirectory());
         Path absolute = makeAbsolute(workDir, file);
-        FileStatus status;
-        try {
-            status = getFileStatus(client, absolute);
-        } catch (FileNotFoundException e) {
-            disconnect(client);
-            throw e;
-        }
+        FileStatus status = getFileStatus(client, absolute);
         if (status.isDirectory()) {
-            disconnect(client);
             throw new FileNotFoundException("Path " + file + " is a directory.");
         }
 
         Path parent = absolute.getParent();
         client.allocate(bufferSize);
-        client.changeWorkingDirectory(parent.toUri().getPath());
+        enterTransferDirectory(client, parent);
         FSDataOutputStream fos =
                 new FSDataOutputStream(client.appendFileStream(file.getName()), statistics) {
                     @Override
@@ -741,10 +779,44 @@ public class SeaTunnelFTPFileSystem extends FileSystem implements StreamingFileS
     }
 
     /**
-     * Convenience method, so that we don't open a new connection when using this method from within
-     * another method. Otherwise every API invocation incurs the overhead of opening/closing a TCP
-     * connection.
+     * A failed LIST can produce an empty array. Only translate a 550 to missing when a successful
+     * ancestor listing proves absence. Walk the already resolved path up to the working directory
+     * without resolving it a second time against a non-root login path.
      */
+    private FTPFile[] listDirectory(FTPClient client, Path directory, Path workDir)
+            throws IOException {
+        FTPFile[] files = client.listFiles(directory.toUri().getPath());
+        int reply = client.getReplyCode();
+        if (ftpsMode == FtpsMode.NONE || FTPReply.isPositiveCompletion(reply)) {
+            return files;
+        }
+        if (reply == 550 && workDir != null) {
+            Path child = new Path(directory.toUri().getPath());
+            while (!child.equals(workDir) && child.getParent() != null) {
+                Path parent = child.getParent();
+                FTPFile[] siblings = client.listFiles(parent.toUri().getPath());
+                int parentReply = client.getReplyCode();
+                if (FTPReply.isPositiveCompletion(parentReply)) {
+                    for (FTPFile sibling : siblings) {
+                        if (child.getName().equals(sibling.getName())) {
+                            throw new IOException(
+                                    "FTPS LIST failed for "
+                                            + mask(directory)
+                                            + ", reply code "
+                                            + reply);
+                        }
+                    }
+                    throw new FileNotFoundException("Missing FTPS directory " + mask(child));
+                }
+                if (parentReply != 550) {
+                    break;
+                }
+                child = parent;
+            }
+        }
+        throw new IOException("FTPS LIST failed for " + mask(directory) + ", reply code " + reply);
+    }
+
     private FileStatus[] listStatus(FTPClient client, Path file) throws IOException {
         Path workDir = new Path(client.printWorkingDirectory());
         Path absolute = makeAbsolute(workDir, file);
@@ -752,7 +824,7 @@ public class SeaTunnelFTPFileSystem extends FileSystem implements StreamingFileS
         if (fileStat.isFile()) {
             return new FileStatus[] {fileStat};
         }
-        FTPFile[] ftpFiles = client.listFiles(absolute.toUri().getPath());
+        FTPFile[] ftpFiles = listDirectory(client, absolute, null);
         FileStatus[] fileStats = new FileStatus[ftpFiles.length];
         for (int i = 0; i < ftpFiles.length; i++) {
             fileStats[i] = getFileStatus(ftpFiles[i], absolute);
@@ -781,18 +853,18 @@ public class SeaTunnelFTPFileSystem extends FileSystem implements StreamingFileS
         Path workDir = new Path(client.printWorkingDirectory());
         Path absolute = makeAbsolute(workDir, file);
         Path parentPath = absolute.getParent();
-        if (parentPath == null) { // root dir
+        // A non-root FTP login directory is also a known directory. Its parent may be inaccessible.
+        if (parentPath == null || (ftpsMode != FtpsMode.NONE && absolute.equals(workDir))) {
             long length = -1; // Length of root dir on server not known
             boolean isDir = true;
             int blockReplication = 1;
             long blockSize = DEFAULT_BLOCK_SIZE; // Block Size not known.
             long modTime = -1; // Modification time of root dir not known.
-            Path root = new Path("/");
+            Path root = parentPath == null ? new Path("/") : workDir;
             return new FileStatus(
                     length, isDir, blockReplication, blockSize, modTime, root.makeQualified(this));
         }
-        String pathName = parentPath.toUri().getPath();
-        FTPFile[] ftpFiles = client.listFiles(pathName);
+        FTPFile[] ftpFiles = listDirectory(client, parentPath, workDir);
         if (ftpFiles != null) {
             for (FTPFile ftpFile : ftpFiles) {
                 if (ftpFile.getName().equals(file.getName())) { // file found in dir

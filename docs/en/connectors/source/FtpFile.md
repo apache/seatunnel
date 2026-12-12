@@ -717,8 +717,9 @@ Source plugin common parameters, please refer to [Source Common Options](../comm
 
 ### Multiple Table
 
-Each entry in `tables_configs` is read as an independent table. Keep connection and format options inside every entry
-unless all tables use the same values through an outer shared configuration.
+Each entry in `tables_configs` is read independently. Set connection and format options in each entry.
+For FTPS, specify `ftps_mode`, `connection_mode` and any `ftps_ca_cert_path` in each applicable entry.
+An outer FTPS setting is rejected before schema discovery.
 
 ```hocon
 

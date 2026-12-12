@@ -27,7 +27,9 @@ import org.apache.seatunnel.connectors.seatunnel.file.ftp.config.FtpFileBaseOpti
 import org.apache.seatunnel.connectors.seatunnel.file.ftp.sink.FtpFileSinkFactory;
 import org.apache.seatunnel.connectors.seatunnel.file.ftp.source.FtpFileSourceFactory;
 
+import org.apache.commons.net.ftp.FTP;
 import org.apache.commons.net.ftp.FTPClient;
+import org.apache.commons.net.ftp.FTPFile;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.Path;
 
@@ -38,6 +40,7 @@ import org.mockito.MockedConstruction;
 import org.mockito.Mockito;
 
 import java.io.BufferedReader;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.net.InetAddress;
@@ -444,6 +447,159 @@ class SeaTunnelFTPFileSystemTimeoutTest {
             order.verify(client).execPROT("P");
             order.verify(client).disconnect();
             verify(client, never()).printWorkingDirectory();
+        }
+    }
+
+    @Test
+    void binaryModeMustSucceedBeforeFtpsFileAccess() throws Exception {
+        Configuration conf = baseConf();
+        conf.set(FtpConf.FTPS_MODE, "IMPLICIT");
+        conf.set(SeaTunnelFTPFileSystem.FS_FTP_PASSWORD_PREFIX + HOST, "test:pass");
+        try (MockedConstruction<SecureFtpClient> mocked =
+                mockConstruction(
+                        SecureFtpClient.class,
+                        (client, context) -> {
+                            new Server().stub(client);
+                            when(client.setFileType(FTP.BINARY_FILE_TYPE)).thenReturn(false);
+                        })) {
+            IOException failure =
+                    Assertions.assertThrows(
+                            IOException.class, () -> fileSystem(conf).getFileStatus(new Path("/")));
+            Assertions.assertTrue(failure.getMessage().contains("binary mode"));
+            SecureFtpClient client = mocked.constructed().get(0);
+            verify(client).login("user", "test:pass");
+            verify(client, never()).printWorkingDirectory();
+            verify(client).disconnect();
+        }
+    }
+
+    @Test
+    void failedFtpsListingMustNotLookLikeAnEmptyDirectory() throws Exception {
+        for (int reply : new int[] {425, 426, 522, 550}) {
+            Configuration conf = baseConf();
+            conf.set(FtpConf.FTPS_MODE, "EXPLICIT");
+            try (MockedConstruction<SecureFtpClient> mocked =
+                    mockConstruction(
+                            SecureFtpClient.class,
+                            (client, context) -> {
+                                new Server().stub(client);
+                                when(client.setFileType(FTP.BINARY_FILE_TYPE)).thenReturn(true);
+                                when(client.listFiles("/"))
+                                        .thenAnswer(
+                                                call -> {
+                                                    Mockito.doReturn(reply)
+                                                            .when(client)
+                                                            .getReplyCode();
+                                                    return new FTPFile[0];
+                                                });
+                            })) {
+                IOException failure =
+                        Assertions.assertThrows(
+                                IOException.class,
+                                () -> fileSystem(conf).getFileStatus(new Path("/record")));
+                Assertions.assertFalse(failure instanceof FileNotFoundException);
+                Assertions.assertTrue(failure.getMessage().contains("FTPS LIST"));
+                Assertions.assertTrue(failure.getMessage().contains(String.valueOf(reply)));
+                verify(mocked.constructed().get(0)).disconnect();
+            }
+        }
+    }
+
+    @Test
+    void refusedListingStopsAtNonRootLoginDirectory() throws Exception {
+        Configuration conf = baseConf();
+        conf.set(FtpConf.FTPS_MODE, "EXPLICIT");
+        try (MockedConstruction<SecureFtpClient> mocked =
+                mockConstruction(
+                        SecureFtpClient.class,
+                        (client, context) -> {
+                            new Server().stub(client);
+                            when(client.printWorkingDirectory()).thenReturn("/home/u");
+                            when(client.setFileType(FTP.BINARY_FILE_TYPE)).thenReturn(true);
+                            when(client.listFiles(anyString()))
+                                    .thenAnswer(
+                                            call -> {
+                                                Mockito.doReturn(550).when(client).getReplyCode();
+                                                return new FTPFile[0];
+                                            });
+                        })) {
+            IOException failure =
+                    Assertions.assertThrows(
+                            IOException.class,
+                            () -> fileSystem(conf).getFileStatus(new Path("/output")));
+            Assertions.assertTrue(failure.getMessage().contains("550"));
+            Assertions.assertFalse(failure instanceof FileNotFoundException);
+            SecureFtpClient client = mocked.constructed().get(0);
+            verify(client).listFiles("/home/u");
+            verify(client, never()).listFiles("/home");
+            verify(client).disconnect();
+        }
+    }
+
+    @Test
+    void missingParentConfirmedByLoginListingCanBeCreated() throws Exception {
+        Configuration conf = baseConf();
+        conf.set(FtpConf.FTPS_MODE, "EXPLICIT");
+        try (MockedConstruction<SecureFtpClient> mocked =
+                mockConstruction(
+                        SecureFtpClient.class,
+                        (client, context) -> {
+                            new Server().stub(client);
+                            when(client.printWorkingDirectory()).thenReturn("/home/u");
+                            when(client.setFileType(FTP.BINARY_FILE_TYPE)).thenReturn(true);
+                            when(client.listFiles(anyString()))
+                                    .thenAnswer(
+                                            call -> {
+                                                String path = call.getArgument(0);
+                                                Mockito.doReturn("/home/u".equals(path) ? 226 : 550)
+                                                        .when(client)
+                                                        .getReplyCode();
+                                                return new FTPFile[0];
+                                            });
+                            when(client.changeWorkingDirectory(anyString())).thenReturn(true);
+                            when(client.makeDirectory(anyString())).thenReturn(true);
+                        })) {
+            Assertions.assertTrue(fileSystem(conf).mkdirs(new Path("/new/child"), null));
+            SecureFtpClient client = mocked.constructed().get(0);
+            InOrder order = Mockito.inOrder(client);
+            order.verify(client).listFiles("/home/u/new");
+            order.verify(client, Mockito.atLeastOnce()).listFiles("/home/u");
+            order.verify(client).makeDirectory("new");
+            order.verify(client).makeDirectory("child");
+            verify(client, never()).listFiles("/home");
+        }
+    }
+
+    @Test
+    void rejectedFtpsDirectoryChangeCannotWriteInTheLoginDirectory() throws Exception {
+        Configuration conf = baseConf();
+        conf.set(FtpConf.FTPS_MODE, "EXPLICIT");
+        try (MockedConstruction<SecureFtpClient> mocked =
+                mockConstruction(
+                        SecureFtpClient.class,
+                        (client, context) -> {
+                            new Server().stub(client);
+                            when(client.setFileType(FTP.BINARY_FILE_TYPE)).thenReturn(true);
+                            when(client.listFiles("/")).thenReturn(new FTPFile[0]);
+                            when(client.changeWorkingDirectory("/")).thenReturn(false);
+                        })) {
+            IOException failure =
+                    Assertions.assertThrows(
+                            IOException.class,
+                            () ->
+                                    fileSystem(conf)
+                                            .create(
+                                                    new Path("/output"),
+                                                    null,
+                                                    false,
+                                                    1024,
+                                                    (short) 1,
+                                                    1024,
+                                                    null));
+            Assertions.assertTrue(failure.getMessage().contains("FTPS CWD"));
+            SecureFtpClient client = mocked.constructed().get(0);
+            verify(client, never()).storeFileStream(anyString());
+            verify(client).disconnect();
         }
     }
 

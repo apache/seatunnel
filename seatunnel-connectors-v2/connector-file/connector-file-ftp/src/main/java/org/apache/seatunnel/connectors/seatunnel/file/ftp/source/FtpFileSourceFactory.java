@@ -31,6 +31,7 @@ import org.apache.seatunnel.connectors.seatunnel.file.config.FileFormat;
 import org.apache.seatunnel.connectors.seatunnel.file.config.FilePostSyncAction;
 import org.apache.seatunnel.connectors.seatunnel.file.config.FileSyncMode;
 import org.apache.seatunnel.connectors.seatunnel.file.config.FileSystemType;
+import org.apache.seatunnel.connectors.seatunnel.file.ftp.config.FtpFileBaseOptions.FtpsMode;
 import org.apache.seatunnel.connectors.seatunnel.file.ftp.config.FtpFileSourceOptions;
 
 import com.google.auto.service.AutoService;
@@ -48,6 +49,16 @@ public class FtpFileSourceFactory implements TableSourceFactory {
     @Override
     public <T, SplitT extends SourceSplit, StateT extends Serializable>
             TableSource<T, SplitT, StateT> createSource(TableSourceFactoryContext context) {
+        // Schema discovery opens each table using its own options. Reject an outer TLS policy
+        // before discovery so a table cannot accidentally send credentials over plain FTP.
+        if (context.getOptions().getOptional(ConnectorCommonOptions.TABLE_CONFIGS).isPresent()
+                && (context.getOptions().get(FtpFileSourceOptions.FTPS_MODE) != FtpsMode.NONE
+                        || context.getOptions()
+                                .getOptional(FtpFileSourceOptions.FTPS_CA_CERT_PATH)
+                                .isPresent())) {
+            throw new IllegalArgumentException(
+                    "Set ftps_mode and ftps_ca_cert_path inside each tables_configs entry");
+        }
         return () ->
                 (SeaTunnelSource<T, SplitT, StateT>)
                         new FtpFileSource(context.getOptions(), discoverTableSchemas(context));

@@ -689,7 +689,7 @@ compare_mode = "len_mtime"
 
 ### 多表配置
 
-`tables_configs` 中的每一项都会作为一张独立表读取。除非通过外层共享配置复用相同参数，否则建议在每一项中明确写出连接和格式参数。
+`tables_configs` 中的每一项都会作为一张独立表读取。请在每一项中明确写出连接和格式参数。使用 FTPS 时，请在相应条目中设置 `ftps_mode`、`connection_mode` 和可选的 `ftps_ca_cert_path`。如果在外层启用 FTPS，任务会在发现表结构之前报错。
 
 ```hocon
 
