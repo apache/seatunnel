@@ -29,6 +29,7 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.connectors.seatunnel.common.source.SingleSplit;
 import org.apache.seatunnel.connectors.seatunnel.common.source.SingleSplitEnumeratorState;
 import org.apache.seatunnel.connectors.seatunnel.salesforce.config.SalesforceCdcConfig;
+import org.apache.seatunnel.connectors.seatunnel.salesforce.exception.SalesforceConnectorException;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -80,6 +81,8 @@ class SalesforceCdcReaderTest {
     private CountDownLatch connectStarted;
     private CountDownLatch releaseConnect;
     private volatile int nextConnectStatus;
+    private volatile int nextAuthStatus;
+    private volatile int authentications;
 
     @BeforeEach
     void setUp() throws IOException {
@@ -97,12 +100,21 @@ class SalesforceCdcReaderTest {
         options.put("cdc_max_retries", 1);
         server.createContext(
                 "/services/oauth2/token",
-                exchange ->
-                        respond(
-                                exchange,
-                                "{\"access_token\":\"test-token\",\"instance_url\":\""
-                                        + origin
-                                        + "\"}"));
+                exchange -> {
+                    authentications++;
+                    if (nextAuthStatus != 0) {
+                        int status = nextAuthStatus;
+                        nextAuthStatus = 0;
+                        exchange.sendResponseHeaders(status, -1);
+                        exchange.close();
+                        return;
+                    }
+                    respond(
+                            exchange,
+                            "{\"access_token\":\"test-token\",\"instance_url\":\""
+                                    + origin
+                                    + "\"}");
+                });
         server.createContext("/cometd/59.0", this::handle);
         server.start();
     }
@@ -207,6 +219,42 @@ class SalesforceCdcReaderTest {
     }
 
     @Test
+    void downstreamMutationCannotRewriteTheReplayPosition() throws Exception {
+        connects.add(batch(event(41, "UPDATE")));
+        try (SalesforceCdcReader reader = reader()) {
+            RecordingCollector output =
+                    new RecordingCollector() {
+                        @Override
+                        public void collect(SeaTunnelRow row) {
+                            assertEquals("cdc.events", row.getTableId());
+                            super.collect(row);
+                            row.setField(1, 999L);
+                        }
+                    };
+            reader.pollNext(output);
+            reader.pollNext(output);
+            assertEquals(41L, position(reader));
+        }
+    }
+
+    @Test
+    void emptyAndCorruptSplitStateNeverStartANewSubscription() throws Exception {
+        try (SalesforceCdcReader reader = reader(false)) {
+            for (byte[] bytes :
+                    Arrays.asList(
+                            new byte[0],
+                            new byte[] {1, 2},
+                            "{}".getBytes(StandardCharsets.UTF_8))) {
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () -> reader.addSplits(Collections.singletonList(new SingleSplit(bytes))));
+            }
+            reader.pollNext(new RecordingCollector());
+            assertEquals(0, handshakes);
+        }
+    }
+
+    @Test
     void outputFailureLeavesTheLastSuccessfullyEmittedReplayId() throws Exception {
         connects.add(batch(event(10, "CREATE"), event(20, "UPDATE")));
         try (SalesforceCdcReader reader = reader()) {
@@ -247,6 +295,29 @@ class SalesforceCdcReaderTest {
             assertEquals(2, handshakes);
             assertEquals(2, output.rows.size());
             assertEquals(20, position(reader));
+        }
+    }
+
+    @Test
+    void expiredCheckpointDoesNotFallBackToConfiguredStartupPosition() throws Exception {
+        connects.add(batch(event(42, "UPDATE")));
+        List<SingleSplit> saved;
+        try (SalesforceCdcReader reader = reader()) {
+            RecordingCollector output = new RecordingCollector();
+            reader.pollNext(output);
+            reader.pollNext(output);
+            saved = reader.snapshotState(1);
+        }
+        subscriptionError = "400::ReplayId invalid or expired";
+        try (SalesforceCdcReader restored = reader(false)) {
+            restored.addSplits(saved);
+            IllegalStateException failure =
+                    assertThrows(
+                            IllegalStateException.class,
+                            () -> restored.pollNext(new RecordingCollector()));
+            assertTrue(failure.getMessage().contains("invalid or expired"));
+            assertEquals(Arrays.asList(-2L, 42L), subscriptions);
+            assertEquals(42L, position(restored));
         }
     }
 
@@ -382,6 +453,35 @@ class SalesforceCdcReaderTest {
         return mapper.readTree(reader.snapshotState(1).get(0).getState())
                 .path("replay_id")
                 .longValue();
+    }
+
+    @Test
+    void transientAuthenticationFailureResumesAtLastEmissionWithinRetryBudget() throws Exception {
+        options.put("cdc_max_retries", 2);
+        connects.add(batch(event(17, "UPDATE")));
+        try (SalesforceCdcReader reader = reader()) {
+            RecordingCollector output = new RecordingCollector();
+            reader.pollNext(output);
+            reader.pollNext(output);
+            nextConnectStatus = 401;
+            nextAuthStatus = 503;
+            reader.pollNext(output);
+            assertEquals(3, authentications);
+            assertEquals(Arrays.asList(-2L, 17L), subscriptions);
+            assertEquals(17L, position(reader));
+        }
+    }
+
+    @Test
+    void rejectedCredentialsAreNotRetried() throws Exception {
+        nextAuthStatus = 400;
+        try (SalesforceCdcReader reader = reader()) {
+            assertThrows(
+                    SalesforceConnectorException.class,
+                    () -> reader.pollNext(new RecordingCollector()));
+            assertEquals(1, authentications);
+            assertEquals(0, handshakes);
+        }
     }
 
     @Test

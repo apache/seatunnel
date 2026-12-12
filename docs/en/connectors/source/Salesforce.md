@@ -52,7 +52,7 @@ Authentication uses the OAuth 2.0 Username-Password flow.
 
 \* In batch mode, exactly one of `object_name` or `tables_configs` must be provided.
 
-The connector always issues `SELECT FIELDS(ALL) FROM <object> [WHERE <filter>]`
+In batch mode, the connector issues `SELECT FIELDS(ALL) FROM <object> [WHERE <filter>]`
 so the emitted rows stay positionally aligned with the schema produced from
 `/describe`. Custom projection-style queries are intentionally out of scope for
 this first version.
@@ -128,7 +128,7 @@ username/password flow. Use HTTPS in production. The default API version is `v59
 | cdc_channel | String | - | Required in CDC mode: one `/data/AccountChangeEvent`, `/data/ChangeEvents`, or custom `/data/…__chn` channel. No wildcards. |
 | cdc_replay_id | Long | -2 | Initial position: `-2` for all retained events, or a nonnegative ID to read after that event. Checkpoint state takes precedence. |
 | cdc_max_retries | Integer | 5 | Consecutive transient reconnect retry budget, 0–100. Permanent subscription failures fail immediately. |
-| cdc_retry_interval_ms | Long | 1000 | Minimum delay between requests and retries, 1–60000 ms. Server advice can increase it up to 60000 ms. |
+| cdc_retry_interval_ms | Long | 1000 | Minimum delay between long polls and retries, 1–60000 ms. Server advice can increase it up to 60000 ms. |
 | request_timeout_ms | Integer | 60000 | Connection, response and connection-acquisition timeout. CDC requires at least 1000 ms. |
 
 Use a streaming job with source parallelism 1. CDC does not accept `object_name`,

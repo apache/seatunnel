@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.connectors.seatunnel.salesforce.client;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.core.JsonProcessingException;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.DeserializationFeature;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
@@ -205,6 +206,23 @@ public class SalesforceClient implements Closeable {
     }
 
     public void authenticate() {
+        try {
+            authenticate(false);
+        } catch (IOException failure) {
+            throw new SalesforceConnectorException(
+                    SalesforceConnectorErrorCode.AUTH_FAILED, failure);
+        }
+    }
+
+    /**
+     * Let the subscription retry temporary token endpoint failures within its existing budget.
+     * Rejected credentials and invalid token responses terminate the job without disclosing bodies.
+     */
+    void authenticateForStreaming() throws IOException {
+        authenticate(true);
+    }
+
+    private void authenticate(boolean streaming) throws IOException {
         String tokenUrl = params.getInstanceUrl() + TOKEN_PATH;
         HttpPost post = new HttpPost(tokenUrl);
 
@@ -218,7 +236,7 @@ public class SalesforceClient implements Closeable {
                         "password", params.getPassword() + params.getSecurityToken()));
 
         try {
-            if (sinkMode) {
+            if (streaming) {
                 streamingRequest = post;
                 if (closed || streamingCancelled) {
                     throw new IOException("Salesforce client is closed");
@@ -227,6 +245,13 @@ public class SalesforceClient implements Closeable {
             post.setEntity(new UrlEncodedFormEntity(form, StandardCharsets.UTF_8));
             try (CloseableHttpResponse response = httpClient.execute(post)) {
                 int status = response.getStatusLine().getStatusCode();
+                if (streaming && status != 200) {
+                    if (status == 408 || status == 429 || status >= 500) {
+                        throw new IOException("Temporary token endpoint failure");
+                    }
+                    throw new SalesforceConnectorException(
+                            SalesforceConnectorErrorCode.AUTH_FAILED, "HTTP " + status);
+                }
                 String body =
                         sinkMode
                                 ? readSinkBody(response)
@@ -243,14 +268,18 @@ public class SalesforceClient implements Closeable {
                             || !json.path("access_token").isTextual()
                             || json.path("access_token").asText().isEmpty()
                             || !json.path("instance_url").isTextual()) {
-                        throw new IOException("Invalid authentication response");
+                        throw new SalesforceConnectorException(
+                                SalesforceConnectorErrorCode.AUTH_FAILED,
+                                "Invalid authentication response");
                     }
                     SalesforceSinkConfig.validateInstanceUrl(json.path("instance_url").asText());
                     if (params.getInstanceUrl().regionMatches(true, 0, "https:", 0, 6)
                             && !json.path("instance_url")
                                     .asText()
                                     .regionMatches(true, 0, "https:", 0, 6)) {
-                        throw new IOException("Authentication returned an insecure instance");
+                        throw new SalesforceConnectorException(
+                                SalesforceConnectorErrorCode.AUTH_FAILED,
+                                "Authentication returned an insecure instance");
                     }
                 }
                 this.accessToken = json.get("access_token").asText();
@@ -260,6 +289,12 @@ public class SalesforceClient implements Closeable {
         } catch (SalesforceConnectorException e) {
             throw e;
         } catch (Exception e) {
+            if (streaming && e instanceof IOException && !(e instanceof JsonProcessingException)) {
+                throw new IOException(
+                        "Salesforce CDC authentication transport failure ("
+                                + e.getClass().getSimpleName()
+                                + ")");
+            }
             if (sinkMode) {
                 throw new SalesforceConnectorException(
                         SalesforceConnectorErrorCode.AUTH_FAILED,
@@ -267,7 +302,7 @@ public class SalesforceClient implements Closeable {
             }
             throw new SalesforceConnectorException(SalesforceConnectorErrorCode.AUTH_FAILED, e);
         } finally {
-            if (sinkMode) {
+            if (streaming) {
                 streamingRequest = null;
             }
         }

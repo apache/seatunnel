@@ -37,6 +37,7 @@ import java.util.List;
  * waits never hold the collector's checkpoint lock.
  */
 public final class SalesforceCdcReader implements SourceReader<SeaTunnelRow, SingleSplit> {
+    private static final String TABLE_ID = SalesforceCdcSource.EVENTS.toTablePath().getFullName();
     private final SalesforceCdcConfig config;
     private final ObjectMapper mapper = new ObjectMapper();
     private final Object stateLock = new Object();
@@ -92,10 +93,12 @@ public final class SalesforceCdcReader implements SourceReader<SeaTunnelRow, Sin
                 return;
             }
             SeaTunnelRow row = decode(event);
+            // Downstream operators may reuse or mutate the row synchronously during collect.
+            long emittedId = (Long) row.getField(1);
             synchronized (output.getCheckpointLock()) {
                 synchronized (stateLock) {
                     output.collect(row);
-                    replayId = (Long) row.getField(1);
+                    replayId = emittedId;
                 }
             }
         }
@@ -137,16 +140,19 @@ public final class SalesforceCdcReader implements SourceReader<SeaTunnelRow, Sin
                 throw new IllegalStateException("Malformed Salesforce CDC recordIds");
             }
         }
-        return new SeaTunnelRow(
-                new Object[] {
-                    config.getChannel(),
-                    position.longValue(),
-                    type,
-                    header.path("entityName").asText(),
-                    ids.toString(),
-                    header.toString(),
-                    payload.toString()
-                });
+        SeaTunnelRow row =
+                new SeaTunnelRow(
+                        new Object[] {
+                            config.getChannel(),
+                            position.longValue(),
+                            type,
+                            header.path("entityName").asText(),
+                            ids.toString(),
+                            header.toString(),
+                            payload.toString()
+                        });
+        row.setTableId(TABLE_ID);
+        return row;
     }
 
     /**
@@ -180,7 +186,7 @@ public final class SalesforceCdcReader implements SourceReader<SeaTunnelRow, Sin
                 throw new IllegalArgumentException("Salesforce CDC requires exactly one split");
             }
             byte[] bytes = splits.get(0).getState();
-            if (bytes == null || bytes.length == 0) {
+            if (bytes == null) {
                 assigned = true;
                 return;
             }
@@ -190,8 +196,12 @@ public final class SalesforceCdcReader implements SourceReader<SeaTunnelRow, Sin
             }
             try {
                 JsonNode state = mapper.readTree(bytes);
+                if (state == null || !state.isObject()) {
+                    throw new IllegalArgumentException("Invalid Salesforce CDC checkpoint JSON");
+                }
                 JsonNode position = state.path("replay_id");
-                if (state.path("version").asInt(-1) != 1
+                if (!state.path("version").isInt()
+                        || state.path("version").intValue() != 1
                         || !config.getChannel().equals(state.path("channel").asText())
                         || !config.getParameters()
                                 .getInstanceUrl()

@@ -25,6 +25,7 @@ import org.apache.seatunnel.api.table.connector.TableSource;
 import org.apache.seatunnel.api.table.factory.Factory;
 import org.apache.seatunnel.api.table.factory.TableSourceFactory;
 import org.apache.seatunnel.api.table.factory.TableSourceFactoryContext;
+import org.apache.seatunnel.connectors.seatunnel.salesforce.config.SalesforceCdcSourceOptions;
 import org.apache.seatunnel.connectors.seatunnel.salesforce.config.SalesforceParameters;
 import org.apache.seatunnel.connectors.seatunnel.salesforce.config.SalesforceSourceOptions;
 
@@ -58,11 +59,12 @@ public class SalesforceSourceFactory implements TableSourceFactory {
                                         SalesforceSourceOptions.OBJECT_NAME,
                                         ConnectorCommonOptions.TABLE_CONFIGS)
                                 .build())
-                .conditional(SalesforceSourceOptions.CDC, true, SalesforceSourceOptions.CDC_CHANNEL)
+                .conditional(
+                        SalesforceSourceOptions.CDC, true, SalesforceCdcSourceOptions.CDC_CHANNEL)
                 .optional(
-                        SalesforceSourceOptions.CDC_REPLAY_ID,
-                        SalesforceSourceOptions.CDC_MAX_RETRIES,
-                        SalesforceSourceOptions.CDC_RETRY_INTERVAL_MS,
+                        SalesforceCdcSourceOptions.CDC_REPLAY_ID,
+                        SalesforceCdcSourceOptions.CDC_MAX_RETRIES,
+                        SalesforceCdcSourceOptions.CDC_RETRY_INTERVAL_MS,
                         SalesforceSourceOptions.SECURITY_TOKEN,
                         SalesforceSourceOptions.API_VERSION,
                         SalesforceSourceOptions.FILTER,

@@ -43,6 +43,8 @@ import java.util.List;
  */
 public final class SalesforceCdcSource
         implements SeaTunnelSource<SeaTunnelRow, SingleSplit, SingleSplitEnumeratorState> {
+    // Catalog discovery and emitted rows must identify the same event table.
+    static final TableIdentifier EVENTS = TableIdentifier.of("Salesforce", "cdc", "events");
     private final SalesforceCdcConfig config;
 
     public SalesforceCdcSource(ReadonlyConfig options) {
@@ -81,7 +83,7 @@ public final class SalesforceCdcSource
         }
         return Collections.singletonList(
                 CatalogTable.of(
-                        TableIdentifier.of("Salesforce", "cdc", "events"),
+                        EVENTS,
                         schema.build(),
                         Collections.emptyMap(),
                         Collections.emptyList(),

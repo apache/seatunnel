@@ -55,20 +55,20 @@ public final class SalesforceCdcConfig implements Serializable {
             throw new IllegalArgumentException(
                     "CDC uses a fixed event schema; object_name, tables_configs, filter and schema are batch-only");
         }
-        channel = config.get(SalesforceSourceOptions.CDC_CHANNEL);
+        channel = config.get(SalesforceCdcSourceOptions.CDC_CHANNEL);
         if (!channel.matches("/data/[A-Za-z][A-Za-z0-9_]*")
                 || !(channel.endsWith("ChangeEvent")
                         || channel.equals("/data/ChangeEvents")
                         || channel.endsWith("__chn"))) {
             throw new IllegalArgumentException("cdc_channel must identify one /data/ CDC channel");
         }
-        replayId = config.get(SalesforceSourceOptions.CDC_REPLAY_ID);
+        replayId = config.get(SalesforceCdcSourceOptions.CDC_REPLAY_ID);
         if (replayId < 0 && replayId != -2) {
             throw new IllegalArgumentException(
                     "cdc_replay_id must be -2 or nonnegative; latest (-1) cannot safely reconnect before the first event");
         }
-        maxRetries = config.get(SalesforceSourceOptions.CDC_MAX_RETRIES);
-        retryIntervalMs = config.get(SalesforceSourceOptions.CDC_RETRY_INTERVAL_MS);
+        maxRetries = config.get(SalesforceCdcSourceOptions.CDC_MAX_RETRIES);
+        retryIntervalMs = config.get(SalesforceCdcSourceOptions.CDC_RETRY_INTERVAL_MS);
         if (maxRetries < 0 || maxRetries > 100 || retryIntervalMs < 1 || retryIntervalMs > 60000) {
             throw new IllegalArgumentException(
                     "cdc_max_retries must be 0..100 and cdc_retry_interval_ms must be 1..60000");

@@ -52,7 +52,7 @@ import ChangeLog from '../changelog/connector-salesforce.md';
 
 \* 批处理模式下，`object_name` 与 `tables_configs` 必须且只能提供其中一个。
 
-连接器始终发起 `SELECT FIELDS(ALL) FROM <object> [WHERE <filter>]` 查询，以保证
+在批处理模式下，连接器发起 `SELECT FIELDS(ALL) FROM <object> [WHERE <filter>]` 查询，以保证
 发出的行与基于 `/describe` 构造的 schema 在位置上保持一致。自定义投影式查询暂不
 属于此版本的支持范围。
 
@@ -126,7 +126,7 @@ API 版本默认 `v59.0`。
 | cdc_channel | String | - | CDC 模式必填；指定一个 `/data/AccountChangeEvent`、`/data/ChangeEvents` 或自定义 `/data/…__chn` 通道，不支持通配符。 |
 | cdc_replay_id | Long | -2 | 初始位置；`-2` 读取保留窗口内全部事件，非负 ID 从该事件之后读取。恢复时 checkpoint 状态优先。 |
 | cdc_max_retries | Integer | 5 | 连续暂时性故障的重连重试次数，范围 0～100；永久性订阅失败直接报错。 |
-| cdc_retry_interval_ms | Long | 1000 | 请求与重试的最小间隔，范围 1～60000 毫秒；服务端 advice 可延长至最多 60000 毫秒。 |
+| cdc_retry_interval_ms | Long | 1000 | 长轮询与重试的最小间隔，范围 1～60000 毫秒；服务端 advice 可延长至最多 60000 毫秒。 |
 | request_timeout_ms | Integer | 60000 | 建连、响应及获取连接的超时；CDC 模式至少 1000 毫秒。 |
 
 CDC 要求流作业且 Source 并行度为 1，不接受 `object_name`、`tables_configs`、

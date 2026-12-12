@@ -209,6 +209,23 @@ class SalesforceCdcIT extends TestSuiteBase implements TestResource {
                                 .withStatusCode(200)
                                 .withBody(
                                         "[{\"channel\":\"/meta/handshake\",\"successful\":true,\"clientId\":\"it-client\",\"ext\":{\"replay\":true}}]"));
+        // A new session first connects with timeout zero. Deliver events only on the next
+        // long poll so a source that subscribes but never polls cannot pass this test.
+        String connected = "{\"channel\":\"/meta/connect\",\"successful\":true}";
+        mock.when(meta("/meta/connect"), Times.once())
+                .respond(response().withStatusCode(200).withBody("[" + connected + "]"));
+        if (!events.isEmpty()) {
+            mock.when(meta("/meta/connect"), Times.once())
+                    .respond(
+                            response()
+                                    .withStatusCode(200)
+                                    .withBody(
+                                            "["
+                                                    + connected
+                                                    + ","
+                                                    + String.join(",", events)
+                                                    + "]"));
+        }
         mock.when(meta("/meta/connect"))
                 .respond(
                         response()
@@ -230,16 +247,7 @@ class SalesforceCdcIT extends TestSuiteBase implements TestResource {
                                 : "")
                         + "}";
         mock.when(meta("/meta/subscribe"), Times.once())
-                .respond(
-                        response()
-                                .withStatusCode(200)
-                                .withBody(
-                                        "["
-                                                + subscribe
-                                                + (events.isEmpty()
-                                                        ? ""
-                                                        : "," + String.join(",", events))
-                                                + "]"));
+                .respond(response().withStatusCode(200).withBody("[" + subscribe + "]"));
     }
 
     private HttpRequest meta(String channel) {

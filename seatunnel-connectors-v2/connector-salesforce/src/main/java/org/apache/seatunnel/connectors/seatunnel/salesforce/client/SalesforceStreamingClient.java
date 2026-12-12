@@ -128,7 +128,7 @@ public final class SalesforceStreamingClient implements Closeable {
             if (closed) {
                 throw new IOException("CDC client closed");
             }
-            transport.authenticate();
+            transport.authenticateForStreaming();
         }
         ObjectNode handshake = message("/meta/handshake");
         handshake.put("version", "1.0");

@@ -33,38 +33,6 @@ public class SalesforceSourceOptions {
                     .defaultValue(false)
                     .withDescription("Subscribe to a CDC channel instead of querying Bulk API.");
 
-    public static final Option<String> CDC_CHANNEL =
-            Options.key("cdc_channel")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("One CDC channel, for example /data/AccountChangeEvent.");
-
-    /**
-     * -2 avoids losing events on reconnect before the first concrete replay ID is received.
-     *
-     * <p>This policy only covers the server's retention window and is not a durable timestamp.
-     */
-    public static final Option<Long> CDC_REPLAY_ID =
-            Options.key("cdc_replay_id")
-                    .longType()
-                    .defaultValue(-2L)
-                    .withDescription(
-                            "Initial replay ID: -2 for all retained events, or a nonnegative ID. Checkpoint state takes precedence.");
-
-    public static final Option<Integer> CDC_MAX_RETRIES =
-            Options.key("cdc_max_retries")
-                    .intType()
-                    .defaultValue(5)
-                    .withDescription(
-                            "Maximum consecutive reconnect attempts after transient failures.");
-
-    public static final Option<Long> CDC_RETRY_INTERVAL_MS =
-            Options.key("cdc_retry_interval_ms")
-                    .longType()
-                    .defaultValue(1000L)
-                    .withDescription(
-                            "Minimum delay between CDC requests and reconnect attempts in milliseconds.");
-
     public static final Option<String> CLIENT_ID =
             Options.key("client_id")
                     .stringType()
