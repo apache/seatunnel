@@ -26,6 +26,7 @@ import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
 import org.apache.seatunnel.connectors.cdc.base.source.event.CompletedSnapshotPhaseEvent;
 import org.apache.seatunnel.connectors.cdc.base.source.offset.Offset;
 import org.apache.seatunnel.connectors.cdc.base.source.offset.OffsetFactory;
+import org.apache.seatunnel.connectors.cdc.base.source.progress.CdcReaderProgressTracker;
 import org.apache.seatunnel.connectors.cdc.base.source.split.SourceRecords;
 import org.apache.seatunnel.connectors.cdc.base.source.split.state.IncrementalSplitState;
 import org.apache.seatunnel.connectors.cdc.base.source.split.state.SourceSplitStateBase;
@@ -77,6 +78,9 @@ public class IncrementalSourceRecordEmitter<T>
     protected final EventListener eventListener;
     protected final MessageDelayedEventLimiter delayedEventLimiter =
             new MessageDelayedEventLimiter(Duration.ofSeconds(1), 0.5d);
+    private CdcReaderProgressTracker cdcProgressTracker;
+    private Long messageTimestamp;
+    private boolean metricsTimestampAvailable;
 
     /**
      * The record whose offset is already resolved for the emission in progress, and the resolved
@@ -101,6 +105,13 @@ public class IncrementalSourceRecordEmitter<T>
         this.eventListener = context.getEventListener();
     }
 
+    /**
+     * Attaches the reader's tracker before emission begins; failed processing is never reported.
+     */
+    public void setCdcProgressTracker(CdcReaderProgressTracker cdcProgressTracker) {
+        this.cdcProgressTracker = cdcProgressTracker;
+    }
+
     @Override
     public void emitRecord(
             SourceRecords sourceRecords, Collector<T> collector, SourceSplitStateBase splitState)
@@ -109,15 +120,40 @@ public class IncrementalSourceRecordEmitter<T>
         while (elementIterator.hasNext()) {
             SourceRecord next = elementIterator.next();
             try {
+                metricsTimestampAvailable = false;
                 reportMetrics(next);
                 resolvedPositionRecord = null;
                 resolvedPosition = null;
+                IncrementalSplitState stream =
+                        cdcProgressTracker != null && splitState.isIncrementalSplitState()
+                                ? splitState.asIncrementalSplitState()
+                                : null;
+                long previousRevision = stream == null ? 0 : stream.getPositionRevision();
+                boolean wasCatchingUp = stream != null && !stream.isEnterPureIncrementPhase();
                 processElement(next, collector, splitState);
                 markEnterPureIncrementPhase(next, splitState);
+                if (cdcProgressTracker != null) {
+                    try {
+                        if (stream != null && stream.getPositionRevision() == previousRevision) {
+                            if (wasCatchingUp && stream.isEnterPureIncrementPhase()) {
+                                cdcProgressTracker.recordSplitState(splitState);
+                            }
+                        } else if (cdcProgressTracker.shouldRecordEmission(splitState)) {
+                            cdcProgressTracker.recordEmission(
+                                    splitState,
+                                    metricsTimestampAvailable
+                                            ? messageTimestamp
+                                            : getMessageTimestamp(next),
+                                    System.currentTimeMillis());
+                        }
+                    } catch (RuntimeException failure) {
+                        log.debug(
+                                "Unable to publish CDC reader progress: {}",
+                                failure.getClass().getName());
+                    }
+                }
             } finally {
-                // Keep the cache to the record whose emission is in progress: an idle reader must
-                // not retain the last Debezium event (row images included), and a downstream
-                // exception must not leave it reachable either.
+                // Release cached row and offset references on both success and downstream failure.
                 resolvedPositionRecord = null;
                 resolvedPosition = null;
             }
@@ -127,7 +163,8 @@ public class IncrementalSourceRecordEmitter<T>
     protected void reportMetrics(SourceRecord element) {
         long now = System.currentTimeMillis();
         // record the latest process time
-        Long messageTimestamp = getMessageTimestamp(element);
+        messageTimestamp = getMessageTimestamp(element);
+        metricsTimestampAvailable = true;
 
         if (messageTimestamp != null && messageTimestamp > 0L) {
             // report fetch delay
