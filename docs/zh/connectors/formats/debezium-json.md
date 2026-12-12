@@ -23,7 +23,7 @@ SeaTunnel 还支持将 SeaTunnel 中的 INSERT/UPDATE/DELETE 消息解析为 Deb
 |                选项                 |  默认值   | 是否需要 |                  描述                  |
 |-----------------------------------|--------|------|--------------------------------------|
 | format                            | json   | 是    | 指定要使用的格式，这里应该是 'debezium_json'.      |
-| debezium_record_include_schema    | true   | 否    | Kafka 数据源选项。Debezium JSON 记录是否携带 schema 信封。消费不带 schema 的 Debezium JSON 时设置为 `false`。 |
+| debezium_record_include_schema    | true   | 否    | Kafka 和 Amazon SQS 数据源选项。Debezium JSON 记录是否携带 schema 信封。消费不带 schema 的 Debezium JSON 时设置为 `false`。 |
 | debezium_record_table_filter      | (none) | 否    | Kafka 数据源选项。按表标识过滤 Debezium 记录。      |
 | debezium_decimal_handling_mode    | precise | 否   | Kafka 与 Amazon SQS 数据源选项。Debezium 连接器对 `DECIMAL` 列的编码方式：`precise`、`double` 或 `string`。参见 [Decimal 处理](#decimal-处理)。 |
 

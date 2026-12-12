@@ -22,7 +22,7 @@ UPDATE messages must contain a complete row image; partial updates containing on
 |              Option               | Default | Required |                                             Description                                              |
 |-----------------------------------|---------|----------|------------------------------------------------------------------------------------------------------|
 | format                            | json    | yes      | Specify what format to use, here should be 'debezium_json'.                                          |
-| debezium_record_include_schema    | true    | no       | Kafka source option. Whether the Debezium JSON record carries a schema envelope. Set to `false` when consuming schema-less Debezium JSON. |
+| debezium_record_include_schema    | true    | no       | Kafka and Amazon SQS source option. Whether the Debezium JSON record carries a schema envelope. Set to `false` when consuming schema-less Debezium JSON. |
 | debezium_record_table_filter      | (none)  | no       | Kafka source option. Filter the Debezium records by table identifier.                                 |
 | debezium_decimal_handling_mode    | precise | no       | Kafka and Amazon SQS source option. How the Debezium connector encoded `DECIMAL` columns: `precise`, `double` or `string`. See [Decimal handling](#decimal-handling). |
 
