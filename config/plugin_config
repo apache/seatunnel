@@ -81,6 +81,7 @@ connector-http-matomo
 connector-http-mailchimp
 connector-http-freshdesk
 connector-http-amplitude
+connector-http-mixpanel
 connector-http-aha
 connector-http-feishu
 connector-http-gitlab
