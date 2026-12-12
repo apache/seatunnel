@@ -56,6 +56,10 @@ public class SavePointBusySourceTest extends AbstractSeaTunnelServerTest<SavePoi
     public static final String SAVEPOINT_TIMEOUT_CONF_PATH =
             "stream_fake_to_inmemory_savepoint_timeout.conf";
 
+    /** Same slow sink in BATCH mode with periodic checkpoints disabled (no interval). */
+    public static final String BATCH_SAVEPOINT_TIMEOUT_CONF_PATH =
+            "batch_fake_to_inmemory_savepoint_timeout.conf";
+
     /** A lightweight long-running job used to verify savepoint retry after readiness returns. */
     public static final String RETRYABLE_SAVEPOINT_CONF_PATH =
             "stream_fakesource_retryable_to_console_savepoint.conf";
@@ -217,6 +221,48 @@ public class SavePointBusySourceTest extends AbstractSeaTunnelServerTest<SavePoi
                 .untilAsserted(() -> assertFailedSavepointTerminalStatus(jobId));
         Assertions.assertNotEquals(
                 JobStatus.RUNNING, server.getCoordinatorService().getJobStatus(jobId));
+        Assertions.assertNotEquals(
+                JobStatus.DOING_SAVEPOINT, server.getCoordinatorService().getJobStatus(jobId));
+
+        await().atMost(120, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertEquals(
+                                        0,
+                                        server.getSlotService()
+                                                .getWorkerProfile()
+                                                .getAssignedSlots()
+                                                .length));
+    }
+
+    /**
+     * Regression test for #13986: a BATCH job without {@code checkpoint.interval} has periodic
+     * checkpoints disabled, but an explicitly requested savepoint must still honor {@code
+     * checkpoint.timeout} instead of completing after the slow sink's 5s {@code prepareCommit}.
+     */
+    @Test
+    public void testBatchManualSavepointHonorsTimeoutWithoutPeriodicCheckpoints() throws Exception {
+        long jobId = System.currentTimeMillis();
+        startJob(jobId, BATCH_SAVEPOINT_TIMEOUT_CONF_PATH, false);
+
+        await().atMost(120, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertEquals(
+                                        JobStatus.RUNNING,
+                                        server.getCoordinatorService().getJobStatus(jobId)));
+        awaitCheckpointCoordinatorsReady(server.getCoordinatorService().getJobMaster(jobId));
+
+        PassiveCompletableFuture<Void> savepointFuture =
+                server.getCoordinatorService().savePoint(jobId);
+
+        Assertions.assertThrows(
+                ExecutionException.class, () -> savepointFuture.get(120, TimeUnit.SECONDS));
+
+        await().atMost(120, TimeUnit.SECONDS)
+                .untilAsserted(() -> assertFailedSavepointTerminalStatus(jobId));
+        Assertions.assertNotEquals(
+                JobStatus.SAVEPOINT_DONE, server.getCoordinatorService().getJobStatus(jobId));
         Assertions.assertNotEquals(
                 JobStatus.DOING_SAVEPOINT, server.getCoordinatorService().getJobStatus(jobId));
 
