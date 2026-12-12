@@ -27,6 +27,7 @@ import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.common.utils.JdbcUrlUtil;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.AbstractJdbcCatalog;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.utils.CatalogUtils;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.psql.PostgresNativeVectorTypeConverter;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.psql.PostgresTypeConverter;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.psql.PostgresTypeMapper;
 
@@ -97,6 +98,12 @@ public class PostgresCatalog extends AbstractJdbcCatalog {
                     + "ORDER BY \n"
                     + "    a.attnum;";
 
+    /**
+     * JDBC-only type choice; direct catalog constructors and compatible subclasses remain legacy.
+     * The same immutable selection controls physical/query discovery and generated DDL.
+     */
+    private final boolean nativeVectorMapping;
+
     public PostgresCatalog(
             String catalogName,
             String username,
@@ -104,7 +111,33 @@ public class PostgresCatalog extends AbstractJdbcCatalog {
             JdbcUrlUtil.UrlInfo urlInfo,
             String defaultSchema,
             String driverClass) {
+        this(catalogName, username, pwd, urlInfo, defaultSchema, driverClass, false);
+    }
+
+    /**
+     * Creates a catalog for an explicit PostgreSQL JDBC schema policy. Existing factory and vendor
+     * constructor calls retain legacy mapping through the old overload.
+     */
+    public PostgresCatalog(
+            String catalogName,
+            String username,
+            String pwd,
+            JdbcUrlUtil.UrlInfo urlInfo,
+            String defaultSchema,
+            String driverClass,
+            boolean nativeVectorMapping) {
         super(catalogName, username, pwd, urlInfo, defaultSchema, driverClass);
+        this.nativeVectorMapping = nativeVectorMapping;
+    }
+
+    /**
+     * Keeps generic catalog and CDC conversions separate from opted-in JDBC vector interpretation.
+     * The selected converter is also used by target-table DDL to retain dimensions consistently.
+     */
+    protected PostgresTypeConverter getTypeConverter() {
+        return nativeVectorMapping
+                ? PostgresNativeVectorTypeConverter.INSTANCE
+                : PostgresTypeConverter.INSTANCE;
     }
 
     @Override
@@ -183,14 +216,14 @@ public class PostgresCatalog extends AbstractJdbcCatalog {
                         .defaultValue(defaultValue)
                         .comment(columnComment)
                         .build();
-        return PostgresTypeConverter.INSTANCE.convert(typeDefine);
+        return getTypeConverter().convert(typeDefine);
     }
 
     @Override
     protected void createTableInternal(TablePath tablePath, CatalogTable table, boolean createIndex)
             throws CatalogException {
         PostgresCreateTableSqlBuilder postgresCreateTableSqlBuilder =
-                new PostgresCreateTableSqlBuilder(table, createIndex);
+                new PostgresCreateTableSqlBuilder(table, createIndex, getTypeConverter());
         String dbUrl = getUrlFromDatabaseName(tablePath.getDatabaseName());
         try {
             String createTableSql = postgresCreateTableSqlBuilder.build(tablePath);
@@ -220,7 +253,7 @@ public class PostgresCatalog extends AbstractJdbcCatalog {
     protected String getCreateTableSql(
             TablePath tablePath, CatalogTable table, boolean createIndex) {
         PostgresCreateTableSqlBuilder postgresCreateTableSqlBuilder =
-                new PostgresCreateTableSqlBuilder(table, createIndex);
+                new PostgresCreateTableSqlBuilder(table, createIndex, getTypeConverter());
         return postgresCreateTableSqlBuilder.build(tablePath);
     }
 
@@ -262,9 +295,14 @@ public class PostgresCatalog extends AbstractJdbcCatalog {
         super.dropDatabaseInternal(databaseName);
     }
 
+    /**
+     * Uses the same immutable JDBC type choice as physical table discovery and generated DDL.
+     * Existing shared catalog instances therefore retain the legacy query representation.
+     */
     @Override
     public CatalogTable getTable(String sqlQuery) throws SQLException {
         Connection defaultConnection = getConnection(defaultUrl);
-        return CatalogUtils.getCatalogTable(defaultConnection, sqlQuery, new PostgresTypeMapper());
+        return CatalogUtils.getCatalogTable(
+                defaultConnection, sqlQuery, new PostgresTypeMapper(nativeVectorMapping));
     }
 }

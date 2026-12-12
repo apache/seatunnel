@@ -20,14 +20,22 @@ package org.apache.seatunnel.connectors.seatunnel.jdbc;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.Column;
 import org.apache.seatunnel.api.table.catalog.TablePath;
+import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.VectorType;
 import org.apache.seatunnel.common.utils.JdbcUrlUtil;
 import org.apache.seatunnel.common.utils.VectorUtils;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.psql.PostgresCatalog;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.utils.CatalogUtils;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcConnectionConfig;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcSourceTableConfig;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.DatabaseIdentifier;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.JdbcDialect;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.JdbcDialectLoader;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.psql.PostgresJdbcRowConverter;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.psql.PostgresTypeMapper;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.source.JdbcSourceTable;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.utils.JdbcCatalogUtils;
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.apache.seatunnel.e2e.common.container.ContainerExtendedFactory;
@@ -58,7 +66,10 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
@@ -200,7 +211,7 @@ public class JdbcPostgresPgVectorIT extends TestSuiteBase implements TestResourc
             try (ResultSet result =
                     statement.executeQuery("SELECT embedding FROM vector_data.vector_dimensions")) {
                 Column column =
-                        new PostgresTypeMapper()
+                        new PostgresTypeMapper(true)
                                 .mappingColumn(
                                         result.getMetaData(),
                                         1,
@@ -213,7 +224,7 @@ public class JdbcPostgresPgVectorIT extends TestSuiteBase implements TestResourc
                     statement.executeQuery(
                             "SELECT embedding AS aliased_embedding FROM vector_data.vector_dimensions")) {
                 Column column =
-                        new PostgresTypeMapper()
+                        new PostgresTypeMapper(true)
                                 .mappingColumn(
                                         result.getMetaData(),
                                         1,
@@ -231,7 +242,8 @@ public class JdbcPostgresPgVectorIT extends TestSuiteBase implements TestResourc
                         PGVECTOR_CONTAINER.getPassword(),
                         JdbcUrlUtil.getUrlInfo(url),
                         "public",
-                        PGVECTOR_CONTAINER.getDriverClassName());
+                        PGVECTOR_CONTAINER.getDriverClassName(),
+                        true);
         catalog.open();
         try {
             Column column =
@@ -264,7 +276,8 @@ public class JdbcPostgresPgVectorIT extends TestSuiteBase implements TestResourc
                         PGVECTOR_CONTAINER.getPassword(),
                         JdbcUrlUtil.getUrlInfo(PGVECTOR_CONTAINER.getJdbcUrl()),
                         "public",
-                        PGVECTOR_CONTAINER.getDriverClassName());
+                        PGVECTOR_CONTAINER.getDriverClassName(),
+                        true);
         TablePath nativeTarget =
                 TablePath.of(
                         PGVECTOR_CONTAINER.getDatabaseName(),
@@ -373,6 +386,112 @@ public class JdbcPostgresPgVectorIT extends TestSuiteBase implements TestResourc
         Assertions.assertEquals(
                 3, dimension, "Expected vector(3) dimension but got vector(" + dimension + ")");
         log.info("pgvector auto-create e2e test completed, sink column type: {}", fullType);
+    }
+
+    /**
+     * Exercises explicit JDBC selection for physical, query and regex preparation, and the raw
+     * metadata functions used when no catalog is available. The same database remains readable as
+     * legacy text when the option is omitted; this guards existing downstream text contracts.
+     */
+    @TestTemplate
+    public void testPgVectorDiscoverySelectionAndLegacyText(TestContainer container)
+            throws Exception {
+        JdbcConnectionConfig nativeConfig =
+                JdbcConnectionConfig.builder()
+                        .url(PGVECTOR_CONTAINER.getJdbcUrl())
+                        .driverName(PGVECTOR_CONTAINER.getDriverClassName())
+                        .username(PGVECTOR_CONTAINER.getUsername())
+                        .password(PGVECTOR_CONTAINER.getPassword())
+                        .postgresNativeVectorMapping(true)
+                        .build();
+        String path = PGVECTOR_CONTAINER.getDatabaseName() + ".public.pgvector_e2e_source_table";
+        String query = "SELECT id, name, embedding FROM public.pgvector_e2e_source_table";
+        for (JdbcSourceTableConfig table :
+                Arrays.asList(
+                        JdbcSourceTableConfig.builder().tablePath(path).useRegex(false).build(),
+                        JdbcSourceTableConfig.builder().query(query).useRegex(false).build(),
+                        JdbcSourceTableConfig.builder().tablePath(path).useRegex(true).build())) {
+            Map<TablePath, JdbcSourceTable> tables =
+                    JdbcCatalogUtils.getTables(
+                            nativeConfig, Collections.singletonList(table), null);
+            Assertions.assertEquals(1, tables.size());
+            Column column =
+                    tables.values()
+                            .iterator()
+                            .next()
+                            .getCatalogTable()
+                            .getTableSchema()
+                            .getColumns()
+                            .get(2);
+            Assertions.assertEquals(VectorType.VECTOR_FLOAT_TYPE, column.getDataType());
+            Assertions.assertEquals(Integer.valueOf(3), column.getScale());
+            Assertions.assertEquals("vector(3)", column.getSourceType());
+        }
+        JdbcDialect dialect =
+                JdbcDialectLoader.load(nativeConfig.getUrl(), "Postgres", "", nativeConfig);
+        try (Connection connection = getJdbcConnection();
+                Statement statement = connection.createStatement()) {
+            CatalogTable rawPhysical =
+                    CatalogUtils.getCatalogTable(
+                            connection,
+                            TablePath.of(
+                                    PGVECTOR_CONTAINER.getDatabaseName(),
+                                    "public",
+                                    "pgvector_e2e_source_table"),
+                            dialect);
+            Assertions.assertEquals(
+                    VectorType.VECTOR_FLOAT_TYPE,
+                    rawPhysical.getTableSchema().getColumns().get(2).getDataType());
+            try (ResultSet result = statement.executeQuery(query)) {
+                CatalogTable rawQuery =
+                        CatalogUtils.getCatalogTable(
+                                connection,
+                                result.getMetaData(),
+                                dialect.getJdbcDialectTypeMapper(),
+                                query);
+                Assertions.assertEquals(
+                        VectorType.VECTOR_FLOAT_TYPE,
+                        rawQuery.getTableSchema().getColumns().get(2).getDataType());
+                Assertions.assertEquals(
+                        Integer.valueOf(3),
+                        rawQuery.getTableSchema().getColumns().get(2).getScale());
+            }
+        }
+        JdbcConnectionConfig legacyConfig =
+                JdbcConnectionConfig.builder()
+                        .url(PGVECTOR_CONTAINER.getJdbcUrl())
+                        .driverName(PGVECTOR_CONTAINER.getDriverClassName())
+                        .username(PGVECTOR_CONTAINER.getUsername())
+                        .password(PGVECTOR_CONTAINER.getPassword())
+                        .build();
+        String legacyQuery =
+                "SELECT embedding FROM public.pgvector_e2e_source_table WHERE name = 'item1'";
+        CatalogTable legacy =
+                JdbcCatalogUtils.getTables(
+                                legacyConfig,
+                                Collections.singletonList(
+                                        JdbcSourceTableConfig.builder()
+                                                .query(legacyQuery)
+                                                .useRegex(false)
+                                                .build()),
+                                null)
+                        .values()
+                        .iterator()
+                        .next()
+                        .getCatalogTable();
+        Assertions.assertEquals(
+                BasicType.STRING_TYPE, legacy.getTableSchema().getColumns().get(0).getDataType());
+        Assertions.assertEquals(
+                "vector", legacy.getTableSchema().getColumns().get(0).getSourceType());
+        try (Connection connection = getJdbcConnection();
+                Statement statement = connection.createStatement();
+                ResultSet result = statement.executeQuery(legacyQuery)) {
+            Assertions.assertTrue(result.next());
+            SeaTunnelRow row =
+                    new PostgresJdbcRowConverter().toInternal(result, legacy.getTableSchema());
+            Assertions.assertEquals("[0.1,0.2,0.3]", row.getField(0));
+            Assertions.assertFalse(result.next());
+        }
     }
 
     private void assertVectorEquals(String expected, String actual) {

@@ -18,6 +18,7 @@
 package org.apache.seatunnel.connectors.seatunnel.jdbc.config;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.psql.PostgresJdbcOptions;
 
 import lombok.Getter;
 
@@ -29,6 +30,12 @@ import java.util.Optional;
 @Getter
 public class JdbcConnectionConfig implements Serializable {
     private static final long serialVersionUID = 2L;
+
+    /**
+     * Explicit PostgreSQL JDBC schema choice; false also preserves older serialized configs. The
+     * matched dialect factory decides whether native vectors are supported.
+     */
+    private boolean postgresNativeVectorMapping;
 
     private String url;
     private String driverName;
@@ -53,7 +60,7 @@ public class JdbcConnectionConfig implements Serializable {
     private boolean decimalTypeNarrowing = JdbcCommonOptions.DECIMAL_TYPE_NARROWING.defaultValue();
     private boolean intTypeNarrowing = JdbcCommonOptions.INT_TYPE_NARROWING.defaultValue();
     private boolean numericSpecialValueAsNull =
-            JdbcCommonOptions.NUMERIC_SPECIAL_VALUE_AS_NULL.defaultValue();
+            JdbcSourceOptions.NUMERIC_SPECIAL_VALUE_AS_NULL.defaultValue();
 
     private int maxCommitAttempts = JdbcSinkOptions.MAX_COMMIT_ATTEMPTS.defaultValue();
 
@@ -83,6 +90,9 @@ public class JdbcConnectionConfig implements Serializable {
     public static JdbcConnectionConfig of(ReadonlyConfig config) {
         JdbcConnectionConfig.Builder builder = JdbcConnectionConfig.builder();
         builder.url(config.get(JdbcCommonOptions.URL));
+        builder.postgresNativeVectorMapping(
+                config.get(PostgresJdbcOptions.VECTOR_MAPPING)
+                        == PostgresJdbcOptions.VectorMapping.NATIVE);
         builder.compatibleMode(config.get(JdbcCommonOptions.COMPATIBLE_MODE));
         builder.driverName(config.get(JdbcCommonOptions.DRIVER));
         builder.autoCommit(config.get(JdbcSinkOptions.AUTO_COMMIT));
@@ -114,7 +124,7 @@ public class JdbcConnectionConfig implements Serializable {
                 .ifPresent(builder::decimalTypeNarrowing);
         config.getOptional(JdbcCommonOptions.INT_TYPE_NARROWING)
                 .ifPresent(builder::intTypeNarrowing);
-        config.getOptional(JdbcCommonOptions.NUMERIC_SPECIAL_VALUE_AS_NULL)
+        config.getOptional(JdbcSourceOptions.NUMERIC_SPECIAL_VALUE_AS_NULL)
                 .ifPresent(builder::numericSpecialValueAsNull);
         config.getOptional(JdbcCommonOptions.DIALECT).ifPresent(builder::dialect);
         config.getOptional(JdbcCommonOptions.ACCESS_KEY_ID).ifPresent(builder::accessKeyId);
@@ -122,6 +132,20 @@ public class JdbcConnectionConfig implements Serializable {
         config.getOptional(JdbcCommonOptions.REGION).ifPresent(builder::region);
 
         return builder.build();
+    }
+
+    /**
+     * Carries only the new type-mapping choice at preparation sites that previously passed no
+     * connection config. In particular, do not activate previously unused numeric or BLOB policies
+     * while enabling vector discovery and sink DDL. Legacy mode returns null so existing and
+     * third-party factories observe exactly the same absent preparation config as before.
+     *
+     * @return a native-vector-only config, or null for the established preparation behavior
+     */
+    public JdbcConnectionConfig forTypeMapping() {
+        return postgresNativeVectorMapping
+                ? builder().postgresNativeVectorMapping(true).build()
+                : null;
     }
 
     public Optional<String> getUsername() {
@@ -141,6 +165,7 @@ public class JdbcConnectionConfig implements Serializable {
     }
 
     public static final class Builder {
+        private boolean postgresNativeVectorMapping;
         private String url;
         private String driverName;
         private String compatibleMode;
@@ -159,7 +184,7 @@ public class JdbcConnectionConfig implements Serializable {
                 JdbcCommonOptions.DECIMAL_TYPE_NARROWING.defaultValue();
         private boolean intTypeNarrowing = JdbcCommonOptions.INT_TYPE_NARROWING.defaultValue();
         private boolean numericSpecialValueAsNull =
-                JdbcCommonOptions.NUMERIC_SPECIAL_VALUE_AS_NULL.defaultValue();
+                JdbcSourceOptions.NUMERIC_SPECIAL_VALUE_AS_NULL.defaultValue();
         private boolean handleBlobAsString = JdbcCommonOptions.HANDLE_BLOB_AS_STRING.defaultValue();
         private int maxCommitAttempts = JdbcSinkOptions.MAX_COMMIT_ATTEMPTS.defaultValue();
         private int transactionTimeoutSec = JdbcSinkOptions.TRANSACTION_TIMEOUT_SEC.defaultValue();
@@ -176,6 +201,16 @@ public class JdbcConnectionConfig implements Serializable {
         private String secretAccessKey;
 
         private Builder() {}
+
+        /**
+         * Carries an explicit native-vector request to the matched PostgreSQL JDBC factory. Other
+         * factory identities must not inherit native mapping from PostgreSQL implementation
+         * classes.
+         */
+        public Builder postgresNativeVectorMapping(boolean enabled) {
+            this.postgresNativeVectorMapping = enabled;
+            return this;
+        }
 
         public Builder url(String url) {
             this.url = url;
@@ -329,6 +364,7 @@ public class JdbcConnectionConfig implements Serializable {
 
         public JdbcConnectionConfig build() {
             JdbcConnectionConfig jdbcConnectionConfig = new JdbcConnectionConfig();
+            jdbcConnectionConfig.postgresNativeVectorMapping = this.postgresNativeVectorMapping;
             jdbcConnectionConfig.batchSize = this.batchSize;
             jdbcConnectionConfig.batchIntervalMs = this.batchIntervalMs;
             jdbcConnectionConfig.driverName = this.driverName;

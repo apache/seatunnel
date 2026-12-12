@@ -29,8 +29,9 @@ import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.converter.BasicTypeDefine;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
+import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.DatabaseIdentifier;
-import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.psql.PostgresTypeConverter;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.psql.PostgresNativeVectorTypeConverter;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -96,7 +97,7 @@ class PostgresCreateTableSqlBuilderTest {
     void testNativePostgresVectorDimensionsSurviveSourceTypeShortcut() {
         for (String type : Arrays.asList("vector(3)", "vector")) {
             Column vector =
-                    PostgresTypeConverter.INSTANCE.convert(
+                    PostgresNativeVectorTypeConverter.INSTANCE.convert(
                             BasicTypeDefine.builder()
                                     .name("embedding")
                                     .dataType("vector")
@@ -119,6 +120,39 @@ class PostgresCreateTableSqlBuilderTest {
                         ddl.contains("vector("), "unconstrained vectors must remain unconstrained");
             }
         }
+    }
+
+    /**
+     * Native reverse conversion must be selected explicitly for non-PostgreSQL source schemas. The
+     * old builder continues to reject vector types instead of leaking DDL to vendor callers.
+     */
+    @Test
+    void testVectorDdlRequiresExplicitNativeConverter() {
+        Column vector =
+                PostgresNativeVectorTypeConverter.INSTANCE.convert(
+                        BasicTypeDefine.builder()
+                                .name("embedding")
+                                .dataType("vector")
+                                .columnType("vector(3)")
+                                .build());
+        CatalogTable source =
+                CatalogTable.of(
+                        TableIdentifier.of("external", "database", "public", "vectors"),
+                        TableSchema.builder().column(vector).build(),
+                        Collections.emptyMap(),
+                        Collections.emptyList(),
+                        "",
+                        "external");
+        Assertions.assertThrows(
+                SeaTunnelRuntimeException.class,
+                () ->
+                        new PostgresCreateTableSqlBuilder(source, false)
+                                .build(source.getTablePath()));
+        String ddl =
+                new PostgresCreateTableSqlBuilder(
+                                source, false, PostgresNativeVectorTypeConverter.INSTANCE)
+                        .build(source.getTablePath());
+        Assertions.assertTrue(ddl.contains("\"embedding\" vector(3)"), ddl);
     }
 
     @Test

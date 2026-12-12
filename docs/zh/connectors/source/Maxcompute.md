@@ -30,7 +30,7 @@ import ChangeLog from '../changelog/connector-maxcompute.md';
 | accesskey       | string | 否                                 | -      | 访问 MaxCompute 的 AccessKey Secret。                                                                       |
 | sts_token       | string | 否                                 | -      | MaxCompute 临时认证 STS Token。配置 `sts_token` 时，`accessId` 与 `accesskey` 必填。                          |
 | endpoint        | string | 是                                 | -      | MaxCompute 端点，以 `http` 开头。                                                                            |
-| project         | string | 是                                 | -      | 在阿里云中创建的 MaxCompute 项目。                                                                           |
+| project         | string | 否                                 | -      | 在阿里云中创建的 MaxCompute 项目。选项规则不强制要求：`table_list` 的每一项都可以单独配置 `project` 覆盖外层值，因此外层配置是可选的。除非每个 `table_list` 条目都自带 `project`，否则请配置该参数。 |
 | table_name      | string | 未配置 `table_list` 时必填          | -      | 目标 MaxCompute 表名，例如 `fake`。                                                                          |
 | schema_name     | string | 否                                 | -      | MaxCompute Schema 名称（Project 与 Table 之间的命名空间）。仅当表位于非默认 Schema 时需要设置。               |
 | partition_spec  | string | 否                                 | -      | MaxCompute 分区表的规范，例如 `ds='20220101'`。                                                              |
@@ -60,8 +60,16 @@ import ChangeLog from '../changelog/connector-maxcompute.md';
 
 `sts_token` 您的 MaxCompute STS Token，用于临时认证。 **注意：** 如果提供了 `sts_token`，则必须同时提供 `accessId` 和 `accesskey`。
 
-> **免密认证 (ECS RAM Role, 环境变量等)**
+> **免密认证 (ECS RAM Role, OIDC / RRSA, 环境变量等)**
 > 要使用免密认证，只需将 `accessId`、`accesskey` 和 `sts_token` 全部留空不填。连接器将自动回退到阿里云默认凭据链 (DefaultCredentialsProvider) 读取凭证（包括环境变量、系统属性、CLI 配置文件、OIDC 以及 ECS RAM 角色）。
+>
+> **VPC STS 端点配置 (ACK RRSA / OIDC 环境)**:
+> 在使用 RRSA (RAM Roles for Service Accounts) 或 OIDC 认证的阿里云容器服务 ACK (Kubernetes) 环境中：
+> - 可设置环境变量 `ALIBABA_CLOUD_VPC_ENDPOINT_ENABLED=true` 以及 `ALIBABA_CLOUD_STS_REGION=<region-id>`（例如 `cn-hangzhou`），使 STS AssumeRole 请求通过专有网络 VPC 端点（`sts-vpc.<region>.aliyuncs.com`）解析与访问。
+> - 这两项环境变量必须同时配置。若仅设置了 `ALIBABA_CLOUD_VPC_ENDPOINT_ENABLED=true` 而未指定 `ALIBABA_CLOUD_STS_REGION`，SDK 将回退至公网 STS 端点（`sts.aliyuncs.com`）。
+>
+> **运行时凭证刷新机制**:
+> 对于长时间运行的流式作业或耗时超出 Token 有效期的批处理任务，`AklessAccount` 会在缓存凭证过期或达到失效阈值时按需同步刷新凭证，无需手动轮换凭据或重启作业。
 
 ### endpoint [string]
 
@@ -103,7 +111,7 @@ import ChangeLog from '../changelog/connector-maxcompute.md';
 
 要读取的表列表，您可以使用此配置代替 `table_name`。
 
-每个表配置项都必须包含 `table_name`，也可以单独覆盖 `project`、`schema_name`、`partition_spec`、`split_row` 和 `read_columns`。如果表配置项没有设置这些值，连接器会使用顶层配置。
+每个表配置项都必须包含 `table_name`，也可以单独覆盖 `project`、`schema_name`、`partition_spec`、`split_row` 和 `read_columns`。如果表配置项没有设置 `project`、`schema_name`、`partition_spec` 或 `split_row`，连接器会使用顶层配置。`split_row` 的顶层回退有一个例外：自带内联 `schema` 的表配置项只使用自身的 `split_row`，不会继承顶层的 `split_row`；此时若配置项未设置 `split_row`，则使用选项默认值 10000。注意 `read_columns` 是例外：它必须在每个 `table_list` 配置项中单独设置，顶层的 `read_columns` 不会应用到 `table_list` 的表上。
 
 当一个任务需要用同一组账号、endpoint 和默认 project 读取多张 MaxCompute 表时，可以使用该模式。
 

@@ -1053,6 +1053,80 @@ public class PostgresTypeConverterTest {
         Assertions.assertEquals(typeDefine2.getColumnType(), column2.getSourceType());
     }
 
+    /**
+     * Pins the shared pre-vector contract, including errors for metadata without a JDBC sqlType.
+     * JDBC opt-in must not change CDC, direct converter or inherited vendor representations.
+     */
+    @Test
+    public void testGenericVectorMappingRetainsLegacyFallbackAndErrors() {
+        for (int sqlType : new int[] {Types.OTHER, Types.VARCHAR}) {
+            for (String nativeType : new String[] {"vector", "vector(3)"}) {
+                Column column =
+                        PostgresTypeConverter.INSTANCE.convert(
+                                BasicTypeDefine.builder()
+                                        .name("embedding")
+                                        .dataType("vector")
+                                        .columnType(nativeType)
+                                        .sqlType(sqlType)
+                                        .nullable(false)
+                                        .comment("legacy text")
+                                        .defaultValue("[1,2,3]")
+                                        .build());
+                Assertions.assertEquals(BasicType.STRING_TYPE, column.getDataType());
+                Assertions.assertEquals(
+                        "vector".equals(nativeType) ? "vector" : "text", column.getSourceType());
+                Assertions.assertNull(column.getScale());
+                Assertions.assertFalse(column.isNullable());
+                Assertions.assertEquals("legacy text", column.getComment());
+                Assertions.assertEquals("[1,2,3]", column.getDefaultValue());
+            }
+        }
+        SeaTunnelRuntimeException error =
+                Assertions.assertThrows(
+                        SeaTunnelRuntimeException.class,
+                        () ->
+                                PostgresTypeConverter.INSTANCE.convert(
+                                        BasicTypeDefine.builder()
+                                                .name("embedding")
+                                                .dataType("vector")
+                                                .columnType("vector(3)")
+                                                .build()));
+        Assertions.assertTrue(error.getMessage().contains("embedding"));
+        Assertions.assertTrue(error.getMessage().contains("vector"));
+        Assertions.assertThrows(
+                SeaTunnelRuntimeException.class,
+                () ->
+                        PostgresTypeConverter.INSTANCE.reconvert(
+                                PhysicalColumn.builder()
+                                        .name("embedding")
+                                        .dataType(VectorType.VECTOR_FLOAT_TYPE)
+                                        .scale(3)
+                                        .build()));
+    }
+
+    /**
+     * The old mapper construction remains legacy and must not query pg_attribute for text columns.
+     * Qualified native names remain safe user-defined strings rather than implicit vectors.
+     */
+    @Test
+    public void testDefaultMapperPreservesLegacyMetadata() throws SQLException {
+        for (String nativeType :
+                new String[] {"vector", "extensions.vector", "\"extensions\".\"vector\""}) {
+            ResultSetMetaData metadata = mock(ResultSetMetaData.class);
+            Connection connection = mock(Connection.class);
+            when(metadata.getColumnTypeName(1)).thenReturn(nativeType);
+            when(metadata.getColumnLabel(1)).thenReturn("embedding");
+            when(metadata.getColumnType(1)).thenReturn(Types.OTHER);
+            Column column =
+                    new PostgresTypeMapper()
+                            .mappingColumn(metadata, 1, connection, "SELECT embedding FROM items");
+            Assertions.assertEquals(BasicType.STRING_TYPE, column.getDataType());
+            Assertions.assertEquals(nativeType, column.getSourceType());
+            Assertions.assertEquals("embedding", column.getName());
+            verifyNoInteractions(connection);
+        }
+    }
+
     @Test
     public void testConvertVector() {
         BasicTypeDefine<Object> typeDefine =
@@ -1061,7 +1135,7 @@ public class PostgresTypeConverterTest {
                         .columnType("vector(1536)")
                         .dataType("vector")
                         .build();
-        Column column = PostgresTypeConverter.INSTANCE.convert(typeDefine);
+        Column column = PostgresNativeVectorTypeConverter.INSTANCE.convert(typeDefine);
         Assertions.assertEquals(typeDefine.getName(), column.getName());
         Assertions.assertEquals(VectorType.VECTOR_FLOAT_TYPE, column.getDataType());
         Assertions.assertEquals("vector(1536)", column.getSourceType());
@@ -1076,7 +1150,7 @@ public class PostgresTypeConverterTest {
                         .columnType("vector")
                         .dataType("vector")
                         .build();
-        Column column = PostgresTypeConverter.INSTANCE.convert(typeDefine);
+        Column column = PostgresNativeVectorTypeConverter.INSTANCE.convert(typeDefine);
         Assertions.assertEquals(typeDefine.getName(), column.getName());
         Assertions.assertEquals(VectorType.VECTOR_FLOAT_TYPE, column.getDataType());
         Assertions.assertEquals("vector", column.getSourceType());
@@ -1091,7 +1165,7 @@ public class PostgresTypeConverterTest {
                         .scale(768)
                         .build();
 
-        BasicTypeDefine typeDefine = PostgresTypeConverter.INSTANCE.reconvert(column);
+        BasicTypeDefine typeDefine = PostgresNativeVectorTypeConverter.INSTANCE.reconvert(column);
         Assertions.assertEquals(column.getName(), typeDefine.getName());
         Assertions.assertEquals("vector(768)", typeDefine.getColumnType());
         Assertions.assertEquals("vector", typeDefine.getDataType());
@@ -1105,7 +1179,7 @@ public class PostgresTypeConverterTest {
                         .dataType(VectorType.VECTOR_FLOAT_TYPE)
                         .build();
 
-        BasicTypeDefine typeDefine = PostgresTypeConverter.INSTANCE.reconvert(column);
+        BasicTypeDefine typeDefine = PostgresNativeVectorTypeConverter.INSTANCE.reconvert(column);
         Assertions.assertEquals(column.getName(), typeDefine.getName());
         Assertions.assertEquals("vector", typeDefine.getColumnType());
         Assertions.assertEquals("vector", typeDefine.getDataType());
@@ -1126,7 +1200,7 @@ public class PostgresTypeConverterTest {
             SeaTunnelRuntimeException error =
                     Assertions.assertThrows(
                             SeaTunnelRuntimeException.class,
-                            () -> PostgresTypeConverter.INSTANCE.convert(typeDefine));
+                            () -> PostgresNativeVectorTypeConverter.INSTANCE.convert(typeDefine));
             Assertions.assertTrue(error.getMessage().contains("embedding"));
             Assertions.assertTrue(error.getMessage().contains(columnType));
         }
@@ -1135,7 +1209,7 @@ public class PostgresTypeConverterTest {
     @Test
     public void testConvertVectorDimensionWithWhitespace() {
         Column column =
-                PostgresTypeConverter.INSTANCE.convert(
+                PostgresNativeVectorTypeConverter.INSTANCE.convert(
                         BasicTypeDefine.builder()
                                 .name("embedding")
                                 .columnType("vector( 3 )")
@@ -1155,7 +1229,7 @@ public class PostgresTypeConverterTest {
             when(metadata.getColumnLabel(1)).thenReturn("projected_vector");
             when(metadata.getTableName(1)).thenReturn("");
             Column column =
-                    new PostgresTypeMapper()
+                    new PostgresTypeMapper(true)
                             .mappingColumn(
                                     metadata,
                                     1,
@@ -1174,7 +1248,7 @@ public class PostgresTypeConverterTest {
         when(metadata.getColumnTypeName(1)).thenReturn("\"extensions\".\"not.vector\"");
         when(metadata.getColumnLabel(1)).thenReturn("custom");
         when(metadata.getColumnType(1)).thenReturn(Types.OTHER);
-        Column column = new PostgresTypeMapper().mappingColumn(metadata, 1);
+        Column column = new PostgresTypeMapper(true).mappingColumn(metadata, 1);
         Assertions.assertEquals(BasicType.STRING_TYPE, column.getDataType());
         Assertions.assertEquals(PostgresTypeConverter.PG_TEXT, column.getSourceType());
     }
@@ -1192,7 +1266,8 @@ public class PostgresTypeConverterTest {
                     "SELECT embedding FROM (SELECT embedding FROM a) t",
                     "SELECT embedding FROM a"
                 }) {
-            Column column = new PostgresTypeMapper().mappingColumn(metadata, 1, connection, query);
+            Column column =
+                    new PostgresTypeMapper(true).mappingColumn(metadata, 1, connection, query);
             Assertions.assertEquals(VectorType.VECTOR_FLOAT_TYPE, column.getDataType());
             Assertions.assertNull(column.getScale());
         }
@@ -1222,7 +1297,7 @@ public class PostgresTypeConverterTest {
         when(result.next()).thenReturn(true);
         when(result.getInt(1)).thenReturn(3);
         Column column =
-                new PostgresTypeMapper()
+                new PostgresTypeMapper(true)
                         .mappingColumn(
                                 metadata,
                                 1,

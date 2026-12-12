@@ -35,7 +35,6 @@ import org.apache.seatunnel.api.table.catalog.PrimaryKey;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
-import org.apache.seatunnel.api.table.factory.FactoryUtil;
 import org.apache.seatunnel.common.exception.CommonError;
 import org.apache.seatunnel.common.exception.CommonErrorCode;
 import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
@@ -81,7 +80,8 @@ public class JdbcCatalogUtils {
                 JdbcDialectLoader.load(
                         jdbcConnectionConfig.getUrl(),
                         jdbcConnectionConfig.getDialect(),
-                        jdbcConnectionConfig.getCompatibleMode());
+                        jdbcConnectionConfig.getCompatibleMode(),
+                        jdbcConnectionConfig.forTypeMapping());
         Optional<Catalog> catalog = findCatalog(jdbcConnectionConfig, jdbcDialect);
         if (catalog.isPresent()) {
             try (AbstractJdbcCatalog jdbcCatalog = (AbstractJdbcCatalog) catalog.get()) {
@@ -485,13 +485,13 @@ public class JdbcCatalogUtils {
         return connectionProvider.getOrEstablishConnection();
     }
 
+    /**
+     * Preserves connection-option extraction while letting the selected JDBC dialect create its
+     * catalog. Direct catalog and CDC discovery do not call this JDBC-only selection hook.
+     */
     public static Optional<Catalog> findCatalog(JdbcConnectionConfig config, JdbcDialect dialect) {
         ReadonlyConfig catalogConfig = extractCatalogConfig(config);
-        return FactoryUtil.createOptionalCatalog(
-                dialect.dialectName(),
-                catalogConfig,
-                JdbcCatalogUtils.class.getClassLoader(),
-                dialect.dialectName());
+        return dialect.createCatalog(catalogConfig, JdbcCatalogUtils.class.getClassLoader());
     }
 
     private static ReadonlyConfig extractCatalogConfig(JdbcConnectionConfig config) {

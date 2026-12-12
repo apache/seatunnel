@@ -59,15 +59,15 @@
 
     <properties>
         <!--todo The classification is too confusing, reclassify by type-->
-        <revision>3.1.0-SNAPSHOT</revision>
+        <revision>3.1.1-SNAPSHOT</revision>
         <seatunnel.config.shade.version>2.1.1</seatunnel.config.shade.version>
         <!-- The seatunnel shade version  e.g. ${seatunnel.shade.hazelcast.version}-${seatunnel.shade.version} -->
-        <seatunnel.shade.version>3.0.0</seatunnel.shade.version>
+        <seatunnel.shade.version>3.0.1</seatunnel.shade.version>
         <seatunnel.shade.arraw.version>15.0.1</seatunnel.shade.arraw.version>
         <seatunnel.shade.guava.version>27.0-jre</seatunnel.shade.guava.version>
         <seatunnel.shade.hadoop.version>3.1.4</seatunnel.shade.hadoop.version>
         <seatunnel.shade.hadoop-aws.version>3.1.4</seatunnel.shade.hadoop-aws.version>
-        <seatunnel.shade.hazelcast.version>5.1</seatunnel.shade.hazelcast.version>
+        <seatunnel.shade.hazelcast.version>5.1.7</seatunnel.shade.hazelcast.version>
         <seatunnel.shade.hikari.version>4.0.3</seatunnel.shade.hikari.version>
         <seatunnel.shade.jackson.version>2.15.4</seatunnel.shade.jackson.version>
         <seatunnel.shade.janino.version>3.1.12</seatunnel.shade.janino.version>
@@ -102,6 +102,7 @@
         <flink.1.20.1.version>1.20.1</flink.1.20.1.version>
         <spark.2.4.0.version>2.4.0</spark.2.4.0.version>
         <spark.3.3.0.version>3.3.0</spark.3.3.0.version>
+        <spark.3.5.8.version>3.5.8</spark.3.5.8.version>
         <spark.binary.2.4.version>2.4</spark.binary.2.4.version>
         <commons.beanutils.version>1.9.4</commons.beanutils.version>
         <commons.cli.version>1.4</commons.cli.version>
@@ -166,7 +167,6 @@
         <jsqlparser.version>4.9</jsqlparser.version>
         <json-path.version>2.7.0</json-path.version>
         <groovy.version>4.0.16</groovy.version>
-        <scala.version>2.12.15</scala.version>
         <jetty.version>9.4.56.v20240826</jetty.version>
         <jakarta.servlet-api>4.0.4</jakarta.servlet-api>
         <hugegraph.client.version>1.7.0</hugegraph.client.version>
@@ -1040,6 +1040,29 @@
             </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-enforcer-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>enforce-scala-compiler-binary-version</id>
+                        <goals>
+                            <goal>enforce</goal>
+                        </goals>
+                        <phase>validate</phase>
+                        <inherited>false</inherited>
+                        <configuration>
+                            <rules>
+                                <requireProperty>
+                                    <property>scala.version</property>
+                                    <regex>^\Q${seatunnel.shade.scala-compiler.version}\E\.[^.]+$</regex>
+                                    <regexMessage>scala.version must use the Scala binary version selected by seatunnel.shade.scala-compiler.version.</regexMessage>
+                                </requireProperty>
+                            </rules>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
             </plugin>
             <plugin>
@@ -1214,6 +1237,26 @@
             <activation>
                 <activeByDefault>false</activeByDefault>
             </activation>
+        </profile>
+        <profile>
+            <id>architecture-factories</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-surefire-plugin</artifactId>
+                        <configuration>
+                            <argLine>-Dfile.encoding=UTF-8 ${surefire.module.args}</argLine>
+                            <testClassesDirectory>${architecture.testClassesDirectory}</testClassesDirectory>
+                            <reportsDirectory>${project.build.directory}/factory-specification-reports</reportsDirectory>
+                            <systemPropertyVariables>
+                                <architecture.moduleFactoryChecks>true</architecture.moduleFactoryChecks>
+                                <architecture.artifactId>${project.artifactId}</architecture.artifactId>
+                            </systemPropertyVariables>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
         </profile>
         <profile>
             <id>benchmark</id>

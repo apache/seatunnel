@@ -20,10 +20,15 @@ package org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
 import org.apache.seatunnel.api.common.SeaTunnelAPIErrorCode;
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.sink.DataSaveMode;
+import org.apache.seatunnel.api.sink.SchemaSaveMode;
+import org.apache.seatunnel.api.table.catalog.Catalog;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.converter.BasicTypeDefine;
 import org.apache.seatunnel.api.table.converter.TypeConverter;
+import org.apache.seatunnel.api.table.factory.FactoryUtil;
 import org.apache.seatunnel.api.table.schema.event.AlterColumnCommentEvent;
 import org.apache.seatunnel.api.table.schema.event.AlterTableAddColumnEvent;
 import org.apache.seatunnel.api.table.schema.event.AlterTableChangeColumnEvent;
@@ -102,6 +107,20 @@ public interface JdbcDialect extends Serializable {
      * @return a type mapper for the database
      */
     JdbcDialectTypeMapper getJdbcDialectTypeMapper();
+
+    /**
+     * Creates the catalog used by JDBC preparation and sink save modes.
+     *
+     * <p>The default preserves shared catalog discovery. Dialects with an explicit JDBC-only schema
+     * policy can select a catalog without changing direct catalog and CDC factory callers.
+     *
+     * @param config catalog connection options, without ownership of a live connection
+     * @param classLoader loader used for the existing catalog factory discovery
+     * @return the selected catalog, or empty when no catalog factory is available
+     */
+    default Optional<Catalog> createCatalog(ReadonlyConfig config, ClassLoader classLoader) {
+        return FactoryUtil.createOptionalCatalog(dialectName(), config, classLoader, dialectName());
+    }
 
     /**
      * Whether this dialect can reliably read primary-key metadata through {@link
@@ -369,6 +388,28 @@ public interface JdbcDialect extends Serializable {
                 "string range split is not validated for this JDBC dialect");
     }
 
+    /**
+     * Validates that a reader connection still uses the ordering accepted during split planning.
+     *
+     * <p>Range boundaries can be planned by one process and executed by another. Dialects that
+     * support String range splitting must independently validate any session-scoped comparison
+     * settings on each reader connection. The default preserves the existing behavior of external
+     * dialects that already opted into range splitting; dialects with session-scoped settings must
+     * override this method and fail closed when those settings are unsafe.
+     *
+     * @param connection active reader JDBC connection
+     * @return reader session safety decision
+     * @throws SQLException when the session settings cannot be read
+     */
+    default StringRangeSplitDecision validateStringRangeSplitSession(Connection connection)
+            throws SQLException {
+        return supportStringRangeSplit()
+                ? StringRangeSplitDecision.safe(
+                        "dialect has no reader-session-specific range split validation")
+                : StringRangeSplitDecision.unsafe(
+                        "string range split session is not validated for this JDBC dialect");
+    }
+
     /** Returns whether this dialect has validated string range split support. */
     default boolean supportStringRangeSplit() {
         return false;
@@ -517,6 +558,14 @@ public interface JdbcDialect extends Serializable {
      */
     default String convertType(String columnName, String columnType) {
         return columnName;
+    }
+
+    /** Validates save modes before the sink is created; unrestricted dialects need no check. */
+    default void validateSaveModes(DataSaveMode dataSaveMode, SchemaSaveMode schemaSaveMode) {}
+
+    /** Whether this dialect can apply schema-change events to a physical sink table. */
+    default boolean supportsSchemaChange() {
+        return true;
     }
 
     /**

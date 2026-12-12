@@ -17,17 +17,24 @@
 
 package org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.psql;
 
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.table.catalog.Column;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.VectorType;
 import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.common.utils.JdbcUrlUtil;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.highgo.HighGoCatalog;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.opengauss.OpenGaussCatalog;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
 
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -106,6 +113,78 @@ class PostgresCatalogBuildColumnTest {
 
         Assertions.assertThrows(
                 SeaTunnelRuntimeException.class, () -> catalog.buildColumn(resultSet));
+    }
+
+    /**
+     * Direct and compatible-vendor catalogs preserve the sqlType-zero rejection boundary. An
+     * opted-in JDBC catalog alone interprets the same physical metadata as a native vector.
+     */
+    @Test
+    void testNativePhysicalMappingDoesNotLeakIntoSharedCatalogs() throws SQLException {
+        for (PostgresCatalog legacy :
+                Arrays.asList(
+                        catalog,
+                        new HighGoCatalog(
+                                "HighGo",
+                                "user",
+                                "pwd",
+                                JdbcUrlUtil.getUrlInfo("jdbc:postgresql://localhost:5432/test"),
+                                null,
+                                null),
+                        new OpenGaussCatalog(
+                                "OpenGauss",
+                                "user",
+                                "pwd",
+                                JdbcUrlUtil.getUrlInfo("jdbc:postgresql://localhost:5432/test"),
+                                null,
+                                null))) {
+            SeaTunnelRuntimeException error =
+                    Assertions.assertThrows(
+                            SeaTunnelRuntimeException.class,
+                            () ->
+                                    legacy.buildColumn(
+                                            mockColumn(
+                                                    "embedding",
+                                                    "vector",
+                                                    "vector(3)",
+                                                    "b",
+                                                    true)));
+            Assertions.assertTrue(error.getMessage().contains("embedding"));
+        }
+        PostgresCatalog nativeCatalog =
+                new PostgresCatalog(
+                        "Postgres",
+                        "user",
+                        "pwd",
+                        JdbcUrlUtil.getUrlInfo("jdbc:postgresql://localhost:5432/test"),
+                        null,
+                        null,
+                        true);
+        Column vector =
+                nativeCatalog.buildColumn(
+                        mockColumn("embedding", "vector", "vector(3)", "b", true));
+        Assertions.assertEquals(VectorType.VECTOR_FLOAT_TYPE, vector.getDataType());
+        Assertions.assertEquals(Integer.valueOf(3), vector.getScale());
+        Assertions.assertEquals("vector(3)", vector.getSourceType());
+        Assertions.assertTrue(vector.isNullable());
+    }
+
+    /**
+     * The shared factory is also used by CDC and cannot authorize JDBC-native schema selection. A
+     * misplaced native option fails before opening a catalog or building a row converter.
+     */
+    @Test
+    void testSharedFactoryRejectsNativeJdbcOption() {
+        Map<String, Object> options = new HashMap<>();
+        options.put("postgres.vector_mapping", "native");
+        IllegalArgumentException error =
+                Assertions.assertThrows(
+                        IllegalArgumentException.class,
+                        () ->
+                                new PostgresCatalogFactory()
+                                        .createCatalog(
+                                                "Postgres", ReadonlyConfig.fromMap(options)));
+        Assertions.assertTrue(error.getMessage().contains("shared catalogs and CDC"));
     }
 
     private static ResultSet mockColumn(

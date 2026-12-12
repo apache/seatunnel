@@ -40,17 +40,37 @@ import java.sql.SQLException;
 @Slf4j
 public class PostgresTypeMapper implements JdbcDialectTypeMapper {
 
+    /**
+     * False preserves generic and compatible-vendor callers of the existing no-argument mapper.
+     * Native metadata lookup is enabled only by the PostgreSQL JDBC factory's explicit choice.
+     */
+    private final boolean nativeVectorMapping;
+
+    public PostgresTypeMapper() {
+        this(false);
+    }
+
+    /**
+     * Selects vector discovery for a JDBC preparation context without changing shared mapping. Both
+     * metadata overloads must use this same selection to avoid schema inconsistencies.
+     */
+    public PostgresTypeMapper(boolean nativeVectorMapping) {
+        this.nativeVectorMapping = nativeVectorMapping;
+    }
+
     @Override
     public Column mappingColumn(BasicTypeDefine typeDefine) {
-        return PostgresTypeConverter.INSTANCE.convert(typeDefine);
+        return nativeVectorMapping
+                ? PostgresNativeVectorTypeConverter.INSTANCE.convert(typeDefine)
+                : PostgresTypeConverter.INSTANCE.convert(typeDefine);
     }
 
     @Override
     public Column mappingColumn(ResultSetMetaData metadata, int colIndex) throws SQLException {
         String columnName = metadata.getColumnLabel(colIndex);
         String nativeType = metadata.getColumnTypeName(colIndex);
-        if (isVectorTypeName(nativeType)) {
-            nativeType = PostgresTypeConverter.PG_VECTOR;
+        if (nativeVectorMapping && isVectorTypeName(nativeType)) {
+            nativeType = PostgresNativeVectorTypeConverter.PG_VECTOR;
         }
         int isNullable = metadata.isNullable(colIndex);
         int precision = metadata.getPrecision(colIndex);
@@ -82,7 +102,7 @@ public class PostgresTypeMapper implements JdbcDialectTypeMapper {
             throws SQLException {
         String nativeType = metadata.getColumnTypeName(colIndex);
 
-        if (isVectorTypeName(nativeType) && connection != null) {
+        if (nativeVectorMapping && isVectorTypeName(nativeType) && connection != null) {
             String[] tableInfo = resolveTableInfo(metadata, colIndex);
             if (tableInfo != null && tableInfo[1] != null && !tableInfo[1].isEmpty()) {
                 // PostgreSQL's standard getColumnName returns the SELECT alias. Its base-column
@@ -98,7 +118,7 @@ public class PostgresTypeMapper implements JdbcDialectTypeMapper {
                             BasicTypeDefine.builder()
                                     .name(outputColumnName)
                                     .columnType(vectorType)
-                                    .dataType(PostgresTypeConverter.PG_VECTOR)
+                                    .dataType(PostgresNativeVectorTypeConverter.PG_VECTOR)
                                     .sqlType(metadata.getColumnType(colIndex))
                                     .nullable(
                                             metadata.isNullable(colIndex)
@@ -173,8 +193,11 @@ public class PostgresTypeMapper implements JdbcDialectTypeMapper {
                     int dimension = rs.getInt(1);
                     if (!rs.wasNull()) {
                         return dimension > 0
-                                ? PostgresTypeConverter.PG_VECTOR + "(" + dimension + ")"
-                                : PostgresTypeConverter.PG_VECTOR;
+                                ? PostgresNativeVectorTypeConverter.PG_VECTOR
+                                        + "("
+                                        + dimension
+                                        + ")"
+                                : PostgresNativeVectorTypeConverter.PG_VECTOR;
                     }
                 }
             }
@@ -196,7 +219,7 @@ public class PostgresTypeMapper implements JdbcDialectTypeMapper {
      */
     private boolean isVectorTypeName(String nativeType) {
         return nativeType != null
-                && (PostgresTypeConverter.PG_VECTOR.equalsIgnoreCase(nativeType)
+                && (PostgresNativeVectorTypeConverter.PG_VECTOR.equalsIgnoreCase(nativeType)
                         || "\"vector\"".equals(nativeType)
                         || nativeType.endsWith(".vector")
                         || nativeType.endsWith(".\"vector\""));
