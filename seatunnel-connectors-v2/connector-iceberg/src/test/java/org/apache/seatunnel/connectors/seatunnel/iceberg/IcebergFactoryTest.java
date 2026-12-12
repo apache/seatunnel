@@ -31,11 +31,20 @@ import org.apache.seatunnel.connectors.seatunnel.iceberg.exception.IcebergConnec
 import org.apache.seatunnel.connectors.seatunnel.iceberg.sink.IcebergSinkFactory;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.source.IcebergSourceFactory;
 
+import org.apache.hadoop.conf.Configuration;
+import org.apache.iceberg.PartitionSpec;
+import org.apache.iceberg.Schema;
+import org.apache.iceberg.catalog.TableIdentifier;
+import org.apache.iceberg.hadoop.HadoopCatalog;
+import org.apache.iceberg.types.Types;
+
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -187,27 +196,63 @@ class IcebergFactoryTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"_row_id", "_last_updated_sequence_number"})
-    void sourceRejectsRowLineageQueryWithExplicitSchema(String lineageColumn) {
+    void sourceRejectsRowLineageQueryWithExplicitSchema(
+            String lineageColumn, @TempDir Path warehouse) throws Exception {
+        createSourceTable(
+                warehouse,
+                new Schema(Types.NestedField.required(1, "id", Types.LongType.get())),
+                "3");
         IcebergConnectorException exception =
                 Assertions.assertThrows(
                         IcebergConnectorException.class,
                         () ->
                                 new IcebergSourceFactory()
                                         .createSource(
-                                                explicitSchemaContext("id, " + lineageColumn)));
+                                                explicitSchemaContext(
+                                                        "id, " + lineageColumn,
+                                                        Map.of("id", "BIGINT"),
+                                                        warehouse))
+                                        .createSource());
         Assertions.assertTrue(exception.getMessage().contains("an inferred schema"));
     }
 
-    @Test
-    void sourceAcceptsOrdinaryQueryWithExplicitSchema() {
-        Assertions.assertDoesNotThrow(
-                () -> new IcebergSourceFactory().createSource(explicitSchemaContext("id")));
+    @ParameterizedTest
+    @ValueSource(strings = {"_row_id", "_last_updated_sequence_number"})
+    void sourceAcceptsPhysicalColumnWithLineageName(String column, @TempDir Path warehouse)
+            throws Exception {
+        createSourceTable(
+                warehouse,
+                new Schema(Types.NestedField.required(1, column, Types.LongType.get())),
+                "2");
+        var source =
+                new IcebergSourceFactory()
+                        .createSource(
+                                explicitSchemaContext(column, Map.of(column, "BIGINT"), warehouse))
+                        .createSource();
+        Assertions.assertArrayEquals(
+                new String[] {column},
+                source.getProducedCatalogTables().get(0).getTableSchema().getFieldNames());
     }
 
-    private TableSourceFactoryContext explicitSchemaContext(String projection) {
+    private void createSourceTable(Path warehouse, Schema schema, String version) throws Exception {
+        try (HadoopCatalog catalog =
+                new HadoopCatalog(new Configuration(), warehouse.toUri().toString())) {
+            catalog.createTable(
+                    TableIdentifier.of("database1", "source_table"),
+                    schema,
+                    PartitionSpec.unpartitioned(),
+                    Map.of("format-version", version));
+        }
+    }
+
+    private TableSourceFactoryContext explicitSchemaContext(
+            String projection, Map<String, String> fields, Path warehouse) {
         Map<String, Object> config = sourceConfigWithTable();
-        config.put("schema", Map.of("fields", Map.of("id", "BIGINT")));
-        config.put("query", "SELECT " + projection + " FROM t1");
+        config.put(
+                "iceberg.catalog.config",
+                Map.of("type", "hadoop", "warehouse", warehouse.toUri().toString()));
+        config.put("schema", Map.of("fields", fields));
+        config.put("query", "SELECT " + projection + " FROM source_table");
         return new TableSourceFactoryContext(
                 ReadonlyConfig.fromMap(config), getClass().getClassLoader());
     }

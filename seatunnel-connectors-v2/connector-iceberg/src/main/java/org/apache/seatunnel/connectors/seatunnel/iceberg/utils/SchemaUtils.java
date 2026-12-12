@@ -90,9 +90,12 @@ public class SchemaUtils {
 
     private SchemaUtils() {}
 
-    public static boolean requestsRowLineage(List<String> selectedColumns) {
+    public static boolean requestsRowLineage(Schema schema, List<String> selectedColumns) {
         return ROW_LINEAGE_COLUMNS.stream()
-                .anyMatch(field -> selectedColumns.contains(field.name()));
+                .anyMatch(
+                        field ->
+                                selectedColumns.contains(field.name())
+                                        && schema.findField(field.name()) == null);
     }
 
     /**

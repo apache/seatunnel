@@ -39,6 +39,7 @@ import org.apache.seatunnel.connectors.seatunnel.iceberg.source.enumerator.Icebe
 import org.apache.seatunnel.connectors.seatunnel.iceberg.source.enumerator.IcebergStreamSplitEnumerator;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.source.reader.IcebergSourceReader;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.source.split.IcebergFileScanTaskSplit;
+import org.apache.seatunnel.connectors.seatunnel.iceberg.utils.ExpressionUtils;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.utils.SchemaUtils;
 
 import org.apache.iceberg.Schema;
@@ -76,7 +77,7 @@ public class IcebergSource
         this.tableSchemaProjections = loadIcebergSchemaProjections(config, this.catalogTables);
     }
 
-    static IcebergConnectorException lineageRequiresInferredSchema(TablePath tablePath) {
+    private static IcebergConnectorException lineageRequiresInferredSchema(TablePath tablePath) {
         return new IcebergConnectorException(
                 CommonErrorCodeDeprecated.UNSUPPORTED_OPERATION,
                 "Select Iceberg row lineage columns with query and an inferred schema for table "
@@ -109,6 +110,13 @@ public class IcebergSource
                                         tablePath.getDatabaseName(), tablePath.getTableName()));
                 Schema icebergSchema = icebergTable.schema();
                 String[] selectedColumns = catalogTable.getTableSchema().getFieldNames();
+                if (config.isExplicitSchema()
+                        && SchemaUtils.requestsRowLineage(
+                                icebergSchema,
+                                ExpressionUtils.parseSelectColumns(
+                                        config.getTableConfig(tablePath).getQuery()))) {
+                    throw lineageRequiresInferredSchema(tablePath);
+                }
                 Schema projectedSchema =
                         SchemaUtils.includeRequestedRowLineage(
                                         icebergTable, Arrays.asList(selectedColumns))

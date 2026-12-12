@@ -202,38 +202,22 @@ public class IcebergFileScanTaskReader implements Closeable {
         Map<Integer, ?> partition =
                 PartitionUtil.constantsMap(task, IcebergFileScanTaskReader::convertConstant);
         int sequenceFieldId = MetadataColumns.LAST_UPDATED_SEQUENCE_NUMBER.fieldId();
-        boolean projectsSequence = fileProjection.findField(sequenceFieldId) != null;
-        Long dataSequence = task.file().dataSequenceNumber();
-        if (projectsSequence) {
-            // Iceberg 1.10 supplies the file sequence; lineage inherits the data sequence.
+        if (fileProjection.findField(sequenceFieldId) != null) {
+            // Inherit the data sequence only after the file has been assigned a first row ID.
             Map<Integer, Object> lineageConstants = new HashMap<>(partition);
-            lineageConstants.put(sequenceFieldId, dataSequence);
+            lineageConstants.put(
+                    sequenceFieldId,
+                    task.file().firstRowId() == null ? null : task.file().dataSequenceNumber());
             partition = lineageConstants;
         }
-        CloseableIterable<Record> records =
-                readFile(
-                        format,
-                        input,
-                        fileProjection,
-                        partition,
-                        task.start(),
-                        task.length(),
-                        task.residual());
-        if (projectsSequence
-                && format == FileFormat.PARQUET
-                && task.file().firstRowId() == null
-                && dataSequence != null) {
-            // Match Iceberg's upgraded-table lineage rule: retained pre-v3 snapshots keep
-            // null row IDs and inherit the data-file sequence when it is available.
-            return CloseableIterable.transform(
-                    records,
-                    record -> {
-                        record.setField(
-                                MetadataColumns.LAST_UPDATED_SEQUENCE_NUMBER.name(), dataSequence);
-                        return record;
-                    });
-        }
-        return records;
+        return readFile(
+                format,
+                input,
+                fileProjection,
+                partition,
+                task.start(),
+                task.length(),
+                task.residual());
     }
 
     private CloseableIterable<Record> readFile(

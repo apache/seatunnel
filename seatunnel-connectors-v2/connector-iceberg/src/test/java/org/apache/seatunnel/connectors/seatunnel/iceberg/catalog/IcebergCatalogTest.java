@@ -355,8 +355,7 @@ class IcebergCatalogTest {
     }
 
     @Test
-    void retainedPreV3SnapshotHasNullRowIdsButInheritsDataSequence(@TempDir Path warehouse)
-            throws Exception {
+    void retainedPreV3SnapshotHasNullLineage(@TempDir Path warehouse) throws Exception {
         Table table = newLineageTable(warehouse, "2");
         table.newAppend()
                 .appendFile(
@@ -387,8 +386,7 @@ class IcebergCatalogTest {
             List<Record> rows = readLineage(table, task);
             Assertions.assertEquals(List.of(avro ? 101L : 202L), columnValues(rows, "id"));
             Assertions.assertNull(rows.get(0).getField("_row_id"));
-            Assertions.assertEquals(
-                    List.of(expectedSequence), columnValues(rows, "_last_updated_sequence_number"));
+            Assertions.assertNull(rows.get(0).getField("_last_updated_sequence_number"));
         }
     }
 
