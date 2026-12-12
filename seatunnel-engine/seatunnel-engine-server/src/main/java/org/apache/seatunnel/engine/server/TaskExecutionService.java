@@ -51,16 +51,19 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupUtils;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TaskTracker;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
+import org.apache.seatunnel.engine.server.operation.TraceCaptureOperation.Command;
 import org.apache.seatunnel.engine.server.service.jar.ServerConnectorPackageClient;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.NotifyTaskStatusOperation;
 import org.apache.seatunnel.engine.server.task.operation.ReportMetricsOperation;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.ReportMetricsOperationStats;
+import org.apache.seatunnel.engine.server.trace.StainTraceCapture;
 
 import org.apache.commons.collections4.CollectionUtils;
 
 import com.hazelcast.instance.impl.NodeState;
+import com.hazelcast.internal.json.JsonObject;
 import com.hazelcast.internal.metrics.DynamicMetricsProvider;
 import com.hazelcast.internal.metrics.MetricDescriptor;
 import com.hazelcast.internal.metrics.MetricsCollectionContext;
@@ -239,6 +242,8 @@ public class TaskExecutionService implements DynamicMetricsProvider {
 
     /** Scheduled executor for periodic tasks like metrics backup. */
     private final ScheduledExecutorService scheduledExecutorService;
+
+    private final Object traceCaptureLock = new Object();
 
     /** Client for managing connector packages on the server. */
     private final ScheduledThreadPoolExecutor timerFlushWorker;
@@ -899,6 +904,61 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      */
     public void notifyCleanTaskGroupContext(TaskGroupLocation taskGroupLocation) {
         finishedExecutionContexts.remove(taskGroupLocation);
+    }
+
+    /** Attach one bounded capture to all live tasks of this job on this worker. */
+    public String traceCapture(long jobId, Command command, long start) {
+        List<SeaTunnelTask> tasks = new ArrayList<>();
+        executionContexts.forEach(
+                (location, context) -> {
+                    if (location.getJobId() == jobId) {
+                        for (Task task : context.getTaskGroup().getTasks()) {
+                            if (task instanceof SeaTunnelTask) {
+                                tasks.add((SeaTunnelTask) task);
+                            }
+                        }
+                    }
+                });
+        if (tasks.isEmpty()) {
+            return null;
+        }
+        StainTraceCapture capture;
+        synchronized (traceCaptureLock) {
+            capture = null;
+            for (SeaTunnelTask task : tasks) {
+                capture = task.getTraceCapture();
+                if (capture != null) {
+                    break;
+                }
+            }
+            long now = System.currentTimeMillis();
+            if (command == Command.START && (capture == null || !capture.active(now))) {
+                try {
+                    StainTraceCapture next =
+                            seaTunnelConfig.getEngineConfig().isStainTraceEnabled()
+                                    ? StainTraceCapture.create(tasks.get(0).getEnvOptions(), start)
+                                    : null;
+                    if (next == null) {
+                        return new JsonObject().add("status", "DISABLED").toString();
+                    }
+                    next.scheduleExpiry(scheduledExecutorService);
+                    if (capture != null) {
+                        capture.clear();
+                    }
+                    tasks.forEach(task -> task.setTraceCapture(next));
+                    capture = next;
+                } catch (IllegalArgumentException invalid) {
+                    return new JsonObject().add("status", "INVALID_CONFIG").toString();
+                }
+            }
+            if (capture == null) {
+                return new JsonObject().add("status", "IDLE").toString();
+            }
+            if (command == Command.STOP) {
+                capture.stop();
+            }
+        }
+        return capture.snapshot(System.currentTimeMillis(), command == Command.READ).toString();
     }
 
     @Override

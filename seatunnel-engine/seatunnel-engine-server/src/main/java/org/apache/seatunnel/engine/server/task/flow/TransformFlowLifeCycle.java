@@ -53,6 +53,7 @@ import org.apache.seatunnel.engine.server.task.error.StageErrorConfig;
 import org.apache.seatunnel.engine.server.task.error.StateStoreErrorHandlerCounter;
 import org.apache.seatunnel.engine.server.task.error.SynchronizedErrorSinkRowWriter;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
+import org.apache.seatunnel.engine.server.trace.StainTraceCapture;
 import org.apache.seatunnel.engine.server.trace.StainTraceConstants;
 import org.apache.seatunnel.engine.server.trace.StainTraceStage;
 import org.apache.seatunnel.engine.server.trace.StainTraceUtils;
@@ -287,6 +288,12 @@ public class TransformFlowLifeCycle<T> extends ActionFlowLifeCycle
             return Collections.singletonList(inputData);
         }
 
+        // Keep the incoming id even when a transform returns a fresh row without options.
+        StainTraceCapture capture = runningTask == null ? null : runningTask.getTraceCapture();
+        byte[] trace =
+                capture != null && inputData instanceof SeaTunnelRow
+                        ? StainTraceUtils.getPayloadOrNull((SeaTunnelRow) inputData)
+                        : null;
         List<T> dataList = new ArrayList<>();
         dataList.add(inputData);
 
@@ -326,6 +333,17 @@ public class TransformFlowLifeCycle<T> extends ActionFlowLifeCycle
             }
 
             dataList = nextInputDataList;
+            if (trace != null && !dataList.isEmpty() && dataList.get(0) instanceof SeaTunnelRow) {
+                SeaTunnelRow first = (SeaTunnelRow) dataList.get(0);
+                capture.record(
+                        trace,
+                        runningTask.getTaskID(),
+                        "TRANSFORM:" + action.getId() + ":" + transformIndex,
+                        first,
+                        () ->
+                                StainTraceCapture.schema(
+                                        transformer.getProducedCatalogTables(), first));
+            }
             if (dryRunSampleEnabled && dryRunSamplePrintData) {
                 for (T output : dataList) {
                     if (dryRunSampleCounts[transformIndex] >= dryRunSampleLimit) {

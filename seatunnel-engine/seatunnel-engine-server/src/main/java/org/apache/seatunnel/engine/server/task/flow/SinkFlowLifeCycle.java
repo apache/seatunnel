@@ -71,6 +71,7 @@ import org.apache.seatunnel.engine.server.task.operation.checkpoint.BarrierFlowO
 import org.apache.seatunnel.engine.server.task.operation.sink.SinkPrepareCommitOperation;
 import org.apache.seatunnel.engine.server.task.operation.sink.SinkRegisterOperation;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
+import org.apache.seatunnel.engine.server.trace.StainTraceCapture;
 import org.apache.seatunnel.engine.server.trace.StainTraceConstants;
 import org.apache.seatunnel.engine.server.trace.StainTracePayload;
 import org.apache.seatunnel.engine.server.trace.StainTraceStage;
@@ -562,6 +563,24 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
     }
 
     private void processDataRecord(Record<?> record) throws IOException {
+        StainTraceCapture capture = runningTask == null ? null : runningTask.getTraceCapture();
+        if (capture != null && record.getData() instanceof SeaTunnelRow) {
+            SeaTunnelRow row = (SeaTunnelRow) record.getData();
+            byte[] trace = StainTraceUtils.getPayloadOrNull(row);
+            if (trace != null) {
+                capture.record(
+                        trace,
+                        runningTask.getTaskID(),
+                        "SINK_IN:" + sinkAction.getId(),
+                        row,
+                        () ->
+                                sinkAction
+                                        .getSink()
+                                        .getWriteCatalogTable()
+                                        .map(CatalogTable::getSeaTunnelRowType)
+                                        .orElse(null));
+            }
+        }
         boolean metricsEnabled = runningTask != null && runningTask.isObservabilityEnabled();
         long writeStartNs = metricsEnabled ? System.nanoTime() : 0L;
         boolean asyncMultiTableWriter = isAsyncMultiTableWriter();

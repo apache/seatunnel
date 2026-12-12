@@ -27,9 +27,11 @@ import org.apache.seatunnel.engine.client.job.JobClient;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.server.HttpConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.JobPipelineCheckpointData;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 
 import org.awaitility.Awaitility;
@@ -38,20 +40,29 @@ import org.junit.jupiter.api.Test;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
+import com.hazelcast.internal.json.Json;
+import com.hazelcast.internal.json.JsonArray;
+import com.hazelcast.internal.json.JsonObject;
 import lombok.extern.slf4j.Slf4j;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -184,6 +195,12 @@ public class StainTraceFileIT {
         ClientJobProxy plainJob = null;
         try {
             SeaTunnelConfig config = newSeaTunnelConfig("StainTraceFileIT_both_on");
+            HttpConfig http = config.getEngineConfig().getHttpConfig();
+            http.setEnabled(true);
+            http.setEnableDynamicPort(true);
+            http.setEnableBasicAuth(true);
+            http.setBasicAuthUsername("capture");
+            http.setBasicAuthPassword(UUID.randomUUID().toString());
             node = SeaTunnelServerStarter.createHazelcastInstance(config);
             engineClient = new SeaTunnelClient(newClientConfig(config));
             Common.setDeployMode(DeployMode.CLIENT);
@@ -195,6 +212,48 @@ public class StainTraceFileIT {
 
             List<String> lines = awaitTraceLines(traceRoot, traceJobId);
             assertTraceContract(traceRoot, traceJobId, lines);
+            SeaTunnelServer server =
+                    node.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+            String base =
+                    "http://127.0.0.1:"
+                            + server.getHttpPort()
+                            + http.getContextPath()
+                            + "/trace/capture/";
+            String url = base + traceJobId;
+            Assertions.assertEquals(
+                    "IDLE", requestCapture(url, http, null).getString("status", ""));
+            Assertions.assertEquals(
+                    "ACTIVE", requestCapture(url, http, "start").getString("status", ""));
+            Awaitility.await()
+                    .atMost(30, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                JsonArray rows =
+                                        requestCapture(url, http, null).get("samples").asArray();
+                                Set<String> sources = new HashSet<>();
+                                Set<String> sinks = new HashSet<>();
+                                for (int i = 0; i < rows.size(); i++) {
+                                    JsonObject sample = rows.get(i).asObject();
+                                    String trace = sample.getString("traceId", "");
+                                    JsonObject fields = sample.get("fields").asObject();
+                                    Assertions.assertNull(fields.get("age"));
+                                    if ("SOURCE".equals(sample.getString("stage", ""))) {
+                                        Assertions.assertEquals(
+                                                "***", fields.getString("name", ""));
+                                        Assertions.assertNotNull(fields.get("id"));
+                                        sources.add(trace);
+                                    } else if (sample.getString("stage", "")
+                                            .startsWith("SINK_IN:")) {
+                                        sinks.add(trace);
+                                    }
+                                }
+                                Assertions.assertTrue(sources.size() <= 5);
+                                Assertions.assertFalse(Collections.disjoint(sources, sinks));
+                            });
+            Assertions.assertEquals(
+                    "STOPPED", requestCapture(url, http, "stop").getString("status", ""));
+            Assertions.assertEquals(
+                    "STOPPED", requestCapture(url, http, null).getString("status", ""));
 
             // Stop the traced job before the plain one starts, so its (sampled) rows cannot be
             // confused with a leak of the plain job's rows into the trace directory. Cancelling
@@ -215,6 +274,9 @@ public class StainTraceFileIT {
             // A completed checkpoint barrier alone does not prove that rows reached the sink, so
             // the absence assertion is gated on a positive sink write count.
             awaitSinkWrites(jobClient, plainJobId, "plain job");
+            Assertions.assertEquals(
+                    "DISABLED",
+                    requestCapture(base + plainJobId, http, "start").getString("status", ""));
             assertNoTraceDirectory(traceRoot, plainJobId);
         } finally {
             // The property is JVM-wide: restore it before the slow RPC cleanup, so a stalled
@@ -629,6 +691,43 @@ public class StainTraceFileIT {
             System.clearProperty("seatunnel.config");
         } else {
             System.setProperty("seatunnel.config", previous);
+        }
+    }
+
+    private static JsonObject requestCapture(String url, HttpConfig config, String action)
+            throws IOException {
+        HttpURLConnection connection =
+                (HttpURLConnection)
+                        new URL(url + (action == null ? "" : "?action=" + action)).openConnection();
+        try {
+            connection.setRequestMethod(action == null ? "GET" : "POST");
+            connection.setConnectTimeout(5000);
+            connection.setReadTimeout(15000);
+            String credentials =
+                    config.getBasicAuthUsername() + ":" + config.getBasicAuthPassword();
+            connection.setRequestProperty(
+                    "Authorization",
+                    "Basic "
+                            + Base64.getEncoder()
+                                    .encodeToString(credentials.getBytes(StandardCharsets.UTF_8)));
+            Assertions.assertEquals(200, connection.getResponseCode());
+            Assertions.assertEquals("no-store", connection.getHeaderField("Cache-Control"));
+            try (BufferedReader reader =
+                    new BufferedReader(
+                            new InputStreamReader(
+                                    connection.getInputStream(), StandardCharsets.UTF_8))) {
+                JsonObject response =
+                        Json.parse(reader.lines().collect(Collectors.joining())).asObject();
+                Assertions.assertFalse(response.getBoolean("partial", true));
+                return response.get("workers")
+                        .asArray()
+                        .get(0)
+                        .asObject()
+                        .get("capture")
+                        .asObject();
+            }
+        } finally {
+            connection.disconnect();
         }
     }
 

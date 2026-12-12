@@ -152,6 +152,53 @@ env {
 }
 ```
 
+## 运行中按需查看采样数据
+
+先开启引擎染色开关 `seatunnel.engine.stain-trace-enabled` 和 Jetty 的 Basic 认证
+`seatunnel.engine.http.enable-basic-auth`。请使用受信任的 TLS 入口。能访问该接口的已认证运维人员
+都可以查看允许展示的字段。将 `BASE` 设为包含上下文路径的 Jetty 地址，`ST_USER` 设为用户名，
+`JOB_ID` 设为运行中的作业 ID。采样策略统一放在作业的 `env` 中。
+
+```hocon
+env {
+  stain_trace {
+    enabled = true
+    sample_interval = 100
+    data_capture {
+      enabled = true
+      include_fields = ["id", "amount", "phone"]
+      mask_fields = ["phone"]
+      max_rows = 100
+      max_bytes = 1048576
+      timeout_seconds = 30
+      retention_minutes = 10
+    }
+  }
+}
+```
+
+```shell
+curl -u "$ST_USER" -X POST "$BASE/trace/capture/$JOB_ID?action=start"
+curl -u "$ST_USER" "$BASE/trace/capture/$JOB_ID"
+curl -u "$ST_USER" -X POST "$BASE/trace/capture/$JOB_ID?action=stop"
+```
+
+默认关闭抓样本功能。仅配置开关不会保存样本。调用 start 后，当前各 Worker 沿用原有染色间隔和采样限额。
+采集期间重复调用 start 会保留当前窗口。调用 stop 后仍可用 GET 查看结果。停止或超时后再次启动会替换旧结果。
+样本仅暂存在内存中，不写入检查点和染色文件。任务结束或故障恢复后，样本可能丢失。
+
+每个作业在每个 Worker 最多保留 `max_rows` 个不同的染色 ID（1–1000），快照的 UTF-8 总字节数受
+`max_bytes`（1–1048576）限制。采集时长为 `timeout_seconds`（1–300 秒），从计划结束时间起再保留
+`retention_minutes`（1–60 分钟）。示例使用默认限额。`include_fields` 必须指定 1–64 个准确的字段名。
+`mask_fields` 默认为空，优先于展示名单。请逐环节核对改名后的字段。标量按字符串展示，嵌套值和超过
+1024 个字符的字符串显示占位符。无法匹配表结构时，字段可能为空。
+
+按 `traceId` 对 `workers[].capture.samples` 分组，结合 `taskId` 查看 `SOURCE`、
+各步 `TRANSFORM:<动作 ID>:<从 0 开始的序号>` 和 `SINK_IN:<动作 ID>`。在线性链路中，
+上一步输出就是下一步的输入。一对多转换仅预览首条输出。看到 Sink 输入不代表写入已提交。
+请检查 `partial`（Worker 不可用、超过 10 秒或汇总响应超过 8 MiB 预算）以及各 Worker 的
+`status` 和 `skipped`。遇到限额或过滤时，链路中的样本可能不完整。
+
 ## 文件格式
 
 ### 目录结构

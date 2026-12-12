@@ -61,6 +61,7 @@ import org.apache.seatunnel.engine.server.task.flow.TransformFlowLifeCycle;
 import org.apache.seatunnel.engine.server.task.group.AbstractTaskGroupWithIntermediateQueue;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
+import org.apache.seatunnel.engine.server.trace.StainTraceCapture;
 
 import com.hazelcast.internal.metrics.MetricDescriptor;
 import com.hazelcast.internal.metrics.MetricsCollectionContext;
@@ -146,6 +147,7 @@ public abstract class SeaTunnelTask extends AbstractTask {
     private SeaTunnelMetricsContext metricsContext;
 
     private transient boolean observabilityEnabled;
+    private transient volatile StainTraceCapture traceCapture;
 
     public SeaTunnelTask(
             long jobID,
@@ -158,6 +160,15 @@ public abstract class SeaTunnelTask extends AbstractTask {
         this.executionFlow = executionFlow;
         this.envOptions = envOptions;
         this.currState = SeaTunnelTaskState.CREATED;
+    }
+
+    /** The worker's shared window is transient and never part of checkpoints. */
+    public StainTraceCapture getTraceCapture() {
+        return traceCapture;
+    }
+
+    public void setTraceCapture(StainTraceCapture capture) {
+        this.traceCapture = capture;
     }
 
     public Map<String, Object> getEnvOptions() {
@@ -474,6 +485,7 @@ public abstract class SeaTunnelTask extends AbstractTask {
      */
     @Override
     public void close() throws IOException {
+        traceCapture = null;
         IOException[] closeException = {null};
         try {
             super.close();

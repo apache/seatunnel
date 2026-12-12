@@ -26,7 +26,11 @@ import org.apache.seatunnel.api.event.Event;
 import org.apache.seatunnel.api.event.StainTraceEvent;
 import org.apache.seatunnel.api.sink.SeaTunnelSink;
 import org.apache.seatunnel.api.sink.SinkWriter;
+import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TablePath;
+import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.Record;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
@@ -54,23 +58,137 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
+import com.hazelcast.internal.json.JsonArray;
+
 import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 
 /** Covers end-to-end stain trace behavior across source, queue, transform, and sink stages. */
 public class StainTraceFlowTest {
+    private static Map<String, Object> captureEnv(int rows, int bytes) {
+        Map<String, Object> options = new HashMap<>();
+        options.put("enabled", true);
+        options.put("max_rows", rows);
+        options.put("max_bytes", bytes);
+        options.put("include_fields", Arrays.asList("f1", "phone"));
+        options.put("mask_fields", Collections.singletonList("phone"));
+        Map<String, Object> trace = new HashMap<>();
+        trace.put("enabled", true);
+        trace.put("data_capture", options);
+        return Collections.singletonMap("stain_trace", trace);
+    }
+
+    @Test
+    void captureIsBoundedRedactedAndDetachedFromReusableRows() {
+        long now = System.currentTimeMillis();
+        Assertions.assertNull(StainTraceCapture.create(Collections.emptyMap(), now));
+        Assertions.assertNull(
+                StainTraceCapture.create(
+                        Collections.singletonMap(
+                                "stain_trace", Collections.singletonMap("enabled", true)),
+                        now));
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () -> StainTraceCapture.create(captureEnv(0, 1024), now));
+        StainTraceCapture capture = StainTraceCapture.create(captureEnv(1, 1024), now);
+        SeaTunnelRowType type =
+                new SeaTunnelRowType(
+                        new String[] {"f1", "phone", "other"},
+                        new SeaTunnelDataType[] {
+                            BasicType.INT_TYPE, BasicType.STRING_TYPE, BasicType.STRING_TYPE
+                        });
+        SeaTunnelRow row = new SeaTunnelRow(new Object[] {1, "private-phone", "private-other"});
+        byte[] first = StainTracePayload.init(1L, now);
+        capture.record(StainTracePayload.init(2L, now - 1), 1, "SOURCE", row, () -> type);
+        capture.record(first, 1, "SOURCE", row, () -> type);
+        row.setField(0, 2);
+        capture.record(StainTracePayload.init(2L, now), 1, "SOURCE", row, () -> type);
+        capture.record(first, 2, "TRANSFORM:1:0", row, () -> type);
+        capture.stop();
+        capture.record(first, 2, "SINK_IN:2", row, () -> type);
+        JsonArray samples = capture.snapshot(now, true).get("samples").asArray();
+        Assertions.assertEquals(2, samples.size());
+        Assertions.assertEquals(
+                "1", samples.get(0).asObject().get("fields").asObject().getString("f1", ""));
+        Assertions.assertEquals(
+                "2", samples.get(1).asObject().get("fields").asObject().getString("f1", ""));
+        Assertions.assertTrue(samples.toString().contains("***"));
+        Assertions.assertFalse(samples.toString().contains("private"));
+        Assertions.assertFalse(samples.toString().contains("other"));
+        Assertions.assertEquals(
+                "EXPIRED", capture.snapshot(now + 631000L, true).getString("status", ""));
+        StainTraceCapture small = StainTraceCapture.create(captureEnv(1, 1), now);
+        small.record(first, 1, "SOURCE", row, () -> type);
+        Assertions.assertEquals(0, small.snapshot(now, true).get("samples").asArray().size());
+        Assertions.assertFalse(small.active(now + 30000L));
+    }
+
+    @Test
+    void captureEachTransformBeforeAnotherPluginMutatesItsOutput() {
+        long now = System.currentTimeMillis();
+        StainTraceCapture capture = StainTraceCapture.create(captureEnv(1, 4096), now);
+        SeaTunnelTask task = Mockito.mock(SeaTunnelTask.class);
+        Mockito.when(task.getTraceCapture()).thenReturn(capture);
+        Mockito.when(task.getTaskID()).thenReturn(10L);
+        CatalogTable table =
+                CatalogTable.of(
+                        TableIdentifier.of("catalog", "database", "table"),
+                        TableSchema.builder()
+                                .column(
+                                        PhysicalColumn.of(
+                                                "f1", BasicType.INT_TYPE, 10L, 0, false, null, ""))
+                                .build(),
+                        Collections.emptyMap(),
+                        Collections.emptyList(),
+                        "sample table");
+        SeaTunnelMapTransform<SeaTunnelRow> first = Mockito.mock(SeaTunnelMapTransform.class);
+        SeaTunnelMapTransform<SeaTunnelRow> second = Mockito.mock(SeaTunnelMapTransform.class);
+        Mockito.when(first.getProducedCatalogTables()).thenReturn(Collections.singletonList(table));
+        Mockito.when(second.getProducedCatalogTables())
+                .thenReturn(Collections.singletonList(table));
+        Mockito.when(first.map(Mockito.any())).thenReturn(new SeaTunnelRow(new Object[] {2}));
+        Mockito.when(second.map(Mockito.any()))
+                .thenAnswer(
+                        call -> {
+                            SeaTunnelRow input = call.getArgument(0);
+                            input.setField(0, 3);
+                            return input;
+                        });
+        TransformChainAction<SeaTunnelRow> action =
+                new TransformChainAction<>(
+                        5L,
+                        "chain",
+                        Collections.emptySet(),
+                        Collections.emptySet(),
+                        Arrays.asList(first, second));
+        TransformFlowLifeCycle<SeaTunnelRow> flow =
+                new TransformFlowLifeCycle<>(action, task, null, new CompletableFuture<>());
+        SeaTunnelRow row = new SeaTunnelRow(new Object[] {1});
+        StainTraceUtils.setPayload(row, StainTracePayload.init(12L, now));
+        flow.transform(row);
+        JsonArray samples = capture.snapshot(now, true).get("samples").asArray();
+        Assertions.assertEquals(2, samples.size());
+        Assertions.assertEquals(
+                "2", samples.get(0).asObject().get("fields").asObject().getString("f1", ""));
+        Assertions.assertEquals(
+                "3", samples.get(1).asObject().get("fields").asObject().getString("f1", ""));
+        Assertions.assertEquals(
+                samples.get(0).asObject().get("traceId"), samples.get(1).asObject().get("traceId"));
+    }
 
     @Test
     void testEndToEndStagesAndSingleEventReport() throws Exception {
-        long nowMs = 1_700_000_001_000L;
+        long nowMs = System.currentTimeMillis();
         TestMetricsContext metricsContext = new TestMetricsContext();
         List<Event> reported = new ArrayList<>();
         TaskExecutionContext taskExecutionContext = mockTaskExecutionContext(reported);
@@ -98,6 +216,11 @@ public class StainTraceFlowTest {
         Mockito.when(sourceTask.getTaskLocation())
                 .thenReturn(new TaskLocation(new TaskGroupLocation(1L, 1, 1L), 1L, 0));
 
+        StainTraceCapture capture = StainTraceCapture.create(captureEnv(1, 4096), nowMs);
+        Mockito.when(sourceTask.getTraceCapture()).thenReturn(capture);
+        Mockito.when(transformFlow.getRunningTask().getTraceCapture()).thenReturn(capture);
+        Mockito.when(sinkFlow.getRunningTask().getTraceCapture()).thenReturn(capture);
+
         SeaTunnelRowType rowType =
                 new SeaTunnelRowType(
                         new String[] {"f1"}, new SeaTunnelDataType[] {BasicType.INT_TYPE});
@@ -119,6 +242,16 @@ public class StainTraceFlowTest {
         sourceCollector.collect(row);
         queueFlow.collect(new ForwardCollector(transformFlow));
 
+        JsonArray samples = capture.snapshot(nowMs, true).get("samples").asArray();
+        Assertions.assertEquals(3, samples.size());
+        Assertions.assertEquals("SOURCE", samples.get(0).asObject().getString("stage", ""));
+        Assertions.assertEquals("TRANSFORM:1:0", samples.get(1).asObject().getString("stage", ""));
+        Assertions.assertEquals("SINK_IN:1", samples.get(2).asObject().getString("stage", ""));
+        for (int i = 1; i < samples.size(); i++) {
+            Assertions.assertEquals(
+                    samples.get(0).asObject().get("traceId"),
+                    samples.get(i).asObject().get("traceId"));
+        }
         Assertions.assertEquals(1, reported.size());
         Assertions.assertTrue(reported.get(0) instanceof StainTraceEvent);
         StainTraceEvent event = (StainTraceEvent) reported.get(0);

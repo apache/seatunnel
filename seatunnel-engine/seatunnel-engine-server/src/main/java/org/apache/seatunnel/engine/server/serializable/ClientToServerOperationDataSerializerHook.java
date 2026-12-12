@@ -34,6 +34,7 @@ import org.apache.seatunnel.engine.server.operation.GetRunningJobMetricsOperatio
 import org.apache.seatunnel.engine.server.operation.PrintMessageOperation;
 import org.apache.seatunnel.engine.server.operation.SavePointJobOperation;
 import org.apache.seatunnel.engine.server.operation.SubmitJobOperation;
+import org.apache.seatunnel.engine.server.operation.TraceCaptureOperation;
 import org.apache.seatunnel.engine.server.operation.UploadConnectorJarOperation;
 import org.apache.seatunnel.engine.server.operation.WaitForJobCompleteOperation;
 
@@ -78,6 +79,7 @@ public final class ClientToServerOperationDataSerializerHook implements DataSeri
     public static final int GET_NODE_HTTP_PORT_OPERATION = 15;
     public static final int GET_JOB_TASK_MAPPING_OPERATION = 16;
     public static final int GET_JOB_DIAGNOSTICS_OPERATION = 17;
+    public static final int TRACE_CAPTURE_OPERATION = 18;
 
     public static final int FACTORY_ID =
             FactoryIdHelper.getFactoryId(
@@ -135,6 +137,8 @@ public final class ClientToServerOperationDataSerializerHook implements DataSeri
                     return new GetCheckpointHistoryOperation();
                 case GET_NODE_HTTP_PORT_OPERATION:
                     return new GetNodeHttpPortOperation();
+                case TRACE_CAPTURE_OPERATION:
+                    return new TraceCaptureOperation();
                 case GET_JOB_TASK_MAPPING_OPERATION:
                     return new GetJobTaskMappingOperation();
                 case GET_JOB_DIAGNOSTICS_OPERATION:
