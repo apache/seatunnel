@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server.checkpoint;
 import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
+import org.apache.seatunnel.engine.checkpoint.storage.exception.CheckpointStorageException;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.config.server.CheckpointStorageConfig;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
@@ -52,6 +53,7 @@ import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -1284,6 +1286,356 @@ public class CheckpointCoordinatorTest
                     1,
                     pendingCounter.get(),
                     "pendingCounter must not be decremented when notifyCompleted fails");
+        } finally {
+            executorService.shutdownNow();
+        }
+    }
+
+    /**
+     * A final {@code COMPLETED_POINT_TYPE} marker is deliberately not written to checkpoint
+     * storage, so it must not enter the retention ledger either. Counting it would make the queue
+     * describe more checkpoints than exist on disk and could prune a real checkpoint earlier than
+     * {@code max-retained} intends.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void testCompletedPointMarkerDoesNotEnterTheRetentionLedger() throws Exception {
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        try {
+            CheckpointCoordinator coordinator =
+                    Mockito.spy(buildMinimalCoordinator(executorService));
+            Mockito.doReturn(true).when(coordinator).notifyCompleted(Mockito.any());
+
+            ArrayDeque<String> ledger =
+                    (ArrayDeque<String>)
+                            ReflectionUtils.getField(coordinator, "completedCheckpointIds")
+                                    .orElseThrow(
+                                            () ->
+                                                    new IllegalStateException(
+                                                            "completedCheckpointIds field not"
+                                                                    + " found"));
+            CheckpointConfig config =
+                    (CheckpointConfig)
+                            ReflectionUtils.getField(coordinator, "coordinatorConfig")
+                                    .orElseThrow(
+                                            () ->
+                                                    new IllegalStateException(
+                                                            "coordinatorConfig field not found"));
+            CheckpointStorage storage =
+                    (CheckpointStorage)
+                            ReflectionUtils.getField(coordinator, "checkpointStorage")
+                                    .orElseThrow(
+                                            () ->
+                                                    new IllegalStateException(
+                                                            "checkpointStorage field not found"));
+            int maxRetained = config.getStorage().getMaxRetainedCheckpoints();
+            Assertions.assertTrue(maxRetained > 0, "max-retained must be positive");
+            // One stored checkpoint short of the threshold at which the next recorded id would
+            // trigger a retention deletion.
+            for (long id = 1; id < 2L * maxRetained; id++) {
+                ledger.addLast(String.valueOf(id));
+            }
+
+            long markerId = 2L * maxRetained;
+            CompletedCheckpoint marker =
+                    new CompletedCheckpoint(
+                            1L,
+                            1,
+                            markerId,
+                            System.currentTimeMillis(),
+                            CheckpointType.COMPLETED_POINT_TYPE,
+                            System.currentTimeMillis(),
+                            new HashMap<>(),
+                            new HashMap<>());
+            coordinator.completePendingCheckpoint(marker);
+
+            Assertions.assertEquals(
+                    2L * maxRetained - 1,
+                    ledger.size(),
+                    "the marker has no stored state, so it must not count toward retention");
+            Mockito.verify(storage, Mockito.never()).storeCheckPoint(Mockito.any());
+            Mockito.verify(storage, Mockito.never())
+                    .deleteCheckpoint(Mockito.anyString(), Mockito.anyString(), Mockito.anyList());
+        } finally {
+            executorService.shutdownNow();
+        }
+    }
+
+    /**
+     * A retention delete can fail, for example when the storage listing throws. The ids must only
+     * leave the ledger once their files are really gone, and pruning old files must not fail the
+     * checkpoint that was just stored and recorded.
+     */
+    @Test
+    void testRetentionDeleteFailureKeepsTheLedgerAndTheStoredCheckpoint() throws Exception {
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        try {
+            CheckpointCoordinator coordinator =
+                    Mockito.spy(buildMinimalCoordinator(executorService));
+            Mockito.doReturn(true).when(coordinator).notifyCompleted(Mockito.any());
+
+            ArrayDeque<String> ledger =
+                    (ArrayDeque<String>)
+                            ReflectionUtils.getField(coordinator, "completedCheckpointIds")
+                                    .orElseThrow(
+                                            () ->
+                                                    new IllegalStateException(
+                                                            "completedCheckpointIds field not"
+                                                                    + " found"));
+            CheckpointConfig config =
+                    (CheckpointConfig)
+                            ReflectionUtils.getField(coordinator, "coordinatorConfig")
+                                    .orElseThrow(
+                                            () ->
+                                                    new IllegalStateException(
+                                                            "coordinatorConfig field not found"));
+            CheckpointStorage storage =
+                    (CheckpointStorage)
+                            ReflectionUtils.getField(coordinator, "checkpointStorage")
+                                    .orElseThrow(
+                                            () ->
+                                                    new IllegalStateException(
+                                                            "checkpointStorage field not found"));
+            int maxRetained = config.getStorage().getMaxRetainedCheckpoints();
+            Assertions.assertTrue(maxRetained > 0, "max-retained must be positive");
+            // One stored checkpoint short of the threshold at which the next recorded id triggers a
+            // retention deletion.
+            for (long id = 1; id < 2L * maxRetained; id++) {
+                ledger.addLast(String.valueOf(id));
+            }
+            Mockito.doThrow(new CheckpointStorageException("injected delete failure"))
+                    .when(storage)
+                    .deleteCheckpoint(Mockito.anyString(), Mockito.anyString(), Mockito.anyList());
+
+            long checkpointId = 2L * maxRetained;
+            CompletedCheckpoint stored =
+                    new CompletedCheckpoint(
+                            1L,
+                            1,
+                            checkpointId,
+                            System.currentTimeMillis(),
+                            CheckpointType.CHECKPOINT_TYPE,
+                            System.currentTimeMillis(),
+                            new HashMap<>(),
+                            new HashMap<>());
+
+            Assertions.assertDoesNotThrow(() -> coordinator.completePendingCheckpoint(stored));
+
+            Mockito.verify(storage).storeCheckPoint(Mockito.any());
+            Mockito.verify(storage)
+                    .deleteCheckpoint(Mockito.anyString(), Mockito.anyString(), Mockito.anyList());
+            Assertions.assertEquals(
+                    2L * maxRetained,
+                    ledger.size(),
+                    "the ids must stay in the ledger while their files may still exist");
+            Assertions.assertEquals(
+                    String.valueOf(checkpointId),
+                    ledger.peekLast(),
+                    "the checkpoint of this cycle must stay recorded");
+        } finally {
+            executorService.shutdownNow();
+        }
+    }
+
+    /**
+     * A retention cycle whose deletion failed keeps its ids, so the ledger can be far above the
+     * threshold when the storage recovers. The first successful cycle after the failure has to
+     * prune the whole backlog: pruning one configured block per cycle would only offset the
+     * checkpoints stored since the failure and the excess would stay forever.
+     */
+    @Test
+    void testRetentionCatchesUpAfterFailedDeletes() throws Exception {
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        try {
+            CheckpointCoordinator coordinator =
+                    Mockito.spy(buildMinimalCoordinator(executorService));
+            Mockito.doReturn(true).when(coordinator).notifyCompleted(Mockito.any());
+
+            ArrayDeque<String> ledger =
+                    (ArrayDeque<String>)
+                            ReflectionUtils.getField(coordinator, "completedCheckpointIds")
+                                    .orElseThrow(
+                                            () ->
+                                                    new IllegalStateException(
+                                                            "completedCheckpointIds field not"
+                                                                    + " found"));
+            CheckpointConfig config =
+                    (CheckpointConfig)
+                            ReflectionUtils.getField(coordinator, "coordinatorConfig")
+                                    .orElseThrow(
+                                            () ->
+                                                    new IllegalStateException(
+                                                            "coordinatorConfig field not found"));
+            CheckpointStorage storage =
+                    (CheckpointStorage)
+                            ReflectionUtils.getField(coordinator, "checkpointStorage")
+                                    .orElseThrow(
+                                            () ->
+                                                    new IllegalStateException(
+                                                            "checkpointStorage field not found"));
+            int maxRetained = config.getStorage().getMaxRetainedCheckpoints();
+            Assertions.assertTrue(maxRetained > 0, "max-retained must be positive");
+            for (long id = 1; id < 2L * maxRetained; id++) {
+                ledger.addLast(String.valueOf(id));
+            }
+            Mockito.doThrow(new CheckpointStorageException("injected delete failure"))
+                    .when(storage)
+                    .deleteCheckpoint(Mockito.anyString(), Mockito.anyString(), Mockito.anyList());
+
+            // The cycle at 2 * maxRetained fails, so every id stays in the ledger.
+            completeStoredCheckpoint(coordinator, 2L * maxRetained);
+            Assertions.assertEquals(
+                    2L * maxRetained,
+                    ledger.size(),
+                    "the ids must stay in the ledger while their files may still exist");
+
+            // The storage recovers. Storing maxRetained more checkpoints brings the ledger to
+            // 3 * maxRetained, which triggers the next retention cycle.
+            Mockito.doNothing()
+                    .when(storage)
+                    .deleteCheckpoint(Mockito.anyString(), Mockito.anyString(), Mockito.anyList());
+            long nextId = 2L * maxRetained + 1;
+            for (int i = 0; i < maxRetained; i++) {
+                completeStoredCheckpoint(coordinator, nextId++);
+            }
+
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<List<String>> deletedIds = ArgumentCaptor.forClass(List.class);
+            Mockito.verify(storage, Mockito.atLeastOnce())
+                    .deleteCheckpoint(
+                            Mockito.anyString(), Mockito.anyString(), deletedIds.capture());
+            Assertions.assertEquals(
+                    2L * maxRetained,
+                    deletedIds.getAllValues().get(deletedIds.getAllValues().size() - 1).size(),
+                    "the recovered cycle must prune every id older than the newest block");
+            Assertions.assertEquals(
+                    maxRetained,
+                    ledger.size(),
+                    "retention must return to the configured range after the storage recovers");
+            Assertions.assertEquals(
+                    String.valueOf(nextId - 1),
+                    ledger.peekLast(),
+                    "the newest checkpoint must stay recorded");
+        } finally {
+            executorService.shutdownNow();
+        }
+    }
+
+    private static void completeStoredCheckpoint(
+            CheckpointCoordinator coordinator, long checkpointId) throws Exception {
+        CompletedCheckpoint stored =
+                new CompletedCheckpoint(
+                        1L,
+                        1,
+                        checkpointId,
+                        System.currentTimeMillis(),
+                        CheckpointType.CHECKPOINT_TYPE,
+                        System.currentTimeMillis(),
+                        new HashMap<>(),
+                        new HashMap<>());
+        Assertions.assertDoesNotThrow(() -> coordinator.completePendingCheckpoint(stored));
+    }
+
+    /**
+     * A namespace that can create files but cannot delete them keeps every id in the ledger, so the
+     * excess grows with every stored checkpoint. Each retention cycle must still hand a bounded
+     * batch to the storage instead of the whole growing excess, otherwise the completion callback
+     * holds the coordinator monitor for an unbounded scan and delete attempt and can time out
+     * running pipelines. No id may be dropped to reach that bound: the ledger has to keep
+     * describing the files that may still exist, and a later cycle continues with the rest.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void testRetentionDeleteStaysBoundedDuringAPersistentDeletionOutage() throws Exception {
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        try {
+            CheckpointCoordinator coordinator =
+                    Mockito.spy(buildMinimalCoordinator(executorService));
+            Mockito.doReturn(true).when(coordinator).notifyCompleted(Mockito.any());
+
+            ArrayDeque<String> ledger =
+                    (ArrayDeque<String>)
+                            ReflectionUtils.getField(coordinator, "completedCheckpointIds")
+                                    .orElseThrow(
+                                            () ->
+                                                    new IllegalStateException(
+                                                            "completedCheckpointIds field not"
+                                                                    + " found"));
+            CheckpointConfig config =
+                    (CheckpointConfig)
+                            ReflectionUtils.getField(coordinator, "coordinatorConfig")
+                                    .orElseThrow(
+                                            () ->
+                                                    new IllegalStateException(
+                                                            "coordinatorConfig field not found"));
+            CheckpointStorage storage =
+                    (CheckpointStorage)
+                            ReflectionUtils.getField(coordinator, "checkpointStorage")
+                                    .orElseThrow(
+                                            () ->
+                                                    new IllegalStateException(
+                                                            "checkpointStorage field not found"));
+            // A small max-retained makes a retention cycle run every second stored checkpoint, so
+            // the outage produces many cycles without a long fixture.
+            int maxRetained = 2;
+            config.getStorage().setMaxRetainedCheckpoints(maxRetained);
+            int batchBound = Math.max(maxRetained, 100);
+            for (long id = 1; id <= 199; id++) {
+                ledger.addLast(String.valueOf(id));
+            }
+            Mockito.doThrow(new CheckpointStorageException("injected delete failure"))
+                    .when(storage)
+                    .deleteCheckpoint(Mockito.anyString(), Mockito.anyString(), Mockito.anyList());
+
+            long nextId = 200;
+            for (int i = 0; i < 200; i++) {
+                completeStoredCheckpoint(coordinator, nextId++);
+            }
+
+            ArgumentCaptor<List<String>> outageBatches = ArgumentCaptor.forClass(List.class);
+            Mockito.verify(storage, Mockito.atLeastOnce())
+                    .deleteCheckpoint(
+                            Mockito.anyString(), Mockito.anyString(), outageBatches.capture());
+            for (List<String> batch : outageBatches.getAllValues()) {
+                Assertions.assertTrue(
+                        batch.size() <= batchBound,
+                        () -> "a retention cycle must stay bounded but requested " + batch.size());
+            }
+            Assertions.assertEquals(
+                    399, ledger.size(), "no id may be discarded while its file may still exist");
+            Assertions.assertEquals(
+                    String.valueOf(nextId - 1),
+                    ledger.peekLast(),
+                    "the newest stored checkpoint must stay recorded");
+
+            // The storage recovers: the following cycles drain the backlog in bounded batches until
+            // the ledger is back at the configured retention.
+            Mockito.doNothing()
+                    .when(storage)
+                    .deleteCheckpoint(Mockito.anyString(), Mockito.anyString(), Mockito.anyList());
+            Mockito.clearInvocations(storage);
+            int guard = 0;
+            while (ledger.size() > maxRetained && guard++ < 1000) {
+                completeStoredCheckpoint(coordinator, nextId++);
+            }
+
+            ArgumentCaptor<List<String>> recoveryBatches = ArgumentCaptor.forClass(List.class);
+            Mockito.verify(storage, Mockito.atLeastOnce())
+                    .deleteCheckpoint(
+                            Mockito.anyString(), Mockito.anyString(), recoveryBatches.capture());
+            for (List<String> batch : recoveryBatches.getAllValues()) {
+                Assertions.assertTrue(
+                        batch.size() <= batchBound,
+                        () -> "a retention cycle must stay bounded but requested " + batch.size());
+            }
+            Assertions.assertEquals(
+                    maxRetained,
+                    ledger.size(),
+                    "retention must return to the configured range after the storage recovers");
+            Assertions.assertEquals(
+                    String.valueOf(nextId - 1),
+                    ledger.peekLast(),
+                    "the newest checkpoint must stay recorded");
         } finally {
             executorService.shutdownNow();
         }

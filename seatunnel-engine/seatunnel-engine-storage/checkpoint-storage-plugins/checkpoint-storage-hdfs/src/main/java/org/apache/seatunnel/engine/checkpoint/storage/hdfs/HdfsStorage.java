@@ -41,6 +41,7 @@ import lombok.extern.slf4j.Slf4j;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -307,29 +308,50 @@ public class HdfsStorage extends AbstractCheckpointStorage {
             throws CheckpointStorageException {
         String path = getStorageParentDirectory() + jobId;
         List<String> fileNames = getFileNames(path);
-        if (fileNames.isEmpty()) {
-            throw new CheckpointStorageException(
-                    "No checkpoint found for job, job id is: " + jobId);
-        }
-        fileNames.forEach(
-                fileName -> {
-                    String checkpointIdByFileName = getCheckpointIdByFileName(fileName);
-                    if (pipelineId.equals(getPipelineIdByFileName(fileName))
-                            && checkpointIdList.contains(checkpointIdByFileName)) {
-                        try {
-                            fs.delete(
-                                    new Path(path + DEFAULT_CHECKPOINT_FILE_PATH_SPLIT + fileName),
-                                    false);
-                        } catch (Exception e) {
-                            log.error(
-                                    "Failed to delete checkpoint {} for job {}, pipeline {}",
-                                    checkpointIdByFileName,
-                                    jobId,
-                                    pipelineId,
-                                    e);
-                        }
+        // A requested checkpoint that is already absent counts as deleted: the retention ledger
+        // keeps its ids until a delete cycle succeeds, so a retry after a partially successful
+        // cycle must not fail on the files that cycle already removed. An empty namespace
+        // therefore means every requested file is gone, not that the request was invalid.
+        List<String> failedCheckpointIds = new ArrayList<>();
+        // The requested ids are matched against every file of the namespace, so a membership set
+        // keeps one delete call linear in the number of files instead of quadratic in the size of
+        // the requested batch.
+        Set<String> requestedCheckpointIds = new HashSet<>(checkpointIdList);
+        for (String fileName : fileNames) {
+            String checkpointIdByFileName = getCheckpointIdByFileName(fileName);
+            if (pipelineId.equals(getPipelineIdByFileName(fileName))
+                    && requestedCheckpointIds.contains(checkpointIdByFileName)) {
+                try {
+                    if (!fs.delete(
+                            new Path(path + DEFAULT_CHECKPOINT_FILE_PATH_SPLIT + fileName),
+                            false)) {
+                        failedCheckpointIds.add(checkpointIdByFileName);
+                        log.error(
+                                "Failed to delete checkpoint {} for job {}, pipeline {}: the file system reported that the file was not deleted",
+                                checkpointIdByFileName,
+                                jobId,
+                                pipelineId);
                     }
-                });
+                } catch (Exception e) {
+                    failedCheckpointIds.add(checkpointIdByFileName);
+                    log.error(
+                            "Failed to delete checkpoint {} for job {}, pipeline {}",
+                            checkpointIdByFileName,
+                            jobId,
+                            pipelineId,
+                            e);
+                }
+            }
+        }
+        if (!failedCheckpointIds.isEmpty()) {
+            // The caller may only drop the ids from its retention ledger when the files are really
+            // gone, so an incomplete deletion has to surface as a failure instead of a normal
+            // return.
+            throw new CheckpointStorageException(
+                    String.format(
+                            "Failed to delete the checkpoint files %s of job %s, pipeline %s. They stay in the retention ledger and the next retention cycle retries them.",
+                            failedCheckpointIds, jobId, pipelineId));
+        }
     }
 
     public List<String> getFileNames(String path) throws CheckpointStorageException {

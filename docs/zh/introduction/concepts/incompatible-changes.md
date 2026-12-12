@@ -4,6 +4,12 @@
 
 ## dev
 
+### Zeta：Checkpoint 保留账本只记录已落盘的 Checkpoint，清理失败不再导致 Checkpoint 失败
+
+- **影响组件**：`seatunnel-engine-server`（`CheckpointCoordinator#completePendingCheckpoint`）。
+- **变更说明**：只有在 Checkpoint 状态成功落盘之后，其 id 才会进入保留账本；从不写入存储的最终 `COMPLETED_POINT_TYPE` 标记不再计入保留数量。过期批次的 id 只有在 `deleteCheckpoint` 成功返回后才会从账本中移除；清理调用失败时会打印 WARN 日志，保留这些 id 以便下一个保留周期重试，并且不再让刚刚成功落盘的那个 Checkpoint 失败。
+- **兼容性影响**：写入失败的 Checkpoint 不会再被交给 `deleteCheckpoint`，保留逻辑不会再去删除从未写入的文件。对于以 `COMPLETED_POINT_TYPE` 标记结束的作业，保留批次会晚一个已落盘 Checkpoint 触发。清理旧 Checkpoint 时的瞬时存储错误不再取消并恢复 pipeline。
+- **迁移指南**：无需修改配置。此前因保留删除失败而看到 pipeline 恢复的部署，现在会看到 WARN 日志，并在下一个保留周期重试。
 ### HTTP Source 空响应与多行响应的分页
 
 - 成功的空响应（包括无响应体的 HTTP 200 和 HTTP 204）现在也会更新分页状态，即使 `enable_multi_lines = false`。此前空响应体会跳过分页状态更新，可能导致请求循环持续运行。现在，空响应会结束总页数未知（`pageing.total_page_size = 0`）的 `PageNumber` 分页，也会因缺少下一页游标而结束 `Cursor` 分页。配置正数 `pageing.total_page_size` 时，`PageNumber` 仍会越过中间空页，读取至配置的最后一页。
