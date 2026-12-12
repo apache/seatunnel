@@ -21,12 +21,15 @@ import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.source.SourceReader;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 
+import org.awaitility.Awaitility;
+
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
 import java.util.concurrent.ConcurrentLinkedDeque;
+import java.util.concurrent.TimeUnit;
 
 public class CheckpointableSequenceSourceReader
         implements SourceReader<SeaTunnelRow, CheckpointableSequenceSplit> {
@@ -41,7 +44,7 @@ public class CheckpointableSequenceSourceReader
     private final String resumeFile;
 
     /**
-     * Delay applied to {@link #snapshotState(long)} once this reader is exhausted (no active split
+     * Maximum wait in {@link #snapshotState(long)} once this reader is exhausted (no active split
      * left and no-more-splits received). See {@link
      * CheckpointableSequenceSourceFactory#EXHAUSTED_SNAPSHOT_DELAY_MS}.
      */
@@ -156,12 +159,16 @@ public class CheckpointableSequenceSourceReader
     @Override
     public List<CheckpointableSequenceSplit> snapshotState(long checkpointId) throws Exception {
         if (exhaustedSnapshotDelayMs > 0L && noMoreSplits && activeSplits.isEmpty()) {
-            // Every split has been drained, so the barrier being snapshotted is one of the
-            // barriers that close this bounded run (the COMPLETED_POINT barrier, or a periodic
-            // one racing it). Holding the acknowledgement back keeps the pipeline inside its
-            // shutdown phase for a known amount of time, which is the window failover tests
-            // need to hit deterministically.
-            Thread.sleep(exhaustedSnapshotDelayMs);
+            if (resumeFile.isEmpty()) {
+                Thread.sleep(exhaustedSnapshotDelayMs);
+            } else {
+                // Signal that this barrier is held, then wait for the test to release it.
+                // A failed test cannot strand the reader indefinitely.
+                Files.write(Paths.get(resumeFile + ".waiting"), new byte[0]);
+                Awaitility.await()
+                        .atMost(exhaustedSnapshotDelayMs, TimeUnit.MILLISECONDS)
+                        .until(() -> Files.exists(Paths.get(resumeFile)));
+            }
         }
         return new ArrayList<>(activeSplits);
     }

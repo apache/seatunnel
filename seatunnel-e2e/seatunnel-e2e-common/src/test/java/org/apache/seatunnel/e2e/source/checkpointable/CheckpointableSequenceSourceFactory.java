@@ -97,8 +97,8 @@ public class CheckpointableSequenceSourceFactory implements TableSourceFactory {
     /**
      * Artificial delay applied to {@code snapshotState} once the reader has drained every split it
      * will ever receive, i.e. to the barrier(s) that close a bounded run. It keeps the final
-     * checkpoint un-acknowledged for that long so failover tests can act deterministically inside
-     * the job shutdown phase instead of racing it. Zero (the default) disables the delay.
+     * checkpoint pending until resume_file exists when configured. In that case the delay is the
+     * maximum wait and timeout fails the test. Zero (the default) disables the gate.
      */
     public static final Option<Long> EXHAUSTED_SNAPSHOT_DELAY_MS =
             Options.key("exhausted_snapshot_delay_ms").longType().defaultValue(0L);

@@ -60,6 +60,7 @@ import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
@@ -69,6 +70,8 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -1013,10 +1016,9 @@ public class CheckpointCoordinatorFailoverIT {
      * <p>Before the fix in apache/seatunnel#10836 the ready-to-close set was in-memory only. A
      * master failover between the notification and the completion of the final checkpoint left the
      * new coordinator waiting for a notification that is never re-sent, and the job stayed RUNNING
-     * forever. The test makes that window wide and deterministic: the source holds the final
-     * barrier's acknowledgement back for {@code exhausted_snapshot_delay_ms}, the test waits until
-     * the persisted ready-to-close entry exists while the job is still RUNNING, and only then shuts
-     * the master down. The bounded wait for FINISHED is the regression detector.
+     * forever. The exhausted reader signals that it is holding the barrier. The test waits for both
+     * this signal and the persisted ready-to-close entry, then releases the reader only after
+     * observing the restored physical plan. The bounded wait for FINISHED detects a stall.
      *
      * <p>The first member runs as a MASTER-only node so that every task of the job lives on the
      * surviving member and the failover is a pure master switch: the new coordinator is restored
@@ -1028,7 +1030,10 @@ public class CheckpointCoordinatorFailoverIT {
      * and the test waits for the cluster to shrink to one member.
      */
     @Test
-    public void testBoundedStreamJobCompletesAfterMasterFailover() throws Exception {
+    public void testBoundedStreamJobCompletesAfterMasterFailover(@TempDir Path gate)
+            throws Exception {
+        DeployMode previousMode = Common.getDeployMode();
+        Path release = gate.resolve("release");
         String testCaseName = "testBoundedStreamJobCompletesAfterMasterFailover";
         String testClusterName =
                 "CheckpointCoordinatorFailoverIT_testBoundedStreamJobCompletesAfterMasterFailover";
@@ -1062,7 +1067,7 @@ public class CheckpointCoordinatorFailoverIT {
 
             Common.setDeployMode(DeployMode.CLUSTER);
             ImmutablePair<String, String> testResources =
-                    createTestResources(testCaseName, BOUNDED_STREAM_TEMPLATE_CONF);
+                    createTestResources(testCaseName, BOUNDED_STREAM_TEMPLATE_CONF, release);
             JobConfig jobConfig = new JobConfig();
             jobConfig.setName(testCaseName);
 
@@ -1131,6 +1136,8 @@ public class CheckpointCoordinatorFailoverIT {
                                                     + " observed");
                                 }
                                 Assertions.assertEquals(JobStatus.RUNNING, status);
+                                Assertions.assertTrue(
+                                        Files.exists(gate.resolve("release.waiting")));
                                 Set<TaskLocation> readyToClose =
                                         persistedReadyToClose(runningJobStateIMap, readyToCloseKey);
                                 // Single-source pipeline: the split enumerator is the only
@@ -1169,8 +1176,7 @@ public class CheckpointCoordinatorFailoverIT {
             // The surviving member restores its own JobMaster; capture its pipeline while the job
             // is still running so the restore counter can be checked after completion. The
             // counter lives in the new master's memory and starts at zero, so a pipeline restart
-            // during the failover would show up there. The job cannot finish before the re-driven
-            // final barrier has waited out exhausted_snapshot_delay_ms, which leaves ample time.
+            // during the failover would show up there. Keep the snapshot gate closed until then.
             AtomicReference<SubPlan> restoredPipeline = new AtomicReference<>();
             Awaitility.await()
                     .atMost(2, TimeUnit.MINUTES)
@@ -1191,11 +1197,8 @@ public class CheckpointCoordinatorFailoverIT {
                                 restoredPipeline.set(restoredPipelines.get(0));
                             });
 
-            // Bounded wait: before the fix the job stayed RUNNING forever at this point, so a
-            // clean timeout is the regression signal. Five minutes mirrors the recovery budget of
-            // the BATCH sibling; the expected time is far lower (the master switch plus at most
-            // two exhausted-snapshot delays: the barrier in flight when the master died and the
-            // COMPLETED_POINT barrier re-driven by the restored coordinator).
+            Files.createFile(release);
+            // A stalled re-driven barrier must still fail the test within the recovery budget.
             Awaitility.await()
                     .atMost(5, TimeUnit.MINUTES)
                     .pollInterval(3, TimeUnit.SECONDS)
@@ -1238,14 +1241,28 @@ public class CheckpointCoordinatorFailoverIT {
                     "The pipeline must complete through the re-attached coordinator, not through"
                             + " a restart on the new master");
         } finally {
-            if (engineClient != null) {
-                engineClient.close();
-            }
-            if (masterNode1 != null) {
-                masterNode1.shutdown();
-            }
-            if (masterNode2 != null) {
-                masterNode2.shutdown();
+            try {
+                Files.write(release, new byte[0]);
+            } finally {
+                try {
+                    if (engineClient != null) {
+                        engineClient.close();
+                    }
+                } finally {
+                    try {
+                        if (masterNode1 != null) {
+                            masterNode1.shutdown();
+                        }
+                    } finally {
+                        try {
+                            if (masterNode2 != null) {
+                                masterNode2.shutdown();
+                            }
+                        } finally {
+                            Common.setDeployMode(previousMode);
+                        }
+                    }
+                }
             }
         }
     }
@@ -1282,8 +1299,19 @@ public class CheckpointCoordinatorFailoverIT {
 
     private ImmutablePair<String, String> createTestResources(
             @NonNull String testCaseName, String templateConf) throws IOException {
+        return createTestResources(testCaseName, templateConf, null);
+    }
+
+    /** Supply a unique gate only for the bounded streaming scenario. */
+    private ImmutablePair<String, String> createTestResources(
+            String testCaseName, String templateConf, Path release) throws IOException {
         Map<String, String> valueMap = new HashMap<>();
         valueMap.put(DYNAMIC_TEST_CASE_NAME, testCaseName);
+        if (release != null) {
+            valueMap.put(
+                    "snapshot_release_file",
+                    release.toAbsolutePath().toString().replace(File.separatorChar, '/'));
+        }
 
         String targetDir = "/tmp/hive/warehouse/" + testCaseName;
         targetDir = targetDir.replace("/", File.separator);
