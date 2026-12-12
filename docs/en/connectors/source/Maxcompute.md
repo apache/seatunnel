@@ -38,7 +38,7 @@ for parallel reads.
 | schema_name     | string | no                                | -             | MaxCompute schema name (namespace between project and table). Required only when the table is in a non-default schema. |
 | partition_spec  | string | no                                | -             | Partition spec for a MaxCompute partitioned table, for example `ds='20220101'`.                                     |
 | split_row       | int    | no                                | 10000         | Number of rows per split.                                                                                            |
-| read_columns    | Array  | no                                | -             | Columns to read. When not set, all columns are read, for example `["col1", "col2"]`.                                |
+| read_columns    | Array  | no                                | -             | Columns to read, for example `["col1", "col2"]`. Applies only when no inline `schema` is declared: when omitted for a catalog-discovery read, all columns are read, while an entry with an inline `schema` outputs the schema's fields. |
 | table_list      | Array  | no                                | -             | List of tables to read. Use this instead of `table_name` to read multiple MaxCompute tables in one job.              |
 | tunnel_endpoint | string | no                                | -             | Custom endpoint URL for the MaxCompute Tunnel service. When not set, the endpoint is auto-inferred from the region. |
 | tunnel_name     | string | no                                | -             | Tunnel Quota name used for exclusive resource groups. Requires both `endpoint` and `tunnel_endpoint` to be VPC endpoints. |
@@ -48,7 +48,7 @@ for parallel reads.
 | tunnel_connect_timeout_ms | long | no | 180000 | HTTP connect timeout for the Tunnel client (data download) in ms. Default 180000 (180s).               |
 | tunnel_read_timeout_ms    | long | no | 300000 | HTTP read timeout for the Tunnel client (data download) in ms. Default 300000 (300s).                  |
 | tunnel_retry_times        | int  | no | 4      | Max retry times for the Tunnel client. Default 4.                                                       |
-| schema          | config | no                                | -             | Schema of the source table. When `read_columns` is not set, all schema fields are read.                             |
+| schema          | config | no                                | -             | Schema of the source table. A declared inline schema supplies the output field list; `read_columns` is not applied to it.                             |
 | common-options  |        | no                                | -             | Source plugin common parameters, such as `plugin_output`.                                                           |
 
 ### accessId [string]
