@@ -75,6 +75,13 @@ seatunnel:
   `seatunnel.engine.checkpoint.retain-after-job-cancelled` 设置为 `true`。
 - **安全清理规则**：只有在作业已取消且确认不会从该 Checkpoint 恢复时，才可删除对应 job-id 目录。
 
+### 最终 Checkpoint 与 Master 故障切换
+
+批作业会在最后一批 Task 关闭之前，先发布其最终 Checkpoint 的终态状态。如果活跃 Master 在该状态发布之后丢失，
+接替的 Master 会保留已发布的终态状态，而不是把 Checkpoint Coordinator 重置为 `RUNNING`，因此恢复出来的 Pipeline
+会在剩余 Task 关闭后立即结束，不会一直等待一个永远无法完成的新 Checkpoint。该保证从状态发布那一刻开始生效：如果
+Master 在完成 Checkpoint 的通知尚未送达 Task 时丢失，则不在保证范围内，作业会走常规恢复流程。
+
 ---
 
 ## 2. Savepoint（保存点）

@@ -81,6 +81,16 @@ seatunnel:
 - **Safe cleanup rule**: A checkpoint directory for a job ID can be deleted only after the job has
   been cancelled and you have confirmed that you do not intend to restore it.
 
+### Final checkpoint and master failover
+
+A batch job publishes the terminal status of its final checkpoint before its last tasks close. If
+the active master is lost after that publication, the replacement master keeps the published
+terminal status instead of resetting the checkpoint coordinator to `RUNNING`, so the recovered
+pipeline finishes as soon as its remaining tasks close instead of waiting for a new checkpoint that
+can never complete. The guarantee starts at the publication of that status: a master lost while the
+completed checkpoint is still being notified to the tasks is outside it, and such a job is
+recovered through the normal restore path.
+
 ---
 
 ## 2. Savepoint
