@@ -1,9 +1,11 @@
 # Experimental CDC Progress Contract
 
 SeaTunnel CDC sources can expose their latest runtime progress through the experimental types in
-`org.apache.seatunnel.api.cdc`. The contract describes what a connector reports; how an engine
-collects, stores or exposes those reports is outside this document. It does not change checkpoint
-or restore behavior and is not yet a stable connector API.
+`org.apache.seatunnel.api.cdc`. This document describes the reports and how Zeta collects them.
+Checkpoint and restore behavior is unchanged.
+
+This engine change provides the collection infrastructure. No bundled connector implements
+`CdcProgressProvider` in this revision. A source must opt in before Zeta can collect its progress.
 
 ## Ownership
 

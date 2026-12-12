@@ -1,8 +1,10 @@
 # 实验性 CDC 进度契约
 
 SeaTunnel CDC Source 可以通过 `org.apache.seatunnel.api.cdc` 中的实验性类型提供最新运行进度。
-该契约只描述 Connector 报告什么；引擎如何采集、存储或暴露这些报告不在本文范围内。它不会改变
-checkpoint 或恢复行为，目前也不是稳定的 Connector API。
+本文介绍进度报告的内容以及 Zeta 的采集方式。Checkpoint 和恢复行为保持不变。
+
+本次引擎变更提供进度采集机制。当前版本中的内置 Connector 均未实现 `CdcProgressProvider`。
+只有 Source 主动接入后，Zeta 才能采集其进度。
 
 ## 所有权
 
