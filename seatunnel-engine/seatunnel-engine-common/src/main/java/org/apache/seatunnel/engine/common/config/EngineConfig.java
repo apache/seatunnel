@@ -178,6 +178,14 @@ public class EngineConfig {
         this.jobMetricsBackupInterval = jobMetricsBackupInterval;
     }
 
+    /** @deprecated Running job metrics are partitioned by PipelineLocation. */
+    @Deprecated
+    public int getJobMetricsPartitionCount() {
+        return jobMetricsPartitionCount;
+    }
+
+    /** @deprecated The metrics IMap is partitioned by PipelineLocation. */
+    @Deprecated
     public void setJobMetricsPartitionCount(int jobMetricsPartitionCount) {
         checkPositive(
                 jobMetricsPartitionCount,

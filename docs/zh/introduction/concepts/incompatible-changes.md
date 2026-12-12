@@ -10,6 +10,14 @@
 - 当 `enable_multi_lines = true` 时，分页现在会在完整响应处理后推进一次。总页数未知的 `PageNumber` 分页会将 `pageing.batch_size` 与整份响应经过字段提取后实际输出的行数比较，满页继续，短页或空页结束。游标分页使用最后一个非空白行中的游标，当其缺失、为空或等于请求游标时结束。此前逐行更新进度可能导致分页提前终止。非多行的非空响应仍使用原有的 JSON 大小计算方式。
 - 如果 API 会返回中间空页，请在 `PageNumber` 模式下将 `pageing.total_page_size` 配置为已知的正数总页数。对于总页数未知或游标分页的接口，请调整 API，使其在仍有数据时返回非空页，并在 `Cursor` 模式下提供可用的下一页游标。对于多行响应，请将 `pageing.batch_size` 设置为每个完整响应预期输出的行数，包括字段提取展开的行，并在使用 `Cursor` 模式时确保最后一个非空白行包含下一页游标。
 
+### Zeta：运行中作业指标按流水线分区
+
+`seatunnel.engine.job-metrics-partition-count` 已弃用，不再生效。SeaTunnel 仍接受 YAML 中的该配置，并在启动时记录警告。`engine_runningJobMetrics` 中的运行中作业指标现在按 `PipelineLocation` 分区。可以从现有 YAML 中移除此配置。
+
+`engine_state_store_running_job_metrics_active_partition_keys` 现在统计非空的 `PipelineLocation` 键数量。原来按固定哈希桶数量解读该指标的仪表盘和告警，现在应按持有任务快照的流水线数量解读。
+
+升级需要重启所有引擎成员；不支持混合版本集群，因为新的 EntryProcessor 使用了旧成员无法识别的序列化 ID。`engine_runningJobMetrics` 是不持久化的内存映射，全集群重启后从空开始，无需手动重置或迁移该指标映射。
+
 ### 文件连接器：ORC ZSTD 输出需要兼容的读取器
 
 - **影响组件**：`connector-file-base` 及使用其 ORC 读写实现的文件连接器。
