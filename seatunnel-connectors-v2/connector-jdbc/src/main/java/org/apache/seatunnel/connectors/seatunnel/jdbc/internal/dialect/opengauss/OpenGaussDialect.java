@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.opengauss;
 
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.converter.JdbcRowConverter;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.psql.PostgresDialect;
 
 import java.util.Arrays;
@@ -25,12 +26,21 @@ import java.util.stream.Collectors;
 
 public class OpenGaussDialect extends PostgresDialect {
 
+    private final boolean numericSpecialValueAsNull;
+
     public OpenGaussDialect() {
         super();
+        this.numericSpecialValueAsNull = false;
     }
 
     public OpenGaussDialect(String fieldIde, boolean numericSpecialValueAsNull) {
         super(fieldIde, numericSpecialValueAsNull);
+        this.numericSpecialValueAsNull = numericSpecialValueAsNull;
+    }
+
+    @Override
+    public JdbcRowConverter getRowConverter() {
+        return new OpenGaussJdbcRowConverter(numericSpecialValueAsNull);
     }
 
     @Override

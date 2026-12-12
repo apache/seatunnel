@@ -22,13 +22,22 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.DatabaseIdentifier;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.psql.PostgresJdbcRowConverter;
 
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 
 /** Reuses PostgreSQL values without issuing metadata queries while a read cursor is open. */
 public class CockroachDBRowConverter extends PostgresJdbcRowConverter {
     @Override
     public String converterName() {
         return DatabaseIdentifier.COCKROACHDB;
+    }
+
+    @Override
+    protected void setJsonOrUuid(
+            PreparedStatement statement, int index, String sourceType, String value)
+            throws SQLException {
+        statement.setString(index, value);
     }
 
     @Override
