@@ -132,14 +132,35 @@ public class MultiTableSinkWriterTest {
         multiTableSinkWriter.applySchemaChange(
                 new CreateTableEvent(catalogTable.getTableId(), catalogTable));
 
-        SeaTunnelRow row = new SeaTunnelRow(new Object[] {1});
+        PhysicalColumn note =
+                PhysicalColumn.of("note", BasicType.STRING_TYPE, 64L, true, null, null);
+        CatalogTable evolved =
+                CatalogTable.of(
+                        catalogTable.getTableId(),
+                        TableSchema.builder()
+                                .columns(catalogTable.getTableSchema().getColumns())
+                                .column(note)
+                                .primaryKey(catalogTable.getTableSchema().getPrimaryKey())
+                                .build(),
+                        catalogTable.getOptions(),
+                        catalogTable.getPartitionKeys(),
+                        null);
+        SchemaChangeEvent alter = AlterTableAddColumnEvent.add(catalogTable.getTableId(), note);
+        alter.setChangeAfter(evolved);
+        multiTableSinkWriter.applySchemaChange(alter);
+        List<MultiTableState> checkpoint = multiTableSinkWriter.snapshotState(1L);
+        Assertions.assertEquals(
+                evolved.getSeaTunnelRowType(),
+                checkpoint.get(0).getRuntimeCreatedTables().get(0).getSeaTunnelRowType());
+
+        SeaTunnelRow row = new SeaTunnelRow(new Object[] {1, "after-alter"});
         row.setTableId("db1.new_table");
         multiTableSinkWriter.write(row);
         multiTableSinkWriter.close();
 
         Assertions.assertEquals(1, DynamicTestSinkWriter.WRITTEN_ROWS.get("db1.new_table").size());
         Assertions.assertEquals(
-                1, DynamicTestSinkWriter.APPLIED_SCHEMA_EVENTS.get("db1.new_table").size());
+                2, DynamicTestSinkWriter.APPLIED_SCHEMA_EVENTS.get("db1.new_table").size());
     }
 
     @Test

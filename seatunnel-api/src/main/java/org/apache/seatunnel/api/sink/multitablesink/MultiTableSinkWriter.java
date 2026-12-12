@@ -114,6 +114,7 @@ public class MultiTableSinkWriter
     private final Map<String, List<SchemaChangeType>> supportedSchemaChangeTypesByTable;
     private final Map<String, List<SinkIdentifier>> sinkIdentifiersByTable =
             new ConcurrentHashMap<>();
+    // Keyed by the source route, with the schema last applied to all its writer replicas.
     private final ConcurrentMap<String, CatalogTable> runtimeCreatedTables =
             new ConcurrentHashMap<>();
     private final ConcurrentMap<String, MultiTableFailedTable> failedTables =
@@ -527,7 +528,46 @@ public class MultiTableSinkWriter
         }
         ensureQueueWorkersSubmitted();
         subSinkErrorCheck();
-        enqueueSchemaChangeBarrier(event);
+        List<SchemaChangeFailure> failures;
+        if (event instanceof CreateTableEvent && failurePolicy.continueOtherTables()) {
+            // CREATE is idempotent. Back off on the caller so no queue worker holds its
+            // monitor between attempts. The caller still orders CREATE before its rows.
+            int retries = 0;
+            do {
+                failures = enqueueSchemaChangeBarrier(event);
+                if (failures.isEmpty()
+                        || retries >= tableRetryTimes
+                        || failures.stream()
+                                .anyMatch(
+                                        failure ->
+                                                containsFatalRowErrorHandlingFailure(
+                                                        failure.getError()))) {
+                    break;
+                }
+                retries++;
+                log.warn(
+                        "Retry runtime CREATE for {} ({}/{})",
+                        event.tablePath(),
+                        retries,
+                        tableRetryTimes,
+                        failures.get(0).getError());
+                try {
+                    waitBeforeTableRetry();
+                } catch (InterruptedException error) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException(
+                            "Interrupted retrying runtime CREATE for " + event.tablePath(), error);
+                }
+            } while (true);
+        } else {
+            failures = enqueueSchemaChangeBarrier(event);
+        }
+        for (SchemaChangeFailure failure : failures) {
+            handleTableFailure(
+                    failure.getTableId(), MultiTableFailurePhase.CHECKPOINT, failure.getError());
+        }
+        waitRuntimeTableFailuresHandled();
+        subSinkErrorCheck();
     }
 
     /**
@@ -597,13 +637,7 @@ public class MultiTableSinkWriter
         }
         if (event instanceof CreateTableEvent) {
             try {
-                executeWithTableRetry(
-                        tableId,
-                        MultiTableFailurePhase.CHECKPOINT,
-                        () -> {
-                            registerNewlyCreatedTable((CreateTableEvent) event);
-                            return null;
-                        });
+                registerNewlyCreatedTable((CreateTableEvent) event);
             } catch (Throwable error) {
                 if (failurePolicy.continueOtherTables()) {
                     // Cleanup may take the monitors held by parked workers. As for DDL errors,
@@ -667,7 +701,8 @@ public class MultiTableSinkWriter
      * drain older rows, then all workers stop at the shared barrier, and only then does one worker
      * mutate the shared sink schema.
      */
-    private void enqueueSchemaChangeBarrier(SchemaChangeEvent event) throws IOException {
+    private List<SchemaChangeFailure> enqueueSchemaChangeBarrier(SchemaChangeEvent event)
+            throws IOException {
         List<SchemaChangeFailure> schemaChangeFailures =
                 Collections.synchronizedList(new ArrayList<>());
         SchemaChangeBarrier schemaChangeBarrier =
@@ -694,14 +729,7 @@ public class MultiTableSinkWriter
             throwAsIOException(error);
         }
         schemaChangeBarrier.awaitCompletion();
-        for (SchemaChangeFailure schemaChangeFailure : schemaChangeFailures) {
-            handleTableFailure(
-                    schemaChangeFailure.getTableId(),
-                    MultiTableFailurePhase.CHECKPOINT,
-                    schemaChangeFailure.getError());
-        }
-        waitRuntimeTableFailuresHandled();
-        subSinkErrorCheck();
+        return schemaChangeFailures;
     }
 
     /**
@@ -730,6 +758,27 @@ public class MultiTableSinkWriter
                 throwAsIOException(error);
             }
         }
+        CatalogTable updatedTable = event.getChangeAfter();
+        String tableId = event.tablePath().getFullName();
+        if (!(event instanceof CreateTableEvent)
+                && updatedTable != null
+                && !dispatchTargets.isEmpty()
+                && schemaChangeFailures.stream()
+                        .noneMatch(failure -> tableId.equals(failure.getTableId()))) {
+            runtimeCreatedTables.replace(tableId, updatedTable);
+            if (runtimeCreatedTables.containsKey(tableId)) {
+                dispatchTargets.stream()
+                        .filter(
+                                target ->
+                                        tableId.equals(
+                                                target.getSinkIdentifier().getTableIdentifier()))
+                        .map(SchemaChangeDispatchTarget::getWriter)
+                        .filter(SupportMultiTableSinkWriter.class::isInstance)
+                        .map(writer -> ((SupportMultiTableSinkWriter<?>) writer).primaryKey())
+                        .findFirst()
+                        .ifPresent(key -> sinkPrimaryKeys.put(tableId, key));
+            }
+        }
     }
 
     /**
@@ -756,9 +805,7 @@ public class MultiTableSinkWriter
             }
             SchemaChangePolicy.validateSupported(event, supportedTypes, event.getJobId());
         }
-        executeWithTableRetry(
-                dispatchTarget.getSinkIdentifier().getTableIdentifier(),
-                MultiTableFailurePhase.CHECKPOINT,
+        TableOperation<Void> apply =
                 () -> {
                     if (dispatchTarget.getWriter() instanceof SupportSchemaEvolutionSinkWriter) {
                         ((SupportSchemaEvolutionSinkWriter) dispatchTarget.getWriter())
@@ -784,7 +831,15 @@ public class MultiTableSinkWriter
                                 dispatchTarget.getWriter().getClass().getName());
                     }
                     return null;
-                });
+                };
+        if (event instanceof CreateTableEvent) {
+            apply.execute();
+        } else {
+            executeWithTableRetry(
+                    dispatchTarget.getSinkIdentifier().getTableIdentifier(),
+                    MultiTableFailurePhase.CHECKPOINT,
+                    apply);
+        }
         log.info(
                 "Finish apply schema change for table {} sub-writer {} ({})",
                 dispatchTarget.getSinkIdentifier().getTableIdentifier(),

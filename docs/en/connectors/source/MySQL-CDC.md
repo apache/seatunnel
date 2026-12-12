@@ -236,11 +236,11 @@ When an initial consistent snapshot is made for large databases, your establishe
 
 `scan.binlog.newly-added-table.enabled` works while the job is already reading binlog. It registers table metadata from the `CREATE TABLE` schema record and then reads following DML records for that table. It does not backfill rows that existed before the `CREATE TABLE` binlog position. Runtime-registered tables and their writer states are retained in the checkpoint and restored without a new snapshot: on restore the checkpointed schema of such a table is re-admitted even though the submitted catalog predates it, the table joins the captured set so its binlog schema history is recovered, and its `CREATE` event is sent again before its first resumed row (JDBC applies it as create-if-missing). A runtime table that was dropped or no longer matches the capture pattern while the job was stopped is not re-admitted. Restoring with `scan.binlog.newly-added-table.enabled = false` drops runtime-registered tables from the produced schema again.
 
-Use pattern-based capture. Startup rejects `scan.binlog.newly-added-table.enabled = true` with fixed `table-names`.
+Use pattern-based capture, the default SeaTunnel row format, a startup mode with a binlog phase, and `incremental.parallelism = 1`. Startup rejects `scan.binlog.newly-added-table.enabled = true` with fixed `table-names`, `exactly_once = true` on the source, Debezium JSON format, or `startup.mode = snapshot-only`.
 
 Runtime discovery forces Debezium's `include.schema.changes = true` even if the user sets it to `false`. With runtime discovery enabled, MySQL schema records are available to the connector even when `schema-changes.enabled = false`. The row reader can still process supported ALTER records, and downstream support for those changes depends on the engine and sink. `schema-changes.include` / `schema-changes.exclude` only filter column-level DDL of captured tables. An admitted table's CREATE is sent downstream before its rows.
 
-Runtime table routing is implemented for Zeta. The SeaTunnel Flink adapter requires each sink table route at startup, and Spark does not support runtime registration.
+Runtime table routing is implemented for Zeta. SeaTunnel's Flink and Spark adapters reject this option at startup.
 
 JDBC runtime tables require `is_exactly_once = false` and `generate_sink_sql = true`, without a custom `query`. A sink that has not opted in fails the job rather than silently dropping CREATE events. The sink's configured database/table template determines the target; a source CREATE cannot override those options. Grant the sink account only the permissions needed for that target.
 
@@ -252,7 +252,7 @@ Old-format `MultiTableState` checkpoints restore with an empty runtime-table lis
 
 An equivalent CREATE replay reuses an existing runtime table route. If a later CREATE for a runtime-admitted table has different or unsupported schema metadata, the task fails before emitting rows through the old converter and sink writer. DROP and RENAME do not retire an existing route or remove its target data.
 
-Each admitted table adds one writer per sink replica and metadata to checkpoints. There is no table-count cap. Use bounded capture patterns and monitor table count, memory and checkpoint size.
+Each admitted table adds one writer per sink replica and metadata to checkpoints. A single job can admit up to 1,000 runtime tables; the next distinct admission fails the job before emitting CREATE or its rows. Replayed CREATE does not consume an additional slot. Use bounded capture patterns and monitor table count, memory and checkpoint size.
 
 For example, this job registers tables created under `source` after the job starts and creates matching tables in `sink`:
 

@@ -324,7 +324,9 @@ public class JdbcSinkWriter extends AbstractJdbcSinkWriter<ConnectionPoolManager
 
     @Override
     public Optional<Integer> primaryKey() {
-        return primaryKeyIndex != null ? Optional.of(primaryKeyIndex) : Optional.empty();
+        return supportsNewlyCreatedTable() && baseConfig != null
+                ? JdbcSink.getPrimaryKeyIndex(tableSchema, jdbcSinkConfig.getPrimaryKeys())
+                : Optional.ofNullable(primaryKeyIndex);
     }
 
     /** Runtime tables require generated SQL and the non-XA writer lifecycle. */

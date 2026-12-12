@@ -19,6 +19,7 @@ package org.apache.seatunnel.connectors.cdc.base.source.enumerator;
 
 import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
 
+import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.connectors.cdc.base.config.SourceConfig;
 import org.apache.seatunnel.connectors.cdc.base.dialect.DataSourceDialect;
 import org.apache.seatunnel.connectors.cdc.base.source.enumerator.state.HybridPendingSplitsState;
@@ -26,6 +27,7 @@ import org.apache.seatunnel.connectors.cdc.base.source.enumerator.state.PendingS
 import org.apache.seatunnel.connectors.cdc.base.source.event.SnapshotSplitWatermark;
 import org.apache.seatunnel.connectors.cdc.base.source.offset.OffsetFactory;
 import org.apache.seatunnel.connectors.cdc.base.source.split.SourceSplitBase;
+import org.apache.seatunnel.connectors.cdc.debezium.row.SeaTunnelRowDebeziumDeserializeSchema;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -35,8 +37,10 @@ import io.debezium.relational.TableId;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Predicate;
 
 /** Assigner for Hybrid split which contains snapshot splits and incremental splits. */
@@ -47,6 +51,8 @@ public class HybridSplitAssigner<C extends SourceConfig> implements SplitAssigne
     private final SnapshotSplitAssigner<C> snapshotSplitAssigner;
 
     private final IncrementalSplitAssigner<C> incrementalSplitAssigner;
+    private DataSourceDialect<C> runtimeRestoreDialect;
+    private boolean awaitingRestoredIncrementalSplit;
 
     public HybridSplitAssigner(
             SplitAssigner.Context<C> context,
@@ -90,6 +96,12 @@ public class HybridSplitAssigner<C extends SourceConfig> implements SplitAssigne
         this.incrementalSplitAssigner = incrementalSplitAssigner;
     }
 
+    /** Enables reconciliation with the reader checkpoint before the first snapshot assignment. */
+    public void reconcileRuntimeTablesOnRestore(DataSourceDialect<C> dialect, boolean awaitSplit) {
+        runtimeRestoreDialect = dialect;
+        awaitingRestoredIncrementalSplit = awaitSplit;
+    }
+
     @Override
     public void open() {
         snapshotSplitAssigner.open();
@@ -97,6 +109,9 @@ public class HybridSplitAssigner<C extends SourceConfig> implements SplitAssigne
 
     @Override
     public Optional<SourceSplitBase> getNext() {
+        if (awaitingRestoredIncrementalSplit) {
+            return Optional.empty();
+        }
         if (!snapshotSplitAssigner.noMoreSplits()) {
             // snapshot assigner still have remaining splits, assign split from it
             return snapshotSplitAssigner.getNext();
@@ -118,7 +133,8 @@ public class HybridSplitAssigner<C extends SourceConfig> implements SplitAssigne
 
     @Override
     public boolean waitingForCompletedSplits() {
-        return snapshotSplitAssigner.waitingForCompletedSplits()
+        return awaitingRestoredIncrementalSplit
+                || snapshotSplitAssigner.waitingForCompletedSplits()
                 || incrementalSplitAssigner.waitingForAssignedSplits();
     }
 
@@ -136,6 +152,18 @@ public class HybridSplitAssigner<C extends SourceConfig> implements SplitAssigne
             if (split.isSnapshotSplit()) {
                 snapshotSplits.add(split);
             } else {
+                if (runtimeRestoreDialect != null
+                        && split.asIncrementalSplit().getCheckpointTables() != null) {
+                    Set<TableId> runtimeTables = new HashSet<>();
+                    for (CatalogTable table : split.asIncrementalSplit().getCheckpointTables()) {
+                        if (SeaTunnelRowDebeziumDeserializeSchema.isRuntimeTable(table)) {
+                            runtimeTables.add(
+                                    runtimeRestoreDialect.toTableId(table.getTablePath()));
+                        }
+                    }
+                    snapshotSplitAssigner.excludeRuntimeTablesFromRestore(runtimeTables);
+                }
+                awaitingRestoredIncrementalSplit = false;
                 incrementalSplits.add(split);
             }
         }

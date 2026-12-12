@@ -93,6 +93,7 @@ public abstract class AbstractDebeziumDeserializationSchema<T>
                         });
                 tableChangesStruct.forEach(this::handleTableChangeStruct);
                 handleSchemaChangeRecord(record, out);
+                changes.keySet().removeIf(tableId -> !shouldCheckpointTableHistory(tableId));
                 tableChangesStructMap.putAll(changes);
             }
         }
@@ -109,6 +110,10 @@ public abstract class AbstractDebeziumDeserializationSchema<T>
      * deserializer state.
      */
     protected void handleTableChangeStruct(Struct tableChangeStruct) {}
+
+    protected boolean shouldCheckpointTableHistory(TableId tableId) {
+        return true;
+    }
 
     private byte[] serializeStruct(Struct struct) {
         if (converter == null) {

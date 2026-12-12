@@ -1444,37 +1444,30 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
             disabledReason = "Currently SPARK do not support cdc")
     public void testMysqlCdcByWildcardsConfigWithNewlyAddedTable(TestContainer container)
             throws Exception {
+        String config = "/mysqlcdc_wildcards_with_newly_added_table.conf";
+        inventoryDatabase.setTemplateName("wildcards").createAndInitialize();
+        if (container.identifier().getEngineType() == EngineType.FLINK) {
+            Container.ExecResult response = container.executeJob(config);
+            Assertions.assertNotEquals(0, response.getExitCode());
+            Assertions.assertTrue(
+                    (response.getStdout() + response.getStderr())
+                            .contains("Flink does not support runtime CDC table registration"));
+            return;
+        }
         String newlyAddedWildcardSourceTable = buildNewlyAddedWildcardSourceTableName();
         String newlyAddedWildcardSinkTable = "source_" + newlyAddedWildcardSourceTable;
-        inventoryDatabase.setTemplateName("wildcards").createAndInitialize();
         resetWildcardRuntimeTableState(newlyAddedWildcardSourceTable, newlyAddedWildcardSinkTable);
+        String jobId = String.valueOf(JobIdGenerator.newJobId());
         CompletableFuture<Container.ExecResult> job =
                 CompletableFuture.supplyAsync(
                         () -> {
                             try {
-                                return container.executeJob(
-                                        "/mysqlcdc_wildcards_with_newly_added_table.conf");
+                                return container.executeJob(config, jobId);
                             } catch (Exception e) {
                                 log.error("Commit task exception :" + e.getMessage());
                                 throw new RuntimeException(e);
                             }
                         });
-        assertWildcardTablesSynced();
-        // Observe a post-snapshot mutation before testing runtime discovery, rather than sleeping
-        // for an assumed transition time between the snapshot and binlog phases.
-        executeSql(
-                "UPDATE source.products SET description = '"
-                        + newlyAddedWildcardSourceTable
-                        + "' WHERE id = 101");
-        await().atMost(120, TimeUnit.SECONDS)
-                .untilAsserted(
-                        () ->
-                                Assertions.assertEquals(
-                                        Collections.singletonList(
-                                                Collections.singletonList(
-                                                        newlyAddedWildcardSourceTable)),
-                                        query(
-                                                "SELECT description FROM sink.source_products WHERE id = 101")));
         // Debezium replaces every character that is invalid in an Avro schema name with '_' and
         // fails the connector when two different tables map to the same replacement. The two
         // unsafe names therefore need distinct sanitized forms (..._semicolon_bad and
@@ -1484,6 +1477,21 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
                         newlyAddedWildcardSourceTable + "_semicolon;bad",
                         newlyAddedWildcardSourceTable + "_backtick`bad");
         try {
+            assertWildcardTablesSynced();
+            // Observe a post-snapshot change before testing runtime discovery.
+            executeSql(
+                    "UPDATE source.products SET description = '"
+                            + newlyAddedWildcardSourceTable
+                            + "' WHERE id = 101");
+            await().atMost(120, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            Collections.singletonList(
+                                                    Collections.singletonList(
+                                                            newlyAddedWildcardSourceTable)),
+                                            query(
+                                                    "SELECT description FROM sink.source_products WHERE id = 101")));
             for (String name : rejectedNames) {
                 String quoted = "`" + name.replace("`", "``") + "`";
                 executeSql("CREATE TABLE source." + quoted + " (id INT PRIMARY KEY)");
@@ -1511,6 +1519,7 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
                                 "SELECT table_name FROM information_schema.tables WHERE table_schema = 'sink' AND table_name = 'source_"
                                         + name
                                         + "'"));
+                executeSql("DROP TABLE source.`" + name.replace("`", "``") + "`");
             }
 
             updateNewlyAddedWildcardTable(newlyAddedWildcardSourceTable);
@@ -1525,33 +1534,66 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
                                             queryNewlyAddedWildcardSinkTable(
                                                     newlyAddedWildcardSinkTable)));
 
-            if (container.identifier().getEngineType() == EngineType.SEATUNNEL) {
-                String sourceTable = "source." + newlyAddedWildcardSourceTable;
-                executeSql("DROP TABLE " + sourceTable);
-                executeSql("CREATE TABLE " + sourceTable + " (id INT PRIMARY KEY, amount INT)");
+            String sourceTable = "source." + newlyAddedWildcardSourceTable;
+            String sinkTable = "sink." + newlyAddedWildcardSinkTable;
+            executeSql("ALTER TABLE " + sourceTable + " ADD COLUMN restored_amount INT");
+            executeSql("UPDATE " + sourceTable + " SET restored_amount = 17 WHERE id = 2002");
+            await().atMost(120, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            Collections.singletonList(
+                                                    Arrays.asList(
+                                                            2002, 10002, 4200, "SETTLED", 17)),
+                                            queryNewlyAddedWildcardSinkTable(
+                                                    newlyAddedWildcardSinkTable)));
 
-                Container.ExecResult result = job.get(120, TimeUnit.SECONDS);
-                Assertions.assertNotEquals(0, result.getExitCode());
-                String expected =
-                        "Cannot reuse the registered CDC schema for CREATE TABLE " + sourceTable;
-                Assertions.assertTrue(
-                        result.getStdout().contains(expected)
-                                || result.getStderr().contains(expected),
-                        "The job must fail at schema admission for the re-created table");
-                Assertions.assertEquals(
-                        Collections.singletonList(Arrays.asList(2002, 10002, 4200, "SETTLED")),
-                        queryNewlyAddedWildcardSinkTable(newlyAddedWildcardSinkTable));
-            }
+            Assertions.assertEquals(0, container.savepointJob(jobId).getExitCode());
+            Assertions.assertEquals(0, job.get(120, TimeUnit.SECONDS).getExitCode());
+            job =
+                    CompletableFuture.supplyAsync(
+                            () -> {
+                                try {
+                                    return container.restoreJob(config, jobId);
+                                } catch (Exception error) {
+                                    throw new RuntimeException(error);
+                                }
+                            });
+            executeSql("UPDATE " + sourceTable + " SET restored_amount = 42 WHERE id = 2002");
+            await().atMost(120, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            Collections.singletonList(
+                                                    Arrays.asList(
+                                                            2002, 10002, 4200, "SETTLED", 42)),
+                                            query("SELECT * FROM " + sinkTable + " ORDER BY id")));
+
+            executeSql("DROP TABLE " + sourceTable);
+            executeSql("CREATE TABLE " + sourceTable + " (id INT PRIMARY KEY, amount INT)");
+
+            Container.ExecResult result = job.get(120, TimeUnit.SECONDS);
+            Assertions.assertNotEquals(0, result.getExitCode());
+            String expected =
+                    "Cannot reuse the registered CDC schema for CREATE TABLE " + sourceTable;
+            Assertions.assertTrue(
+                    result.getStdout().contains(expected) || result.getStderr().contains(expected),
+                    "The job must fail at schema admission for the re-created table");
+            Assertions.assertEquals(
+                    Collections.singletonList(Arrays.asList(2002, 10002, 4200, "SETTLED", 42)),
+                    queryNewlyAddedWildcardSinkTable(newlyAddedWildcardSinkTable));
         } finally {
+            if (!job.isDone()) {
+                container.cancelJob(jobId);
+                job.get(120, TimeUnit.SECONDS);
+            }
             // Later wildcard tests must not discover these deliberately rejected source tables.
             for (String name : rejectedNames) {
                 executeSql("DROP TABLE IF EXISTS source.`" + name.replace("`", "``") + "`");
                 executeSql("DROP TABLE IF EXISTS sink.`source_" + name.replace("`", "``") + "`");
             }
-            if (container.identifier().getEngineType() == EngineType.SEATUNNEL && job.isDone()) {
-                resetWildcardRuntimeTableState(
-                        newlyAddedWildcardSourceTable, newlyAddedWildcardSinkTable);
-            }
+            resetWildcardRuntimeTableState(
+                    newlyAddedWildcardSourceTable, newlyAddedWildcardSinkTable);
         }
     }
 

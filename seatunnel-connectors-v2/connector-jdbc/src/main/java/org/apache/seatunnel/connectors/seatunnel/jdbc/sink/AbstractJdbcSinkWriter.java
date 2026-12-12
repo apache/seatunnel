@@ -94,6 +94,17 @@ public abstract class AbstractJdbcSinkWriter<ResourceT>
         }
         this.tableSchema = tableSchemaChanger.reset(tableSchema).apply(event);
         reOpenOutputFormat(event);
+        if (runtimeSinkTable != null && supportsNewlyCreatedTable()) {
+            runtimeSinkTable =
+                    CatalogTable.of(
+                            runtimeSinkTable.getTableId(),
+                            tableSchema,
+                            runtimeSinkTable.getOptions(),
+                            runtimeSinkTable.getPartitionKeys(),
+                            runtimeSinkTable.getComment(),
+                            runtimeSinkTable.getCatalogName(),
+                            runtimeSinkTable.getMetadataSchema());
+        }
     }
 
     /**

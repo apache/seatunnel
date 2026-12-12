@@ -42,13 +42,13 @@ import org.apache.seatunnel.engine.server.task.flow.OneInputFlowLifeCycle;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.InOrder;
 import org.mockito.Mockito;
 
 import java.io.IOException;
 import java.util.Collections;
 
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -142,7 +142,8 @@ class SeaTunnelSourceCollectorSchemaChangeTest {
                         Collections.emptyList(),
                         null);
 
-        collector.collect(new CreateTableEvent(catalogTable.getTableId(), catalogTable));
+        CreateTableEvent create = new CreateTableEvent(catalogTable.getTableId(), catalogTable);
+        collector.collect(create);
         SeaTunnelRow runtimeRow = new SeaTunnelRow(new Object[] {1, "runtime"});
         runtimeRow.setTableId(newlyAddedTable.toString());
         collector.collect(runtimeRow);
@@ -150,7 +151,11 @@ class SeaTunnelSourceCollectorSchemaChangeTest {
         startupRow.setTableId(knownTable.toString());
         collector.collect(startupRow);
 
-        verify(output, times(3)).received(Mockito.any());
+        InOrder order = Mockito.inOrder(output);
+        order.verify(output).received(Mockito.argThat(record -> record.getData() == create));
+        order.verify(output).received(Mockito.argThat(record -> record.getData() == runtimeRow));
+        order.verify(output).received(Mockito.argThat(record -> record.getData() == startupRow));
+        order.verifyNoMoreInteractions();
     }
 
     private static SeaTunnelTask sourceTask() {

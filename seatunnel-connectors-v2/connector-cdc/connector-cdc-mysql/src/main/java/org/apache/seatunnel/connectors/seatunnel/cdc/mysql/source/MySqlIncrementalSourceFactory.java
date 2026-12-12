@@ -35,6 +35,7 @@ import org.apache.seatunnel.connectors.cdc.base.option.StartupMode;
 import org.apache.seatunnel.connectors.cdc.base.option.StopMode;
 import org.apache.seatunnel.connectors.cdc.base.source.BaseChangeStreamTableSourceFactory;
 import org.apache.seatunnel.connectors.cdc.base.utils.CatalogTableUtils;
+import org.apache.seatunnel.connectors.cdc.debezium.row.SeaTunnelRowDebeziumDeserializeSchema;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.config.MySqlIncrementalSourceOptions;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.config.MySqlSnapshotOnlyGuards;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.config.MySqlSourceConfigFactory;
@@ -47,6 +48,7 @@ import java.io.Serializable;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 @AutoService(Factory.class)
 @Slf4j
@@ -226,7 +228,19 @@ public class MySqlIncrementalSourceFactory extends BaseChangeStreamTableSourceFa
                                         .orElse(
                                                 SourceOptions.SCHEMA_CHANGES_ENABLED
                                                         .defaultValue()));
-        if (!restoreTables.isEmpty() && enableSchemaChange) {
+        if (config.get(MySqlIncrementalSourceOptions.SCAN_BINLOG_NEWLY_ADDED_TABLE_ENABLED)) {
+            // Carry runtime origin into explicit savepoint planning even when column DDL is off.
+            catalogTables =
+                    mergeTableStruct(
+                            catalogTables,
+                            enableSchemaChange
+                                    ? restoreTables
+                                    : restoreTables.stream()
+                                            .filter(
+                                                    SeaTunnelRowDebeziumDeserializeSchema
+                                                            ::isRuntimeTable)
+                                            .collect(Collectors.toList()));
+        } else if (!restoreTables.isEmpty() && enableSchemaChange) {
             catalogTables = mergeTableStruct(catalogTables, restoreTables);
         }
 

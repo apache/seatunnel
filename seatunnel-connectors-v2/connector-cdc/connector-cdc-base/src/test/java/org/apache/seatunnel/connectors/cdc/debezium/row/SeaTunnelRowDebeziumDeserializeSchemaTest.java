@@ -167,6 +167,31 @@ public class SeaTunnelRowDebeziumDeserializeSchemaTest {
                                 schemaChangeRecord(TableId.parse("db1.unsafe-table")), collector));
         Assertions.assertEquals(1, schema.getProducedType().size());
         Assertions.assertTrue(collector.getSchemaEvents().isEmpty());
+        Assertions.assertTrue(schema.getHistoryTableChanges().isEmpty());
+    }
+
+    @Test
+    public void testRuntimeTableLimitDoesNotCountCreateReplay() throws Exception {
+        EmptyCollector collector = new EmptyCollector();
+        SeaTunnelRowDebeziumDeserializeSchema schema = builder(true).build();
+        int limit = SeaTunnelRowDebeziumDeserializeSchema.MAX_RUNTIME_TABLES;
+        for (int i = 0; i < limit; i++) {
+            schema.deserialize(schemaChangeRecord(TableId.parse("db1.runtime_" + i)), collector);
+        }
+        schema.deserialize(schemaChangeRecord(TableId.parse("db1.runtime_0")), collector);
+        IllegalStateException failure =
+                Assertions.assertThrows(
+                        IllegalStateException.class,
+                        () ->
+                                schema.deserialize(
+                                        schemaChangeRecord(TableId.parse("db1.over_limit")),
+                                        collector));
+
+        Assertions.assertTrue(failure.getMessage().contains("db1.over_limit"));
+        Assertions.assertEquals(limit, collector.getSchemaEvents().size());
+        Assertions.assertEquals(limit + 1, schema.getProducedType().size());
+        Assertions.assertFalse(
+                schema.getHistoryTableChanges().containsKey(TableId.parse("db1.over_limit")));
     }
 
     /**

@@ -424,7 +424,7 @@ public abstract class IncrementalSource<T, C extends SourceConfig>
                             capturedTables,
                             checkpointSnapshotState.getAssignedSplits(),
                             checkpointSnapshotState.getSplitCompletedOffsets());
-            splitAssigner =
+            HybridSplitAssigner<C> hybridSplitAssigner =
                     new HybridSplitAssigner<>(
                             assignerContext,
                             enumeratorContext.currentParallelism(),
@@ -432,6 +432,16 @@ public abstract class IncrementalSource<T, C extends SourceConfig>
                             hybridCheckpointState,
                             dataSourceDialect,
                             offsetFactory);
+            if (isRuntimeTableDiscoveryEnabled()) {
+                hybridSplitAssigner.reconcileRuntimeTablesOnRestore(
+                        dataSourceDialect,
+                        hybridCheckpointState.getIncrementalPhaseState() != null
+                                && hybridCheckpointState
+                                        .getIncrementalPhaseState()
+                                        .isSplitAssigned()
+                                && !checkpointSnapshotState.getRemainingTables().isEmpty());
+            }
+            splitAssigner = hybridSplitAssigner;
         } else if (checkpointState instanceof IncrementalPhaseState) {
             Set<TableId> capturedTables =
                     new HashSet<>(dataSourceDialect.discoverDataCollections(sourceConfig));
@@ -593,5 +603,9 @@ public abstract class IncrementalSource<T, C extends SourceConfig>
      */
     protected boolean isScanNewlyAddedTableEnabledOnRestore() {
         return true;
+    }
+
+    protected boolean isRuntimeTableDiscoveryEnabled() {
+        return false;
     }
 }

@@ -81,6 +81,16 @@ import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.ch
 public final class SeaTunnelRowDebeziumDeserializeSchema
         extends AbstractDebeziumDeserializationSchema<SeaTunnelRow> {
     private static final long serialVersionUID = 1L;
+    private static final String RUNTIME_TABLE_MARKER = "seatunnel.cdc.binlog-created-table";
+    static final int MAX_RUNTIME_TABLES = 1000;
+
+    /**
+     * Identifies binlog-admitted tables even when savepoint planning includes them in the catalog.
+     */
+    public static boolean isRuntimeTable(CatalogTable table) {
+        return "true".equals(table.getOptions().get(RUNTIME_TABLE_MARKER));
+    }
+
     private static final String DEFAULT_TABLE_NAME_KEY = null;
 
     private final MetadataConverter[] metadataConverters;
@@ -137,7 +147,12 @@ public final class SeaTunnelRowDebeziumDeserializeSchema
         this.userDefinedConverterFactory = userDefinedConverterFactory;
         this.tables = checkNotNull(tables);
         this.startupTablePaths =
-                tables.stream().map(CatalogTable::getTablePath).collect(Collectors.toSet());
+                tables.stream()
+                        .filter(
+                                table ->
+                                        !scanBinlogNewlyAddedTableEnabled || !isRuntimeTable(table))
+                        .map(CatalogTable::getTablePath)
+                        .collect(Collectors.toSet());
         this.schemaChangeResolver = schemaChangeResolver;
         this.schemaChangeEventFilter = schemaChangeEventFilter;
         this.scanBinlogNewlyAddedTableEnabled = scanBinlogNewlyAddedTableEnabled;
@@ -209,8 +224,36 @@ public final class SeaTunnelRowDebeziumDeserializeSchema
                         }
                         return;
                     }
-                    pendingCreateTables.add(catalogTable);
+                    if (tables.size() - startupTablePaths.size() + pendingCreateTables.size()
+                            >= MAX_RUNTIME_TABLES) {
+                        throw new IllegalStateException(
+                                "Runtime CDC table limit ("
+                                        + MAX_RUNTIME_TABLES
+                                        + ") reached while registering "
+                                        + path);
+                    }
+                    Map<String, String> options = new HashMap<>(catalogTable.getOptions());
+                    options.put(RUNTIME_TABLE_MARKER, "true");
+                    pendingCreateTables.add(
+                            CatalogTable.of(
+                                    catalogTable.getTableId(),
+                                    catalogTable.getTableSchema(),
+                                    options,
+                                    catalogTable.getPartitionKeys(),
+                                    catalogTable.getComment(),
+                                    catalogTable.getCatalogName(),
+                                    catalogTable.getMetadataSchema()));
                 });
+    }
+
+    @Override
+    protected boolean shouldCheckpointTableHistory(TableId id) {
+        if (!scanBinlogNewlyAddedTableEnabled) {
+            return true;
+        }
+        TablePath path = TablePath.of(id.catalog(), id.schema(), id.table());
+        return startupTablePaths.contains(path)
+                || tables.stream().anyMatch(table -> path.equals(table.getTablePath()));
     }
 
     private static boolean hasCompatibleCreateSchema(
@@ -595,7 +638,11 @@ public final class SeaTunnelRowDebeziumDeserializeSchema
             log.info("Table[{}] restore before: {}", tablePath, latestTable.getSeaTunnelRowType());
             latestTableMap.put(tablePath, restoreTable);
             log.info("Table[{}] restore after: {}", tablePath, restoreTable.getSeaTunnelRowType());
-            if (!latestTable.getSeaTunnelRowType().equals(restoreTable.getSeaTunnelRowType())) {
+            if (scanBinlogNewlyAddedTableEnabled && isRuntimeTable(restoreTable)) {
+                restoreCreateTables.add(restoreTable);
+            } else if (!latestTable
+                    .getSeaTunnelRowType()
+                    .equals(restoreTable.getSeaTunnelRowType())) {
                 restoreEvents.add(restoreTable);
             }
         }
@@ -641,6 +688,9 @@ public final class SeaTunnelRowDebeziumDeserializeSchema
                     DebeziumDeserializationConverterFactory userDefinedConverterFactory) {
         Map<String, SeaTunnelRowDebeziumDeserializationConverters> tableRowConverters =
                 new HashMap<>();
+        if (tables.isEmpty()) {
+            return tableRowConverters;
+        }
         if (tables.size() > 1) {
             for (CatalogTable table : tables) {
                 SeaTunnelRowDebeziumDeserializationConverters itemRowConverter =

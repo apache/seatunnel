@@ -235,11 +235,11 @@ show variables where variable_name in ('log_bin', 'binlog_format', 'binlog_row_i
 
 `scan.binlog.newly-added-table.enabled` 在任务已经读取 binlog 时生效。它会根据 `CREATE TABLE` schema record 注册新表结构，然后读取该表之后的 DML 记录。它不会补齐 `CREATE TABLE` binlog 位置之前已经存在的数据。运行期注册的表及其 writer state 会被写入 checkpoint，并在恢复时直接重建，不会重新做快照：恢复时即使提交的 catalog 早于该表，checkpoint 中的表结构也会被重新接纳，该表会加入捕获集合以恢复其 binlog schema history，并在其第一条恢复数据行之前重新发送 `CREATE` 事件（JDBC 按不存在才创建处理）。任务停止期间被删除或不再匹配捕获规则的运行期表不会被重新接纳。以 `scan.binlog.newly-added-table.enabled = false` 恢复时，运行期注册的表会再次从产出 schema 中移除。
 
-请使用模式匹配捕获。启用 `scan.binlog.newly-added-table.enabled` 时，如果配置了固定的 `table-names`，任务会在启动时拒绝该配置。
+请使用模式匹配捕获、默认的 SeaTunnel 行格式、包含 binlog 阶段的启动模式，并设置 `incremental.parallelism = 1`。启用 `scan.binlog.newly-added-table.enabled` 时，任务会在启动时拒绝固定 `table-names`、源端 `exactly_once = true`、Debezium JSON 格式或 `startup.mode = snapshot-only`。
 
 运行期发现强制设置 Debezium 的 `include.schema.changes = true`，即使用户将其设为 `false`。启用运行期发现后，即使 `schema-changes.enabled = false`，连接器仍能收到 MySQL schema record。行读取器仍可处理支持的 ALTER 记录，下游能否应用这些变更取决于引擎和 Sink。`schema-changes.include` / `schema-changes.exclude` 仅过滤已捕获表的列级 DDL；已接纳表的 CREATE 会在其数据行之前发送到下游。
 
-运行期新表路由在 Zeta 上实现。SeaTunnel 的 Flink 适配器要求在启动时确定 Sink 表路由，Spark 不支持运行期新表注册。
+运行期新表路由在 Zeta 上实现。SeaTunnel 的 Flink 和 Spark 适配器会在启动时拒绝该选项。
 
 JDBC 运行期新表要求 `is_exactly_once = false`、`generate_sink_sql = true`，且不配置自定义 `query`。未声明支持该能力的 Sink 会使任务失败，不会静默丢弃 CREATE 事件。目标由 Sink 配置的 database/table 模板决定，源端 CREATE 不能覆盖这些选项；账号仅应授予目标所需权限。
 
@@ -251,7 +251,7 @@ JDBC 运行期新表要求 `is_exactly_once = false`、`generate_sink_sql = true
 
 等价的 CREATE 重放会复用已有的运行期新表路由。如果运行期接纳的表收到后续 CREATE，但表结构不同或不受支持，任务会在旧转换器和 Sink writer 处理新表数据前失败。DROP 和 RENAME 不会注销已有路由，也不会移除目标表的数据。
 
-每张接纳的表会按 Sink replica 数增加 writer，并增加 checkpoint 元数据。目前没有表数量上限。请限定捕获范围并监控表数、内存和 checkpoint 大小。
+每张接纳的表会按 Sink replica 数增加 writer，并增加 checkpoint 元数据。单个任务最多接纳 1,000 张运行期新表；达到上限后，再接纳不同的表会在发出 CREATE 或数据行前使任务失败。CREATE 重放不会额外占用名额。请限定捕获范围并监控表数、内存和 checkpoint 大小。
 
 下面的配置会在任务运行后捕获 `source` 中新建的表，并在 `sink` 中创建对应的目标表：
 
