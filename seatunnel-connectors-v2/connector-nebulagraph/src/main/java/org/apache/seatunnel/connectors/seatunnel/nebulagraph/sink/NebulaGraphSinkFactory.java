@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.connectors.seatunnel.nebulagraph.sink;
 
+import org.apache.seatunnel.api.configuration.util.Conditions;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
 import org.apache.seatunnel.api.table.connector.TableSink;
 import org.apache.seatunnel.api.table.factory.Factory;
@@ -38,7 +39,9 @@ public class NebulaGraphSinkFactory implements TableSinkFactory {
     @Override
     public TableSink createSink(TableSinkFactoryContext context) {
         NebulaGraphSinkConfig config = NebulaGraphSinkConfig.of(context.getOptions());
-        return () -> new NebulaGraphSink(config, context.getCatalogTable());
+        return () ->
+                new NebulaGraphSink.RuntimeSink(
+                        new NebulaGraphSink(config, context.getCatalogTable()));
     }
 
     @Override
@@ -48,10 +51,17 @@ public class NebulaGraphSinkFactory implements TableSinkFactory {
                         NebulaGraphSinkOptions.HOSTS,
                         NebulaGraphSinkOptions.USERNAME,
                         NebulaGraphSinkOptions.PASSWORD,
-                        NebulaGraphSinkOptions.SPACE,
-                        NebulaGraphSinkOptions.TAG,
+                        NebulaGraphSinkOptions.SPACE)
+                .exclusive(NebulaGraphSinkOptions.TAG, NebulaGraphSinkOptions.EDGE_TYPE)
+                .conditional(
+                        Conditions.notBlank(NebulaGraphSinkOptions.TAG),
                         NebulaGraphSinkOptions.VID_FIELD)
+                .conditional(
+                        Conditions.notBlank(NebulaGraphSinkOptions.EDGE_TYPE),
+                        NebulaGraphSinkOptions.SRC_VID_FIELD,
+                        NebulaGraphSinkOptions.DST_VID_FIELD)
                 .optional(
+                        NebulaGraphSinkOptions.RANK_FIELD,
                         NebulaGraphSinkOptions.WRITE_FIELDS,
                         NebulaGraphSinkOptions.WRITE_MODE,
                         NebulaGraphSinkOptions.BATCH_SIZE,
