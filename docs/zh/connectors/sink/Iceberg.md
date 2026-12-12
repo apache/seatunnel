@@ -469,6 +469,37 @@ sink {
 }
 ```
 
+### 使用自定义端点和静态凭据的 Glue 兼容 Catalog
+
+下面的凭据提供器为 Glue 提供凭据，也是 S3 未显式配置凭据时的默认回退。
+如需为 S3 使用不同的凭据，请显式配置 `s3.access-key-id` 和 `s3.secret-access-key`
+（使用临时会话凭据时可额外配置 `s3.session-token`）；这些显式配置的 S3 凭据优先于该凭据提供器。
+生产凭据应通过[配置加密](../../introduction/configuration/config-encryption-decryption.md)保护，
+并限制对作业配置的访问；以下值均为占位符。
+
+```hocon
+sink {
+  Iceberg {
+    catalog_name = "seatunnel_test"
+    iceberg.catalog.config = {
+      warehouse = "s3://your-bucket/warehouse/"
+      catalog-impl = "org.apache.iceberg.aws.glue.GlueCatalog"
+      io-impl = "org.apache.iceberg.aws.s3.S3FileIO"
+      client.region = "your-region"
+      client.credentials-provider = "org.apache.seatunnel.connectors.seatunnel.iceberg.aws.StaticAwsCredentialsProvider"
+      client.credentials-provider.access-key-id = "YOUR_GLUE_ACCESS_KEY"
+      client.credentials-provider.secret-access-key = "YOUR_GLUE_SECRET_ACCESS_KEY"
+      s3.access-key-id = "YOUR_S3_ACCESS_KEY"
+      s3.secret-access-key = "YOUR_S3_SECRET_ACCESS_KEY"
+      glue.endpoint = "https://hostname:port"
+      glue.id = "YOUR_GLUE_CATALOG_ID"
+    }
+    namespace = "seatunnel_namespace"
+    table = "iceberg_sink_table"
+  }
+}
+```
+
 ## 变更日志
 
 <ChangeLog />
