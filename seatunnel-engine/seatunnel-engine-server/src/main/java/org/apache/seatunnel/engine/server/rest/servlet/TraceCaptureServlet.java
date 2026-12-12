@@ -79,7 +79,7 @@ public class TraceCaptureServlet extends BaseServlet {
         }
 
         JsonArray workers = new JsonArray();
-        long start = System.currentTimeMillis();
+        long start = nodeEngine.getClusterService().getClusterTime();
         int remaining = 8 * 1024 * 1024;
         boolean partial = false;
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);

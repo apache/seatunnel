@@ -33,6 +33,7 @@ import org.apache.seatunnel.engine.core.job.JobPipelineCheckpointData;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
+import org.apache.seatunnel.engine.server.operation.TraceCaptureOperation.Command;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
@@ -231,6 +232,18 @@ public class StainTraceFileIT {
             } finally {
                 anonymous.disconnect();
             }
+            // Deliver a start after the worker has acknowledged a later stop while still idle.
+            SeaTunnelServer workerServer =
+                    worker.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+            long delayedStart = master.getCluster().getClusterTime() - 1;
+            Assertions.assertEquals(
+                    "IDLE", requestCapture(url, http, "stop").getString("status", ""));
+            workerServer
+                    .getTaskExecutionService()
+                    .traceCapture(traceJobId, Command.START, delayedStart);
+            Assertions.assertEquals(
+                    "IDLE", requestCapture(url, http, null).getString("status", ""));
+
             JsonObject started = requestCapture(url, http, "start");
             Assertions.assertEquals("ACTIVE", started.getString("status", ""));
             Assertions.assertEquals(
@@ -269,6 +282,11 @@ public class StainTraceFileIT {
             Assertions.assertEquals(
                     "STOPPED", requestCapture(url, http, null).getString("status", ""));
 
+            workerServer
+                    .getTaskExecutionService()
+                    .traceCapture(traceJobId, Command.START, started.getLong("startTime", 0));
+            Assertions.assertEquals(
+                    "STOPPED", requestCapture(url, http, null).getString("status", ""));
             JsonObject restarted = requestCapture(url, http, "start");
             Assertions.assertEquals("ACTIVE", restarted.getString("status", ""));
             Assertions.assertTrue(

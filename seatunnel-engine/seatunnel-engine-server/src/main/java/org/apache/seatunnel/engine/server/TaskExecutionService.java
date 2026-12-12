@@ -243,7 +243,11 @@ public class TaskExecutionService implements DynamicMetricsProvider {
     /** Scheduled executor for periodic tasks like metrics backup. */
     private final ScheduledExecutorService scheduledExecutorService;
 
+    /** Serializes local task attachment with the last accepted control for each live job. */
     private final Object traceCaptureLock = new Object();
+
+    /** A stop must also fence operations on workers that have not yet received the start. */
+    private final Map<Long, Long> traceControlTimes = new HashMap<>();
 
     /** Client for managing connector packages on the server. */
     private final ScheduledThreadPoolExecutor timerFlushWorker;
@@ -906,6 +910,26 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         finishedExecutionContexts.remove(taskGroupLocation);
     }
 
+    /**
+     * Called under traceCaptureLock. The command's cluster timestamp is shared by every recipient.
+     * Stop wins ties. Retain the watermark only for the longest permitted capture window, after
+     * which no earlier start can legitimately collect rows. Reads never advance the watermark.
+     */
+    private boolean acceptTraceControl(long jobId, Command command, long issuedAt) {
+        long cutoff =
+                nodeEngine.getClusterService().getClusterTime() - TimeUnit.MINUTES.toMillis(5);
+        traceControlTimes.values().removeIf(time -> time <= cutoff);
+        Long previous = traceControlTimes.get(jobId);
+        if ((command == Command.START && issuedAt <= cutoff)
+                || (previous != null
+                        && (issuedAt < previous
+                                || (issuedAt == previous && command == Command.START)))) {
+            return false;
+        }
+        traceControlTimes.put(jobId, issuedAt);
+        return true;
+    }
+
     /** Attach one bounded capture to all live tasks of this job on this worker. */
     public String traceCapture(long jobId, Command command, long start) {
         List<SeaTunnelTask> tasks = new ArrayList<>();
@@ -932,6 +956,11 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 }
             }
             long now = System.currentTimeMillis();
+            if (command != Command.READ && !acceptTraceControl(jobId, command, start)) {
+                return capture == null
+                        ? new JsonObject().add("status", "IDLE").toString()
+                        : capture.snapshot(now, false).toString();
+            }
             if (command == Command.START && (capture == null || !capture.active(now))) {
                 try {
                     StainTraceCapture next =
