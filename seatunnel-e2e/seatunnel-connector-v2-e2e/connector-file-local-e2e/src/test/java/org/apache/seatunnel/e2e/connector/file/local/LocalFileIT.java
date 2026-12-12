@@ -52,6 +52,7 @@ import org.junit.jupiter.api.TestTemplate;
 import org.junit.jupiter.api.io.TempDir;
 import org.testcontainers.containers.Container;
 import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.images.builder.Transferable;
 import org.testcontainers.shaded.com.github.dockerjava.core.command.ExecStartResultCallback;
 import org.testcontainers.utility.MountableFile;
 
@@ -91,6 +92,8 @@ import java.util.zip.ZipOutputStream;
 @Slf4j
 public class LocalFileIT extends TestSuiteBase {
 
+    private static final String RAW_TEXT_LINE = "a,b,c\u0001tail||end";
+
     private GenericContainer<?> baseContainer;
 
     @TempDir private Path orcCompressionDirectory;
@@ -100,6 +103,11 @@ public class LocalFileIT extends TestSuiteBase {
     private final ContainerExtendedFactory extendedFactory =
             container -> {
                 this.baseContainer = container;
+                container.copyFileToContainer(
+                        Transferable.of(
+                                (RAW_TEXT_LINE + "\n" + RAW_TEXT_LINE)
+                                        .getBytes(StandardCharsets.UTF_8)),
+                        "/seatunnel/read/raw-text/raw.txt");
 
                 Path xlsGz =
                         convertToGzFile(
@@ -228,6 +236,15 @@ public class LocalFileIT extends TestSuiteBase {
                 ContainerUtil.copyFileIntoContainers(
                         "/text/e2e_delimiter.txt",
                         "/seatunnel/read/text_delimiter/e2e.txt",
+                        container);
+
+                ContainerUtil.copyFileIntoContainers(
+                        "/text/temporal_auto.txt",
+                        "/seatunnel/read/temporal/temporal_auto.txt",
+                        container);
+                ContainerUtil.copyFileIntoContainers(
+                        "/text/temporal_explicit.txt",
+                        "/seatunnel/read/temporal/temporal_explicit.txt",
                         container);
 
                 ContainerUtil.copyFileIntoContainers(
@@ -416,6 +433,26 @@ public class LocalFileIT extends TestSuiteBase {
         helper.execute("/csv/csv_with_header_to_assert.conf");
     }
 
+    /**
+     * Verifies file-source inference across rows and preserves strict explicit-format failures.
+     *
+     * @param container the engine runtime used by the existing file-source integration suite
+     * @throws IOException if submitting a test job fails
+     * @throws InterruptedException if waiting for a test job is interrupted
+     */
+    @TestTemplate
+    public void testLocalFileTemporalFormats(TestContainer container)
+            throws IOException, InterruptedException {
+        TestHelper helper = new TestHelper(container);
+        helper.execute("/text/local_temporal_auto_csv.conf");
+        helper.execute("/text/local_temporal_auto_text.conf");
+        helper.execute("/text/local_temporal_explicit.conf");
+        Container.ExecResult invalid =
+                container.executeJob("/text/local_temporal_strict_reject.conf");
+        Assertions.assertNotEquals(0, invalid.getExitCode());
+        Assertions.assertTrue((invalid.getStdout() + invalid.getStderr()).contains("COMMON-32"));
+    }
+
     @TestTemplate
     public void testLocalFileExcel(TestContainer container)
             throws IOException, InterruptedException {
@@ -435,6 +472,7 @@ public class LocalFileIT extends TestSuiteBase {
             throws IOException, InterruptedException {
         TestHelper helper = new TestHelper(container);
         helper.execute("/text/fake_to_local_file_text.conf");
+        helper.execute("/text/local_file_raw_text_to_assert.conf");
         helper.execute("/text/local_file_text_lzo_to_assert.conf");
         helper.execute("/text/local_file_delimiter_assert.conf");
         helper.execute("/text/local_file_time_format_assert.conf");
