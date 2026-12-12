@@ -167,6 +167,59 @@ public class LocalFileTest {
     }
 
     @Test
+    void testPartitionedAndUnpartitionedSinkOutput() throws IOException {
+        CatalogTable twoColumns =
+                CatalogTable.of(
+                        TableIdentifier.of("catalog", "database", "table"),
+                        TableSchema.builder()
+                                .column(
+                                        PhysicalColumn.of(
+                                                "name", BasicType.STRING_TYPE, 1L, true, null, ""))
+                                .column(
+                                        PhysicalColumn.of(
+                                                "dt", BasicType.STRING_TYPE, 1L, true, null, ""))
+                                .build(),
+                        Collections.emptyMap(),
+                        Collections.emptyList(),
+                        "comment");
+        String root = "/tmp/seatunnel/LocalFilePartitionTest";
+        Map<String, Object> options = new HashMap<>();
+        options.put("path", root);
+        options.put("row_delimiter", "\n");
+        options.put("file_name_expression", "part");
+        options.put("file_format_type", "text");
+        options.put("is_enable_transaction", false);
+        options.put("batch_size", 10);
+        options.put("partition_by", Collections.singletonList("dt"));
+        // Pin the directory layout so the assertion does not depend on the default expression.
+        options.put("partition_dir_expression", "${k0}=${v0}");
+        List<SeaTunnelRow> rows =
+                Arrays.asList(
+                        new SeaTunnelRow(new Object[] {"alice", "2024-01-01"}),
+                        new SeaTunnelRow(new Object[] {"bob", "2024-01-02"}),
+                        new SeaTunnelRow(new Object[] {"carol", "2024-01-01"}));
+
+        FileUtils.deleteFile(root);
+        SinkFlowTestUtils.runBatchWithCheckpointDisabled(
+                twoColumns, ReadonlyConfig.fromMap(options), new LocalFileSinkFactory(), rows);
+
+        // The partitioned path derives one directory per value and commits every row there.
+        Assertions.assertEquals(2L, FileUtils.getFileLineNumberFromDir(root + "/dt=2024-01-01"));
+        Assertions.assertEquals(1L, FileUtils.getFileLineNumberFromDir(root + "/dt=2024-01-02"));
+        List<File> committedFiles = FileUtils.listFile(root + "/dt=2024-01-01");
+        Assertions.assertEquals(1, committedFiles.size());
+
+        // The unpartitioned path resolves one constant directory for the whole table.
+        FileUtils.deleteFile(root);
+        options.remove("partition_by");
+        options.remove("partition_dir_expression");
+        SinkFlowTestUtils.runBatchWithCheckpointDisabled(
+                twoColumns, ReadonlyConfig.fromMap(options), new LocalFileSinkFactory(), rows);
+        Assertions.assertEquals(3L, FileUtils.getFileLineNumberFromDir(root));
+        FileUtils.deleteFile(root);
+    }
+
+    @Test
     void testCreateEmptyFileWhenNoData() throws IOException {
         Map<String, Object> options =
                 new HashMap<String, Object>() {

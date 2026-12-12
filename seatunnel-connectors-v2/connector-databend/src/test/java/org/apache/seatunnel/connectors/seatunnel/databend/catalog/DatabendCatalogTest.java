@@ -22,6 +22,7 @@ import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.DecimalType;
 import org.apache.seatunnel.api.table.type.LocalTimeType;
+import org.apache.seatunnel.api.table.type.PrimitiveByteArrayType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.connectors.seatunnel.databend.util.DatabendTypeConverter;
 
@@ -77,6 +78,15 @@ public class DatabendCatalogTest {
     }
 
     @Test
+    public void aBinaryColumnIsBytesNotTinyint() {
+        // databend-jdbc reports both BINARY and VARBINARY columns as "binary". They hold a byte
+        // sequence, and used to be declared TINYINT while the reader handed on the hex text.
+        assertMaps("binary", PrimitiveByteArrayType.INSTANCE);
+        assertMaps("varbinary", PrimitiveByteArrayType.INSTANCE);
+        assertMaps("Binary", PrimitiveByteArrayType.INSTANCE);
+    }
+
+    @Test
     public void theMappingIsIndependentOfTheDefaultLocale() {
         // Under tr-TR and az-AZ an uppercase with the default locale turns the i of "int",
         // "bigint", "timestamp", "binary" and "decimal" into a dotted capital I, so none of those
@@ -94,7 +104,7 @@ public class DatabendCatalogTest {
                 assertMaps("int", BasicType.INT_TYPE);
                 assertMaps("bigint", BasicType.LONG_TYPE);
                 assertMaps("timestamp", LocalTimeType.LOCAL_DATE_TIME_TYPE);
-                assertMaps("binary", BasicType.BYTE_TYPE);
+                assertMaps("binary", PrimitiveByteArrayType.INSTANCE);
                 Assertions.assertEquals(
                         new DecimalType(10, 2),
                         DatabendCatalog.convertDatabendType("decimal(10, 2)", Types.DECIMAL, 10, 2),
