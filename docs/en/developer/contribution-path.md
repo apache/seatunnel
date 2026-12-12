@@ -70,7 +70,7 @@ Start here:
 
 - [Contribute Transform-V2 Plugins](./contribute-transform-v2-guide.md)
 - [Transform Plugin System](../architecture/transform-plugin-system.md)
-- [Transforms Catalog](../transforms)
+- [Transforms Catalog](../transforms/overview.md)
 
 ### Performance Contribution
 
