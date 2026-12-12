@@ -23,11 +23,15 @@ import org.apache.seatunnel.connectors.cdc.base.config.StopConfig;
 import org.apache.seatunnel.connectors.cdc.base.option.StartupMode;
 import org.apache.seatunnel.connectors.cdc.base.option.StopMode;
 import org.apache.seatunnel.connectors.cdc.base.source.enumerator.state.IncrementalPhaseState;
+import org.apache.seatunnel.connectors.cdc.base.source.event.SnapshotSplitWatermark;
 import org.apache.seatunnel.connectors.cdc.base.source.offset.Offset;
 import org.apache.seatunnel.connectors.cdc.base.source.offset.OffsetFactory;
 import org.apache.seatunnel.connectors.cdc.base.source.split.IncrementalSplit;
+import org.apache.seatunnel.connectors.cdc.base.source.split.SnapshotSplit;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import io.debezium.relational.TableId;
 
@@ -36,6 +40,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -321,8 +326,9 @@ class IncrementalSplitAssignerTest {
                 split.getTableStartupOffsets());
     }
 
-    @Test
-    void shouldNotRecreateIncrementalSplitsWhenRestoredReadersHoldThem() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void shouldNotRecreateIncrementalSplitsWhenRestoredReadersHoldThem(boolean legacyState) {
         SourceConfig sourceConfig = mock(SourceConfig.class);
         OffsetFactory offsetFactory = mock(OffsetFactory.class);
         when(sourceConfig.getStartupConfig())
@@ -338,6 +344,11 @@ class IncrementalSplitAssignerTest {
         assigner.getNext();
 
         IncrementalPhaseState checkpoint = assigner.snapshotState(1L);
+        if (legacyState) {
+            checkpoint =
+                    new IncrementalPhaseState(
+                            checkpoint.getStartupOffset(), checkpoint.getStopOffset(), true);
+        }
         IncrementalSplitAssigner<SourceConfig> restoredAssigner =
                 new IncrementalSplitAssigner<>(
                         createContext(sourceConfig, Collections.singleton(tableId)),
@@ -348,6 +359,302 @@ class IncrementalSplitAssignerTest {
         assertFalse(restoredAssigner.getNext().isPresent());
         assertTrue(restoredAssigner.noMoreSplits());
         assertFalse(restoredAssigner.waitingForAssignedSplits());
+    }
+
+    @Test
+    void shouldRestoreGeneratedSplitsThatWereNotAssignedBeforeCheckpoint() {
+        SourceConfig sourceConfig = mock(SourceConfig.class);
+        OffsetFactory offsetFactory = mock(OffsetFactory.class);
+        Offset startupOffset = mock(Offset.class);
+        Offset stoppingOffset = mock(Offset.class);
+        when(sourceConfig.getStartupConfig())
+                .thenReturn(new StartupConfig(StartupMode.COMMITTED_OFFSET, null, null, null));
+        when(sourceConfig.getStopConfig())
+                .thenReturn(new StopConfig(StopMode.NEVER, null, null, null));
+        when(offsetFactory.committedOffset()).thenReturn(startupOffset);
+        when(offsetFactory.neverStop()).thenReturn(stoppingOffset);
+
+        TableId table1 = TableId.parse("database.schema.table1");
+        TableId table2 = TableId.parse("database.schema.table2");
+        Set<TableId> capturedTables = new HashSet<>(Arrays.asList(table1, table2));
+        IncrementalSplitAssigner<SourceConfig> assigner =
+                new IncrementalSplitAssigner<>(
+                        createContext(sourceConfig, capturedTables), 2, offsetFactory);
+
+        IncrementalSplit assignedSplit = assigner.getNext().get().asIncrementalSplit();
+        IncrementalPhaseState checkpoint = assigner.snapshotState(1L);
+
+        assertTrue(checkpoint.isSplitAssigned());
+        assertEquals(1, checkpoint.getRemainingSplits().size());
+
+        IncrementalSplitAssigner<SourceConfig> restoredAssigner =
+                new IncrementalSplitAssigner<>(
+                        createContext(sourceConfig, capturedTables), 2, offsetFactory, checkpoint);
+        IncrementalSplit restoredRemainingSplit =
+                restoredAssigner.getNext().get().asIncrementalSplit();
+        Set<TableId> restoredTables = new HashSet<>();
+        restoredTables.addAll(assignedSplit.getTableIds());
+        restoredTables.addAll(restoredRemainingSplit.getTableIds());
+
+        assertEquals(capturedTables, restoredTables);
+        assertFalse(restoredAssigner.getNext().isPresent());
+    }
+
+    @Test
+    void shouldPruneRemovedTablesFromCheckpointedQueue() {
+        TableId retainedTable = TableId.parse("database.schema.retained");
+        TableId removedTable = TableId.parse("database.schema.removed");
+        Offset startupOffset = new TestOffset(100);
+        Offset stopOffset = new TestOffset(300);
+        Map<TableId, Offset> tableOffsets = new HashMap<>();
+        tableOffsets.put(retainedTable, new TestOffset(150));
+        tableOffsets.put(removedTable, new TestOffset(200));
+        IncrementalSplit mixedSplit =
+                new IncrementalSplit(
+                        "incremental-split-0",
+                        Arrays.asList(retainedTable, removedTable),
+                        startupOffset,
+                        stopOffset,
+                        Collections.emptyList(),
+                        null,
+                        Collections.singletonMap(removedTable, new byte[] {1}),
+                        tableOffsets);
+        IncrementalSplit removedSplit =
+                new IncrementalSplit(
+                        "incremental-split-1",
+                        Collections.singletonList(removedTable),
+                        startupOffset,
+                        stopOffset,
+                        Collections.emptyList());
+        IncrementalSplitAssigner<SourceConfig> assigner =
+                new IncrementalSplitAssigner<>(
+                        createContext(
+                                mock(SourceConfig.class), Collections.singleton(retainedTable)),
+                        2,
+                        mock(OffsetFactory.class),
+                        new IncrementalPhaseState(
+                                startupOffset,
+                                stopOffset,
+                                true,
+                                Arrays.asList(mixedSplit, removedSplit),
+                                new HashSet<>(Arrays.asList(retainedTable, removedTable))));
+
+        IncrementalPhaseState checkpoint = assigner.snapshotState(1L);
+        assertEquals(Collections.singleton(retainedTable), checkpoint.getAssignedTables());
+        assertEquals(1, checkpoint.getRemainingSplits().size());
+        IncrementalSplit restored = assigner.getNext().get().asIncrementalSplit();
+        assertEquals(mixedSplit.splitId(), restored.splitId());
+        assertEquals(Collections.singletonList(retainedTable), restored.getTableIds());
+        assertSame(startupOffset, restored.getStartupOffset());
+        assertSame(stopOffset, restored.getStopOffset());
+        assertEquals(
+                Collections.singletonMap(retainedTable, new TestOffset(150)),
+                restored.getTableStartupOffsets());
+        assertTrue(restored.getHistoryTableChanges().isEmpty());
+        assertFalse(assigner.getNext().isPresent());
+    }
+
+    @Test
+    void shouldOnlyReassignReturnedTableOnPartialFailoverAfterRestore() {
+        SourceConfig sourceConfig = mock(SourceConfig.class);
+        OffsetFactory offsetFactory = mock(OffsetFactory.class);
+        Offset startupOffset = new TestOffset(10L);
+        Offset stoppingOffset = mock(Offset.class);
+        when(sourceConfig.getStartupConfig())
+                .thenReturn(new StartupConfig(StartupMode.COMMITTED_OFFSET, null, null, null));
+        when(sourceConfig.getStopConfig())
+                .thenReturn(new StopConfig(StopMode.NEVER, null, null, null));
+        when(offsetFactory.committedOffset()).thenReturn(startupOffset);
+        when(offsetFactory.neverStop()).thenReturn(stoppingOffset);
+
+        TableId customers = TableId.parse("database.schema.customers");
+        TableId orders = TableId.parse("database.schema.orders");
+        Set<TableId> capturedTables = new LinkedHashSet<>(Arrays.asList(customers, orders));
+
+        IncrementalSplitAssigner<SourceConfig> assigner =
+                new IncrementalSplitAssigner<>(
+                        createContext(sourceConfig, capturedTables), 2, offsetFactory);
+        IncrementalSplit split0 = assigner.getNext().get().asIncrementalSplit();
+        IncrementalSplit split1 = assigner.getNext().get().asIncrementalSplit();
+        IncrementalPhaseState checkpoint = assigner.snapshotState(1L);
+
+        // After Flink restore, both readers hold their own splits locally and enumerator has
+        // splitAssigned=true with empty remainingSplits/assignedSplits. If only reader 0 fails
+        // and returns its split via addSplitsBack, only that split's table may be reassigned.
+        IncrementalSplitAssigner<SourceConfig> restoredAssigner =
+                new IncrementalSplitAssigner<>(
+                        createContext(sourceConfig, capturedTables), 2, offsetFactory, checkpoint);
+        IncrementalSplit failedSplitWithNewerOffset =
+                new IncrementalSplit(
+                        split0.splitId(),
+                        split0.getTableIds(),
+                        new TestOffset(250L),
+                        stoppingOffset,
+                        Collections.emptyList());
+        restoredAssigner.addSplits(Collections.singletonList(failedSplitWithNewerOffset));
+
+        IncrementalSplit reassigned = restoredAssigner.getNext().get().asIncrementalSplit();
+        assertEquals(split0.getTableIds(), reassigned.getTableIds());
+        assertEquals(new TestOffset(250L), reassigned.getStartupOffset());
+        assertFalse(restoredAssigner.getNext().isPresent());
+        assertFalse(reassigned.getTableIds().containsAll(split1.getTableIds()));
+    }
+
+    @Test
+    void shouldAssignAddedTableWithReturnedSplitAfterRestore() {
+        SourceConfig sourceConfig = mock(SourceConfig.class);
+        OffsetFactory offsetFactory = mock(OffsetFactory.class);
+        Offset startupOffset = new TestOffset(100L);
+        Offset stoppingOffset = mock(Offset.class);
+        when(sourceConfig.getStartupConfig())
+                .thenReturn(new StartupConfig(StartupMode.LATEST, null, null, null));
+        when(sourceConfig.getStopConfig())
+                .thenReturn(new StopConfig(StopMode.NEVER, null, null, null));
+        when(offsetFactory.latest()).thenReturn(startupOffset);
+        when(offsetFactory.neverStop()).thenReturn(stoppingOffset);
+
+        TableId existingTable = TableId.parse("database.schema.table1");
+        TableId addedTable = TableId.parse("database.schema.table2");
+        IncrementalSplitAssigner<SourceConfig> assigner =
+                new IncrementalSplitAssigner<>(
+                        createContext(sourceConfig, Collections.singleton(existingTable)),
+                        1,
+                        offsetFactory);
+        IncrementalSplit existingSplit = assigner.getNext().get().asIncrementalSplit();
+        IncrementalPhaseState checkpoint = assigner.snapshotState(1L);
+
+        IncrementalSplitAssigner<SourceConfig> restoredAssigner =
+                new IncrementalSplitAssigner<>(
+                        createContext(
+                                sourceConfig,
+                                new LinkedHashSet<>(Arrays.asList(existingTable, addedTable))),
+                        1,
+                        offsetFactory,
+                        checkpoint);
+        restoredAssigner.addSplits(Collections.singletonList(existingSplit));
+
+        IncrementalSplit restoredSplit = restoredAssigner.getNext().get().asIncrementalSplit();
+        assertEquals(
+                new HashSet<>(Arrays.asList(existingTable, addedTable)),
+                new HashSet<>(restoredSplit.getTableIds()));
+        assertFalse(restoredAssigner.getNext().isPresent());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void shouldAllocateNonCollidingSplitIdForAddedTableAfterRestore(boolean legacyState) {
+        SourceConfig sourceConfig = mock(SourceConfig.class);
+        OffsetFactory offsetFactory = mock(OffsetFactory.class);
+        Offset startupOffset = new TestOffset(100L);
+        Offset stoppingOffset = mock(Offset.class);
+        when(sourceConfig.getStartupConfig())
+                .thenReturn(new StartupConfig(StartupMode.LATEST, null, null, null));
+        when(sourceConfig.getStopConfig())
+                .thenReturn(new StopConfig(StopMode.NEVER, null, null, null));
+        when(offsetFactory.latest()).thenReturn(startupOffset);
+        when(offsetFactory.neverStop()).thenReturn(stoppingOffset);
+
+        TableId table1 = TableId.parse("database.schema.table1");
+        TableId table2 = TableId.parse("database.schema.table2");
+        TableId table3 = TableId.parse("database.schema.table3");
+        IncrementalPhaseState checkpoint =
+                legacyState
+                        ? new IncrementalPhaseState(
+                                startupOffset,
+                                stoppingOffset,
+                                true,
+                                Collections.emptyList(),
+                                new LinkedHashSet<>(Arrays.asList(table1, table2)))
+                        : new IncrementalPhaseState(
+                                startupOffset,
+                                stoppingOffset,
+                                true,
+                                Collections.emptyList(),
+                                new LinkedHashSet<>(Arrays.asList(table1, table2)),
+                                2);
+
+        IncrementalSplitAssigner<SourceConfig> restoredAssigner =
+                new IncrementalSplitAssigner<>(
+                        createContext(
+                                sourceConfig,
+                                new LinkedHashSet<>(Arrays.asList(table1, table2, table3))),
+                        2,
+                        offsetFactory,
+                        checkpoint);
+
+        IncrementalSplit addedSplit = restoredAssigner.getNext().get().asIncrementalSplit();
+        assertEquals("incremental-split-2", addedSplit.splitId());
+        assertEquals(Collections.singletonList(table3), addedSplit.getTableIds());
+        assertEquals(3, restoredAssigner.snapshotState(2L).getNextSplitIndex());
+        assertFalse(restoredAssigner.getNext().isPresent());
+    }
+
+    @Test
+    void shouldUseSnapshotWatermarkForAddedTableWhenAnotherSplitWasReturned() {
+        SourceConfig sourceConfig = mock(SourceConfig.class);
+        OffsetFactory offsetFactory = mock(OffsetFactory.class);
+        Offset initialOffset = new TestOffset(10L);
+        Offset returnedOffset = new TestOffset(100L);
+        Offset addedSnapshotLow = new TestOffset(140L);
+        Offset addedSnapshotHigh = new TestOffset(150L);
+        Offset stoppingOffset = mock(Offset.class);
+        when(sourceConfig.isExactlyOnce()).thenReturn(true);
+        when(sourceConfig.getStartupConfig())
+                .thenReturn(new StartupConfig(StartupMode.SPECIFIC, null, null, null));
+        when(sourceConfig.getStopConfig())
+                .thenReturn(new StopConfig(StopMode.NEVER, null, null, null));
+        when(offsetFactory.neverStop()).thenReturn(stoppingOffset);
+
+        TableId existingTable = TableId.parse("database.schema.table1");
+        TableId addedTable = TableId.parse("database.schema.table2");
+        SnapshotSplit addedSnapshotSplit =
+                new SnapshotSplit(
+                        "table2:0",
+                        addedTable,
+                        null,
+                        null,
+                        null,
+                        addedSnapshotLow,
+                        addedSnapshotHigh);
+        SplitAssigner.Context<SourceConfig> restoredContext =
+                new SplitAssigner.Context<>(
+                        sourceConfig,
+                        new LinkedHashSet<>(Arrays.asList(existingTable, addedTable)),
+                        new HashMap<>(Collections.singletonMap("table2:0", addedSnapshotSplit)),
+                        new HashMap<>(
+                                Collections.singletonMap(
+                                        "table2:0",
+                                        new SnapshotSplitWatermark(
+                                                "table2:0", addedSnapshotLow, addedSnapshotHigh))));
+        IncrementalPhaseState checkpoint =
+                new IncrementalPhaseState(
+                        initialOffset,
+                        stoppingOffset,
+                        true,
+                        Collections.emptyList(),
+                        Collections.singleton(existingTable),
+                        1);
+
+        IncrementalSplitAssigner<SourceConfig> restoredAssigner =
+                new IncrementalSplitAssigner<>(restoredContext, 2, offsetFactory, checkpoint);
+        restoredAssigner.addSplits(
+                Collections.singletonList(
+                        new IncrementalSplit(
+                                "incremental-split-0",
+                                Collections.singletonList(existingTable),
+                                returnedOffset,
+                                stoppingOffset,
+                                Collections.emptyList())));
+
+        IncrementalSplit first = restoredAssigner.getNext().get().asIncrementalSplit();
+        IncrementalSplit second = restoredAssigner.getNext().get().asIncrementalSplit();
+        Map<TableId, Offset> startOffsetsByTable = new HashMap<>();
+        startOffsetsByTable.put(first.getTableIds().get(0), first.getStartupOffset());
+        startOffsetsByTable.put(second.getTableIds().get(0), second.getStartupOffset());
+
+        assertEquals(returnedOffset, startOffsetsByTable.get(existingTable));
+        assertEquals(addedSnapshotHigh, startOffsetsByTable.get(addedTable));
+        assertFalse(restoredAssigner.getNext().isPresent());
     }
 
     private SplitAssigner.Context<SourceConfig> createContext(SourceConfig sourceConfig) {

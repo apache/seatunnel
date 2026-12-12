@@ -41,10 +41,12 @@ import io.debezium.relational.TableId;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -57,7 +59,8 @@ import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.ch
 public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAssigner {
 
     private static final Logger LOG = LoggerFactory.getLogger(IncrementalSplitAssigner.class);
-    protected static final String INCREMENTAL_SPLIT_ID = "incremental-split-%d";
+    private static final String INCREMENTAL_SPLIT_ID_PREFIX = "incremental-split-";
+    protected static final String INCREMENTAL_SPLIT_ID = INCREMENTAL_SPLIT_ID_PREFIX + "%d";
 
     private final SplitAssigner.Context<C> context;
 
@@ -85,6 +88,17 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
     private final List<IncrementalSplit> remainingSplits = new ArrayList<>();
 
     private final Map<String, IncrementalSplit> assignedSplits = new HashMap<>();
+
+    /** Captured tables already covered by assigned or remaining incremental splits. */
+    private final Set<TableId> assignedTables = new LinkedHashSet<>();
+
+    /**
+     * Tables returned via {@link #addSplits(Collection)} after initial split generation that still
+     * need incremental splits created for them.
+     */
+    private final Set<TableId> pendingReturnedTables = new LinkedHashSet<>();
+
+    private int nextSplitIndex = 0;
 
     private boolean startWithSnapshotMinimumOffset = true;
     private List<CatalogTable> checkpointTables;
@@ -131,6 +145,22 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
         this.startupOffset = checkpointState == null ? null : checkpointState.getStartupOffset();
         this.resolvedStopOffset = checkpointState == null ? null : checkpointState.getStopOffset();
         this.splitAssigned = checkpointState != null && checkpointState.isSplitAssigned();
+        if (checkpointState != null) {
+            for (IncrementalSplit split : checkpointState.getRemainingSplits()) {
+                IncrementalSplit retainedSplit = pruneSplitTables(split, Collections.emptySet());
+                if (retainedSplit != null) {
+                    remainingSplits.add(retainedSplit);
+                }
+            }
+            if (checkpointState.isAssignedTablesCheckpointed()) {
+                checkpointState.getAssignedTables().stream()
+                        .filter(context.getCapturedTables()::contains)
+                        .forEach(assignedTables::add);
+            } else if (splitAssigned) {
+                assignedTables.addAll(context.getCapturedTables());
+            }
+            this.nextSplitIndex = resolveRestoredNextSplitIndex(checkpointState);
+        }
     }
 
     @Override
@@ -138,6 +168,22 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
 
     @Override
     public Optional<SourceSplitBase> getNext() {
+        if (splitAssigned) {
+            Set<TableId> tablesToCreate = getPendingTablesToAssign();
+            if (!tablesToCreate.isEmpty()) {
+                int[] nextIndexRef = new int[] {nextSplitIndex};
+                List<IncrementalSplit> createdSplits =
+                        createIncrementalSplitsForTables(
+                                tablesToCreate,
+                                startWithSnapshotMinimumOffset,
+                                collectUsedSplitIds(remainingSplits),
+                                nextIndexRef);
+                nextSplitIndex = nextIndexRef[0];
+                pendingReturnedTables.clear();
+                assignedTables.addAll(tablesToCreate);
+                remainingSplits.addAll(createdSplits);
+            }
+        }
         if (!remainingSplits.isEmpty()) {
             // return remaining splits firstly
             Iterator<IncrementalSplit> iterator = remainingSplits.iterator();
@@ -149,8 +195,10 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
         if (splitAssigned) {
             return Optional.empty();
         }
+        pendingReturnedTables.clear();
         List<IncrementalSplit> incrementalSplits =
                 createIncrementalSplits(startWithSnapshotMinimumOffset);
+        incrementalSplits.forEach(split -> assignedTables.addAll(split.getTableIds()));
         remainingSplits.addAll(incrementalSplits);
         splitAssigned = true;
         return getNext();
@@ -158,12 +206,23 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
 
     /** Indicates there is no more splits available in this assigner. */
     public boolean noMoreSplits() {
-        return (splitAssigned || getRemainingTables().isEmpty()) && remainingSplits.isEmpty();
+        return (splitAssigned || getRemainingTables().isEmpty())
+                && remainingSplits.isEmpty()
+                && getPendingTablesToAssign().isEmpty();
+    }
+
+    private Set<TableId> getPendingTablesToAssign() {
+        Set<TableId> tables = new LinkedHashSet<>(pendingReturnedTables);
+        Set<TableId> uncoveredTables = new LinkedHashSet<>(context.getCapturedTables());
+        uncoveredTables.removeAll(assignedTables);
+        tables.addAll(uncoveredTables);
+        return tables;
     }
 
     private Set<TableId> getRemainingTables() {
         Set<TableId> allTables = new HashSet<>(context.getCapturedTables());
         assignedSplits.values().forEach(split -> split.getTableIds().forEach(allTables::remove));
+        remainingSplits.forEach(split -> split.getTableIds().forEach(allTables::remove));
         return allTables;
     }
 
@@ -182,14 +241,20 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
 
     @Override
     public void addSplits(Collection<SourceSplitBase> splits) {
-        if (!splits.isEmpty()) {
-            this.splitAssigned = false;
+        if (splits.isEmpty()) {
+            return;
         }
+        Set<TableId> returnedTables = new LinkedHashSet<>();
         // we don't store the split, but will re-create incremental split later
         splits.stream()
                 .map(SourceSplitBase::asIncrementalSplit)
                 .forEach(
                         incrementalSplit -> {
+                            assignedSplits.remove(incrementalSplit.splitId());
+                            nextSplitIndex =
+                                    Math.max(
+                                            nextSplitIndex,
+                                            parseSplitIndex(incrementalSplit.splitId()) + 1);
                             Offset startupOffset = incrementalSplit.getStartupOffset();
                             List<CompletedSnapshotSplitInfo> completedSnapshotSplitInfos =
                                     incrementalSplit.getCompletedSnapshotSplitInfos();
@@ -206,6 +271,8 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
                                 if (!context.getCapturedTables().contains(tableId)) {
                                     continue;
                                 }
+                                returnedTables.add(tableId);
+                                pendingReturnedTables.add(tableId);
                                 tableWatermarks.put(tableId, startupOffset);
                                 tableStartupOffsets.put(
                                         tableId,
@@ -236,6 +303,9 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
                             checkpointTables = incrementalSplit.getCheckpointTables();
                             historyTableChanges = incrementalSplit.getHistoryTableChanges();
                         });
+        if (!returnedTables.isEmpty()) {
+            pruneReturnedTablesFromRemainingSplits(returnedTables);
+        }
         if (!tableWatermarks.isEmpty()) {
             this.startWithSnapshotMinimumOffset = false;
         }
@@ -243,7 +313,23 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
 
     @Override
     public IncrementalPhaseState snapshotState(long checkpointId) {
-        return new IncrementalPhaseState(startupOffset, resolvedStopOffset, splitAssigned);
+        List<IncrementalSplit> checkpointRemainingSplits = new ArrayList<>(remainingSplits);
+        int[] snapshotNextIndex = new int[] {nextSplitIndex};
+        if (splitAssigned && !pendingReturnedTables.isEmpty()) {
+            checkpointRemainingSplits.addAll(
+                    createIncrementalSplitsForTables(
+                            new LinkedHashSet<>(pendingReturnedTables),
+                            startWithSnapshotMinimumOffset,
+                            collectUsedSplitIds(checkpointRemainingSplits),
+                            snapshotNextIndex));
+        }
+        return new IncrementalPhaseState(
+                startupOffset,
+                resolvedStopOffset,
+                splitAssigned,
+                checkpointRemainingSplits,
+                assignedTables,
+                snapshotNextIndex[0]);
     }
 
     @Override
@@ -254,11 +340,25 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
     // ------------------------------------------------------------------------------------------
 
     public List<IncrementalSplit> createIncrementalSplits(boolean startWithSnapshotMinimumOffset) {
-        Set<TableId> allTables = new HashSet<>(context.getCapturedTables());
-        assignedSplits.values().forEach(split -> split.getTableIds().forEach(allTables::remove));
+        int[] nextIndexRef = new int[] {nextSplitIndex};
+        List<IncrementalSplit> splits =
+                createIncrementalSplitsForTables(
+                        getRemainingTables(),
+                        startWithSnapshotMinimumOffset,
+                        collectUsedSplitIds(remainingSplits),
+                        nextIndexRef);
+        nextSplitIndex = nextIndexRef[0];
+        return splits;
+    }
+
+    private List<IncrementalSplit> createIncrementalSplitsForTables(
+            Set<TableId> tables,
+            boolean startWithSnapshotMinimumOffset,
+            Set<String> usedSplitIds,
+            int[] nextIndexRef) {
         List<TableId>[] capturedTables = new List[incrementalParallelism];
         int i = 0;
-        for (TableId tableId : allTables) {
+        for (TableId tableId : tables) {
             int index = i % incrementalParallelism;
             if (capturedTables[index] == null) {
                 capturedTables[index] = new ArrayList<>();
@@ -266,19 +366,111 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
             capturedTables[index].add(tableId);
             i++;
         }
-        i = 0;
         List<IncrementalSplit> incrementalSplits = new ArrayList<>();
         for (List<TableId> capturedTable : capturedTables) {
-            // Restored split pruning can shrink the captured-table set below the configured
-            // parallelism, so some round-robin buckets may legitimately stay empty.
             if (capturedTable == null || capturedTable.isEmpty()) {
-                i++;
                 continue;
             }
+            int splitIndex = allocateSplitIndex(nextIndexRef, usedSplitIds);
             incrementalSplits.add(
-                    createIncrementalSplit(capturedTable, i++, startWithSnapshotMinimumOffset));
+                    createIncrementalSplit(
+                            capturedTable, splitIndex, startWithSnapshotMinimumOffset));
         }
         return incrementalSplits;
+    }
+
+    private Set<String> collectUsedSplitIds(Collection<IncrementalSplit> queuedSplits) {
+        Set<String> usedSplitIds = new HashSet<>(assignedSplits.keySet());
+        queuedSplits.forEach(split -> usedSplitIds.add(split.splitId()));
+        return usedSplitIds;
+    }
+
+    private int allocateSplitIndex(int[] nextIndexRef, Set<String> usedSplitIds) {
+        int candidate = nextIndexRef[0];
+        while (!usedSplitIds.add(String.format(INCREMENTAL_SPLIT_ID, candidate))) {
+            candidate++;
+        }
+        nextIndexRef[0] = candidate + 1;
+        return candidate;
+    }
+
+    private int resolveRestoredNextSplitIndex(IncrementalPhaseState checkpointState) {
+        int nextIndex = Math.max(0, checkpointState.getNextSplitIndex());
+        for (IncrementalSplit split : checkpointState.getRemainingSplits()) {
+            nextIndex = Math.max(nextIndex, parseSplitIndex(split.splitId()) + 1);
+        }
+        if (splitAssigned && checkpointState.getNextSplitIndex() <= 0) {
+            nextIndex =
+                    Math.max(nextIndex, Math.max(incrementalParallelism, assignedTables.size()));
+        }
+        return nextIndex;
+    }
+
+    private static int parseSplitIndex(String splitId) {
+        if (splitId == null || !splitId.startsWith(INCREMENTAL_SPLIT_ID_PREFIX)) {
+            return -1;
+        }
+        try {
+            return Integer.parseInt(splitId.substring(INCREMENTAL_SPLIT_ID_PREFIX.length()));
+        } catch (NumberFormatException ignored) {
+            return -1;
+        }
+    }
+
+    private void pruneReturnedTablesFromRemainingSplits(Set<TableId> returnedTables) {
+        List<IncrementalSplit> updatedRemaining = new ArrayList<>(remainingSplits.size());
+        for (IncrementalSplit split : remainingSplits) {
+            IncrementalSplit pruned = pruneSplitTables(split, returnedTables);
+            if (pruned != null) {
+                updatedRemaining.add(pruned);
+            }
+        }
+        remainingSplits.clear();
+        remainingSplits.addAll(updatedRemaining);
+    }
+
+    private IncrementalSplit pruneSplitTables(IncrementalSplit split, Set<TableId> tablesToRemove) {
+        List<TableId> originalTables = split.getTableIds();
+        if (originalTables == null || originalTables.isEmpty()) {
+            return split;
+        }
+        List<TableId> keptTables =
+                originalTables.stream()
+                        .filter(context.getCapturedTables()::contains)
+                        .filter(tableId -> !tablesToRemove.contains(tableId))
+                        .collect(Collectors.toList());
+        if (keptTables.size() == originalTables.size()) {
+            return split;
+        }
+        if (keptTables.isEmpty()) {
+            return null;
+        }
+        Set<TableId> keptTableSet = new HashSet<>(keptTables);
+        List<CompletedSnapshotSplitInfo> keptCompletedSnapshotSplitInfos =
+                split.getCompletedSnapshotSplitInfos() == null
+                        ? new ArrayList<>()
+                        : split.getCompletedSnapshotSplitInfos().stream()
+                                .filter(info -> keptTableSet.contains(info.getTableId()))
+                                .collect(Collectors.toList());
+        Map<TableId, byte[]> keptHistoryTableChanges =
+                split.getHistoryTableChanges() == null
+                        ? null
+                        : split.getHistoryTableChanges().entrySet().stream()
+                                .filter(entry -> keptTableSet.contains(entry.getKey()))
+                                .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+        Map<TableId, Offset> keptTableStartupOffsets =
+                split.getTableStartupOffsets().entrySet().stream()
+                        .filter(entry -> keptTableSet.contains(entry.getKey()))
+                        .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+        return new IncrementalSplit(
+                split.splitId(),
+                keptTables,
+                split.getStartupOffset(),
+                split.getStopOffset(),
+                keptCompletedSnapshotSplitInfos,
+                split.getCheckpointTables(),
+                keptHistoryTableChanges,
+                keptTableStartupOffsets);
     }
 
     private IncrementalSplit createIncrementalSplit(
@@ -296,8 +488,8 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
         Offset minOffset = null;
         for (SnapshotSplit split : assignedSnapshotSplit) {
             SnapshotSplitWatermark splitWatermark = splitCompletedOffsets.get(split.splitId());
-            if (startWithSnapshotMinimumOffset) {
-                // find the min offset of change log
+            if (startWithSnapshotMinimumOffset
+                    || !tableWatermarks.containsKey(split.getTableId())) {
                 Offset splitOffset =
                         sourceConfig.isExactlyOnce()
                                 ? splitWatermark.getHighWatermark()
@@ -321,7 +513,7 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
         }
         for (TableId tableId : capturedTables) {
             Offset watermark = tableWatermarks.get(tableId);
-            if (minOffset == null || (watermark != null && watermark.isBefore(minOffset))) {
+            if (watermark != null && (minOffset == null || watermark.isBefore(minOffset))) {
                 minOffset = watermark;
                 LOG.debug(
                         "Find the min offset {} of change log in table-watermarks {}",
