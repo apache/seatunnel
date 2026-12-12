@@ -239,6 +239,7 @@ public class MultipleTableJobConfigParser {
 
     private final List<URL> commonPluginJars;
     private final Config seaTunnelJobConfig;
+    private final List<NamedDynamicLookupConfig> dynamicLookupConfigs;
 
     private final ReadonlyConfig envOptions;
 
@@ -322,6 +323,7 @@ public class MultipleTableJobConfigParser {
         this.pipelineCheckpoints = pipelineCheckpoints;
         this.metaDataConfig = metaDataConfig;
         ConfigValidator.of(this.envOptions).validate(new EnvOptionRule().optionRule());
+        this.dynamicLookupConfigs = getDynamicLookupConfigs(this.seaTunnelJobConfig);
     }
 
     public ImmutablePair<List<Action>, Set<URL>> parse(ClassLoaderService classLoaderService) {
@@ -334,8 +336,6 @@ public class MultipleTableJobConfigParser {
         List<? extends Config> transformConfigs =
                 TypesafeConfigUtils.getConfigList(
                         seaTunnelJobConfig, "transform", Collections.emptyList());
-        List<NamedDynamicLookupConfig> dynamicLookupConfigs =
-                getDynamicLookupConfigs(seaTunnelJobConfig);
         List<? extends Config> sinkConfigs =
                 TypesafeConfigUtils.getConfigList(
                         seaTunnelJobConfig, "sink", Collections.emptyList());
@@ -373,7 +373,13 @@ public class MultipleTableJobConfigParser {
             if (isStartWithSavePoint
                     && pipelineCheckpoints != null
                     && !pipelineCheckpoints.isEmpty()) {
-                validatePipelineCheckpointsBelongToSources(sourceConfigs);
+                if (dynamicLookupConfigs.isEmpty()) {
+                    Preconditions.checkState(
+                            sourceConfigs.size() == pipelineCheckpoints.size(),
+                            "The number of source configurations and pipeline checkpoints must be equal.");
+                } else {
+                    validatePipelineCheckpointsBelongToSources(sourceConfigs);
+                }
             }
             for (int configIndex = 0; configIndex < sourceConfigs.size(); configIndex++) {
                 Config sourceConfig = sourceConfigs.get(configIndex);
@@ -1735,15 +1741,15 @@ public class MultipleTableJobConfigParser {
     }
 
     /**
-     * Rejects restored pipeline checkpoints that do not belong to the configured sources.
+     * Rejects lookup pipeline checkpoints that do not belong to the configured sources.
      *
      * <p>Ordinary jobs keep one source per pipeline, but a dynamic lookup keeps its fact and
      * dimension sources in one pipeline, so the number of pipeline checkpoints can be smaller than
-     * the number of sources and the two counts can no longer be compared. The equivalent guard is
-     * split in two: every pipeline checkpoint must contain at least one configured source action
-     * (checked here, so a checkpoint of a different topology still fails before any source is
-     * created), and every configured source must match exactly one checkpointed action across all
-     * pipelines (checked per source in {@link #getSourceCheckpoint(int, String)}).
+     * the number of sources in a lookup job. The lookup guard is split in two: every pipeline
+     * checkpoint must contain at least one configured source action (checked here, so a checkpoint
+     * of a different topology still fails before any source is created), and every configured
+     * source must match exactly one checkpointed action across all pipelines (checked per source in
+     * {@link #getSourceCheckpoint(int, String)}).
      */
     private void validatePipelineCheckpointsBelongToSources(List<? extends Config> sourceConfigs) {
         List<String> sourceActionNames = new ArrayList<>();
@@ -1772,32 +1778,48 @@ public class MultipleTableJobConfigParser {
      * Returns the restored state of one configured source.
      *
      * <p>The source is identified by its action name, which encodes the source config index and
-     * factory ID, and is searched across all pipeline checkpoints rather than by pipeline position:
-     * a dynamic lookup pipeline carries two sources, so pipeline {@code i + 1} is not necessarily
-     * the pipeline of source {@code i}. Exactly one checkpointed action must match, otherwise the
-     * checkpoint does not belong to this job definition.
+     * factory ID. Ordinary jobs keep their positional one-source-per-pipeline restore contract.
+     * Lookup jobs search across pipelines because a lookup pipeline carries two sources. In either
+     * case, exactly one checkpointed action must match.
      */
     @VisibleForTesting
     protected ChangeStreamTableSourceCheckpoint getSourceCheckpoint(
             int sourceConfigIndex, String sourceFactoryId) {
         String sourceActionName =
                 JobConfigParser.createSourceActionName(sourceConfigIndex, sourceFactoryId);
+        List<JobPipelineCheckpointData> sourcePipelines;
+        if (dynamicLookupConfigs.isEmpty()) {
+            JobPipelineCheckpointData pipelineCheckpointData =
+                    pipelineCheckpoints.get(sourceConfigIndex);
+            Preconditions.checkArgument(
+                    pipelineCheckpointData.getPipelineId() == sourceConfigIndex + 1,
+                    String.format(
+                            "The pipeline id in the checkpoint data is %d, but the config index is %d.",
+                            pipelineCheckpointData.getPipelineId(), sourceConfigIndex + 1));
+            sourcePipelines = Collections.singletonList(pipelineCheckpointData);
+        } else {
+            sourcePipelines = pipelineCheckpoints;
+        }
         List<JobPipelineCheckpointData.ActionState> sourceCheckpointData =
-                pipelineCheckpoints.stream()
+                sourcePipelines.stream()
                         .flatMap(pipeline -> pipeline.getTaskStates().entrySet().stream())
                         .filter(entry -> entry.getKey().contains(sourceActionName))
                         .map(Map.Entry::getValue)
                         .collect(Collectors.toList());
         Preconditions.checkArgument(
                 sourceCheckpointData.size() == 1,
-                String.format(
-                        "The source action name %s must match exactly one checkpointed action, but"
-                                + " matched %d in the checkpoint keys %s.",
-                        sourceActionName,
-                        sourceCheckpointData.size(),
-                        pipelineCheckpoints.stream()
-                                .map(pipeline -> pipeline.getTaskStates().keySet())
-                                .collect(Collectors.toList())));
+                dynamicLookupConfigs.isEmpty()
+                        ? String.format(
+                                "The source action name %s is not found in the checkpoint keys %s.",
+                                sourceActionName, sourcePipelines.get(0).getTaskStates().keySet())
+                        : String.format(
+                                "The source action name %s must match exactly one checkpointed action,"
+                                        + " but matched %d in the checkpoint keys %s.",
+                                sourceActionName,
+                                sourceCheckpointData.size(),
+                                sourcePipelines.stream()
+                                        .map(pipeline -> pipeline.getTaskStates().keySet())
+                                        .collect(Collectors.toList())));
 
         byte[] coordinatorState = sourceCheckpointData.get(0).getCoordinatorState().get(0);
         List<List<byte[]>> subtaskState =
