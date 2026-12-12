@@ -182,6 +182,19 @@ class SourceReaderMetricsTest {
     }
 
     @Test
+    void keepsTheFullSplitIdAndRejectsInvalidIds() {
+        String limit = SourcePositionTest.repeat('x', 1024);
+        Assertions.assertEquals(limit, withSplitId(limit).getActiveSplitId());
+        Assertions.assertThrows(IllegalArgumentException.class, () -> withSplitId(limit + "y"));
+        Assertions.assertThrows(IllegalArgumentException.class, () -> withSplitId("db\ntable"));
+    }
+
+    private static SourceReaderMetrics withSplitId(String id) {
+        return new SourceReaderMetrics(
+                SourceReaderMetrics.PHASE_READING, id, position("7"), 1L, null, NO_DETAILS);
+    }
+
+    @Test
     void rejectsABlankActiveSplitId() {
         IllegalArgumentException error =
                 Assertions.assertThrows(
@@ -195,7 +208,7 @@ class SourceReaderMetricsTest {
                                         null,
                                         NO_DETAILS));
 
-        Assertions.assertEquals("activeSplitId must not be blank", error.getMessage());
+        Assertions.assertTrue(error.getMessage().contains("activeSplitId"));
     }
 
     @Test

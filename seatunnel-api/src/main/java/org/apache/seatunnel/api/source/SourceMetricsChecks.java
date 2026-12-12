@@ -25,6 +25,7 @@ import java.util.Objects;
 final class SourceMetricsChecks {
 
     static final int MAX_PHASE_LENGTH = 64;
+    static final int MAX_SPLIT_ID_LENGTH = 1024;
     static final int MAX_DETAILS = 32;
     static final int MAX_DETAIL_LENGTH = 256;
 

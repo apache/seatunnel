@@ -148,13 +148,15 @@ position with no coordinate left is reported as `UNAVAILABLE`.
 | Item | Limit |
 | --- | --- |
 | `phase` | 1 to 64 characters |
+| `activeSplitId` | 1 to 1024 UTF-16 code units when present |
 | `details` | 32 entries; key and value up to 256 characters |
 | `SourcePosition` coordinates | 1 to 32 entries; family and key up to 256 characters |
 
-A phase, a family and every key are not blank and contain no control characters. A split id is not
-blank.
+Phase names, families, keys and split IDs must contain visible text and must exclude control
+characters. For a longer native ID, use a stable opaque ID that identifies the same split throughout
+its lifetime. Truncating IDs can make distinct splits indistinguishable.
 
-Coordinate values and split ids are not limited by the API, because some are long by nature, such
+Coordinate values are not limited by the API, because some are long by nature, such
 as a GTID set. An engine may bound them when it transports a snapshot. It then reports a position
 it cannot carry as `UNAVAILABLE` instead of truncating it, because a truncated position is a wrong
 position.

@@ -67,9 +67,9 @@ import java.util.Objects;
  * <p><b>Details</b>
  *
  * <p>Details are connector-specific and opaque to the engine: at most 32 entries, with keys and
- * values of at most 256 characters. The active split id is not limited here; an engine may bound it
- * when it transports a snapshot. Like coordinates, details and the active split id must not contain
- * credentials.
+ * values of at most 256 characters. A split id has at most 1024 UTF-16 code units and contains no
+ * control characters. A connector with longer native identifiers can use a stable opaque id. Like
+ * coordinates, details and the active split id must not contain credentials.
  */
 @Experimental
 public final class SourceReaderMetrics {
@@ -118,10 +118,13 @@ public final class SourceReaderMetrics {
             throw new IllegalArgumentException(
                     "activeSplitId must name the split that produced the position");
         }
-        if (activeSplitId != null && SourceMetricsChecks.isBlank(activeSplitId)) {
-            throw new IllegalArgumentException("activeSplitId must not be blank");
-        }
-        this.activeSplitId = activeSplitId;
+        this.activeSplitId =
+                activeSplitId == null
+                        ? null
+                        : SourceMetricsChecks.name(
+                                "activeSplitId",
+                                activeSplitId,
+                                SourceMetricsChecks.MAX_SPLIT_ID_LENGTH);
         if (lastPositionChangeAt < 0) {
             throw new IllegalArgumentException("lastPositionChangeAt must not be negative");
         }
