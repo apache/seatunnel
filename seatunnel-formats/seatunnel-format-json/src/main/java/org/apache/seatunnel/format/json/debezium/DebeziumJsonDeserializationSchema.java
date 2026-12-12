@@ -33,6 +33,7 @@ import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.common.exception.CommonError;
+import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.format.json.JsonDeserializationSchema;
 
 import java.io.IOException;
@@ -81,11 +82,27 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
 
     public DebeziumJsonDeserializationSchema(
             CatalogTable catalogTable, boolean ignoreParseErrors, boolean debeziumEnabledSchema) {
+        this(
+                catalogTable,
+                ignoreParseErrors,
+                debeziumEnabledSchema,
+                DebeziumDecimalHandlingMode.PRECISE);
+    }
+
+    /**
+     * Uses the producer's decimal handling mode. Overloads without a mode and state restored from
+     * versions that did not record it use Debezium's precise (base64 unscaled bytes) encoding.
+     */
+    public DebeziumJsonDeserializationSchema(
+            CatalogTable catalogTable,
+            boolean ignoreParseErrors,
+            boolean debeziumEnabledSchema,
+            DebeziumDecimalHandlingMode decimalHandlingMode) {
         this.rowType = catalogTable.getSeaTunnelRowType();
         this.ignoreParseErrors = ignoreParseErrors;
         this.jsonDeserializer =
                 new JsonDeserializationSchema(catalogTable, false, ignoreParseErrors);
-        this.debeziumRowConverter = new DebeziumRowConverter(rowType);
+        this.debeziumRowConverter = new DebeziumRowConverter(rowType, decimalHandlingMode);
         this.debeziumEnabledSchema = debeziumEnabledSchema;
         this.tablePath = Optional.of(catalogTable).map(CatalogTable::getTablePath).orElse(null);
         this.tableId = tablePath != null ? tablePath.toString() : null;
@@ -116,9 +133,18 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
         } catch (Exception e) {
             // a big try catch to protect the processing.
             if (!ignoreParseErrors) {
-                throw CommonError.jsonOperationError(FORMAT, new String(message), e);
+                throw deserializationError(message, e);
             }
         }
+    }
+
+    static SeaTunnelRuntimeException deserializationError(byte[] message, Exception cause) {
+        // Wrapping a sanitized decimal error with the original record would expose its value again.
+        String payload =
+                cause instanceof DebeziumRowConverter.InvalidDecimalException
+                        ? "[redacted]"
+                        : new String(message);
+        return CommonError.jsonOperationError(FORMAT, payload, cause);
     }
 
     public void parsePayload(Collector<SeaTunnelRow> out, JsonNode payload) throws IOException {

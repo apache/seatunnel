@@ -24,6 +24,7 @@ UPDATE messages must contain a complete row image; partial updates containing on
 | format                            | json    | yes      | Specify what format to use, here should be 'debezium_json'.                                          |
 | debezium_record_include_schema    | true    | no       | Kafka and Amazon SQS source option. Whether the Debezium JSON record carries a schema envelope. Set to `false` when consuming schema-less Debezium JSON. |
 | debezium_record_table_filter      | (none)  | no       | Kafka source option. Filter the Debezium records by table identifier.                                 |
+| debezium_decimal_handling_mode    | precise | no       | Kafka and Amazon SQS source option. How the Debezium connector encoded `DECIMAL` columns: `precise`, `double` or `string`. See [Decimal handling](#decimal-handling). |
 
 > **Note:** The prefixed key `debezium-json.ignore-parse-errors` is not a valid configuration key and has no effect. Whether unparseable records are skipped is decided by each connector (for example, the Kafka source always skips them for Debezium JSON).
 
@@ -36,6 +37,21 @@ connector-specific options such as the Kafka source's `debezium_record_include_s
 `debezium-json.*` option.
 
 :::
+
+## Decimal handling
+
+Debezium encodes `DECIMAL` and `NUMERIC` columns according to its `decimal.handling.mode`. Set
+`debezium_decimal_handling_mode` on the source to the same value:
+
+| Debezium `decimal.handling.mode` | JSON value                                    | `debezium_decimal_handling_mode` |
+|----------------------------------|-----------------------------------------------|----------------------------------|
+| `precise` (default)              | base64 unscaled bytes, for example `"MDk="`   | `precise` (default)              |
+| `double`                         | number, for example `123.45`                  | `double`                         |
+| `string`                         | decimal literal, for example `"123.45"`       | `string`                         |
+
+A digits-only literal such as `"1234"` is also valid base64, so the reader cannot tell the two
+encodings apart on its own: with `precise` it is decoded as bytes, with `string` it is read as the
+number 1234. With `precise`, a text that is not valid base64 is a parse error.
 
 # How To Use
 

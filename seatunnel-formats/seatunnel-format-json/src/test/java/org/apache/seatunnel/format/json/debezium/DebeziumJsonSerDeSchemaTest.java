@@ -24,6 +24,7 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
+import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.type.DecimalType;
 import org.apache.seatunnel.api.table.type.PrimitiveByteArrayType;
 import org.apache.seatunnel.api.table.type.RowKind;
@@ -35,6 +36,8 @@ import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import lombok.Getter;
 
@@ -49,6 +52,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 import static org.apache.seatunnel.api.table.type.BasicType.BOOLEAN_TYPE;
@@ -64,6 +68,7 @@ import static org.apache.seatunnel.api.table.type.LocalTimeType.LOCAL_DATE_TIME_
 import static org.apache.seatunnel.api.table.type.LocalTimeType.LOCAL_DATE_TYPE;
 import static org.apache.seatunnel.api.table.type.LocalTimeType.LOCAL_TIME_TYPE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -111,6 +116,112 @@ public class DebeziumJsonSerDeSchemaTest {
         deserializationSchema.deserialize(null, collector);
         deserializationSchema.deserialize(new byte[0], collector);
         assertEquals(0, collector.getList().size());
+    }
+
+    @Test
+    void testStringDecimalHandlingMode() throws Exception {
+        CatalogTable table =
+                CatalogTableUtil.getCatalogTable(
+                        "",
+                        "",
+                        "",
+                        "test",
+                        new SeaTunnelRowType(
+                                new String[] {"id", "amount", "qty"},
+                                new SeaTunnelDataType[] {
+                                    INT_TYPE, new DecimalType(10, 2), new DecimalType(10, 0)
+                                }));
+        // schema-less envelope from a connector running with decimal.handling.mode=string
+        byte[] message =
+                ("{\"before\":null,\"after\":{\"id\":1,\"amount\":\"123.45\",\"qty\":\"1234\"},"
+                                + "\"source\":{\"connector\":\"mysql\",\"db\":\"inventory\",\"table\":\"test\"},\"op\":\"c\",\"ts_ms\":1}")
+                        .getBytes(StandardCharsets.UTF_8);
+
+        SimpleCollector collector = new SimpleCollector();
+        new DebeziumJsonDeserializationSchema(
+                        table, false, false, DebeziumDecimalHandlingMode.STRING)
+                .deserialize(message, collector);
+        assertEquals(1, collector.getList().size());
+        SeaTunnelRow row = collector.getList().get(0);
+        assertEquals(new BigDecimal("123.45"), row.getField(1));
+        assertEquals(new BigDecimal("1234"), row.getField(2));
+
+        // the default mode (precise) reads the same text as base64 unscaled bytes
+        SeaTunnelRuntimeException thrown =
+                assertThrows(
+                        SeaTunnelRuntimeException.class,
+                        () ->
+                                new DebeziumJsonDeserializationSchema(table, false, false)
+                                        .deserialize(message, new SimpleCollector()));
+        assertTrue(
+                thrown.getCause().getMessage().contains("decimal.handling.mode=precise"),
+                thrown.getCause().getMessage());
+
+        assertFalse(thrown.getMessage().contains("123.45"));
+        DebeziumJsonDeserializationSchemaDispatcher dispatcher =
+                new DebeziumJsonDeserializationSchemaDispatcher(
+                        Map.of(
+                                TablePath.of("inventory.test"),
+                                new DebeziumJsonDeserializationSchema(table, false)),
+                        false,
+                        false);
+        SeaTunnelRuntimeException dispatched =
+                assertThrows(
+                        SeaTunnelRuntimeException.class,
+                        () -> dispatcher.deserialize(message, new SimpleCollector()));
+        assertFalse(dispatched.getMessage().contains("123.45"));
+        assertTrue(dispatched.getCause().getMessage().contains("decimal.handling.mode=precise"));
+
+        // and with ignoreParseErrors the whole row is dropped
+        SimpleCollector dropped = new SimpleCollector();
+        new DebeziumJsonDeserializationSchema(table, true, false).deserialize(message, dropped);
+        assertEquals(0, dropped.getList().size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "{\"scale\":2}",
+                "{\"scale\":2,\"value\":\"not base64!\"}",
+                "{\"scale\":1.5,\"value\":\"AQ==\"}",
+                "[]",
+                "true"
+            })
+    void rejectsInvalidDecimalShapesWithoutExposingRecord(String amount) {
+        CatalogTable table =
+                CatalogTableUtil.getCatalogTable(
+                        "",
+                        "",
+                        "",
+                        "test",
+                        new SeaTunnelRowType(
+                                new String[] {"amount"},
+                                new SeaTunnelDataType[] {new DecimalType(10, 2)}));
+        DebeziumJsonDeserializationSchema direct =
+                new DebeziumJsonDeserializationSchema(table, false);
+        DebeziumJsonDeserializationSchemaDispatcher dispatcher =
+                new DebeziumJsonDeserializationSchemaDispatcher(
+                        Map.of(TablePath.of("inventory.test"), direct), false, false);
+        byte[] record =
+                ("{\"op\":\"c\",\"source\":{\"db\":\"inventory\",\"table\":\"test\"},"
+                                + "\"after\":{\"amount\":"
+                                + amount
+                                + ",\"other\":\"fixture-marker\"}}")
+                        .getBytes(StandardCharsets.UTF_8);
+        for (SeaTunnelRuntimeException exception :
+                Arrays.asList(
+                        assertThrows(
+                                SeaTunnelRuntimeException.class,
+                                () -> direct.deserialize(record, new SimpleCollector())),
+                        assertThrows(
+                                SeaTunnelRuntimeException.class,
+                                () -> dispatcher.deserialize(record, new SimpleCollector())))) {
+            assertTrue(exception.getCause().getMessage().contains("amount"));
+            for (Throwable cause = exception; cause != null; cause = cause.getCause()) {
+                assertFalse(cause.getMessage().contains("fixture-marker"));
+                assertFalse(cause.getMessage().contains("not base64!"));
+            }
+        }
     }
 
     @Test

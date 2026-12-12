@@ -25,7 +25,6 @@ import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
-import org.apache.seatunnel.common.exception.CommonError;
 import org.apache.seatunnel.common.utils.JsonUtils;
 
 import org.slf4j.Logger;
@@ -36,7 +35,6 @@ import java.util.Locale;
 import java.util.Map;
 
 import static org.apache.seatunnel.format.json.debezium.DebeziumJsonDeserializationSchema.DATA_PAYLOAD;
-import static org.apache.seatunnel.format.json.debezium.DebeziumJsonDeserializationSchema.FORMAT;
 
 public class DebeziumJsonDeserializationSchemaDispatcher
         implements DeserializationSchema<SeaTunnelRow> {
@@ -99,7 +97,7 @@ public class DebeziumJsonDeserializationSchemaDispatcher
         } catch (Exception e) {
             // a big try catch to protect the processing.
             if (!ignoreParseErrors) {
-                throw CommonError.jsonOperationError(FORMAT, new String(message), e);
+                throw DebeziumJsonDeserializationSchema.deserializationError(message, e);
             }
         }
     }

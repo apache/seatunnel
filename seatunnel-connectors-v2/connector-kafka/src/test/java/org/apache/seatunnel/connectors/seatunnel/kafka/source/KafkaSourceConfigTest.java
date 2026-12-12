@@ -19,6 +19,7 @@ package org.apache.seatunnel.connectors.seatunnel.kafka.source;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.serialization.DeserializationSchema;
+import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.type.BasicType;
@@ -33,6 +34,9 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -43,6 +47,8 @@ import static org.apache.seatunnel.api.options.ConnectorCommonOptions.DATABASE_N
 import static org.apache.seatunnel.api.options.ConnectorCommonOptions.SCHEMA_NAME;
 import static org.apache.seatunnel.api.options.ConnectorCommonOptions.TABLE_NAME;
 import static org.apache.seatunnel.api.options.table.TableIdentifierOptions.TABLE;
+import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSourceOptions.DEBEZIUM_DECIMAL_HANDLING_MODE;
+import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSourceOptions.DEBEZIUM_RECORD_INCLUDE_SCHEMA;
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSourceOptions.DEBEZIUM_RECORD_TABLE_FILTER;
 
 public class KafkaSourceConfigTest {
@@ -86,6 +92,74 @@ public class KafkaSourceConfigTest {
                 ((DebeziumJsonDeserializationSchemaDispatcher) innerSchema)
                         .getTableDeserializationMap()
                         .get(TablePath.of("test.test.test")));
+    }
+
+    @Test
+    void testDebeziumDecimalHandlingModeIsAppliedToTheDeserializer() throws IOException {
+        // schema-less envelope from a connector running with decimal.handling.mode=string
+        byte[] message =
+                ("{\"before\":null,\"after\":{\"id\":1,\"amount\":\"1234\"},"
+                                + "\"source\":{\"connector\":\"mysql\"},\"op\":\"c\",\"ts_ms\":1}")
+                        .getBytes(StandardCharsets.UTF_8);
+
+        List<SeaTunnelRow> rows = deserializeDebezium(message, "string");
+        Assertions.assertEquals(1, rows.size());
+        Assertions.assertEquals(new BigDecimal("1234"), rows.get(0).getField(1));
+
+        // precise (the default) decodes the same text as base64 unscaled bytes
+        Assertions.assertEquals(
+                new BigDecimal("-26588.24"),
+                deserializeDebezium(message, "precise").get(0).getField(1));
+        // a literal that is not valid base64 cannot be parsed in precise mode; the Kafka source
+        // skips rows it cannot parse, so nothing is collected
+        byte[] literal =
+                ("{\"before\":null,\"after\":{\"id\":1,\"amount\":\"123.45\"},"
+                                + "\"source\":{\"connector\":\"mysql\"},\"op\":\"c\",\"ts_ms\":1}")
+                        .getBytes(StandardCharsets.UTF_8);
+        Assertions.assertTrue(deserializeDebezium(literal, null).isEmpty());
+        Assertions.assertEquals(
+                new BigDecimal("123.45"),
+                deserializeDebezium(literal, "string").get(0).getField(1));
+    }
+
+    private static List<SeaTunnelRow> deserializeDebezium(
+            byte[] message, String decimalHandlingMode) throws IOException {
+        Map<String, Object> schemaFields = new LinkedHashMap<>();
+        schemaFields.put("id", "int");
+        schemaFields.put("amount", "decimal(10, 2)");
+        Map<String, Object> schema = new HashMap<>();
+        schema.put("fields", schemaFields);
+
+        Map<String, Object> configMap = new HashMap<>();
+        configMap.put("bootstrap.servers", "localhost:9092");
+        configMap.put("group.id", "test");
+        configMap.put("topic", "test");
+        configMap.put("schema", schema);
+        configMap.put("format", "debezium_json");
+        configMap.put(DEBEZIUM_RECORD_INCLUDE_SCHEMA.key(), false);
+        if (decimalHandlingMode != null) {
+            configMap.put(DEBEZIUM_DECIMAL_HANDLING_MODE.key(), decimalHandlingMode);
+        }
+
+        KafkaSourceConfig sourceConfig = new KafkaSourceConfig(ReadonlyConfig.fromMap(configMap));
+        DeserializationSchema<SeaTunnelRow> deserializationSchema =
+                sourceConfig.getMapMetadata().get(TablePath.of("test")).getDeserializationSchema();
+
+        List<SeaTunnelRow> rows = new ArrayList<>();
+        deserializationSchema.deserialize(
+                message,
+                new Collector<SeaTunnelRow>() {
+                    @Override
+                    public void collect(SeaTunnelRow record) {
+                        rows.add(record);
+                    }
+
+                    @Override
+                    public Object getCheckpointLock() {
+                        return this;
+                    }
+                });
+        return rows;
     }
 
     @Test
