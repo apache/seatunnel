@@ -23,7 +23,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
-import java.lang.reflect.Method;
 import java.net.URL;
 import java.util.Collections;
 import java.util.HashMap;
@@ -108,7 +107,7 @@ public class ReleasedClassLoaderReferenceCleanerTest {
 
         Assertions.assertEquals(
                 initializationsBefore, FixtureInitializationWitness.POOL_INITIALIZATIONS.get());
-        Assertions.assertNull(findLoadedClass(released, POOL));
+        Assertions.assertNull(released.getAlreadyLoadedClass(POOL));
     }
 
     /**
@@ -135,8 +134,8 @@ public class ReleasedClassLoaderReferenceCleanerTest {
 
     /**
      * Guards the WritableComparator.comparators root: the shared singleton of a released job must
-     * stop holding that job's Configuration, while the registration and the Configuration of a job
-     * that is still running stay untouched.
+     * release that job's loader, while the registration and the Configuration of a job that is
+     * still running stay untouched.
      */
     @Test
     void detachesOnlyConfigurationOfReleasedLoader() {
@@ -152,10 +151,32 @@ public class ReleasedClassLoaderReferenceCleanerTest {
 
         cleaner.clean(released);
 
-        Assertions.assertNull(releasedJobComparator.getConf());
+        Assertions.assertSame(
+                FixtureWritableComparator.class.getClassLoader(),
+                releasedJobComparator.getConf().getClassLoader());
         Assertions.assertSame(runningConf, runningJobComparator.getConf());
         Assertions.assertTrue(FixtureWritableComparator.isRegistered(String.class));
         Assertions.assertTrue(FixtureWritableComparator.isRegistered(Integer.class));
+    }
+
+    /** Replace a configuration during ownership inspection as a concurrent Hadoop get would. */
+    @Test
+    void cleanupNeverOverwritesReplacementConfiguration() {
+        ClassLoader released = new SeaTunnelChildFirstClassLoader(Collections.emptyList());
+        ClassLoader running = new SeaTunnelChildFirstClassLoader(Collections.emptyList());
+        FixtureWritableComparator comparator = FixtureWritableComparator.define(String.class);
+        FixtureConfiguration replacement = new FixtureConfiguration(running);
+        comparator.setConf(
+                new FixtureConfiguration(released) {
+                    @Override
+                    public ClassLoader getClassLoader() {
+                        comparator.setConf(replacement);
+                        return super.getClassLoader();
+                    }
+                });
+        cleaner.clean(released);
+        Assertions.assertSame(replacement, comparator.getConf());
+        Assertions.assertSame(running, replacement.getClassLoader());
     }
 
     /**
@@ -229,10 +250,12 @@ public class ReleasedClassLoaderReferenceCleanerTest {
         FixtureWritableComparator.get(String.class, new FixtureConfiguration(loader));
 
         service.releaseClassLoader(7L, Collections.emptyList());
-        Assertions.assertNotNull(comparator.getConf());
+        Assertions.assertSame(loader, comparator.getConf().getClassLoader());
 
         service.releaseClassLoader(7L, Collections.emptyList());
-        Assertions.assertNull(comparator.getConf());
+        Assertions.assertSame(
+                FixtureWritableComparator.class.getClassLoader(),
+                comparator.getConf().getClassLoader());
     }
 
     /**
@@ -248,7 +271,7 @@ public class ReleasedClassLoaderReferenceCleanerTest {
 
         service.releaseClassLoader(8L, Collections.emptyList());
 
-        Assertions.assertNotNull(comparator.getConf());
+        Assertions.assertSame(loader, comparator.getConf().getClassLoader());
     }
 
     /**
@@ -264,17 +287,9 @@ public class ReleasedClassLoaderReferenceCleanerTest {
 
         service.releaseClassLoader(9L, Collections.emptyList());
 
-        Assertions.assertNotNull(comparator.getConf());
+        Assertions.assertSame(loader, comparator.getConf().getClassLoader());
         Assertions.assertFalse(
                 service.queryClassLoaderById(9L, Collections.emptyList()).isPresent());
-    }
-
-    /** Asks the loader itself whether it already loaded a class, without loading it. */
-    private static Class<?> findLoadedClass(ClassLoader loader, String className) throws Exception {
-        Method findLoadedClass =
-                ClassLoader.class.getDeclaredMethod("findLoadedClass", String.class);
-        findLoadedClass.setAccessible(true);
-        return (Class<?>) findLoadedClass.invoke(loader, className);
     }
 
     /**
@@ -377,7 +392,11 @@ public class ReleasedClassLoaderReferenceCleanerTest {
 
     /** Mirrors org.apache.hadoop.conf.Configuration, which captures the context class loader. */
     public static class FixtureConfiguration {
-        private final ClassLoader classLoader;
+        private ClassLoader classLoader;
+
+        public void setClassLoader(ClassLoader classLoader) {
+            this.classLoader = classLoader;
+        }
 
         public FixtureConfiguration(ClassLoader classLoader) {
             this.classLoader = classLoader;

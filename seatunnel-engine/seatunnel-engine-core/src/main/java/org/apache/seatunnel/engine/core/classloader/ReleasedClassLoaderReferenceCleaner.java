@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.core.classloader;
 
+import org.apache.seatunnel.engine.common.loader.SeaTunnelChildFirstClassLoader;
+
 import lombok.extern.slf4j.Slf4j;
 
 import java.lang.reflect.Field;
@@ -110,14 +112,6 @@ final class ReleasedClassLoaderReferenceCleaner {
     };
 
     /**
-     * {@code ClassLoader.findLoadedClass(String)}, which answers whether a loader already loaded a
-     * class without loading it. It is protected, so it is reached by reflection; on JDK 16+ this
-     * needs {@code --add-opens java.base/java.lang=ALL-UNNAMED}, which the shipped {@code
-     * jvm_options} already contain. Null when it is not accessible.
-     */
-    private static final Method FIND_LOADED_CLASS = resolveFindLoadedClass();
-
-    /**
      * Library class names this instance cleans. Production uses the real names above; tests inject
      * fixture class names so the steps run without the third-party jars. They are only ever
      * resolved through the released loader, never through the engine class path, because the
@@ -176,7 +170,12 @@ final class ReleasedClassLoaderReferenceCleaner {
             // and reading DEFAULT would run the static initializer, which starts the very pruner
             // thread this step exists to stop. A job that merely had the driver on its jar path
             // (for example a deployment that failed before any connector code ran) has no pruner.
-            Class<?> poolType = findLoadedClass(released, mongoBufferPoolClass);
+            if (!(released instanceof SeaTunnelChildFirstClassLoader)) {
+                return;
+            }
+            Class<?> poolType =
+                    ((SeaTunnelChildFirstClassLoader) released)
+                            .getAlreadyLoadedClass(mongoBufferPoolClass);
             // A pool defined by an ancestor loader is shared by every job, keep it running. Only a
             // pool defined by the released loader is exclusively owned by this job.
             if (poolType == null || poolType.getClassLoader() != released) {
@@ -214,7 +213,7 @@ final class ReleasedClassLoaderReferenceCleaner {
             }
             Method getConf = comparatorType.getMethod("getConf");
             Class<?> confType = getConf.getReturnType();
-            Method setConf = comparatorType.getMethod("setConf", confType);
+            Method detachLoader = confType.getMethod("setClassLoader", ClassLoader.class);
             Method getConfClassLoader = confType.getMethod("getClassLoader");
 
             int detached = 0;
@@ -236,32 +235,27 @@ final class ReleasedClassLoaderReferenceCleaner {
                     if (isDefinedBy(entry.getKey(), released)
                             || (comparator != null
                                     && comparator.getClass().getClassLoader() == released)) {
-                        entries.remove();
-                        removed++;
+                        if (((Map<?, ?>) registry).remove(entry.getKey(), comparator)) {
+                            removed++;
+                        }
                         continue;
                     }
                     if (comparator == null) {
                         continue;
                     }
-                    // The comparator is a shared singleton, so only reset the Configuration that
-                    // was created for the released job. A Configuration of a running job is kept,
-                    // and an unset Configuration is the state of a comparator that was never used.
-                    // WritableComparator.get stores a caller's Configuration without any lock, so
-                    // the value is re-read right before it is cleared: a running job that stored
-                    // its own Configuration in between keeps it. This narrows the window, it
-                    // cannot close it from outside Hadoop.
+                    // Hadoop can replace the comparator's configuration without taking this
+                    // monitor. Detach only the loader from the captured configuration. Calling
+                    // setConf on the comparator could erase a concurrent job's replacement.
                     Object conf = getConf.invoke(comparator);
-                    if (conf != null
-                            && getConfClassLoader.invoke(conf) == released
-                            && getConf.invoke(comparator) == conf) {
-                        setConf.invoke(comparator, new Object[] {null});
+                    if (conf != null && getConfClassLoader.invoke(conf) == released) {
+                        detachLoader.invoke(conf, comparatorType.getClassLoader());
                         detached++;
                     }
                 }
             }
             if (detached > 0 || removed > 0) {
                 log.info(
-                        "Detached {} Hadoop WritableComparator configuration(s) and removed {} registration(s) "
+                        "Detached {} Hadoop WritableComparator class loader reference(s) and removed {} registration(s) "
                                 + "of released classloader {}",
                         detached,
                         removed,
@@ -376,43 +370,6 @@ final class ReleasedClassLoaderReferenceCleaner {
             return Class.forName(className, false, loader);
         } catch (ClassNotFoundException | LinkageError e) {
             log.debug("Class {} is not visible from released classloader {}", className, loader);
-            return null;
-        }
-    }
-
-    /**
-     * Returns the class only if the released loader already loaded it (as defining or initiating
-     * loader), null otherwise. Unlike {@link #findVisibleClass} this never defines a new class into
-     * the loader. When {@code findLoadedClass} is not accessible the lookup falls back to resolving
-     * the class, which keeps the leak fixed at the price of the extra work described in {@link
-     * #stopMongoBufferPoolPruner}.
-     */
-    private static Class<?> findLoadedClass(ClassLoader loader, String className)
-            throws ReflectiveOperationException {
-        if (FIND_LOADED_CLASS == null) {
-            return findVisibleClass(loader, className);
-        }
-        return (Class<?>) FIND_LOADED_CLASS.invoke(loader, className);
-    }
-
-    /**
-     * Resolves {@code ClassLoader.findLoadedClass} once at class initialization. Returns null and
-     * logs a single WARN when the module system denies access, so {@link #findLoadedClass} falls
-     * back to resolving the class: that keeps the leak fixed at the price of possibly loading the
-     * pool class into a loader that never used it, rather than skipping the cleanup.
-     */
-    private static Method resolveFindLoadedClass() {
-        try {
-            Method findLoadedClass =
-                    ClassLoader.class.getDeclaredMethod("findLoadedClass", String.class);
-            findLoadedClass.setAccessible(true);
-            return findLoadedClass;
-        } catch (ReflectiveOperationException | RuntimeException e) {
-            log.warn(
-                    "ClassLoader.findLoadedClass is not accessible, released classloaders will resolve "
-                            + "the MongoDB buffer pool class instead of checking whether the job loaded it. "
-                            + "Add --add-opens java.base/java.lang=ALL-UNNAMED to the JVM options to avoid this.",
-                    e);
             return null;
         }
     }
