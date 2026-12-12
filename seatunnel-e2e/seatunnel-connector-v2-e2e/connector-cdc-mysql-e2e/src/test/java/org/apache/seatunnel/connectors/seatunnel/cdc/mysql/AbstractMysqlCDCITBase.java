@@ -1577,7 +1577,10 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
                                                     "SELECT description FROM sink.source_products WHERE id = 101")));
             long completedAfterMarker = container.getCompletedCheckpointCount(jobId);
             await().atMost(120, TimeUnit.SECONDS)
-                    .until(() -> container.getCompletedCheckpointCount(jobId) > completedAfterMarker);
+                    .until(
+                            () ->
+                                    container.getCompletedCheckpointCount(jobId)
+                                            > completedAfterMarker);
             Assertions.assertTrue(
                     queryNewlyAddedWildcardSinkTable(newlyAddedWildcardSinkTable).isEmpty());
 
