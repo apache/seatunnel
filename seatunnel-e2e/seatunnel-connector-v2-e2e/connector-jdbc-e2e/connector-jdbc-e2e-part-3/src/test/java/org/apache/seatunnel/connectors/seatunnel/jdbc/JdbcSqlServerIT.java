@@ -21,13 +21,29 @@ import org.apache.seatunnel.shade.com.google.common.collect.Lists;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.tuple.Pair;
 
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.catalog.Column;
+import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
 import org.apache.seatunnel.api.table.catalog.TablePath;
+import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.DecimalType;
+import org.apache.seatunnel.api.table.type.LocalTimeType;
+import org.apache.seatunnel.api.table.type.RowKind;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.sqlserver.SqlServerCatalog;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.sqlserver.SqlServerURLParser;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcConnectionConfig;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcSinkConfig;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.JdbcOutputFormat;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.JdbcOutputFormatBuilder;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.connection.SimpleJdbcConnectionProvider;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.sqlserver.SqlServerDialect;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.executor.SqlserverBulkCopyBatchStatementExecutor;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
+import org.apache.seatunnel.e2e.common.container.EngineType;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
+import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -50,9 +66,12 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
@@ -65,6 +84,10 @@ public class JdbcSqlServerIT extends AbstractJdbcIT {
     private static final String SQLSERVER_DATABASE = "master";
     private static final String SQLSERVER_SCHEMA = "dbo";
     private static final String SQLSERVER_CATALOG_DATABASE = "catalog_test";
+    private static final String VIEW_SOURCE = "e2e_view_source";
+    private static final String VIEW_SINK = "e2e_view_sink";
+    private static final List<String> VIEW_COLUMNS =
+            Arrays.asList("BIGINT_TEST", "INT_TEST", "DATE_TEST");
     private static final int SQLSERVER_CONTAINER_PORT = 1433;
     private static final String SQLSERVER_URL =
             "jdbc:sqlserver://"
@@ -74,6 +97,12 @@ public class JdbcSqlServerIT extends AbstractJdbcIT {
     private static final String DRIVER_CLASS = "com.microsoft.sqlserver.jdbc.SQLServerDriver";
     private static final List<String> CONFIG_FILE =
             Lists.newArrayList("/jdbc_sqlserver_source_to_sink.conf");
+    private static final String BULK_COPY_NATIVE_TEMPORAL_CONFIG =
+            "/jdbc_sqlserver_source_to_sink_use_copy.conf";
+    private static final String BULK_COPY_DEFAULT_TEMPORAL_CONFIG =
+            "/jdbc_sqlserver_source_to_sink_use_copy_default_temporal.conf";
+    private static final String BULK_COPY_TEMPORAL_SINK = "test_copy_temporal_sink";
+    private static final String SPARK_COMPATIBLE_DATETIME2 = "2026-01-02T03:04:05.247571";
     private static final String BULK_COPY_COLUMNS =
             "INT_IDENTITY_TEST, BIGINT_TEST, BINARY_TEST, BIT_TEST, CHAR_TEST, DATE_TEST, DATETIME_TEST, DATETIME2_TEST, DECIMAL_TEST, FLOAT_TEST, INT_TEST, MONEY_TEST, NCHAR_TEST, NUMERIC_TEST, NVARCHAR_TEST, REAL_TEST, SMALLINT_TEST, SMALLMONEY_TEST, TIME_TEST, TINYINT_TEST, VARBINARY_TEST, VARCHAR_TEST, DATETIMEOFFSET_TEST, IMAGE_TEST, NTEXT_TEST, NVARCHAR_MAX_TEST, TEXT_TEST, UNIQUEIDENTIFIER_TEST, VARBINARY_MAX_TEST, VARCHAR_MAX_TEST, XML_TEST, UDT_TEST";
     private static final String CREATE_SQL =
@@ -157,6 +186,34 @@ public class JdbcSqlServerIT extends AbstractJdbcIT {
 
     private String password;
 
+    /** A source {@code table_path} may name a view, not only a table. */
+    @TestTemplate
+    public void testViewAsSourceTablePath(TestContainer container) throws Exception {
+        assertViewReadThroughTablePath(
+                container,
+                "/jdbc_sqlserver_view_source_to_sink.conf",
+                createViewSql(),
+                buildTableInfoWithSchema(SQLSERVER_SCHEMA, VIEW_SOURCE),
+                buildTableInfoWithSchema(SQLSERVER_SCHEMA, VIEW_SINK));
+    }
+
+    @Test
+    public void testCatalogResolvesView() throws Exception {
+        assertCatalogResolvesView(
+                new SqlServerCatalog(
+                        "sqlserver",
+                        jdbcCase.getUserName(),
+                        jdbcCase.getPassword(),
+                        SqlServerURLParser.parse(
+                                jdbcCase.getJdbcUrl().replace(HOST, dbServer.getHost())),
+                        SQLSERVER_SCHEMA,
+                        null),
+                createViewSql(),
+                buildTableInfoWithSchema(SQLSERVER_SCHEMA, VIEW_SOURCE),
+                TablePath.of(SQLSERVER_DATABASE, SQLSERVER_SCHEMA, VIEW_SOURCE),
+                VIEW_COLUMNS);
+    }
+
     @Override
     JdbcCase getJdbcCase() {
         Map<String, String> containerEnv = new HashMap<>();
@@ -208,93 +265,104 @@ public class JdbcSqlServerIT extends AbstractJdbcIT {
     }
 
     /**
-     * Verifies the actual bulk-copy destination, including reordered and omitted default columns.
+     * Verifies default driver-mode bulk copy for values supported by every tested engine.
      *
-     * <p>Comparing all selected values also exercises identity and decimal value preservation.
+     * <p>Spark's TIMESTAMP_TZ representation preserves offsets but truncates fractions past
+     * milliseconds. The native-mode test covers seven-digit precision only where the engine can
+     * transport it without loss.
      */
     @TestTemplate
     public void testSqlServerBulkCopyWritesByColumnName(TestContainer container) throws Exception {
-        Map<Integer, String> originalTimes = new LinkedHashMap<>();
-        try (Statement statement = connection.createStatement();
-                ResultSet rows =
-                        statement.executeQuery(
-                                "SELECT INT_IDENTITY_TEST, CAST(TIME_TEST AS VARCHAR(16)) FROM dbo.source")) {
-            while (rows.next()) {
-                originalTimes.put(rows.getInt(1), rows.getString(2));
-            }
+        verifyBulkCopyWrite(
+                container,
+                BULK_COPY_DEFAULT_TEMPORAL_CONFIG,
+                "2026-01-02T03:04:05.123+05:45",
+                "03:04:05.123",
+                123000000);
+    }
+
+    /**
+     * Verifies native SQL Server temporal bulk copy through engines that preserve seven-digit
+     * fractions.
+     */
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.SPARK},
+            disabledReason =
+                    "Spark serializes TIMESTAMP_TZ through epoch milliseconds and cannot preserve "
+                            + "the seven-digit precision asserted by this native-driver mode test.")
+    @TestTemplate
+    public void testSqlServerBulkCopyNativeTemporalModePreservesSevenDigits(TestContainer container)
+            throws Exception {
+        verifyBulkCopyWrite(
+                container,
+                BULK_COPY_NATIVE_TEMPORAL_CONFIG,
+                "2026-01-02T03:04:05.1234567+05:45",
+                "03:04:05.1234567",
+                123456700);
+    }
+
+    /**
+     * Verifies the executor's direct driver path preserves seven-digit temporal values
+     * independently of engine serialization.
+     */
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.FLINK, EngineType.SPARK},
+            disabledReason =
+                    "This direct-driver test has no engine behavior; pipeline coverage is provided "
+                            + "by the engine-aware bulk-copy tests.")
+    @TestTemplate
+    public void testSqlServerBulkCopyRawWriterPreservesSevenDigitTemporalValues(
+            TestContainer container) throws Exception {
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("DROP TABLE IF EXISTS dbo." + BULK_COPY_TEMPORAL_SINK);
+            statement.execute(
+                    "CREATE TABLE dbo."
+                            + BULK_COPY_TEMPORAL_SINK
+                            + " (OFFSET_VALUE datetimeoffset(7) NOT NULL, TIME_VALUE time(7) NOT NULL)");
+            connection.commit();
         }
-        super.clearTable(SQLSERVER_SCHEMA, "test_copy_sink");
         try {
-            // Seed native TIME(7) directly: ordinary JDBC fixture insertion uses second-only Time.
-            try (Statement statement = connection.createStatement()) {
-                statement.executeUpdate(
-                        "UPDATE dbo.source SET TIME_TEST = CAST('03:04:05.1234567' AS TIME(7))");
-                connection.commit();
-            }
-            Container.ExecResult result =
-                    container.executeJob("/jdbc_sqlserver_source_to_sink_use_copy.conf");
-            Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
-            String[] fields = BULK_COPY_COLUMNS.split(", ");
-            Object[] expected;
-            try (Statement statement = connection.createStatement();
-                    ResultSet rows =
-                            statement.executeQuery(
-                                    "SELECT "
-                                            + BULK_COPY_COLUMNS
-                                            + " FROM dbo.source ORDER BY INT_IDENTITY_TEST")) {
-                expected = toArrayResult(rows, fields);
-            }
-            Assertions.assertEquals(100, expected.length, "source fixture must be populated");
-            Object[] actual;
-            try (Statement statement = connection.createStatement();
-                    ResultSet rows =
-                            statement.executeQuery(
-                                    "SELECT "
-                                            + BULK_COPY_COLUMNS
-                                            + " FROM dbo.test_copy_sink ORDER BY INT_IDENTITY_TEST")) {
-                actual = toArrayResult(rows, fields);
-            }
-            Assertions.assertArrayEquals(
-                    expected, actual, "bulk-copy target must preserve every selected value");
-            try (Statement statement = connection.createStatement();
-                    ResultSet rows =
-                            statement.executeQuery(
-                                    "SELECT DATEPART(TZOFFSET, DATETIMEOFFSET_TEST), "
-                                            + "DATEPART(NANOSECOND, DATETIMEOFFSET_TEST), DATEPART(NANOSECOND, TIME_TEST) FROM dbo.test_copy_sink "
-                                            + "WHERE INT_IDENTITY_TEST = 1")) {
-                Assertions.assertTrue(rows.next());
-                Assertions.assertEquals(345, rows.getInt(1), "non-hour offset must be preserved");
-                Assertions.assertEquals(
-                        123456700, rows.getInt(2), "datetimeoffset(7) fraction must be preserved");
-                Assertions.assertEquals(
-                        123456700, rows.getInt(3), "time(7) fraction must be preserved");
-            }
-            try (Statement statement = connection.createStatement();
-                    ResultSet rows =
-                            statement.executeQuery(
-                                    "SELECT COUNT(*) FROM dbo.test_copy_sink WHERE EXTRA_DEFAULT_TEST = 'bulk-default'")) {
-                Assertions.assertTrue(rows.next());
-                Assertions.assertEquals(
-                        100, rows.getInt(1), "omitted destination column must use its default");
-            }
+            List<Column> temporalColumns =
+                    Arrays.asList(
+                            PhysicalColumn.of(
+                                    "OFFSET_VALUE",
+                                    BasicType.OFFSET_DATE_TIME_TYPE,
+                                    34L,
+                                    7,
+                                    false,
+                                    null,
+                                    null),
+                            PhysicalColumn.of(
+                                    "TIME_VALUE",
+                                    LocalTimeType.LOCAL_TIME_TYPE,
+                                    16L,
+                                    7,
+                                    false,
+                                    null,
+                                    null));
+            SqlserverBulkCopyBatchStatementExecutor executor =
+                    new SqlserverBulkCopyBatchStatementExecutor(
+                            "dbo." + BULK_COPY_TEMPORAL_SINK, temporalColumns);
+            executor.prepareStatements(connection);
+            executor.addToBatch(
+                    new SeaTunnelRow(
+                            new Object[] {
+                                OffsetDateTime.parse("2026-01-02T03:04:05.1234567+05:45"),
+                                LocalTime.parse("03:04:05.1234567")
+                            }));
+            executor.executeBatch();
+            connection.commit();
+            assertTemporalValues(
+                    BULK_COPY_TEMPORAL_SINK, "OFFSET_VALUE", "TIME_VALUE", "", 123456700);
         } finally {
-            // Restore exact source values even when seeding, execution, or assertions fail. Text
-            // CAST avoids losing fractions through java.sql.Time and isolates other templates.
-            try (PreparedStatement restore =
-                    connection.prepareStatement(
-                            "UPDATE dbo.source SET TIME_TEST = CAST(? AS TIME(7)) WHERE INT_IDENTITY_TEST = ?")) {
-                for (Map.Entry<Integer, String> original : originalTimes.entrySet()) {
-                    restore.setString(1, original.getValue());
-                    restore.setInt(2, original.getKey());
-                    restore.addBatch();
-                }
-                restore.executeBatch();
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("DROP TABLE IF EXISTS dbo." + BULK_COPY_TEMPORAL_SINK);
                 connection.commit();
             } catch (SQLException e) {
                 connection.rollback();
                 throw e;
-            } finally {
-                super.clearTable(SQLSERVER_SCHEMA, "test_copy_sink");
             }
         }
     }
@@ -382,6 +450,272 @@ public class JdbcSqlServerIT extends AbstractJdbcIT {
         }
 
         return Pair.of(fieldNames, rows);
+    }
+
+    /**
+     * Scale-zero null declarations split a batch into many round trips even though values are
+     * correct. Count server response packets instead of asserting a machine-dependent duration.
+     */
+    @Test
+    public void testNullableDecimalBatchRetainsScale() throws Exception {
+        String table = "dbo.decimal_batch_" + UUID.randomUUID().toString().replace("-", "");
+        connection.setAutoCommit(false);
+        try (Statement statement = connection.createStatement()) {
+            statement.execute(
+                    "CREATE TABLE "
+                            + table
+                            + " (id INT PRIMARY KEY, amount DECIMAL(20,4), fractional DECIMAL(38,38), over_scale DECIMAL(20,4), negative_scale DECIMAL(20,4))");
+            connection.commit();
+        }
+        TableSchema schema =
+                TableSchema.builder()
+                        .column(
+                                PhysicalColumn.builder()
+                                        .name("id")
+                                        .dataType(BasicType.INT_TYPE)
+                                        .nullable(false)
+                                        .build())
+                        .column(
+                                PhysicalColumn.builder()
+                                        .name("amount")
+                                        .dataType(new DecimalType(20, 4))
+                                        .sourceType("DECIMAL(20,4)")
+                                        .build())
+                        .column(
+                                PhysicalColumn.builder()
+                                        .name("fractional")
+                                        .dataType(new DecimalType(38, 38))
+                                        .sourceType("DECIMAL(38,38)")
+                                        .build())
+                        .column(
+                                PhysicalColumn.builder()
+                                        .name("over_scale")
+                                        .dataType(new DecimalType(76, 39))
+                                        .sourceType("DECIMAL(20,4)")
+                                        .build())
+                        .column(
+                                PhysicalColumn.builder()
+                                        .name("negative_scale")
+                                        .dataType(new DecimalType(76, -2))
+                                        .sourceType("NUMERIC(20,4)")
+                                        .build())
+                        .build();
+        String[] modes = {"insert", "merge", "fallback"};
+        for (int phase = 0; phase < modes.length; phase++) {
+            JdbcConnectionConfig connectionConfig = decimalBatchConnectionConfig();
+            SimpleJdbcConnectionProvider provider =
+                    new SimpleJdbcConnectionProvider(connectionConfig);
+            JdbcSinkConfig config =
+                    JdbcSinkConfig.builder()
+                            .jdbcConnectionConfig(connectionConfig)
+                            .database(connection.getCatalog())
+                            .table(table)
+                            .primaryKeys(
+                                    phase == 0
+                                            ? Collections.emptyList()
+                                            : Collections.singletonList("id"))
+                            .enableUpsert("merge".equals(modes[phase]))
+                            .build();
+            JdbcOutputFormat format =
+                    new JdbcOutputFormatBuilder(
+                                    new SqlServerDialect(), provider, config, schema, schema)
+                            .commitOnFlush(true)
+                            .build();
+            try (AutoCloseable cleanup = format::close) {
+                format.open();
+                long before = sqlServerResponsePacketCount(provider.getConnection());
+                for (int id = 1; id <= 1000; id++) {
+                    SeaTunnelRow row = decimalBatchRow(id, phase);
+                    // With upsert disabled, row kind chooses INSERT versus UPDATE.
+                    if (phase > 0) {
+                        row.setRowKind(RowKind.UPDATE_AFTER);
+                    }
+                    format.writeRecord(row);
+                }
+                format.flush();
+                long packets = sqlServerResponsePacketCount(provider.getConnection()) - before;
+                if (phase == 0) {
+                    Assertions.assertTrue(
+                            packets <= 80,
+                            "Ten decimal batches should not fragment at null transitions; response packets="
+                                    + packets);
+                }
+            }
+            try (Statement statement = connection.createStatement();
+                    ResultSet rows =
+                            statement.executeQuery(
+                                    "SELECT id,amount,fractional,over_scale,negative_scale FROM "
+                                            + table
+                                            + " ORDER BY id")) {
+                for (int id = 1; id <= 1000; id++) {
+                    Assertions.assertTrue(rows.next(), "Missing decimal row " + id);
+                    SeaTunnelRow expected = decimalBatchRow(id, phase);
+                    Assertions.assertEquals(id, rows.getInt(1));
+                    Assertions.assertEquals(expected.getField(1), rows.getBigDecimal(2));
+                    Assertions.assertEquals(expected.getField(2), rows.getBigDecimal(3));
+                    Assertions.assertNull(rows.getBigDecimal(4));
+                    Assertions.assertNull(rows.getBigDecimal(5));
+                }
+                Assertions.assertFalse(rows.next(), "Unexpected decimal rows");
+            }
+        }
+    }
+
+    /**
+     * Protects custom expression inference even when destination metadata is supplied to the
+     * builder. Generated decimal null typing must not change the accepted ISNULL fallback result.
+     */
+    @Test
+    public void testCustomSqlPreservesDecimalNullInference() throws Exception {
+        String table = "dbo.decimal_custom_" + UUID.randomUUID().toString().replace("-", "");
+        try (Statement statement = connection.createStatement()) {
+            statement.execute(
+                    "CREATE TABLE "
+                            + table
+                            + " (id INT PRIMARY KEY, formatted NVARCHAR(64), amount DECIMAL(20,4))");
+            connection.commit();
+        }
+        TableSchema schema =
+                TableSchema.builder()
+                        .column(
+                                PhysicalColumn.builder()
+                                        .name("id")
+                                        .dataType(BasicType.INT_TYPE)
+                                        .build())
+                        .column(
+                                PhysicalColumn.builder()
+                                        .name("amount")
+                                        .dataType(new DecimalType(20, 4))
+                                        .sourceType("DECIMAL(20,4)")
+                                        .build())
+                        .build();
+        JdbcConnectionConfig connectionConfig = decimalBatchConnectionConfig();
+        JdbcSinkConfig config =
+                JdbcSinkConfig.builder()
+                        .jdbcConnectionConfig(connectionConfig)
+                        .table(table)
+                        .simpleSql(
+                                "INSERT INTO "
+                                        + table
+                                        + " (id,formatted) VALUES (:id,ISNULL(:amount,'fallback'))")
+                        .build();
+        JdbcOutputFormat format =
+                new JdbcOutputFormatBuilder(
+                                new SqlServerDialect(),
+                                new SimpleJdbcConnectionProvider(connectionConfig),
+                                config,
+                                schema,
+                                schema)
+                        .commitOnFlush(true)
+                        .build();
+        try (AutoCloseable cleanup = format::close) {
+            format.open();
+            for (int id = 1; id <= 3; id++) {
+                format.writeRecord(new SeaTunnelRow(new Object[] {id, null}));
+            }
+            format.flush();
+        }
+        try (Statement statement = connection.createStatement();
+                ResultSet rows =
+                        statement.executeQuery(
+                                "SELECT id,formatted FROM " + table + " ORDER BY id")) {
+            for (int id = 1; id <= 3; id++) {
+                Assertions.assertTrue(rows.next());
+                Assertions.assertEquals(id, rows.getInt(1));
+                Assertions.assertEquals("fallback", rows.getString(2));
+            }
+            Assertions.assertFalse(rows.next());
+        }
+    }
+
+    /**
+     * Preserves accepted logical decimal null writes to DATE and unknown destination types. Only
+     * confirmed decimal destinations may receive the generated statement's scaled decimal null.
+     */
+    @Test
+    public void testGeneratedSqlPreservesNullForDifferentTargetType() throws Exception {
+        String table = "dbo.decimal_null_target_" + UUID.randomUUID().toString().replace("-", "");
+        try (Statement statement = connection.createStatement()) {
+            statement.execute(
+                    "CREATE TABLE "
+                            + table
+                            + " (id INT PRIMARY KEY, as_date DATE, unknown_date DATE)");
+            connection.commit();
+        }
+        TableSchema sourceSchema =
+                TableSchema.builder()
+                        .column(
+                                PhysicalColumn.builder()
+                                        .name("id")
+                                        .dataType(BasicType.INT_TYPE)
+                                        .build())
+                        .column(
+                                PhysicalColumn.builder()
+                                        .name("as_date")
+                                        .dataType(new DecimalType(20, 4))
+                                        .build())
+                        .column(
+                                PhysicalColumn.builder()
+                                        .name("unknown_date")
+                                        .dataType(new DecimalType(20, 4))
+                                        .build())
+                        .build();
+        TableSchema targetSchema =
+                TableSchema.builder()
+                        .column(
+                                PhysicalColumn.builder()
+                                        .name("id")
+                                        .dataType(BasicType.INT_TYPE)
+                                        .sourceType("INT")
+                                        .build())
+                        .column(
+                                PhysicalColumn.builder()
+                                        .name("as_date")
+                                        .dataType(LocalTimeType.LOCAL_DATE_TYPE)
+                                        .sourceType("DATE")
+                                        .build())
+                        .column(
+                                PhysicalColumn.builder()
+                                        .name("unknown_date")
+                                        .dataType(LocalTimeType.LOCAL_DATE_TYPE)
+                                        .build())
+                        .build();
+        JdbcConnectionConfig connectionConfig = decimalBatchConnectionConfig();
+        JdbcSinkConfig config =
+                JdbcSinkConfig.builder()
+                        .jdbcConnectionConfig(connectionConfig)
+                        .database(connection.getCatalog())
+                        .table(table)
+                        .enableUpsert(false)
+                        .build();
+        JdbcOutputFormat format =
+                new JdbcOutputFormatBuilder(
+                                new SqlServerDialect(),
+                                new SimpleJdbcConnectionProvider(connectionConfig),
+                                config,
+                                sourceSchema,
+                                targetSchema)
+                        .commitOnFlush(true)
+                        .build();
+        try (AutoCloseable cleanup = format::close) {
+            format.open();
+            for (int id = 1; id <= 3; id++) {
+                format.writeRecord(new SeaTunnelRow(new Object[] {id, null, null}));
+            }
+            format.flush();
+        }
+        try (Statement statement = connection.createStatement();
+                ResultSet rows =
+                        statement.executeQuery(
+                                "SELECT id,as_date,unknown_date FROM " + table + " ORDER BY id")) {
+            for (int id = 1; id <= 3; id++) {
+                Assertions.assertTrue(rows.next());
+                Assertions.assertEquals(id, rows.getInt(1));
+                Assertions.assertNull(rows.getDate(2));
+                Assertions.assertNull(rows.getDate(3));
+            }
+            Assertions.assertFalse(rows.next());
+        }
     }
 
     @Override
@@ -489,6 +823,223 @@ public class JdbcSqlServerIT extends AbstractJdbcIT {
         }
         sqlServerCatalog.close();
     }
+
+    /**
+     * SQL Server reports type names in lower case, for example {@code int} or {@code datetime2}.
+     * Under {@code tr-TR} and {@code az-AZ}, upper casing them with the default locale gave {@code
+     * İNT}, which matched no type, so reading the table from the catalog failed. The catalog is
+     * created under the locale too, so the URL is also parsed there.
+     */
+    @Test
+    public void testCatalogReadsColumnTypesUnderTurkishLocale() throws SQLException {
+        String tableName = "locale_type_source";
+        Locale[] saved = {
+            Locale.getDefault(),
+            Locale.getDefault(Locale.Category.FORMAT),
+            Locale.getDefault(Locale.Category.DISPLAY)
+        };
+        try (Statement statement = connection.createStatement()) {
+            statement.execute(
+                    "CREATE TABLE [dbo].["
+                            + tableName
+                            + "] ([c_int] int, [c_bigint] bigint, [c_datetime2] datetime2)");
+            // The shared connection does not auto commit, and the catalog reads the table
+            // through its own connection, which waits on an uncommitted CREATE TABLE.
+            connection.commit();
+            try {
+                for (Locale locale :
+                        new Locale[] {new Locale("tr", "TR"), new Locale("az", "AZ")}) {
+                    // Upper casing "i" gives a dotted capital I under these locales.
+                    Locale.setDefault(locale);
+                    try (SqlServerCatalog localeCatalog =
+                            new SqlServerCatalog(
+                                    "sqlserver",
+                                    jdbcCase.getUserName(),
+                                    jdbcCase.getPassword(),
+                                    SqlServerURLParser.parse(
+                                            jdbcCase.getJdbcUrl()
+                                                    .replace(HOST, dbServer.getHost())),
+                                    SQLSERVER_SCHEMA,
+                                    null)) {
+                        localeCatalog.open();
+                        TableSchema tableSchema =
+                                localeCatalog
+                                        .getTable(
+                                                TablePath.of(
+                                                        SQLSERVER_DATABASE,
+                                                        SQLSERVER_SCHEMA,
+                                                        tableName))
+                                        .getTableSchema();
+                        Assertions.assertEquals(
+                                BasicType.INT_TYPE,
+                                tableSchema.getColumn("c_int").getDataType(),
+                                locale.toString());
+                        Assertions.assertEquals(
+                                BasicType.LONG_TYPE,
+                                tableSchema.getColumn("c_bigint").getDataType(),
+                                locale.toString());
+                        Assertions.assertEquals(
+                                LocalTimeType.LOCAL_DATE_TIME_TYPE,
+                                tableSchema.getColumn("c_datetime2").getDataType(),
+                                locale.toString());
+                    }
+                }
+            } finally {
+                // The base locale first, because setting it overwrites both category defaults.
+                Locale.setDefault(saved[0]);
+                Locale.setDefault(Locale.Category.FORMAT, saved[1]);
+                Locale.setDefault(Locale.Category.DISPLAY, saved[2]);
+                statement.execute("DROP TABLE IF EXISTS [dbo].[" + tableName + "]");
+                connection.commit();
+            }
+        }
+    }
+
+    private void verifyBulkCopyWrite(
+            TestContainer container,
+            String configFile,
+            String offsetDateTime,
+            String time,
+            int expectedNanos)
+            throws Exception {
+        Map<Integer, String[]> originalTemporalValues = new LinkedHashMap<>();
+        try (Statement statement = connection.createStatement();
+                ResultSet rows =
+                        statement.executeQuery(
+                                "SELECT INT_IDENTITY_TEST, CAST(DATETIME2_TEST AS VARCHAR(27)), "
+                                        + "CAST(DATETIMEOFFSET_TEST AS VARCHAR(40)), "
+                                        + "CAST(TIME_TEST AS VARCHAR(16)) FROM dbo.source")) {
+            while (rows.next()) {
+                originalTemporalValues.put(
+                        rows.getInt(1),
+                        new String[] {rows.getString(2), rows.getString(3), rows.getString(4)});
+            }
+        }
+        super.clearTable(SQLSERVER_SCHEMA, "test_copy_sink");
+        try {
+            try (PreparedStatement seed =
+                    connection.prepareStatement(
+                            "UPDATE dbo.source SET DATETIME2_TEST = CAST(? AS DATETIME2(7)), "
+                                    + "DATETIMEOFFSET_TEST = CAST(? AS DATETIMEOFFSET(7)), "
+                                    + "TIME_TEST = CAST(? AS TIME(7))")) {
+                seed.setString(1, SPARK_COMPATIBLE_DATETIME2);
+                seed.setString(2, offsetDateTime);
+                seed.setString(3, time);
+                Assertions.assertEquals(100, seed.executeUpdate());
+                connection.commit();
+            }
+            Container.ExecResult result = container.executeJob(configFile);
+            Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
+            String[] fields = BULK_COPY_COLUMNS.split(", ");
+            Object[] expected;
+            try (Statement statement = connection.createStatement();
+                    ResultSet rows =
+                            statement.executeQuery(
+                                    "SELECT "
+                                            + BULK_COPY_COLUMNS
+                                            + " FROM dbo.source ORDER BY INT_IDENTITY_TEST")) {
+                expected = toArrayResult(rows, fields);
+            }
+            Assertions.assertEquals(100, expected.length, "source fixture must be populated");
+            Object[] actual;
+            try (Statement statement = connection.createStatement();
+                    ResultSet rows =
+                            statement.executeQuery(
+                                    "SELECT "
+                                            + BULK_COPY_COLUMNS
+                                            + " FROM dbo.test_copy_sink ORDER BY INT_IDENTITY_TEST")) {
+                actual = toArrayResult(rows, fields);
+            }
+            Assertions.assertArrayEquals(
+                    expected, actual, "bulk-copy target must preserve every selected value");
+            assertDateTime2Precision("test_copy_sink", " WHERE INT_IDENTITY_TEST = 1");
+            assertTemporalValues(
+                    "test_copy_sink",
+                    "DATETIMEOFFSET_TEST",
+                    "TIME_TEST",
+                    " WHERE INT_IDENTITY_TEST = 1",
+                    expectedNanos);
+            try (Statement statement = connection.createStatement();
+                    ResultSet rows =
+                            statement.executeQuery(
+                                    "SELECT COUNT(*) FROM dbo.test_copy_sink WHERE EXTRA_DEFAULT_TEST = 'bulk-default'")) {
+                Assertions.assertTrue(rows.next());
+                Assertions.assertEquals(
+                        100, rows.getInt(1), "omitted destination column must use its default");
+            }
+        } finally {
+            // Text CAST avoids losing fractions through JDBC temporal conversion and isolates other
+            // templates.
+            try (PreparedStatement restore =
+                    connection.prepareStatement(
+                            "UPDATE dbo.source SET DATETIME2_TEST = CAST(? AS DATETIME2(7)), "
+                                    + "DATETIMEOFFSET_TEST = CAST(? AS DATETIMEOFFSET(7)), "
+                                    + "TIME_TEST = CAST(? AS TIME(7)) WHERE INT_IDENTITY_TEST = ?")) {
+                for (Map.Entry<Integer, String[]> original : originalTemporalValues.entrySet()) {
+                    restore.setString(1, original.getValue()[0]);
+                    restore.setString(2, original.getValue()[1]);
+                    restore.setString(3, original.getValue()[2]);
+                    restore.setInt(4, original.getKey());
+                    restore.addBatch();
+                }
+                restore.executeBatch();
+                connection.commit();
+            } catch (SQLException e) {
+                connection.rollback();
+                throw e;
+            } finally {
+                super.clearTable(SQLSERVER_SCHEMA, "test_copy_sink");
+            }
+        }
+    }
+
+    private void assertDateTime2Precision(String table, String filter) throws SQLException {
+        try (Statement statement = connection.createStatement();
+                ResultSet rows =
+                        statement.executeQuery(
+                                "SELECT DATEPART(NANOSECOND, DATETIME2_TEST) FROM dbo."
+                                        + table
+                                        + filter)) {
+            Assertions.assertTrue(rows.next());
+            Assertions.assertEquals(
+                    247571000,
+                    rows.getInt(1),
+                    "datetime2 precision must remain representable by every tested engine");
+        }
+    }
+
+    private void assertTemporalValues(
+            String table,
+            String offsetDateTimeColumn,
+            String timeColumn,
+            String filter,
+            int expectedNanos)
+            throws SQLException {
+        try (Statement statement = connection.createStatement();
+                ResultSet rows =
+                        statement.executeQuery(
+                                "SELECT DATEPART(TZOFFSET, "
+                                        + offsetDateTimeColumn
+                                        + "), DATEPART(NANOSECOND, "
+                                        + offsetDateTimeColumn
+                                        + "), DATEPART(NANOSECOND, "
+                                        + timeColumn
+                                        + ") "
+                                        + "FROM dbo."
+                                        + table
+                                        + filter)) {
+            Assertions.assertTrue(rows.next());
+            assertTemporalValues(rows, expectedNanos);
+        }
+    }
+
+    private void assertTemporalValues(ResultSet rows, int expectedNanos) throws SQLException {
+        Assertions.assertEquals(345, rows.getInt(1), "non-hour offset must be preserved");
+        Assertions.assertEquals(
+                expectedNanos, rows.getInt(2), "datetimeoffset fraction must be preserved");
+        Assertions.assertEquals(expectedNanos, rows.getInt(3), "time fraction must be preserved");
+    }
+
     /**
      * Creates the destination for the bulk-copy fixture's selected SQL Server types.
      *
@@ -534,6 +1085,53 @@ public class JdbcSqlServerIT extends AbstractJdbcIT {
                         + ");";
         try (Statement statement = connection.createStatement()) {
             statement.execute(createSql);
+        }
+    }
+
+    private String createViewSql() {
+        return "CREATE OR ALTER VIEW "
+                + buildTableInfoWithSchema(SQLSERVER_SCHEMA, VIEW_SOURCE)
+                + " AS SELECT "
+                + String.join(", ", VIEW_COLUMNS)
+                + " FROM "
+                + buildTableInfoWithSchema(SQLSERVER_SCHEMA, SQLSERVER_SOURCE);
+    }
+
+    private JdbcConnectionConfig decimalBatchConnectionConfig() {
+        return JdbcConnectionConfig.builder()
+                .url(jdbcCase.getJdbcUrl().replace(HOST, dbServer.getHost()))
+                .driverName(DRIVER_CLASS)
+                .username(jdbcCase.getUserName())
+                .password(jdbcCase.getPassword())
+                .autoCommit(false)
+                .batchSize(100)
+                .batchIntervalMs(0)
+                .maxRetries(0)
+                .build();
+    }
+
+    /**
+     * Exercises independent null transitions, high-precision values and the supported scale limit.
+     */
+    private SeaTunnelRow decimalBatchRow(int id, int phase) {
+        BigDecimal amount = (id + phase) % 2 == 0 ? null : new BigDecimal("1234567890123456.1234");
+        if (amount != null && (id + phase) % 4 == 3) {
+            amount = amount.negate();
+        }
+        BigDecimal fractional = (id + phase) % 3 == 0 ? null : BigDecimal.valueOf(id + phase, 38);
+        return new SeaTunnelRow(new Object[] {id, amount, fractional, null, null});
+    }
+
+    /**
+     * The dedicated connection's response packets expose extra driver round trips without timing.
+     */
+    private long sqlServerResponsePacketCount(Connection writerConnection) throws SQLException {
+        try (Statement statement = writerConnection.createStatement();
+                ResultSet result =
+                        statement.executeQuery(
+                                "SELECT num_writes FROM sys.dm_exec_connections WHERE session_id=@@SPID")) {
+            Assertions.assertTrue(result.next(), "SQL Server connection statistics unavailable");
+            return result.getLong(1);
         }
     }
 }

@@ -29,10 +29,10 @@ import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Timestamp;
-import java.sql.Types;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
@@ -74,7 +74,8 @@ public class SqlserverBulkCopyBatchStatementExecutor
     /**
      * Buffers an INSERT after adapting SeaTunnel local temporal values to JDBC value types.
      *
-     * <p>OffsetDateTime values remain unchanged and use JDBC TIMESTAMP_WITH_TIMEZONE metadata.
+     * <p>OffsetDateTime values remain unchanged until SQL Server bulk copy adapts them to the
+     * driver's DATETIMEOFFSET value type.
      */
     @Override
     public void addToBatch(SeaTunnelRow record) throws SQLException {
@@ -125,7 +126,9 @@ public class SqlserverBulkCopyBatchStatementExecutor
                 bulkCopy.addColumnMapping(i + 1, columns.get(i).getName());
             }
             bulkCopy.configure(buffer.size());
-            bulkCopy.writeToServer(new MemoryBulkData(metadata, buffer));
+            bulkCopy.writeToServer(
+                    new MemoryBulkData(
+                            metadata, buffer, row -> adaptTimestampWithTimezone(row, bulkCopy)));
         }
         // Retain the batch if writing or closing fails so the JDBC owner can retry it.
         buffer.clear();
@@ -145,8 +148,8 @@ public class SqlserverBulkCopyBatchStatementExecutor
     /**
      * Copies selected destination metadata before closing the discovery statement and result set.
      *
-     * <p>Precision and scale remain destination-owned; TIMESTAMP_TZ uses the JDBC 4.2 type matching
-     * SeaTunnel's OffsetDateTime values instead of the vendor-specific value-object type.
+     * <p>Precision, scale, and vendor type remain destination-owned. DATETIMEOFFSET values are
+     * adapted at the driver boundary so this snapshot never retains a vendor object.
      */
     private List<ColumnMetadata> readColumnMetadata() throws SQLException {
         String selectedColumns =
@@ -162,12 +165,7 @@ public class SqlserverBulkCopyBatchStatementExecutor
                 snapshots.add(
                         new ColumnMetadata(
                                 sourceMetadata.getColumnName(index),
-                                // The vendor DATETIMEOFFSET code requires a vendor value object.
-                                // SeaTunnel supplies OffsetDateTime, whose JDBC 4.2 code is 2014.
-                                columns.get(index - 1).getDataType().getSqlType()
-                                                == SqlType.TIMESTAMP_TZ
-                                        ? Types.TIMESTAMP_WITH_TIMEZONE
-                                        : sourceMetadata.getColumnType(index),
+                                sourceMetadata.getColumnType(index),
                                 sourceMetadata.getPrecision(index),
                                 sourceMetadata.getScale(index)));
             }
@@ -177,6 +175,35 @@ public class SqlserverBulkCopyBatchStatementExecutor
 
     private static String quoteIdentifier(String name) {
         return "[" + name.replace("]", "]]") + "]";
+    }
+
+    /**
+     * Adapts only TIMESTAMP_TZ fields for the installed SQL Server driver.
+     *
+     * <p>The buffered row intentionally keeps SeaTunnel values so a reconnect can use a different
+     * driver class loader. Driver-specific DATETIMEOFFSET objects exist only for the transient
+     * bulk-copy call.
+     */
+    private Object[] adaptTimestampWithTimezone(Object[] sourceRow, SqlserverBulkCopyProxy bulkCopy)
+            throws SQLException {
+        Object[] driverRow = sourceRow;
+        for (int index = 0; index < columns.size(); index++) {
+            if (columns.get(index).getDataType().getSqlType() != SqlType.TIMESTAMP_TZ
+                    || sourceRow[index] == null) {
+                continue;
+            }
+            if (!(sourceRow[index] instanceof OffsetDateTime)) {
+                throw new SQLException(
+                        "Expected OffsetDateTime for SQL Server DATETIMEOFFSET column "
+                                + columns.get(index).getName(),
+                        "22005");
+            }
+            if (driverRow == sourceRow) {
+                driverRow = sourceRow.clone();
+            }
+            driverRow[index] = bulkCopy.toDateTimeOffset((OffsetDateTime) sourceRow[index]);
+        }
+        return driverRow;
     }
 
     /**
@@ -206,11 +233,14 @@ public class SqlserverBulkCopyBatchStatementExecutor
     static class MemoryBulkData implements SqlserverBulkCopyProxy.BulkData {
         private final List<ColumnMetadata> metadata;
         private final Iterator<Object[]> iterator;
+        private final RowAdapter rowAdapter;
         private Object[] current;
+        private Object[] driverRow;
 
-        MemoryBulkData(List<ColumnMetadata> metadata, List<Object[]> rows) {
+        MemoryBulkData(List<ColumnMetadata> metadata, List<Object[]> rows, RowAdapter rowAdapter) {
             this.metadata = metadata;
             this.iterator = rows.iterator();
+            this.rowAdapter = rowAdapter;
         }
 
         @Override
@@ -223,8 +253,11 @@ public class SqlserverBulkCopyBatchStatementExecutor
         }
 
         @Override
-        public Object[] getRowData() {
-            return current;
+        public Object[] getRowData() throws SQLException {
+            if (driverRow == null) {
+                driverRow = rowAdapter.adapt(current);
+            }
+            return driverRow;
         }
 
         @Override
@@ -233,7 +266,26 @@ public class SqlserverBulkCopyBatchStatementExecutor
                 return false;
             }
             current = iterator.next();
+            driverRow = null;
             return true;
+        }
+
+        /**
+         * Preserves buffered rows for replay after a failed bulk write.
+         *
+         * <p>Adapters must not mutate retained source values because a reconnect can replay the
+         * same row through a different driver classloader.
+         */
+        @FunctionalInterface
+        interface RowAdapter {
+            /**
+             * Converts the buffered row for one bulk-copy iteration.
+             *
+             * @param sourceRow buffered row that must remain reusable after a failed write
+             * @return driver row for the current bulk-copy iteration
+             * @throws SQLException if a driver-specific value cannot be created
+             */
+            Object[] adapt(Object[] sourceRow) throws SQLException;
         }
 
         @Override

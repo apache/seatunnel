@@ -21,6 +21,8 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.OffsetDateTime;
 import java.util.Set;
 
 /**
@@ -34,6 +36,7 @@ final class SqlserverBulkCopyProxy implements AutoCloseable {
     private final Object bulkCopy;
     private final Class<?> bulkDataType;
     private final ClassLoader driverClassLoader;
+    private Method dateTimeOffsetValueOf;
 
     SqlserverBulkCopyProxy(Connection connection) throws SQLException {
         try {
@@ -59,6 +62,31 @@ final class SqlserverBulkCopyProxy implements AutoCloseable {
 
     void addColumnMapping(int ordinal, String name) throws SQLException {
         invoke("addColumnMapping", new Class<?>[] {int.class, String.class}, ordinal, name);
+    }
+
+    /**
+     * Creates the installed driver's DATETIMEOFFSET value without adding its type to connector
+     * APIs.
+     *
+     * <p>SQLServerBulkCopy handles the vendor type without the JVM default-time-zone adjustment in
+     * its JDBC 4.2 TIMESTAMP_WITH_TIMEZONE path.
+     */
+    Object toDateTimeOffset(OffsetDateTime value) throws SQLException {
+        try {
+            Method valueOf = dateTimeOffsetValueOf;
+            if (valueOf == null) {
+                Class<?> dateTimeOffsetType =
+                        Class.forName("microsoft.sql.DateTimeOffset", true, driverClassLoader);
+                valueOf = dateTimeOffsetType.getMethod("valueOf", Timestamp.class, int.class);
+                dateTimeOffsetValueOf = valueOf;
+            }
+            return valueOf.invoke(
+                    null,
+                    Timestamp.from(value.toInstant()),
+                    value.getOffset().getTotalSeconds() / 60);
+        } catch (ReflectiveOperationException e) {
+            throw failure(e);
+        }
     }
 
     /**
@@ -195,7 +223,7 @@ final class SqlserverBulkCopyProxy implements AutoCloseable {
 
         int getScale(int column);
 
-        Object[] getRowData();
+        Object[] getRowData() throws SQLException;
 
         boolean next();
     }

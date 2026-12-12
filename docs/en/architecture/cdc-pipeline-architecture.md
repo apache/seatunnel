@@ -195,7 +195,7 @@ CDC sinks need a clear contract for update and delete handling. When reviewing o
 Related docs:
 
 - [Sink Architecture](./api-design/sink-architecture.md)
-- connector-specific sink pages under [Sink Connectors](../connectors/sink)
+- connector-specific sink pages under [Sink Connectors](../connectors/sink-overview.md)
 
 ## Operational Concerns
 

@@ -33,6 +33,7 @@ import com.microsoft.sqlserver.jdbc.ISQLServerBulkData;
 import com.microsoft.sqlserver.jdbc.SQLServerBulkCopy;
 import com.microsoft.sqlserver.jdbc.SQLServerBulkCopyOptions;
 import com.microsoft.sqlserver.jdbc.SQLServerConnection;
+import microsoft.sql.DateTimeOffset;
 
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
@@ -47,6 +48,8 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+
+import static microsoft.sql.Types.DATETIMEOFFSET;
 
 /**
  * Covers selected-column metadata, transaction ownership, and failed-batch replay safety.
@@ -164,7 +167,7 @@ class SqlserverBulkCopyBatchStatementExecutorTest {
     }
 
     @Test
-    void testOffsetDateTimeUsesJdbc42MetadataAndDestinationScale() throws Exception {
+    void testOffsetDateTimeUsesDriverMetadataAndDestinationScale() throws Exception {
         SQLServerConnection connection = Mockito.mock(SQLServerConnection.class);
         Statement statement = Mockito.mock(Statement.class);
         ResultSet result = Mockito.mock(ResultSet.class);
@@ -187,14 +190,17 @@ class SqlserverBulkCopyBatchStatementExecutorTest {
                                                     ISQLServerBulkData data =
                                                             invocation.getArgument(0);
                                                     Assertions.assertEquals(
-                                                            Types.TIMESTAMP_WITH_TIMEZONE,
-                                                            data.getColumnType(1));
+                                                            DATETIMEOFFSET, data.getColumnType(1));
                                                     Assertions.assertEquals(
                                                             34, data.getPrecision(1));
                                                     Assertions.assertEquals(7, data.getScale(1));
                                                     Assertions.assertTrue(data.next());
+                                                    DateTimeOffset driverValue =
+                                                            Assertions.assertInstanceOf(
+                                                                    DateTimeOffset.class,
+                                                                    data.getRowData()[0]);
                                                     Assertions.assertEquals(
-                                                            value, data.getRowData()[0]);
+                                                            value, driverValue.getOffsetDateTime());
                                                     Assertions.assertFalse(data.next());
                                                     observed.incrementAndGet();
                                                     return null;

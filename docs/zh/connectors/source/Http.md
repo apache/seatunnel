@@ -51,7 +51,7 @@ import ChangeLog from '../changelog/connector-http.md';
 | pageing.cursor_response_field | String  | 否       | -           | 此参数指定从中检索游标的响应字段。                                                                                            |
 | content_field                  | String  | 否       | -           | 此参数可以获取一些 json 数据。如果您只需要 'book' 部分的数据，配置 `content_field = "$.store.book.*"`。                                              |
 | format                        | String  | 否       | text        | 上游数据的格式，支持 `json` `text` `binary`，默认为 `text`。当设置为 `binary` 时，响应体作为原始字节处理，用于下载文件（PDF、图片、ZIP 等）。                                     |
-| binary_chunk_size             | Long    | 否       | 10485760    | 当 `format = binary` 时的分片大小（字节）。大文件会被拆分为多行。默认 10MB。仅在 BATCH 模式下生效。                                                                             |
+| binary_chunk_size             | Long    | 否       | 10485760    | 当 `format = binary` 时的分片大小（字节）。大文件会被拆分为多行。默认 10MB。仅在 BATCH 模式下生效。 必须在 `1` 到 `2147483647` 之间，无效值会在初始化时被拒绝。请根据 Worker 堆内存选择大小。 |
 | method                        | String  | 否       | get         | Http 请求方法，仅支持 GET、POST 方法。                                                                                                                              |
 | headers                       | Map     | 否       | -           | Http 头信息。                                                                                                                                                                     |
 | params                        | Map     | 否       | -           | Http 参数。                                                                                                                                                                      |
@@ -216,7 +216,7 @@ source {
 sink {
   LocalFile {
     path = "/tmp/download"
-    file_format = "binary"
+    file_format_type = "binary"
   }
 }
 ```
@@ -502,11 +502,29 @@ source {
 - 任务配置请参考此链接 [http_jsonpath_to_assert.conf](../../../../seatunnel-e2e/seatunnel-connector-v2-e2e/connector-http-e2e/src/test/resources/http_jsonpath_to_assert.conf)。
 
 ### pageing
+
+成功响应的响应体为空（包括 HTTP 204）时不会输出数据行，但仍会更新分页状态。`total_page_size` 为正数时，`PageNumber` 分页会继续读取中间空页之后的页面，并在配置的最后一页停止。总页数未知（`total_page_size = 0`）时，空响应会结束分页。在 `Cursor` 模式下，空响应不包含下一页游标，因此会结束分页。
+
 当前支持的分页类型是 `PageNumber` 和 `Cursor`。
 如果您需要使用分页，您需要配置 `pageing`。默认分页类型是 `PageNumber`。
 
 
+#### 多行响应分页
+
+`enable_multi_lines = true` 且页码分页未指定 `pageing.total_page_size` 时，
+会将整个 HTTP 响应实际输出的记录总数与 `pageing.batch_size` 比较，
+统计发生在 `content_field` 或 `json_field` 提取之后。分页响应中的空白分隔行会被忽略。
+满页继续读取，短页或空页结束；显式总页数仍决定结束位置，包括短页或空页。
+游标分页使用响应最后一个非空白行中的游标，并在完整响应处理后与请求使用的游标比较一次。
+同一响应内重复出现相同游标不会提前终止；最终游标缺失、为空或与请求游标相同时结束。
+非多行响应的非空响应体仍使用原有的 JSON 大小计算方式。
+空响应体的分页处理也适用于 `enable_multi_lines = false`。
+
+
 #### 1. PageNumber
+
+在 `PageNumber` 分页中，省略 `page_field` 时使用 `page`。请在 `params`、`headers` 或 `body` 中配置该字段，或设置 `keep_page_param_as_http_param = true` 将其自动加入 `params`。显式设置 `page_field` 会覆盖该默认值。`Cursor` 分页默认不会添加页码字段。
+
 使用 `PageNumber` 分页时，您可以在 HTTP 请求的不同部分包含页面参数：
 
 - **在 URL 参数中**：将页面参数添加到 `params` 部分
@@ -720,6 +738,73 @@ source {
 }
 
 ```
+
+## 流处理模式
+
+在 `STREAMING` 任务中，连接器会以固定间隔轮询配置的 URL，使 Source 表现为持续运行的拉取任务。
+`poll_interval_millis` 控制两次请求之间的间隔；`retry`、`retry_backoff_multiplier_ms`、`retry_backoff_max_ms`
+共同决定遇到 `IOException` 时的重试行为。
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "STREAMING"
+  checkpoint.interval = 60000
+}
+
+source {
+  Http {
+    url = "https://api.example.com/events"
+    method = "GET"
+    format = "json"
+    poll_interval_millis = 5000
+    retry = 3
+    retry_backoff_multiplier_ms = 200
+    retry_backoff_max_ms = 5000
+    schema = {
+      fields {
+        id = string
+        type = string
+        timestamp = string
+      }
+    }
+  }
+}
+
+sink {
+  Console {}
+}
+```
+
+## 常见问题
+
+### 如何通过 HTTP 下载二进制文件（PDF、图片、ZIP）？
+
+将 `format` 设置为 `binary`。响应体会按 `binary_chunk_size` 字节（默认 10 MiB）切分，并以
+`(data: bytes, relativePath: string, partIndex: long)` 三列的形式输出。在 BATCH 模式下配合 `LocalFile`
+接收端即可写入磁盘。
+
+### 如何让分页字段作为 URL 参数传递？
+
+将 `keep_page_param_as_http_param` 设置为 `true`，连接器会把分页字段写入 `params`，作为查询串参数出现在每次
+请求中。设置为 `false` 时，连接器只会更新 `headers`、`params`、`body` 中已存在的键或 `${page}` 占位符。
+
+### `use_placeholder_replacement` 的实际作用是什么？
+
+为 `true` 时，连接器会在 headers、params 和 body 中识别 `${page}` 和 `${cursor}` 占位符并替换为真实值，
+也支持带前缀/后缀的形式（如 `"10${page}"` 在 `page=5` 时变为 `"105"`）。为 `false` 时，仅按键名替换：
+分页字段必须已经作为键存在于目标 map 中。
+
+### 为什么 `method = POST` 且没有设置 `body` 时请求体看起来是空的？
+
+`keep_params_as_form = false` 时默认走非表单分支，会将 `body` 序列化为 JSON。当未配置 `body` 时，连接器仍
+会发送 JSON 对象 `{}` 作为请求体，因此 HTTP 服务端能收到合法的 JSON 负载。如需切换到表单分支，可将
+`keep_params_as_form` 设为 `true`（并按需设置 `Content-Type: application/x-www-form-urlencoded`）。
+
+### 如何限制重试并放慢重连节奏？
+
+`retry` 用于设置 `IOException` 时的最大重试次数；`retry_backoff_multiplier_ms`（默认 `100`）是退避基准
+（毫秒）；`retry_backoff_max_ms`（默认 `10000`）用于限制最大退避，避免误配置导致任务长时间等待。
 
 ## 变更日志
 
