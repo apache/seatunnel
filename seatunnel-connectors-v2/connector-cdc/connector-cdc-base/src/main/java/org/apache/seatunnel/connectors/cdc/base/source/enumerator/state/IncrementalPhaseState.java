@@ -57,12 +57,15 @@ public class IncrementalPhaseState implements PendingSplitsState {
     /** Whether {@link #assignedTables} was recorded in this checkpoint */
     private final boolean assignedTablesCheckpointed;
 
+    /** Next split index for newly created incremental splits */
+    private final int nextSplitIndex;
+
     public IncrementalPhaseState() {
-        this(null, null, false, Collections.emptyList(), Collections.emptySet(), false);
+        this(null, null, false, Collections.emptyList(), Collections.emptySet(), false, 0);
     }
 
     public IncrementalPhaseState(Offset startupOffset) {
-        this(startupOffset, null, false, Collections.emptyList(), Collections.emptySet(), false);
+        this(startupOffset, null, false, Collections.emptyList(), Collections.emptySet(), false, 0);
     }
 
     public IncrementalPhaseState(Offset startupOffset, Offset stopOffset) {
@@ -72,7 +75,8 @@ public class IncrementalPhaseState implements PendingSplitsState {
                 false,
                 Collections.emptyList(),
                 Collections.emptySet(),
-                false);
+                false,
+                0);
     }
 
     public IncrementalPhaseState(Offset startupOffset, Offset stopOffset, boolean splitAssigned) {
@@ -82,7 +86,8 @@ public class IncrementalPhaseState implements PendingSplitsState {
                 splitAssigned,
                 Collections.emptyList(),
                 Collections.emptySet(),
-                false);
+                false,
+                0);
     }
 
     public IncrementalPhaseState(
@@ -96,7 +101,8 @@ public class IncrementalPhaseState implements PendingSplitsState {
                 splitAssigned,
                 remainingSplits,
                 Collections.emptySet(),
-                false);
+                false,
+                0);
     }
 
     public IncrementalPhaseState(
@@ -105,7 +111,24 @@ public class IncrementalPhaseState implements PendingSplitsState {
             boolean splitAssigned,
             List<IncrementalSplit> remainingSplits,
             Set<TableId> assignedTables) {
-        this(startupOffset, stopOffset, splitAssigned, remainingSplits, assignedTables, true);
+        this(startupOffset, stopOffset, splitAssigned, remainingSplits, assignedTables, true, 0);
+    }
+
+    public IncrementalPhaseState(
+            Offset startupOffset,
+            Offset stopOffset,
+            boolean splitAssigned,
+            List<IncrementalSplit> remainingSplits,
+            Set<TableId> assignedTables,
+            int nextSplitIndex) {
+        this(
+                startupOffset,
+                stopOffset,
+                splitAssigned,
+                remainingSplits,
+                assignedTables,
+                true,
+                nextSplitIndex);
     }
 
     private IncrementalPhaseState(
@@ -114,7 +137,8 @@ public class IncrementalPhaseState implements PendingSplitsState {
             boolean splitAssigned,
             List<IncrementalSplit> remainingSplits,
             Set<TableId> assignedTables,
-            boolean assignedTablesCheckpointed) {
+            boolean assignedTablesCheckpointed,
+            int nextSplitIndex) {
         this.startupOffset = startupOffset;
         this.stopOffset = stopOffset;
         this.splitAssigned = splitAssigned;
@@ -127,6 +151,7 @@ public class IncrementalPhaseState implements PendingSplitsState {
                         ? Collections.emptySet()
                         : Collections.unmodifiableSet(new LinkedHashSet<>(assignedTables));
         this.assignedTablesCheckpointed = assignedTablesCheckpointed;
+        this.nextSplitIndex = Math.max(0, nextSplitIndex);
     }
 
     private Object readResolve() {
@@ -136,6 +161,7 @@ public class IncrementalPhaseState implements PendingSplitsState {
                 splitAssigned,
                 remainingSplits,
                 assignedTables,
-                assignedTablesCheckpointed);
+                assignedTablesCheckpointed,
+                nextSplitIndex);
     }
 }
