@@ -452,6 +452,14 @@ public class ClusterFaultToleranceIT {
         slots.setDynamicSlot(false);
         slots.setSlotNum(10);
         slots.setAllocateStrategy(AllocateStrategy.SLOT_RATIO);
+        if (stallAfterRestore) {
+            CheckpointConfig diagnostics = new CheckpointConfig();
+            diagnostics.setStorage(
+                    seaTunnelConfig.getEngineConfig().getCheckpointConfig().getStorage());
+            seaTunnelConfig.getEngineConfig().setCheckpointConfig(diagnostics);
+            diagnostics.setRestoreProgressFailFast(true);
+            diagnostics.setRestoreProgressTimeout(30_000L);
+        }
         try {
             node1 = SeaTunnelServerStarter.createHazelcastInstance(seaTunnelConfig);
 
@@ -527,19 +535,14 @@ public class ClusterFaultToleranceIT {
                             .map(PhysicalVertex::getCurrentExecutionAddress)
                             .anyMatch(workerToRemove::equals),
                     "The worker being shut down must host a task in the pipeline under test");
-            // Change only this job's coordinator config. Delaying its first post-restore barrier
-            // creates a deterministic stall without blocking tasks or relaxing data assertions.
-            CheckpointConfig checkpointConfig =
-                    ReflectionUtils.getField(coordinator, "coordinatorConfig")
-                            .map(CheckpointConfig.class::cast)
-                            .orElseThrow(
-                                    () ->
-                                            new AssertionError(
-                                                    "Missing coordinator checkpoint config"));
-            checkpointConfig.setRestoreProgressFailFast(true);
-            checkpointConfig.setRestoreProgressTimeout(stallAfterRestore ? 30_000L : 60_000L);
             if (stallAfterRestore) {
-                checkpointConfig.setCheckpointInterval(120_000L);
+                // Inject only the post-start barrier delay after the first real commit.
+                // Both diagnostic options came from the public server config before startup.
+                ReflectionUtils.getField(coordinator, "coordinatorConfig")
+                        .map(CheckpointConfig.class::cast)
+                        .orElseThrow(
+                                () -> new AssertionError("Missing coordinator checkpoint config"))
+                        .setCheckpointInterval(120_000L);
             }
 
             Thread.sleep(5000);

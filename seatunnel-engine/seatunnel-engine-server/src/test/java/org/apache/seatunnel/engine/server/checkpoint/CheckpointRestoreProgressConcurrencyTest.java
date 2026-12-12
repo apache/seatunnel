@@ -512,6 +512,10 @@ class CheckpointRestoreProgressConcurrencyTest {
         assertEquals(expected, coordinatorFuture().join().getCheckpointCoordinatorStatus());
         assertTrue(pending.isEmpty());
         verify(pipeline, times(failFast ? 1 : 0)).handleCheckpointError();
+        verify(storage, times(1)).storeCheckPoint(any());
+        assertTrue(coordinator.isEndOfSavePoint());
+        assertEquals(failFast, checkpoint.isRestored());
+        assertEquals(!failFast, coordinator.isCompleted());
         verify(manager, times(failFast ? 0 : 1)).sendOperationToMemberNode(any());
     }
 

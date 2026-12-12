@@ -155,9 +155,11 @@ The minimum pause (in milliseconds) between consecutive checkpoints. This ensure
 
 **restore-progress-timeout**
 
-The timeout (in milliseconds) used to diagnose a restored pipeline that does not regain checkpoint progress. The default is `0`, which derives the timeout from `interval + timeout`. Set a positive value of at least `10` to use an explicit timeout.
+The default `0` uses the job's effective checkpoint interval plus its checkpoint timeout, including job overrides. An explicit server value of at least 10 ms overrides this calculation for every job. Size it for the slowest job before enabling fail-fast. A value shorter than a job's checkpoint cycle can fail a healthy restore.
 
-The timeout applies independently to two phases: waiting for all tasks to become ready, then waiting for the first completed checkpoint. Readiness starts a new full timeout window, so the total time from restore to diagnosis can approach twice this value. Before enabling fail-fast, size this value for the worst-case state restore duration as well as checkpoint completion. Warning-only mode emits one diagnosis per restore; it is not a periodic alert.
+Initial submission does not start this timer. On recovery, the first window can include the retry delay, slot allocation, deployment and state restore. When tasks become ready a fresh full window starts for the first completed checkpoint. If the tasks are already running after a master switch, only the checkpoint window applies.
+
+Search the master log for `Restore readiness stalled` or `Post-restore checkpoint progress stalled` and match the pipeline and job IDs. Warning mode reports once per restore.
 
 **restore-progress-fail-fast**
 

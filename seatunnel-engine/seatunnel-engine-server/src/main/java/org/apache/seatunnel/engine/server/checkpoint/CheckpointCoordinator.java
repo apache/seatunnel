@@ -203,7 +203,7 @@ public class CheckpointCoordinator {
 
     private final CheckpointMonitorService checkpointMonitorService;
 
-    /** Timestamp of the latest restore that resumed this pipeline into RUNNING. */
+    /** Start of the latest restore window, possibly before the tasks are ready. */
     @Getter private final AtomicLong lastRestoreTimestamp = new AtomicLong(0);
 
     /** Timestamp when all tasks became READY_START after the latest restore. */
@@ -1489,6 +1489,9 @@ public class CheckpointCoordinator {
         CompletableFuture<CheckpointCoordinatorState> completionFuture;
         synchronized (restoreProgressLock) {
             completionFuture = checkpointCoordinatorFuture;
+            if (completionFuture.isDone() || shutdown) {
+                return;
+            }
         }
         LOG.debug(
                 "pending checkpoint completed, job id: {}, pipeline id: {}, checkpoint id: {}, "
@@ -1501,7 +1504,6 @@ public class CheckpointCoordinator {
                 completedCheckpoint.getCheckpointTimestamp(),
                 completedCheckpoint.getCompletedTimestamp());
         final long checkpointId = completedCheckpoint.getCheckpointId();
-        completedCheckpointIds.addLast(String.valueOf(completedCheckpoint.getCheckpointId()));
         try {
             if (completedCheckpoint.getCheckpointType().notCompletedCheckpoint()) {
                 byte[] states = serializer.serialize(completedCheckpoint);
@@ -1513,6 +1515,7 @@ public class CheckpointCoordinator {
                                 .states(states)
                                 .build());
             }
+            completedCheckpointIds.addLast(String.valueOf(checkpointId));
             if (completedCheckpointIds.size()
                                     % coordinatorConfig.getStorage().getMaxRetainedCheckpoints()
                             == 0
@@ -1543,8 +1546,13 @@ public class CheckpointCoordinator {
             // Claim progress after storage, atomically with timeout failure, before notifying
             // tasks.
             if (completionFuture.isDone() || shutdown) {
+                if (completedCheckpoint.getCheckpointType().notCompletedCheckpoint()) {
+                    // A durable savepoint from a failed lifecycle is only a recovery point.
+                    completedCheckpoint.setRestored(true);
+                    latestCompletedCheckpoint = completedCheckpoint;
+                }
                 LOG.info(
-                        "Skip publishing stored checkpoint completion because its coordinator "
+                        "Skip notifying tasks because the checkpoint coordinator "
                                 + "lifecycle has already ended, job id: {}, pipeline id: {}, "
                                 + "checkpoint id: {}, completion future done: {}, shutdown: {}",
                         completedCheckpoint.getJobId(),
