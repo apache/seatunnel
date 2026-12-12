@@ -38,6 +38,7 @@
         <module>connector-fake</module>
         <module>connector-http</module>
         <module>connector-jdbc</module>
+        <module>connector-sqlserver-change-tracking</module>
         <module>connector-kafka</module>
         <module>connector-pulsar</module>
         <module>connector-socket</module>
