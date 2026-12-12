@@ -33,7 +33,9 @@ import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
+import com.hazelcast.internal.services.MembershipServiceEvent;
 import com.hazelcast.map.IMap;
 
 import java.util.ArrayList;
@@ -269,6 +271,45 @@ public class FixSlotResourceTest extends AbstractSeaTunnelServerTest<FixSlotReso
                 slotService.releaseSlot(finishedJobId, orphan);
             }
             runningJobInfo.remove(runningJobId);
+        }
+    }
+
+    @Test
+    public void testLateReclaimFailureDoesNotRetryOnReplacementWorker() {
+        SlotService service = server.getSlotService();
+        await().atMost(20, TimeUnit.SECONDS)
+                .until(() -> service.getWorkerProfile().getAssignedSlots().length == 0);
+        long jobId = System.currentTimeMillis();
+        SlotProfile orphan = service.requestSlot(jobId, new ResourceProfile()).getSlotProfile();
+        Assertions.assertNotNull(orphan);
+        CompletableFuture<Void> lateRelease = new CompletableFuture<>();
+        AtomicInteger attempts = new AtomicInteger();
+        StandaloneResourceManager manager =
+                new StandaloneResourceManager(nodeEngine, new EngineConfig()) {
+                    @Override
+                    public CompletableFuture<Void> releaseResource(long owner, SlotProfile slot) {
+                        attempts.incrementAndGet();
+                        return lateRelease;
+                    }
+                };
+        try {
+            WorkerProfile profile = service.getWorkerProfile();
+            manager.heartbeat(profile);
+            Assertions.assertEquals(1, attempts.get());
+            MembershipServiceEvent departure =
+                    Mockito.mock(MembershipServiceEvent.class, Mockito.RETURNS_DEEP_STUBS);
+            Mockito.when(departure.getMember().getAddress()).thenReturn(profile.getAddress());
+            manager.memberRemoved(departure);
+
+            // A new registration at this address has already completed its own reconciliation.
+            manager.getRegisterWorker().put(profile.getAddress(), profile);
+            lateRelease.completeExceptionally(new IllegalStateException("old worker departed"));
+            manager.heartbeat(profile);
+            Assertions.assertEquals(
+                    1, attempts.get(), "The old attempt must not requeue this address");
+            Assertions.assertTrue(isAssigned(service, orphan));
+        } finally {
+            service.releaseSlot(jobId, orphan);
         }
     }
 

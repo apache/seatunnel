@@ -49,9 +49,9 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 
@@ -62,8 +62,8 @@ public abstract class AbstractResourceManager implements ResourceManager {
 
     @Getter public final ConcurrentMap<Address, WorkerProfile> registerWorker;
 
-    // Workers whose slots of finished jobs are not reclaimed yet; retried on their next heartbeat.
-    private final Set<Address> workersToReclaim = ConcurrentHashMap.newKeySet();
+    // Each registration owns its retry flag. A detached callback can only set its old flag.
+    private final ConcurrentMap<Address, AtomicBoolean> reclaimPending = new ConcurrentHashMap<>();
 
     protected final NodeEngine nodeEngine;
 
@@ -187,7 +187,7 @@ public abstract class AbstractResourceManager implements ResourceManager {
                         + "Node Address: "
                         + event.getMember().getAddress());
         registerWorker.remove(event.getMember().getAddress());
-        workersToReclaim.remove(event.getMember().getAddress());
+        reclaimPending.remove(event.getMember().getAddress());
     }
 
     @Override
@@ -339,12 +339,13 @@ public abstract class AbstractResourceManager implements ResourceManager {
         registerWorker.put(workerProfile.getAddress(), workerProfile);
 
         this.updateWorkerLoad(workerProfile);
-        if (newWorker) {
-            workersToReclaim.add(workerProfile.getAddress());
-        }
-        // Removed before running, so overlapping heartbeats cannot reclaim the same worker twice.
-        if (workersToReclaim.remove(workerProfile.getAddress())) {
-            releaseSlotsOfFinishedJobs(workerProfile);
+        AtomicBoolean pending =
+                newWorker
+                        ? reclaimPending.computeIfAbsent(
+                                workerProfile.getAddress(), ignored -> new AtomicBoolean(true))
+                        : reclaimPending.get(workerProfile.getAddress());
+        if (pending != null && pending.compareAndSet(true, false)) {
+            releaseSlotsOfFinishedJobs(workerProfile, pending);
         }
     }
 
@@ -361,11 +362,12 @@ public abstract class AbstractResourceManager implements ResourceManager {
      * Each attempt uses the slots, owners and sequences that heartbeat reports, so a slot that was
      * released and reassigned to a running job in between is kept.
      */
-    private void releaseSlotsOfFinishedJobs(WorkerProfile workerProfile) {
+    private void releaseSlotsOfFinishedJobs(WorkerProfile workerProfile, AtomicBoolean pending) {
         Address worker = workerProfile.getAddress();
         List<CompletableFuture<Void>> releases = new ArrayList<>();
         try {
             if (workerProfile.getAssignedSlots() == null) {
+                reclaimPending.remove(worker, pending);
                 return;
             }
             IMap<Long, ?> runningJobInfo =
@@ -381,7 +383,7 @@ public abstract class AbstractResourceManager implements ResourceManager {
             }
         } catch (Exception e) {
             log.warn("Reclaim slots on worker " + worker + " failed, retry on next heartbeat", e);
-            workersToReclaim.add(worker);
+            pending.set(true);
             return;
         }
         CompletableFuture.allOf(releases.toArray(new CompletableFuture[0]))
@@ -393,7 +395,9 @@ public abstract class AbstractResourceManager implements ResourceManager {
                                                 + worker
                                                 + " failed, retry on next heartbeat",
                                         e);
-                                workersToReclaim.add(worker);
+                                pending.set(true);
+                            } else {
+                                reclaimPending.remove(worker, pending);
                             }
                         });
     }
