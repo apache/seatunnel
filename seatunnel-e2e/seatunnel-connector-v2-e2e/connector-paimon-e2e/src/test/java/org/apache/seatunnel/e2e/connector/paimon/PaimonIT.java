@@ -19,6 +19,8 @@ package org.apache.seatunnel.e2e.connector.paimon;
 
 import org.apache.seatunnel.common.utils.FileUtils;
 import org.apache.seatunnel.connectors.seatunnel.paimon.config.PaimonBaseOptions;
+import org.apache.seatunnel.connectors.seatunnel.paimon.source.PaimonSourceSplit;
+import org.apache.seatunnel.connectors.seatunnel.paimon.source.PaimonSourceSplitGenerator;
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.apache.seatunnel.e2e.common.container.ContainerExtendedFactory;
@@ -34,6 +36,7 @@ import org.apache.paimon.catalog.Catalog;
 import org.apache.paimon.catalog.CatalogContext;
 import org.apache.paimon.catalog.CatalogFactory;
 import org.apache.paimon.catalog.Identifier;
+import org.apache.paimon.data.GenericRow;
 import org.apache.paimon.data.InternalRow;
 import org.apache.paimon.fs.FileIO;
 import org.apache.paimon.fs.ResolvingFileIO;
@@ -43,11 +46,16 @@ import org.apache.paimon.privilege.PrivilegeType;
 import org.apache.paimon.privilege.PrivilegedCatalog;
 import org.apache.paimon.reader.RecordReader;
 import org.apache.paimon.reader.RecordReaderIterator;
+import org.apache.paimon.schema.Schema;
 import org.apache.paimon.table.FileStoreTable;
 import org.apache.paimon.table.Table;
+import org.apache.paimon.table.sink.BatchTableCommit;
+import org.apache.paimon.table.sink.BatchTableWrite;
+import org.apache.paimon.table.sink.BatchWriteBuilder;
 import org.apache.paimon.table.source.ReadBuilder;
 import org.apache.paimon.table.source.TableRead;
 import org.apache.paimon.table.source.TableScan;
+import org.apache.paimon.types.DataTypes;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
@@ -59,6 +67,8 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 
 @DisabledOnContainer(
@@ -107,11 +117,122 @@ public class PaimonIT extends TestSuiteBase implements TestResource {
             throws IOException, InterruptedException {
         Container.ExecResult textWriteResult = container.executeJob("/fake_to_paimon.conf");
         Assertions.assertEquals(0, textWriteResult.getExitCode());
+        TableScan.Plan plan =
+                ((FileStoreTable) getTable(DATABASE_NAME, "st_test"))
+                        .newReadBuilder()
+                        .newScan()
+                        .plan();
+        List<PaimonSourceSplit> splits =
+                new PaimonSourceSplitGenerator().createSplits("default.st_test", plan);
+        Assertions.assertFalse(splits.isEmpty());
+        for (PaimonSourceSplit split : splits) {
+            Assertions.assertEquals(split.getId(), split.splitId());
+        }
         Container.ExecResult readResult = container.executeJob("/paimon_to_assert.conf");
         Assertions.assertEquals(0, readResult.getExitCode());
         Container.ExecResult readProjectionResult =
                 container.executeJob("/paimon_projection_to_assert.conf");
         Assertions.assertEquals(0, readProjectionResult.getExitCode());
+    }
+
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.FLINK, EngineType.SEATUNNEL},
+            disabledReason = "Exercises Spark's independent per-reader split enumeration")
+    public void testParallelSparkSplitAssignment(TestContainer container) throws Exception {
+        Options options = new Options();
+        options.set("warehouse", HOST_VOLUME_MOUNT_PATH + "/paimon");
+        Identifier input = Identifier.create("default", "spark_split_input");
+        Identifier output = Identifier.create("default", "spark_split_output");
+        try (Catalog catalog = CatalogFactory.createCatalog(CatalogContext.create(options))) {
+            catalog.createDatabase("default", true);
+            // These two fixture tables belong only to this test invocation.
+            catalog.dropTable(input, true);
+            catalog.dropTable(output, true);
+            try {
+                Schema.Builder schema =
+                        Schema.newBuilder()
+                                .column("id", DataTypes.INT())
+                                .column("part", DataTypes.INT())
+                                .option("bucket", "-1")
+                                .option("file.format", "avro");
+                catalog.createTable(input, schema.partitionKeys("part").build(), false);
+                FileStoreTable table = (FileStoreTable) catalog.getTable(input);
+                BatchWriteBuilder builder = table.newBatchWriteBuilder();
+                try (BatchTableWrite writer = builder.newWrite();
+                        BatchTableCommit commit = builder.newCommit()) {
+                    for (int id = 0; id < 64; id++) {
+                        writer.write(GenericRow.of(id, id % 8));
+                    }
+                    commit.commit(writer.prepareCommit());
+                }
+                Assertions.assertTrue(table.newReadBuilder().newScan().plan().splits().size() >= 8);
+                for (int parallelism : new int[] {1, 2}) {
+                    // No output primary key: duplicate reads must remain visible to the assertion.
+                    catalog.createTable(
+                            output,
+                            Schema.newBuilder()
+                                    .column("id", DataTypes.INT())
+                                    .column("part", DataTypes.INT())
+                                    .option("bucket", "-1")
+                                    .option("file.format", "avro")
+                                    .build(),
+                            false);
+                    Container.ExecResult result;
+                    try {
+                        result =
+                                container.executeJob(
+                                        "/paimon_parallel_split_assignment.conf",
+                                        Arrays.asList(
+                                                "reader_parallelism=" + parallelism,
+                                                "spark_master=local[" + parallelism + "]"));
+                    } finally {
+                        // Spark writes as root inside the bind mount; the host must delete its
+                        // files.
+                        container.executeExtraCommands(
+                                spark -> {
+                                    Container.ExecResult permissions =
+                                            spark.execInContainer(
+                                                    "chmod",
+                                                    "-R",
+                                                    "a+rwX",
+                                                    CONTAINER_VOLUME_MOUNT_PATH
+                                                            + "/paimon/default.db/spark_split_output");
+                                    Assertions.assertEquals(
+                                            0, permissions.getExitCode(), permissions.getStderr());
+                                });
+                    }
+                    Assertions.assertEquals(
+                            0, result.getExitCode(), result.getStdout() + result.getStderr());
+
+                    ReadBuilder read = ((FileStoreTable) catalog.getTable(output)).newReadBuilder();
+                    List<Integer> ids = new ArrayList<>();
+                    try (RecordReader<InternalRow> rows =
+                                    read.newRead().createReader(read.newScan().plan());
+                            RecordReaderIterator<InternalRow> iterator =
+                                    new RecordReaderIterator<>(rows)) {
+                        while (iterator.hasNext()) {
+                            InternalRow row = iterator.next();
+                            int id = row.getInt(0);
+                            Assertions.assertEquals(id % 8, row.getInt(1));
+                            ids.add(id);
+                        }
+                    }
+                    Collections.sort(ids);
+                    Assertions.assertEquals(64, ids.size());
+                    for (int id = 0; id < 64; id++) {
+                        Assertions.assertEquals(id, ids.get(id).intValue());
+                    }
+                    catalog.dropTable(output, false);
+                    Assertions.assertThrows(
+                            Catalog.TableNotExistException.class, () -> catalog.getTable(output));
+                }
+            } finally {
+                catalog.dropTable(output, true);
+                catalog.dropTable(input, true);
+            }
+        }
     }
 
     @TestTemplate
