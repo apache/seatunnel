@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-describe('Worker resources', () => {
+describe('Node monitoring', () => {
   beforeEach(() => {
     cy.intercept('GET', '**/overview', {
       projectVersion: 'test',
@@ -68,6 +68,7 @@ describe('Worker resources', () => {
   it('shows fixed and dynamic slots and read-only details', () => {
     cy.visit('/#/managers/workers')
     cy.wait(['@monitoring', '@resources'])
+    cy.location('hash').should('eq', '#/operations?role=worker')
     cy.contains('3 / 4 used, 1 free')
     cy.contains('Dynamic — 2 used (no fixed capacity)')
     cy.contains('999').should('not.exist')
@@ -84,7 +85,7 @@ describe('Worker resources', () => {
   })
 
   it('clears previous slots on an unavailable snapshot and recovers', () => {
-    cy.visit('/#/managers/workers')
+    cy.visit('/#/operations')
     cy.wait(['@monitoring', '@resources'])
     cy.contains('3 / 4 used, 1 free')
     cy.intercept('GET', '**/resource/workers', {
@@ -110,6 +111,30 @@ describe('Worker resources', () => {
     cy.contains('Worker resources are unavailable').should('not.exist')
   })
 
+  it('opens reporting nodes from an old Worker link without another sample', () => {
+    cy.intercept('GET', '**/system-monitoring-information', [
+      { host: 'reporting', port: '5801', isMaster: 'false', 'load.process': '10%' },
+      { host: 'timed-out', port: '5801', error: 'timeout' }
+    ]).as('fallbackHealth')
+    cy.intercept('GET', '**/resource/workers', {
+      available: false,
+      collectedAt: 1723017610000,
+      workers: []
+    }).as('fallbackResources')
+    cy.visit('/#/managers/workers')
+    cy.wait(['@fallbackHealth', '@fallbackResources'])
+    cy.location('hash').should('eq', '#/operations?role=worker')
+    cy.contains('td', 'reporting:5801').should('not.exist')
+    cy.contains('button', 'View all reporting nodes').click()
+    cy.location('hash').should('eq', '#/operations?health=reported')
+    cy.contains('td', 'reporting:5801').parent().should('contain.text', 'Unknown role')
+    cy.contains('td', 'timed-out:5801').should('not.exist')
+    cy.contains('button', 'Show all nodes').click()
+    cy.contains('td', 'timed-out:5801').should('be.visible')
+    cy.get('@fallbackHealth.all').should('have.length', 1)
+    cy.get('@fallbackResources.all').should('have.length', 1)
+  })
+
   it('pauses hidden-tab polling and refreshes when visible again', () => {
     cy.clock(0, ['setTimeout', 'clearTimeout'])
     cy.visit('/#/managers/workers', {
@@ -123,6 +148,7 @@ describe('Worker resources', () => {
     })
     cy.wait(['@monitoring', '@resources'])
     cy.contains('button', 'Refresh').should('not.be.disabled')
+    cy.contains('.n-checkbox', 'Auto-refresh every 30 seconds').click()
     // Prove the real page's polling timer is armed before exercising the pause.
     cy.tick(30_000)
     cy.wait(['@monitoring', '@resources'])
@@ -161,15 +187,36 @@ describe('Worker resources', () => {
     cy.contains('3 / 4 used, 1 free')
   })
 
-  it('does not fetch worker slots on the Master page', () => {
+  it('redirects old master links to a filter on the same snapshot', () => {
     cy.visit('/#/managers/master')
-    cy.wait('@monitoring')
-    cy.contains('master:5801')
-    cy.contains('th', 'Slots').should('not.exist')
-    cy.get('@resources.all').should('have.length', 0)
+    cy.wait(['@monitoring', '@resources'])
+    cy.location('hash').should('eq', '#/operations?role=master')
+    cy.contains('td', 'master:5801')
+    cy.contains('td', 'fixed:5801').should('not.exist')
+    cy.contains('.n-radio-button', 'Worker').click()
+    cy.contains('td', 'fixed:5801')
+    cy.contains('td', 'master:5801').should('not.exist')
+    cy.get('@monitoring.all').should('have.length', 1)
+    cy.get('@resources.all').should('have.length', 1)
   })
 
-  for (const width of [1440, 768, 390]) {
+  it('keeps the node address and details visible together at desktop width', () => {
+    cy.viewport(1440, 900)
+    cy.visit('/#/operations?role=worker')
+    cy.wait(['@monitoring', '@resources'])
+    cy.contains('td', 'fixed:5801')
+      .parent()
+      .find('button')
+      .last()
+      .should(($button) => {
+        const viewport = $button[0].closest('.n-scrollbar-container')!.getBoundingClientRect()
+        expect($button[0].getBoundingClientRect().right).to.be.at.most(viewport.right)
+      })
+    cy.contains('td', 'fixed:5801').parent().contains('button', 'Details').click()
+    cy.get('.n-drawer').should('be.visible').and('contain', 'fixed:5801')
+  })
+
+  for (const width of [768, 390]) {
     it(`keeps worker cells readable while scrolling at ${width}px`, () => {
       cy.viewport(width, 900)
       cy.visit('/#/managers/workers')
@@ -192,7 +239,9 @@ describe('Worker resources', () => {
             viewport.getBoundingClientRect().right
           )
         })
-      cy.get('@tableViewport').scrollTo('right')
+      cy.contains('td', 'Dynamic — 2 used (no fixed capacity)').then(($cell) => {
+        cy.get('@tableViewport').scrollTo($cell[0].offsetLeft, 0)
+      })
       cy.contains('td', 'Dynamic — 2 used (no fixed capacity)').should(($cell) => {
         const cell = $cell[0]
         const action = cell.nextElementSibling!
@@ -210,6 +259,7 @@ describe('Worker resources', () => {
           'action does not overlap slot cell'
         ).to.be.at.least(bounds.right - 1)
       })
+      cy.get('@tableViewport').scrollTo('right')
       cy.get('.n-data-table tbody tr').first().contains('button', 'Details').click()
       cy.get('.n-drawer').should('be.visible').and('contain', 'fixed:5801')
       if (width === 390) {

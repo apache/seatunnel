@@ -43,16 +43,25 @@ const routes: RouteRecordRaw[] = [
         component: () => import('@/views/jobs/detail')
       },
       {
+        path: 'operations',
+        name: 'operations',
+        meta: {
+          title: 'operations',
+          showSide: true,
+          activeSide: 'operations',
+          preserveOnQueryChange: true
+        },
+        component: () => import('@/views/managers')
+      },
+      {
         path: 'managers/workers',
         name: 'managers-workers',
-        meta: { title: 'workers', showSide: true, activeSide: 'workers' },
-        component: () => import('@/views/managers')
+        redirect: (to) => ({ name: 'operations', query: { ...to.query, role: 'worker' } })
       },
       {
         path: 'managers/master',
         name: 'managers-master',
-        meta: { title: 'master', showSide: true, activeSide: 'master' },
-        component: () => import('@/views/managers')
+        redirect: (to) => ({ name: 'operations', query: { ...to.query, role: 'master' } })
       }
     ]
   }

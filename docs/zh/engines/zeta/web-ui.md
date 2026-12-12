@@ -43,38 +43,45 @@ Markdown 预览也有同样行为——`/#/overview` 于是变成 `/%23/overview
 
 Apache SeaTunnel 的 Web UI 是 SeaTunnel Engine 的可视化巡检控制台。它可以帮助运维人员查看集群概览、运行中和已完成作业、作业详情页、日志、实时 DAG 指标，以及 worker 和 master 节点状态。
 
-Web UI 不负责提交作业，也不提供 cancel、stop、savepoint、restore 等作业生命周期控制；需要这些操作时，请使用 REST API 或命令行。
+Web UI 在可视化巡检之外，也提供常用运维操作：可以提交和恢复作业，并为运行中作业提供需要确认的 cancel、stop 和 savepoint 控件。自动化场景或 UI 未暴露的工作流仍请使用 REST API 或命令行。
+
+**访问控制。** 会改变状态的控件（提交、恢复、stop、savepoint、cancel、Worker tag 更新）调用的是与命令行相同的 REST 接口，仅受节点上配置的 REST 认证保护。安装包自带的 `config/seatunnel.yaml` 默认开启 HTTP 且未启用认证，因此任何能访问 REST 端口的人都可以在浏览器中触发这些操作。在把 Web UI 暴露到可信网络之外之前，请按照 [安全](./security.md) 启用 `enable-basic-auth` 和 HTTPS（可选客户端证书）。
 ![overview.png](../../../images/ui/overview.png)
 
 ## 能力总览
 
-| UI 区域 | 当前能力 |
-|---------|----------|
-| Overview | 查看集群版本、slot 使用、worker 数量和作业数量 |
-| Jobs | 查看运行中和已完成作业、分页浏览作业列表、进入作业详情 |
-| Job Detail | 查看 DAG、作业指标、异常文本、作业配置、日志，以及开启后的实时可观测指标 |
-| Workers | 查看 worker 节点系统监控信息 |
-| Master | 查看 master 节点系统监控信息 |
+| UI 区域    | 当前能力                                                                                                              |
+| ---------- | --------------------------------------------------------------------------------------------------------------------- |
+| Overview   | 查看集群版本、slot 使用、worker 数量和作业数量                                                                        |
+| Jobs       | 通过配置文本或上传文件提交作业、从 checkpoint 或 savepoint 状态恢复启动作业、查看运行中和已完成作业、分页浏览作业列表、进入作业详情 |
+| Job Detail | 查看 DAG、作业指标、异常文本、作业配置、checkpoint 概览与历史、日志，以及开启后的实时可观测指标                       |
+| 监控 | 查看节点和槽位即时指标、按角色筛选、编辑当前 Worker 的标签 |
 
 ## 作业
+
+### 提交作业
+
+Jobs 页面默认展示运行中和已结束的作业列表。点击「提交作业」（Submit Job）可以打开提交面板，无需离开列表页。用户可以粘贴 JSON、HOCON 或 SQL 任务配置，也可以上传 `.json`、`.conf`、`.config` 或 `.sql` 配置文件。
+
+同一个面板也支持从 checkpoint 或 savepoint 状态恢复启动作业：选择恢复模式并填写来源作业 ID 后，会发送明确的 REST 参数 `restoreMode=CHECKPOINT|SAVEPOINT` 和 `restoreSourceJobId=<existing-job-id>`，因此提交的配置仍需与被恢复的作业匹配。Web UI 不会为 checkpoint 恢复传递目标作业 ID，因此引擎会创建新的作业 ID；savepoint 恢复会保留来源作业 ID。
 
 ### 运行中的作业
 
 “运行中的作业”模块列出当前正在执行的 SeaTunnel 作业。用户可以查看作业 ID、作业名称、创建时间、状态，并进入具体作业的详情页。
 
-列表会周期性刷新，并支持分页。
-
-![running.png](../../../images/ui/running.png)
-![detail.png](../../../images/ui/detail.png)
+列表会周期性刷新，并支持分页。Action 列提供 `View`、`Stop`、`Savepoint` 和 `Cancel` 控件。`Stop` 发送不带 savepoint 的平滑停止请求，`Savepoint` 通过 savepoint 停止作业，`Cancel` 面向异常场景发送强制停止请求。所有会改变状态的操作都需要确认，并会在页面展示状态反馈。
 
 ### 作业详情
 
-作业详情页包含四个主要 tab：
+作业详情页包含五个主要 tab：
 
 - **Overview**：展示作业 DAG、source 和 sink 吞吐指标、flush signal 指标，以及开启可观测性后的 vertex 或 edge 实时指标。
 - **Exception**：当作业失败或上报异常时，展示异常文本。
 - **Configuration**：展示引擎暴露的运行时作业配置。
+- **Checkpoints**：展示 checkpoint 计数、最近完成的 checkpoint、最近的 savepoint 和 checkpoint 历史记录。仅当所有 pipeline 都存在对应可恢复状态时，页面才会提供独立的 checkpoint 或 savepoint 恢复操作。来源作业达到结束状态（`FINISHED`、`FAILED`、`CANCELED` 或 `SAVEPOINT_DONE`）之前，这些操作保持禁用；提交恢复请求时引擎还会再次检查状态。启用后的操作会打开提交面板，并自动带入来源作业 ID 和恢复模式。
 - **Log**：展示引擎日志 API 返回的作业日志文件。
+
+如果提交恢复请求时引擎仍认为来源作业处于运行中，会返回 HTTP `400` 和 `restoreSourceJobId=<id> is still <STATUS>; stop or cancel the source job before restoring from its checkpoint state`，提交面板会显示该信息。如果来源作业已经结束，但 checkpoint 状态已被清理，提交面板则会显示引擎返回的 `No checkpoint found` 错误。
 
 #### 实时可观测性（Realtime Observability）
 
@@ -96,57 +103,30 @@ Web UI 不负责提交作业，也不提供 cancel、stop、savepoint、restore 
 
 ![finished.png](../../../images/ui/finished.png)
 
-## 工作节点
+## 监控
 
-### 工作节点信息
+监控页是节点健康的统一入口。顶部显示当前主节点、指标上报覆盖、已上报的最高 JVM 堆使用率和
+单节点最大待处理调用数；集群和作业总量仍在概览页。可按节点角色筛选、按地址或标签搜索，并按
+CPU、堆内存和积压指标排序。旧的 `#/managers/workers` 和 `#/managers/master` 链接仍可访问，
+会跳转到监控页的对应筛选。
 
-“工作节点”模块展示 worker 节点的系统监控信息。可以用它查看 worker 地址、资源状态和引擎暴露的运行时健康信号。
+- 同时承担当前 Master 和 Worker 的成员只显示一行，标记两个角色。Worker 身份来自资源快照；
+  无法确定角色的成员仍在「全部」中可见，不默认认定为 Worker。
+- 点击**详情**查看物理内存、GC、JVM 线程、完整的原始指标和 Worker 资源快照，包括标签、心跳资源使用率
+  和运行中作业数。固定槽位显示已用、总量和空闲；动态槽位只显示已用。
+- 进入页面或点击**刷新**时，各读取一次 `/system-monitoring-information` 和 `/resource/workers`。
+  筛选、排序、翻页不重复取样。30 秒自动刷新默认关闭；标签页隐藏或详情打开时暂停。
+  同时最多一轮请求，离开页面后停止轮询。
+- 两个接口独立采样。不可用显示为 `—`，不显示为零；节点指标采集超时时仍可显示有效的 Worker 资源。
+  资源响应时间不代表最近心跳时间。服务端仍按既有共享超时向每个成员发起一次监控 RPC。页面不保留历史指标。
+- Worker 资源不可用时，可点**查看全部上报节点**，直接查看当前快照中有健康指标的成员，不重新采集，也不推断
+  Worker 身份。点击**显示全部节点**可查看未上报的成员。
 
-表格展示进程 CPU、堆内存已用/上限、物理内存、GC 次数、线程数和槽位。
-点击**详情**可查看全部系统监控字段，以及资源管理器快照中的可用/总计 CPU
-和堆内存资源、心跳 CPU/内存使用率、标签和运行中作业数。
+只允许编辑提供当前 Web UI 连接的 Worker 标签。打开它的**详情**，点击**编辑标签**，然后确认
+**更新标签**或**清空标签**。请求通过 `/update-local-member-tags` 携带成员 UUID，以免更新到其他节点。
+编辑远端 Worker 时需直接连接目标节点。更新会整体替换标签映射；编辑前请刷新，且不要把敏感数据写入标签。
 
-窄屏下可横向滚动工作节点表格。详情列随数据一起滚动，不再遮挡数据，较长的
-槽位说明会在列内换行。仍可使用现有的侧边栏折叠控件。
-
-- 固定槽位 Worker 展示已用/总计及空闲槽位；动态槽位 Worker 仅展示已用
-  槽位并标注“动态”，已跟踪槽位数量并不代表容量。
-- 缺失值显示为 `—`，而非零。只有监控或只有资源快照的 Worker 仍会显示；
-  接口不可用时会显示警告并清除旧值。资源快照不可用不代表集群为空。
-- 上次请求完成后每 30 秒刷新一次，同时最多执行一轮刷新。点击**刷新**
-  可立即更新。浏览器标签页隐藏时暂停轮询，恢复可见时重新刷新；若已有
-  请求正在执行，则等待该轮完成后再开始新一轮。离开页面后停止轮询。
-  表格在客户端分页，Worker 页面每轮刷新由浏览器发送两个 HTTP 请求。
-  服务端监控接口会并发向每个集群成员发送一次 RPC，因此 n 个成员
-  对应 O(n) 次 RPC，而非固定成本。响应使用同一个截止时间收集
-  （`seatunnel.engine.health-metrics-timeout-seconds`，默认 3 秒）；
-  超时的成员会以带有 `timeout` 错误标记的条目返回。浏览器的 6 秒
-  超时不会取消服务端操作。此 UI 变更不修改后端 RPC 或超时行为。
-- 监控与资源管理器数据为独立采样。**资源响应时间**为 Master 构建响应的
-  时间，并非 Worker 最近一次心跳的时间，不能用于判断心跳新鲜度。
-
-这是基于现有系统监控和 [`/resource/workers`](./rest-api-v2.md) 接口的只读视图。
-暂不包含任务与 Worker 的关联下钻或历史指标。管理节点页面仅展示系统监控
-详情，不请求 Worker 资源数据。
-
-以下截图展示实际 UI，使用确定性的 Cypress REST 测试数据，并非真实集群。
-表格包含固定槽位和动态槽位 Worker；缺失的监控值显示为不可用，而不是零。
-
-![使用测试数据的 Worker 表格](../../../images/ui/workers.png)
-
-![使用测试数据的 Worker 详情](../../../images/ui/workers-details.png)
-
-在窄屏上，可以收起侧边栏并水平滚动表格，查看槽位信息或访问详情按钮。
-
-![使用测试数据的窄屏 Worker 表格](../../../images/ui/workers-narrow.png)
-
-## 管理节点
-
-### 管理节点信息
-
-“管理节点”模块展示 master 节点的系统监控信息。可以用它查看当前 master 侧运行状态和引擎暴露的资源信号。
-
-![master.png](../../../images/ui/master.png)
+连接器配置规则和 HTTP 服务状态不再出现在监控页面，仍可通过 [REST API](./rest-api-v2.md) 查询。
 
 ## 下一步
 
