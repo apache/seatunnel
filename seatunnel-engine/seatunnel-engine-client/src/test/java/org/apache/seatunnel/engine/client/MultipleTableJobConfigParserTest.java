@@ -1067,14 +1067,14 @@ public class MultipleTableJobConfigParserTest {
         Config config =
                 ConfigFactory.parseString(
                         "env { job.mode = STREAMING, parallelism = 1 }\n"
-                                + "source = [\n"
-                                + "  { plugin_name = FakeSource, plugin_output = fact },\n"
-                                + "  { plugin_name = FakeSource, plugin_output = dimension }\n"
-                                + "]\n"
-                                + "sink = [\n"
-                                + "  { plugin_name = Console, plugin_input = fact },\n"
-                                + "  { plugin_name = Console, plugin_input = dimension }\n"
-                                + "]\n");
+                                + "source {\n"
+                                + "  FakeSource { plugin_output = fact }\n"
+                                + "  FakeSource { plugin_output = dimension }\n"
+                                + "}\n"
+                                + "sink {\n"
+                                + "  Console { plugin_input = fact }\n"
+                                + "  Console { plugin_input = dimension }\n"
+                                + "}\n");
         CatalogTable factTable =
                 catalogTable("fact_table", column("fact_id", BasicType.INT_TYPE, false));
         CatalogTable dimensionTable =
