@@ -325,7 +325,7 @@ numeric_special_value_as_null = true
 | Vertica   | OceanBase | XUGU |
 | IRIS      | Presto | Highgo |
 | YashanDB  | DSQL     | CockroachDB |
-| DuckDB    |              |          |
+| DuckDB    | Sybase       |          |
 | GoldenDB  | Generic      |          |
 
 达梦 `NCHAR` 源字段会映射为 SeaTunnel `STRING`。
@@ -391,6 +391,7 @@ SeaTunnel 为 `query` 推断主键时，会继承结果集第一列所属底层�
 | phoenix           | org.apache.phoenix.queryserver.client.Driver        | jdbc:phoenix:thin:url=http://localhost:8765;serialization=PROTOBUF     | https://mvnrepository.com/artifact/com.aliyun.phoenix/ali-phoenix-shaded-thin-client                                          |
 | oracle            | oracle.jdbc.OracleDriver                            | jdbc:oracle:thin:@localhost:1521/xepdb1                                | https://mvnrepository.com/artifact/com.oracle.database.jdbc/ojdbc8                                                            |
 | sqlserver         | com.microsoft.sqlserver.jdbc.SQLServerDriver        | jdbc:sqlserver://localhost:1433                                        | https://mvnrepository.com/artifact/com.microsoft.sqlserver/mssql-jdbc                                                         |
+| sybase            | net.sourceforge.jtds.jdbc.Driver                    | jdbc:jtds:sybase://localhost:5000/master                               | https://mvnrepository.com/artifact/net.sourceforge.jtds/jtds                                                                  |
 | sqlite            | org.sqlite.JDBC                                     | jdbc:sqlite:test.db                                                    | https://mvnrepository.com/artifact/org.xerial/sqlite-jdbc                                                                     |
 | gbase8a           | com.gbase.jdbc.Driver                               | jdbc:gbase://localhost:5258/test                                       | https://cdn.gbase.cn/products/30/p5CiVwXBKQYIUGN8ecHvk/gbase-connector-java-9.5.0.7-build1-bin.jar                            |
 | starrocks         | com.mysql.cj.jdbc.Driver                            | jdbc:mysql://localhost:3306/test                                       | https://mvnrepository.com/artifact/mysql/mysql-connector-java                                                                 |
