@@ -26,6 +26,8 @@ import ChangeLog from '../changelog/connector-file-ftp.md';
 - [x] 文件格式类型
   - [x] 文本
   - [x] CSV
+  - [x] parquet
+  - [x] orc
   - [x] JSON
   - [x] Excel
   - [x] XML
@@ -70,6 +72,7 @@ import ChangeLog from '../changelog/connector-file-ftp.md';
 | skip_header_row_number      | long    | 否    | 0                   |
 | schema                      | config  | 否    | -                   |
 | sheet_name                  | string  | 否    | -                   |
+| excel_use_header_line      | boolean | 否       | false                       |
 | excel_engine                | string  | 否    | POI                |
 | poi_excel_max_file_size     | long    | 否    | 52428800           |
 | xml_row_tag                 | string  | 否    | -                   |
@@ -474,10 +477,10 @@ POI 引擎允许读取的最大 Excel 文件大小，单位为字节。默认值
 
 | archive_compress_codec | 文件格式        | 归档压缩后缀 |
 |------------------------|--------------------|-------------------------|
-| ZIP                    | txt,json,excel,xml | .zip                    |
-| TAR                    | txt,json,excel,xml | .tar                    |
-| TAR_GZ                 | txt,json,excel,xml | .tar.gz                 |
-| GZ                     | txt,json,excel,xml | .gz                     |
+| ZIP                    | txt,json,csv,excel,xml | .zip                    |
+| TAR                    | txt,json,csv,excel,xml | .tar                    |
+| TAR_GZ                 | txt,json,csv,excel,xml | .tar.gz                 |
+| GZ                     | txt,json,csv,excel,xml | .gz                     |
 | NONE                   | all                | .*                      |
 
 注意：gz 压缩的 excel 文件需要压缩原始文件或指定文件后缀，例如 e2e.xls ->e2e_test.xls.gz
@@ -711,6 +714,10 @@ FtpFile {
         }
       }
       path = "/apps/hive/demo/student"
+      host = "192.168.31.48"
+      port = 21
+      user = tyrantlucifer
+      password = tianchao
       file_format_type = "json"
     },
     {
@@ -721,8 +728,13 @@ FtpFile {
         }
       }
       path = "/apps/hive/demo/teacher"
+      host = "192.168.31.48"
+      port = 21
+      user = tyrantlucifer
+      password = tianchao
       file_format_type = "json"
     }
+  ]
 }
 
 ```

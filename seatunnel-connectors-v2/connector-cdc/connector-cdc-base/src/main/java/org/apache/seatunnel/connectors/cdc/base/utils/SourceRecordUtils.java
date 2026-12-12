@@ -102,9 +102,20 @@ public class SourceRecordUtils {
 
     public static boolean isSchemaChangeEvent(SourceRecord sourceRecord) {
         Schema keySchema = sourceRecord.keySchema();
-        return keySchema != null
-                && SUPPORT_SCHEMA_CHANGE_EVENT_KEY_NAME.stream()
-                        .anyMatch(name -> name.equalsIgnoreCase(keySchema.name()));
+        if (keySchema == null) {
+            return false;
+        }
+        String keySchemaName = keySchema.name();
+        if (keySchemaName == null) {
+            return false;
+        }
+        // A plain loop keeps this per-record check free of a stream pipeline and its lambda.
+        for (int i = 0; i < SUPPORT_SCHEMA_CHANGE_EVENT_KEY_NAME.size(); i++) {
+            if (SUPPORT_SCHEMA_CHANGE_EVENT_KEY_NAME.get(i).equalsIgnoreCase(keySchemaName)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static boolean isDataChangeRecord(SourceRecord record) {
@@ -131,7 +142,9 @@ public class SourceRecordUtils {
     }
 
     public static String getSchemaName(Struct source) {
-        if (source.schema().fields().stream().anyMatch(r -> SCHEMA_NAME_KEY.equals(r.name()))) {
+        // Resolving the field through the schema avoids iterating and streaming the field list for
+        // each record of the incremental phase.
+        if (source.schema().field(SCHEMA_NAME_KEY) != null) {
             return source.getString(SCHEMA_NAME_KEY);
         }
         return null;
