@@ -748,8 +748,23 @@ public class LocalFileStorageTest {
     public void testEntryRemovedAfterDiscoveryKeepsTheCommittedCheckpoints() throws Exception {
         String jobId = "vanished-entry-" + System.nanoTime();
         AtomicBoolean injected = new AtomicBoolean(false);
+        AtomicLong nameTimestamp = new AtomicLong(0L);
         LocalFileStorage storage =
                 new LocalFileStorage(null) {
+                    @Override
+                    public String getCheckPointName(PipelineState state) {
+                        // The checkpoint name is ordered by its store timestamp, so the fixture
+                        // controls that timestamp instead of sleeping: two writes inside the same
+                        // millisecond would otherwise leave the order to the random name segment
+                        // and the reader could select the previous checkpoint.
+                        String name = super.getCheckPointName(state);
+                        long timestamp =
+                                nameTimestamp.updateAndGet(
+                                        previous ->
+                                                Math.max(System.currentTimeMillis(), previous + 1));
+                        return timestamp + name.substring(name.indexOf(FILE_NAME_SPLIT));
+                    }
+
                     @Override
                     File[] listDirectoryEntries(File directory) throws IOException {
                         File[] entries = super.listDirectoryEntries(directory);
