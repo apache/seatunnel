@@ -4,6 +4,15 @@
 
 ## dev
 
+### PostgreSQL JDBC：原生向量需要显式选择映射方式
+
+`postgres.vector_mapping` 默认值为 `legacy`，保持通用 PostgreSQL、CDC 及兼容数据库的
+类型映射和不支持类型的报错。需要将 pgvector 识别为 `FLOAT_VECTOR` 时，在 PostgreSQL
+JDBC Source 和 Sink 中设置 `postgres.vector_mapping = native`。已有文本任务无需修改
+配置。启用后，向量列由 `STRING` 变为 `FLOAT_VECTOR`（行内值为 `ByteBuffer`），应调整
+下游 Schema 并通过受控迁移切换任务，不应假定 STRING Schema checkpoint 可以直接兼容。
+此选项不会为 CDC 或兼容数据库连接器增加原生 pgvector 支持。
+
 ### HTTP Source 空响应与多行响应的分页
 
 - 成功的空响应（包括无响应体的 HTTP 200 和 HTTP 204）现在也会更新分页状态，即使 `enable_multi_lines = false`。此前空响应体会跳过分页状态更新，可能导致请求循环持续运行。现在，空响应会结束总页数未知（`pageing.total_page_size = 0`）的 `PageNumber` 分页，也会因缺少下一页游标而结束 `Cursor` 分页。配置正数 `pageing.total_page_size` 时，`PageNumber` 仍会越过中间空页，读取至配置的最后一页。

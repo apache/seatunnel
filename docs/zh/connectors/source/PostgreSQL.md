@@ -77,12 +77,30 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 | TIMESTAMPTZ(s)                                                                                   | TIMESTAMP_TZ(s)                                                                                                                                |
 | TIME(s)<br/>TIMETZ(s)                                                                            | TIME(s)                                                                                                                                        |
 | DATE<br/>                                                                                        | DATE                                                                                                                                           |
+| vector, vector(N) | FLOAT_VECTOR (`postgres.vector_mapping = native`) |
+
+### pgvector
+
+在 PostgreSQL JDBC Source 中显式设置 `postgres.vector_mapping = native`，才会将
+`vector` 和 `vector(N)` 列识别为 `FLOAT_VECTOR`。默认值 `legacy` 保持已有通用映射：
+JDBC 将自定义类型报告为 `OTHER` 或 `VARCHAR` 时仍映射为 `STRING`，原本不支持的元数据
+仍然报错。该选项不会为 PostgreSQL CDC 或兼容数据库启用原生向量。
+
+数据库服务器需要安装 pgvector 扩展，并在每个源库和目标库中执行
+`CREATE EXTENSION IF NOT EXISTS vector`。pgvector 集成测试覆盖 SeaTunnel Zeta；Flink 和 Spark 需要单独验证。
+
+通过 Catalog 发现表结构时会保留维度 `N`。查询模式通过 PostgreSQL JDBC 驱动提供的
+物理表和列元数据获取维度；如果没有这些信息（例如计算表达式），则保留无固定维度的
+`vector` 类型，不会根据 SQL 文本猜测来源表。写入说明见
+[JDBC Sink 的 pgvector 说明](../sink/Jdbc.md#postgresql-pgvector)。
+
 
 ## 选项
 
 | 名称                                         | 类型         | 必需 |     默认     |                                                                                                                                                                                                                                                                                                     描述                                                                                                                                                                                                                                                                                                      |
 |--------------------------------------------|------------|------|-----------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | url                                        | String        | 是   | -               | JDBC 连接的 URL。参考示例：jdbc:postgresql://localhost:5432/test                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| postgres.vector_mapping | Enum | 否 | legacy | 仅 PostgreSQL JDBC：`legacy` 保留通用类型映射；`native` 启用 FLOAT_VECTOR 识别。 |
 | driver                                     | String        | 是   | -               | 用于连接到远程数据源的 JDBC 类名，<br/> 如果您使用 PostgreSQL，则值为 `org.postgresql.Driver`。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | username                                   | String        | 否   | -               | 连接实例的用户名                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | password                                   | String        | 否   | -               | 连接实例的密码                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |

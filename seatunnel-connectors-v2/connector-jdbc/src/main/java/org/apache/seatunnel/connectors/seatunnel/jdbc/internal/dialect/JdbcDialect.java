@@ -20,12 +20,15 @@ package org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
 import org.apache.seatunnel.api.common.SeaTunnelAPIErrorCode;
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.sink.DataSaveMode;
 import org.apache.seatunnel.api.sink.SchemaSaveMode;
+import org.apache.seatunnel.api.table.catalog.Catalog;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.converter.BasicTypeDefine;
 import org.apache.seatunnel.api.table.converter.TypeConverter;
+import org.apache.seatunnel.api.table.factory.FactoryUtil;
 import org.apache.seatunnel.api.table.schema.event.AlterColumnCommentEvent;
 import org.apache.seatunnel.api.table.schema.event.AlterTableAddColumnEvent;
 import org.apache.seatunnel.api.table.schema.event.AlterTableChangeColumnEvent;
@@ -104,6 +107,20 @@ public interface JdbcDialect extends Serializable {
      * @return a type mapper for the database
      */
     JdbcDialectTypeMapper getJdbcDialectTypeMapper();
+
+    /**
+     * Creates the catalog used by JDBC preparation and sink save modes.
+     *
+     * <p>The default preserves shared catalog discovery. Dialects with an explicit JDBC-only schema
+     * policy can select a catalog without changing direct catalog and CDC factory callers.
+     *
+     * @param config catalog connection options, without ownership of a live connection
+     * @param classLoader loader used for the existing catalog factory discovery
+     * @return the selected catalog, or empty when no catalog factory is available
+     */
+    default Optional<Catalog> createCatalog(ReadonlyConfig config, ClassLoader classLoader) {
+        return FactoryUtil.createOptionalCatalog(dialectName(), config, classLoader, dialectName());
+    }
 
     /**
      * Whether this dialect can reliably read primary-key metadata through {@link

@@ -194,6 +194,22 @@ driver = "org.mariadb.jdbc.Driver"
 
 :::
 
+## PostgreSQL pgvector
+
+在 PostgreSQL JDBC Source 和 Sink 中显式设置 `postgres.vector_mapping = native`，
+以启用原生 `FLOAT_VECTOR` 识别及自动建表的反向类型转换。默认值 `legacy` 保持已有
+通用映射及不支持类型的报错。显式 `sinkType` 和 PostgreSQL `sourceType` 的建表优先级
+保持不变。该 JDBC 选项不会为 CDC、OpenGauss、HighGo、Kingbase 或 Redshift 启用原生向量。
+
+服务器需要安装 pgvector，并在目标数据库中执行
+`CREATE EXTENSION IF NOT EXISTS vector`，然后才能写入或自动建表。
+PostgreSQL JDBC 驱动的安装方式见上文。pgvector 集成测试覆盖 SeaTunnel Zeta；Flink 和 Spark 需要单独验证。
+
+如果源端 Catalog 或 JDBC 物理列元数据提供了维度，自动创建的目标列使用 `vector(N)`；
+否则使用无固定维度的 `vector`。已有 `vector(N)` 目标列要求每个非空值均包含 `N`
+个元素。没有物理列元数据的查询表达式不会通过解析 SQL 文本推断维度。
+参见 [PostgreSQL Source](../source/PostgreSQL.md#pgvector)。
+
 ## 主要特性
 
 - [x] [精确一次](../../introduction/concepts/connector-v2-features.md)
@@ -203,6 +219,11 @@ Exactly-once 依赖 XA 事务，因此数据库和 JDBC 驱动都必须支持 XA
 - [x] [cdc](../../introduction/concepts/connector-v2-features.md)
 - [x] [支持多表写入](../../introduction/concepts/connector-v2-features.md)
 - [x] [定时刷新](../../introduction/concepts/connector-v2-features.md)（仅 Zeta 引擎）
+
+
+将已有文本任务切换为 `native` 会把向量列从 `STRING` 改为 `FLOAT_VECTOR`，行内值改为
+`ByteBuffer`。需要同步调整下游 Schema，并通过受控迁移切换任务；不能假定旧的 STRING
+Schema checkpoint 可以直接按新表示恢复。
 
 ## Options
 
@@ -215,6 +236,7 @@ Exactly-once 依赖 XA 事务，因此数据库和 JDBC 驱动都必须支持 XA
 | 名称                                        | 类型      | 是否必须 | 默认值                          |
 |-------------------------------------------|---------|------|------------------------------|
 | url                                       | String  | 是    | -                            |
+| postgres.vector_mapping | Enum | 否 | legacy |
 | driver                                    | String  | 是    | -                            |
 | username                                  | String  | 否    | -                            |
 | password                                  | String  | 否    | -                            |

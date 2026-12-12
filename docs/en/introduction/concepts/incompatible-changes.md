@@ -5,6 +5,17 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### PostgreSQL JDBC: native vectors require an explicit mapping choice
+
+`postgres.vector_mapping` defaults to `legacy`, preserving generic PostgreSQL,
+CDC and compatible-vendor mapping and unsupported-type errors. To use pgvector
+as `FLOAT_VECTOR`, set `postgres.vector_mapping = native` in the PostgreSQL JDBC
+source and sink. Existing text jobs need no configuration change. Opting in
+changes vector columns from `STRING` to `FLOAT_VECTOR` (`ByteBuffer` values):
+adapt downstream schemas and migrate the job under controlled conditions instead
+of assuming a STRING-schema checkpoint is compatible. This setting does not add
+native pgvector support to CDC or compatible-vendor connectors.
+
 ### HTTP Source pagination with empty and multiline responses
 
 - Successful empty responses, including HTTP 200 with no body and HTTP 204, now update pagination even when `enable_multi_lines = false`. Previously, an empty body skipped the pagination state update and could keep the request loop running. An empty response now ends `PageNumber` pagination with an unknown total (`pageing.total_page_size = 0`) and ends `Cursor` pagination because it has no next cursor. A positive `pageing.total_page_size` still makes `PageNumber` continue through empty intermediate pages to the configured final page.

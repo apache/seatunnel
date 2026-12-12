@@ -77,12 +77,32 @@ Read external data source data through JDBC.
 | TIMESTAMPTZ(s)                                                                                   | TIMESTAMP_TZ(s)                                                                                                                                |
 | TIME(s)<br/>TIMETZ(s)                                                                            | TIME(s)                                                                                                                                        |
 | DATE<br/>                                                                                        | DATE                                                                                                                                           |
+| vector, vector(N) | FLOAT_VECTOR (`postgres.vector_mapping = native`) |
+
+### pgvector
+
+Set `postgres.vector_mapping = native` explicitly in the PostgreSQL JDBC source to map
+`vector` and `vector(N)` columns to `FLOAT_VECTOR`. The default `legacy` preserves the
+existing generic mapping: JDBC user-defined types reported as `OTHER` or `VARCHAR`
+remain `STRING`, and unsupported metadata still fails. This option does not enable
+native vectors in PostgreSQL CDC or compatible databases.
+
+Install the pgvector extension on the database server and enable
+it in each source and target database with `CREATE EXTENSION IF NOT EXISTS vector`.
+The pgvector integration tests cover SeaTunnel Zeta; Flink and Spark require separate validation.
+
+Catalog discovery preserves `N`. For a query source, the dimension is resolved
+from the physical table and column reported by the PostgreSQL JDBC driver. If
+that provenance is unavailable (for example, a computed expression), the type
+remains unconstrained `vector`; SQL text is not used to guess a table. See the
+[JDBC sink pgvector guidance](../sink/Jdbc.md#postgresql-pgvector) for writing.
 
 ## Options
 
 |                    Name                    |    Type    | Required |     Default     |                                                                                                                                                                                                                                                                                                     Description                                                                                                                                                                                                                                                                                                      |
 |--------------------------------------------|------------|----------|-----------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | url                                        | String     | Yes      | -               | The URL of the JDBC connection. Refer to a case: jdbc:postgresql://localhost:5432/test                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| postgres.vector_mapping | Enum | No | legacy | PostgreSQL JDBC only: `legacy` preserves generic type mapping; `native` enables FLOAT_VECTOR discovery. |
 | driver                                     | String     | Yes      | -               | The jdbc class name used to connect to the remote data source,<br/> if you use PostgreSQL the value is `org.postgresql.Driver`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | username                                       | String     | No       | -               | Connection instance user name                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | password                                   | String     | No       | -               | Connection instance password                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
