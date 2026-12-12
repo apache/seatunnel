@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.task.source;
 
+import org.apache.seatunnel.engine.common.config.server.ManagedSourceRuntimeConfig;
+
 import java.io.Serializable;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -26,7 +28,8 @@ import java.util.zip.CRC32;
 /** Immutable, versioned command envelope crossing Source runtime thread and node boundaries. */
 public final class SourceCommandEnvelope implements Serializable {
     public static final int CURRENT_PROTOCOL_VERSION = 1;
-    public static final int MAX_WIRE_PAYLOAD_BYTES = 16 * 1024 * 1024;
+    public static final int MAX_WIRE_PAYLOAD_BYTES =
+            ManagedSourceRuntimeConfig.MAX_WIRE_PAYLOAD_BYTES;
     public static final int MAX_CHUNK_COUNT = 100_000;
     public static final int MAX_IDENTIFIER_LENGTH = 256;
 

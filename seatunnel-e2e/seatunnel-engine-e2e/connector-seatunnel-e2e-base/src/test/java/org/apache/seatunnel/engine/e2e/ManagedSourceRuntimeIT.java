@@ -107,57 +107,67 @@ public class ManagedSourceRuntimeIT extends SeaTunnelEngineContainer {
                             }
                         });
 
-        awaitJobStatus(jobId, "RUNNING");
-        Assertions.assertTrue(
-                server.getLogs().contains(MANAGED_LANE_LOG),
-                "Streaming FakeSource must also enter the managed lane before the savepoint");
-        awaitCompletedCheckpoint(jobId);
-        Awaitility.await()
-                .atMost(2, TimeUnit.MINUTES)
-                .untilAsserted(() -> Assertions.assertTrue(receivedRows(jobId) > 0L));
+        try {
+            awaitJobStatus(jobId, "RUNNING");
+            Assertions.assertTrue(
+                    server.getLogs().contains(MANAGED_LANE_LOG),
+                    "Streaming FakeSource must also enter the managed lane before the savepoint");
+            awaitCompletedCheckpoint(jobId);
+            Awaitility.await()
+                    .atMost(2, TimeUnit.MINUTES)
+                    .untilAsserted(() -> Assertions.assertTrue(receivedRows(jobId) > 0L));
 
-        Container.ExecResult savepointResult = savepointJob(String.valueOf(jobId));
-        Assertions.assertEquals(0, savepointResult.getExitCode(), savepointResult.getStderr());
-        awaitJobStatus(jobId, "SAVEPOINT_DONE");
-        Assertions.assertEquals(0, jobFuture.get().getExitCode());
+            Container.ExecResult savepointResult = savepointJob(String.valueOf(jobId));
+            Assertions.assertEquals(0, savepointResult.getExitCode(), savepointResult.getStderr());
+            awaitJobStatus(jobId, "SAVEPOINT_DONE");
+            Assertions.assertEquals(0, jobFuture.get(2, TimeUnit.MINUTES).getExitCode());
 
-        CompletableFuture<Container.ExecResult> restoreFuture =
-                CompletableFuture.supplyAsync(
-                        () -> {
-                            try {
-                                return restoreJob(STREAM_CONF, String.valueOf(jobId));
-                            } catch (Exception e) {
-                                throw new RuntimeException(e);
-                            }
-                        });
+            CompletableFuture<Container.ExecResult> restoreFuture =
+                    CompletableFuture.supplyAsync(
+                            () -> {
+                                try {
+                                    return restoreJob(STREAM_CONF, String.valueOf(jobId));
+                                } catch (Exception e) {
+                                    throw new RuntimeException(e);
+                                }
+                            });
 
-        awaitJobStatus(jobId, "RUNNING");
-        // A reader restored as DRAINING can report RUNNING without ever polling again. Require
-        // fresh source output and a later checkpoint from the restored execution attempt.
-        long restoredRows = receivedRows(jobId);
-        long restoredCheckpoints = getCompletedCheckpointCount(String.valueOf(jobId));
-        Awaitility.await()
-                .atMost(2, TimeUnit.MINUTES)
-                .untilAsserted(
-                        () -> {
-                            Assertions.assertTrue(receivedRows(jobId) > Math.max(0L, restoredRows));
-                            Assertions.assertTrue(
-                                    getCompletedCheckpointCount(String.valueOf(jobId))
-                                            > restoredCheckpoints);
-                        });
-        // Restoring managed state into the legacy lane, or vice versa, fails closed with these
-        // messages rather than silently changing execution semantics.
-        Assertions.assertFalse(
-                server.getLogs().contains("Cannot restore a managed Source Reader from legacy"),
-                "Managed Reader restore must accept its own checkpoint state");
-        Assertions.assertFalse(
-                server.getLogs().contains("Cannot silently restore managed Source"),
-                "Restore must not fall back to the legacy lane");
+            awaitJobStatus(jobId, "RUNNING");
+            // A reader restored as DRAINING can report RUNNING without ever polling again. Require
+            // fresh source output and a later checkpoint from the restored execution attempt.
+            long restoredRows = receivedRows(jobId);
+            long restoredCheckpoints = getCompletedCheckpointCount(String.valueOf(jobId));
+            Awaitility.await()
+                    .atMost(2, TimeUnit.MINUTES)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertTrue(
+                                        receivedRows(jobId) > Math.max(0L, restoredRows));
+                                Assertions.assertTrue(
+                                        getCompletedCheckpointCount(String.valueOf(jobId))
+                                                > restoredCheckpoints);
+                            });
+            // Restoring managed state into the legacy lane, or vice versa, fails closed with these
+            // messages rather than silently changing execution semantics.
+            Assertions.assertFalse(
+                    server.getLogs().contains("Cannot restore a managed Source Reader from legacy"),
+                    "Managed Reader restore must accept its own checkpoint state");
+            Assertions.assertFalse(
+                    server.getLogs().contains("Cannot silently restore managed Source"),
+                    "Restore must not fall back to the legacy lane");
 
-        stopJob(String.valueOf(jobId));
-        awaitJobStatus(jobId, "CANCELED");
-        Container.ExecResult restoreResult = restoreFuture.get();
-        Assertions.assertEquals(0, restoreResult.getExitCode(), restoreResult.getStderr());
+            stopJob(String.valueOf(jobId));
+            awaitJobStatus(jobId, "CANCELED");
+            Container.ExecResult restoreResult = restoreFuture.get(2, TimeUnit.MINUTES);
+            Assertions.assertEquals(0, restoreResult.getExitCode(), restoreResult.getStderr());
+        } catch (Exception | AssertionError failure) {
+            try {
+                stopJob(String.valueOf(jobId));
+            } catch (Exception cleanup) {
+                failure.addSuppressed(cleanup);
+            }
+            throw failure;
+        }
     }
 
     private void awaitJobStatus(long jobId, String expectedStatus) {

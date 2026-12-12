@@ -33,6 +33,7 @@ public class ManagedSourceRuntimeConfig implements Serializable {
 
     public static final int MEBIBYTE = 1024 * 1024;
     public static final int KIBIBYTE = 1024;
+    public static final int MAX_WIRE_PAYLOAD_BYTES = 16 * MEBIBYTE;
 
     private boolean enabled;
     private int runtimeProtocolVersion = 1;
@@ -100,6 +101,10 @@ public class ManagedSourceRuntimeConfig implements Serializable {
         if (readerReservedControlCommands < coordinatorAsyncMaxConcurrency) {
             throw new IllegalArgumentException(
                     "reader-reserved-control-commands must cover coordinator async concurrency");
+        }
+        if (maxCommandPayloadBytes > MAX_WIRE_PAYLOAD_BYTES) {
+            throw new IllegalArgumentException(
+                    "max-command-payload-bytes exceeds the 16 MiB wire limit");
         }
         if (maxCommandPayloadBytes > readerMailboxMaxBytes - readerReservedControlBytes) {
             throw new IllegalArgumentException(

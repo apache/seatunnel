@@ -51,6 +51,18 @@ class ManagedSourceRuntimeConfigTest {
     }
 
     @Test
+    void shouldEnforceWireLimitEvenWhenMailboxIsLarger() {
+        ManagedSourceRuntimeConfig config = new ManagedSourceRuntimeConfig();
+        config.setReaderMailboxMaxBytes(32L * 1024 * 1024);
+        config.setMaxCommandPayloadBytes(16 * 1024 * 1024);
+        Assertions.assertDoesNotThrow(config::validate);
+        config.setMaxCommandPayloadBytes(16 * 1024 * 1024 + 1);
+        IllegalArgumentException failure =
+                Assertions.assertThrows(IllegalArgumentException.class, config::validate);
+        Assertions.assertTrue(failure.getMessage().contains("wire limit"));
+    }
+
+    @Test
     void shouldReserveOneCompletionSlotPerAsyncWorker() {
         ManagedSourceRuntimeConfig config = new ManagedSourceRuntimeConfig();
         config.setReaderReservedControlCommands(3);

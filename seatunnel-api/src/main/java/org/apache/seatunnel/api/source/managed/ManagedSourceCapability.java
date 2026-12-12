@@ -210,36 +210,43 @@ public final class ManagedSourceCapability implements Serializable {
         private boolean supportsAsyncEnumerator;
         private boolean stableSplitIdentifiers;
 
+        /** Select the wire protocol version that must match the engine. */
         public Builder runtimeProtocolVersion(int runtimeProtocolVersion) {
             this.runtimeProtocolVersion = runtimeProtocolVersion;
             return this;
         }
 
+        /** Identify the format of connector state used for restore compatibility. */
         public Builder connectorStateVersion(int connectorStateVersion) {
             this.connectorStateVersion = connectorStateVersion;
             return this;
         }
 
+        /** Opt in to engine scheduling of reader calls. */
         public Builder supportsManagedReader(boolean supportsManagedReader) {
             this.supportsManagedReader = supportsManagedReader;
             return this;
         }
 
+        /** Opt in to engine scheduling of enumerator calls. */
         public Builder supportsManagedCoordinator(boolean supportsManagedCoordinator) {
             this.supportsManagedCoordinator = supportsManagedCoordinator;
             return this;
         }
 
+        /** Declare that polling respects the record, byte and time budgets. */
         public Builder supportsBoundedPoll(boolean supportsBoundedPoll) {
             this.supportsBoundedPoll = supportsBoundedPoll;
             return this;
         }
 
+        /** Declare that a pending poll can be woken during cancellation. */
         public Builder supportsWakeup(boolean supportsWakeup) {
             this.supportsWakeup = supportsWakeup;
             return this;
         }
 
+        /** Declare that work from an obsolete execution attempt is fenced. */
         public Builder supportsAttemptFencing(boolean supportsAttemptFencing) {
             this.supportsAttemptFencing = supportsAttemptFencing;
             return this;
@@ -249,19 +256,21 @@ public final class ManagedSourceCapability implements Serializable {
          * Declares whether the connector exchanges {@code SourceEvent}s with its enumerator.
          *
          * <p>Managed capabilities must call this method. Protocol version 1 has no versioned {@code
-         * SourceEvent} codec, so declaring {@code true} keeps the connector on the legacy lane by
-         * failing selection instead of throwing from the first event at runtime.
+         * SourceEvent} codec, so declaring {@code true} rejects deployment when managed mode is
+         * enabled. Disable managed mode to use the legacy lane.
          */
         public Builder usesSourceEvents(boolean usesSourceEvents) {
             this.usesSourceEvents = usesSourceEvents;
             return this;
         }
 
+        /** Declare that blocking enumerator work runs outside the event loop. */
         public Builder supportsAsyncEnumerator(boolean supportsAsyncEnumerator) {
             this.supportsAsyncEnumerator = supportsAsyncEnumerator;
             return this;
         }
 
+        /** Declare that split identifiers remain stable across recovery. */
         public Builder stableSplitIdentifiers(boolean stableSplitIdentifiers) {
             this.stableSplitIdentifiers = stableSplitIdentifiers;
             return this;

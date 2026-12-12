@@ -114,7 +114,7 @@ Byte values are raw bytes and duration values are milliseconds.
 | `reader-reserved-control-commands` | `64` | Commands reserved for checkpoint and terminal control |
 | `reader-reserved-control-bytes` | `262144` | Bytes reserved for checkpoint and terminal control |
 | `worker-mailbox-max-bytes` | `268435456` | Worker-wide managed Source memory budget |
-| `max-command-payload-bytes` | `524288` | Maximum payload before split/report chunking |
+| `max-command-payload-bytes` | `524288` | Maximum payload before split/report chunking, at most 16 MiB and within the unreserved reader mailbox |
 | `poll-max-records` | `64` | Maximum records per poll turn |
 | `poll-max-bytes` | `1048576` | Maximum estimated output bytes per poll turn |
 | `poll-soft-duration-ms` | `5` | Cooperative poll deadline and warning threshold |
@@ -169,7 +169,15 @@ active schema change is latched, the schema checkpoint finishes first, and the R
 
 ## Monitoring
 
-Managed metrics use a stable Source action suffix. Command IDs, split IDs, table names, and
+Implement `SeaTunnelSource.getManagedSourceCapability()` using `ManagedSourceCapability.builder()`.
+Declare the protocol and state versions, the managed reader or coordinator (or both), and
+`usesSourceEvents(false)` for protocol 1. Readers must honor bounded polling, wakeup and attempt
+fencing. Use stable split IDs across recovery. Managed coordinators must declare asynchronous
+enumerator support and keep blocking I/O off the event loop. Enabled mode rejects unsupported
+sources during planning. Disable it to run legacy sources.
+
+The metric names below are prefixes. Each ends in `#<sourceRuntimeId>#attempt-<executionId>`.
+Group by source and select the current attempt when charting a restarted job. Command IDs, split IDs, table names, and
 exception messages are never metric dimensions.
 
 Monitor at least:

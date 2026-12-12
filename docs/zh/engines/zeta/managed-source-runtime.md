@@ -104,7 +104,7 @@ seatunnel:
 | `reader-reserved-control-commands` | `64` | 为 checkpoint 和 terminal control 保留的 command |
 | `reader-reserved-control-bytes` | `262144` | 为 checkpoint 和 terminal control 保留的字节 |
 | `worker-mailbox-max-bytes` | `268435456` | Worker 级受管 Source 共享内存上限 |
-| `max-command-payload-bytes` | `524288` | split/report 分片前的最大 payload |
+| `max-command-payload-bytes` | `524288` | split/report 分片前的最大 payload，上限为 16 MiB，且不能超过 Reader 邮箱的非预留容量 |
 | `poll-max-records` | `64` | 单次 poll turn 最大记录数 |
 | `poll-max-bytes` | `1048576` | 单次 poll turn 最大估算输出字节数 |
 | `poll-soft-duration-ms` | `5` | 协作式 poll deadline 和告警阈值 |
@@ -157,7 +157,14 @@ Schema-change checkpoint 使用显式状态机。Schema change 过程中收到 g
 
 ## 监控
 
-受管指标只使用稳定的 Source action 后缀。Command ID、split ID、table name 和完整异常文本不会成为
+使用 `ManagedSourceCapability.builder()` 实现 `SeaTunnelSource.getManagedSourceCapability()`，
+声明协议版本、状态版本和要托管的 Reader 或 Coordinator（也可以同时托管两者）。协议 1 必须声明
+`usesSourceEvents(false)`。Reader 应支持有界轮询、唤醒及执行尝试隔离，恢复前后保持 split ID 稳定。
+受管 Coordinator 必须声明支持异步枚举，并将阻塞 I/O 移出事件循环。启用受管模式后，不兼容的
+Source 会在计划阶段被拒绝。运行旧版 Source 时请关闭该模式。
+
+下列指标名称均为前缀，实际后缀为 `#<sourceRuntimeId>#attempt-<executionId>`。
+作业重启后，请按 Source 分组并选择当前执行尝试。Command ID、split ID、table name 和完整异常文本不会成为
 指标维度。
 
 至少监控：
