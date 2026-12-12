@@ -234,7 +234,10 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
         CompletionException exception =
                 Assertions.assertThrows(
                         CompletionException.class,
-                        () -> coordinatorService.submitJob(jobId, null, false).join());
+                        () ->
+                                coordinatorService
+                                        .submitJob(jobId, createJobData(jobId, false), false)
+                                        .join());
         Assertions.assertInstanceOf(JobException.class, exception.getCause());
         Assertions.assertTrue(
                 exception.getCause().getMessage().contains("waiting for terminal state cleanup"));

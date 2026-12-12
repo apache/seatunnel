@@ -84,6 +84,32 @@
 
 建议不低于 100ms。过于频繁会产生大量无效空刷信号占用数据流队列容量，挤压正常数据记录的传输空间，并在缓冲区尚无数据时触发无意义的写出，增加 Sink I/O 开销。
 
+### sink.flush.window
+
+Zeta 批处理和流处理作业中可选的每日定时刷写窗口。以下示例在每天 23:00 至次日 06:00 之间每隔五秒尝试定时刷写。
+
+```hocon
+env {
+  job.mode = "STREAMING"
+  sink.flush {
+    interval = 5000
+    window {
+      start = "23:00"
+      end = "06:00"
+      timezone = "America/New_York"
+    }
+  }
+}
+```
+
+源端指标 `FlushWindowSkippedTicksTotal` 统计窗口外跳过的定时器触发次数；`FlushSignalTotal` 仅统计实际发送的信号。
+
+起止时间必须同时配置，采用 24 小时制的 `HH:mm` 格式，并指定有效的 IANA 时区。窗口包含开始时间，不包含结束时间。开始时间晚于结束时间时，窗口跨越午夜。配置不完整、值为空或无效、起止时间相同均会导致作业提交失败。
+
+每次定时触发均按指定时区的本地时间判断。夏令时开始时，被跳过的本地时间不会触发刷写。夏令时结束时，重复出现的本地时间分别按窗口判断。窗口外，源端会在获取检查点锁之前跳过本次定时触发，之后也不会补发。窗口内已开始的定时刷写可以在窗口结束后完成。
+
+未配置窗口时，定时器全天按设定间隔运行。间隔小于或等于零时，无论是否配置窗口，均禁用定时器。检查点、连接器达到批量大小以及关闭写入器时，仍可在任意时间刷写。
+
 ### tag_filter
 
 以 Map 形式配置 worker 标签，限制作业的任务只能调度到匹配的 Zeta worker 上，例如 `tag_filter = { region = "us-west", env = "prod" }`。只有当 worker 注册的标签属性对每一个配置的 key 都存在且值完全相等时才算匹配；如果没有任何 worker 匹配，资源申请会抛出 `NoEnoughResourceException`。不配置（默认）表示所有已注册 worker 均可参与调度。仅适用于 Zeta 引擎。如何为 worker 打标签以及与集群标签策略配合使用，详见 [Resource Isolation](../../engines/zeta/resource-isolation.md)。
