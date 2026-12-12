@@ -59,6 +59,8 @@ If you use SeaTunnel Engine, It automatically integrated the hadoop jar when you
 | tables_configs              | list    | no       | -                           |
 | file_format_type            | string  | yes      | -                           |
 | connection_mode             | string  | no       | active_local                |
+| ftps_mode                   | string  | no       | NONE                        |
+| ftps_ca_cert_path           | string  | no       | -                           |
 | remote_verification_enabled | boolean | no       | true                        |
 | control_encoding            | string  | no       | UTF-8                       |
 | control_timeout             | int     | no       | 60000                       |
@@ -135,6 +137,24 @@ The source file path.
 Configure multiple FTP source tables in one source block. Each item in `tables_configs` has the same options as a
 single-table `FtpFile` source, such as `host`, `port`, `user`, `password`, `path`, `file_format_type`, and `schema`.
 Use `schema.table` to set the table name sent downstream.
+
+### ftps_mode [string]
+
+`NONE` (default) keeps plain FTP. `EXPLICIT` sends `AUTH TLS` before login, typically on port 21. `IMPLICIT` starts TLS immediately, typically on port 990. Specify the server port explicitly.
+
+For FTPS, set `connection_mode = "passive_local"` and keep `remote_verification_enabled = true`. The connector verifies the hostname, requires the same server certificate on both channels and uses `PROT P` to encrypt file transfers. Negotiation failures abort the connection without falling back to plain FTP. Servers that require TLS session reuse for data connections are unsupported.
+
+### ftps_ca_cert_path [string]
+
+By default the connector uses the JVM trust store. For a private CA, specify a PEM bundle to replace the default trust roots. Make the file readable at the same local path on every node running the connector. Set these connection options inside the existing `FtpFile` block.
+
+```hocon
+host = "ftp.example.com"
+port = 21
+ftps_mode = "EXPLICIT"
+connection_mode = "passive_local"
+ftps_ca_cert_path = "/etc/seatunnel/ftp-ca.pem"
+```
 
 ### remote_verification_enabled [boolean]
 

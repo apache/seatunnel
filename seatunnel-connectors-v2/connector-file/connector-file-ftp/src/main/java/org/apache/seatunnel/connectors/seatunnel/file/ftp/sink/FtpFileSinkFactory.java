@@ -118,6 +118,8 @@ public class FtpFileSinkFactory extends BaseMultipleTableFileSinkFactory {
                 .optional(FileBaseSinkOptions.DATETIME_FORMAT_LEGACY)
                 .optional(FileBaseSinkOptions.TIME_FORMAT_LEGACY)
                 .optional(FtpFileSinkOptions.FTP_CONNECTION_MODE)
+                .optional(FtpFileSinkOptions.FTPS_MODE)
+                .optional(FtpFileSinkOptions.FTPS_CA_CERT_PATH)
                 .optional(FileBaseSinkOptions.SINGLE_FILE_MODE)
                 .optional(FileBaseSinkOptions.BATCH_SIZE)
                 .optional(FileBaseSinkOptions.CREATE_EMPTY_FILE_WHEN_NO_DATA)

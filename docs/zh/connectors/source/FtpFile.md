@@ -58,6 +58,8 @@ import ChangeLog from '../changelog/connector-file-ftp.md';
 | tables_configs              | list    | 否    | -                   |
 | file_format_type            | string  | 是    | -                   |
 | connection_mode             | string  | 否    | active_local        |
+| ftps_mode                   | string  | 否    | NONE                |
+| ftps_ca_cert_path           | string  | 否    | -                   |
 | remote_verification_enabled | boolean | 否    | true                |
 | control_encoding            | string  | 否    | UTF-8               |
 | control_timeout             | int     | 否    | 60000               |
@@ -134,6 +136,24 @@ import ChangeLog from '../changelog/connector-file-ftp.md';
 在一个 Source 块中配置多张 FTP 源表。`tables_configs` 中每一项都使用与单表 `FtpFile` Source 相同的参数，
 例如 `host`、`port`、`user`、`password`、`path`、`file_format_type` 和 `schema`。可通过 `schema.table`
 指定传递给下游的表名。
+
+### ftps_mode [string]
+
+默认值 `NONE` 使用普通 FTP。显式 FTPS（`EXPLICIT`）在登录前发送 `AUTH TLS`，通常使用端口 21。隐式 FTPS（`IMPLICIT`）从连接开始就使用 TLS，通常使用端口 990。请明确填写服务端口。
+
+启用 FTPS 时必须设置 `connection_mode = "passive_local"` 并保持 `remote_verification_enabled = true`。连接器校验主机名，要求控制通道与数据通道使用相同的服务器证书，并使用 `PROT P` 加密数据。协商失败会终止连接，不会回退到明文。当前不支持强制要求数据通道复用 TLS 会话的服务器。
+
+### ftps_ca_cert_path [string]
+
+默认使用 JVM 信任库。使用私有 CA 时，可指定 PEM 证书文件代替默认信任库。请确保所有运行连接器的节点均可读取同一路径的文件。在原有 `FtpFile` 配置中设置以下连接参数。
+
+```hocon
+host = "ftp.example.com"
+port = 21
+ftps_mode = "EXPLICIT"
+connection_mode = "passive_local"
+ftps_ca_cert_path = "/etc/seatunnel/ftp-ca.pem"
+```
 
 ### remote_verification_enabled [boolean]
 

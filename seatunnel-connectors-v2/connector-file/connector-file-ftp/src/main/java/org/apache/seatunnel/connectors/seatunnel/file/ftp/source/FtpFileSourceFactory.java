@@ -98,6 +98,8 @@ public class FtpFileSourceFactory implements TableSourceFactory {
                 .optional(FileBaseSourceOptions.FILE_FILTER_PATTERN)
                 .optional(FileBaseSourceOptions.COMPRESS_CODEC)
                 .optional(FtpFileSourceOptions.FTP_CONNECTION_MODE)
+                .optional(FtpFileSourceOptions.FTPS_MODE)
+                .optional(FtpFileSourceOptions.FTPS_CA_CERT_PATH)
                 .optional(FileBaseSourceOptions.ARCHIVE_COMPRESS_CODEC)
                 .optional(FileBaseSourceOptions.NULL_FORMAT)
                 .optional(FileBaseSourceOptions.FILENAME_EXTENSION)

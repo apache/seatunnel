@@ -37,13 +37,16 @@ import org.mockito.InOrder;
 import org.mockito.MockedConstruction;
 import org.mockito.Mockito;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.Callable;
@@ -344,6 +347,124 @@ class SeaTunnelFTPFileSystemTimeoutTest {
         Assertions.assertTrue(
                 message.contains("'control_timeout' >= 0"),
                 "The failure should quote the violated constraint, got:\n" + message);
+    }
+
+    @Test
+    void ftpsRequiresPassiveVerifiedConnectionsAndKeepsPlainFtpByDefault() {
+        Map<String, Object> raw = new HashMap<>();
+        raw.put("host", HOST);
+        raw.put("port", PORT);
+        raw.put("user", "user");
+        raw.put("password", "password");
+        Assertions.assertFalse(
+                FtpConf.buildWithConfig(ReadonlyConfig.fromMap(raw))
+                        .getExtraOptions()
+                        .containsKey(FtpConf.FTPS_MODE));
+        raw.put("ftps_ca_cert_path", "/private-ca.pem");
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () -> FtpConf.buildWithConfig(ReadonlyConfig.fromMap(raw)));
+        raw.put("ftps_mode", "EXPLICIT");
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () -> FtpConf.buildWithConfig(ReadonlyConfig.fromMap(raw)));
+        raw.put("connection_mode", "passive_local");
+        raw.put("remote_verification_enabled", false);
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () -> FtpConf.buildWithConfig(ReadonlyConfig.fromMap(raw)));
+        raw.put("remote_verification_enabled", true);
+        HadoopConf conf = FtpConf.buildWithConfig(ReadonlyConfig.fromMap(raw));
+        Assertions.assertEquals("EXPLICIT", conf.getExtraOptions().get(FtpConf.FTPS_MODE));
+        Assertions.assertEquals(
+                "/private-ca.pem", conf.getExtraOptions().get(FtpConf.FTPS_CA_CERT_PATH));
+    }
+
+    @Test
+    void explicitFtpsNeverSendsCredentialsWhenTlsIsRefused() throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            server.setSoTimeout(10000);
+            Future<Void> peer =
+                    executor.submit(
+                            () -> {
+                                try (Socket socket = server.accept()) {
+                                    socket.setSoTimeout(10000);
+                                    BufferedReader input =
+                                            new BufferedReader(
+                                                    new InputStreamReader(
+                                                            socket.getInputStream(),
+                                                            StandardCharsets.US_ASCII));
+                                    socket.getOutputStream()
+                                            .write(
+                                                    "220 Ready\r\n"
+                                                            .getBytes(StandardCharsets.US_ASCII));
+                                    Assertions.assertEquals("AUTH TLS", input.readLine());
+                                    socket.getOutputStream()
+                                            .write(
+                                                    "534 Refused\r\n"
+                                                            .getBytes(StandardCharsets.US_ASCII));
+                                    Assertions.assertNull(input.readLine());
+                                }
+                                return null;
+                            });
+            Configuration conf = confFor(server.getLocalPort());
+            conf.set(FtpConf.FTPS_MODE, "EXPLICIT");
+            conf.setInt(SeaTunnelFTPFileSystem.FS_FTP_CONTROL_TIMEOUT, 5000);
+            Assertions.assertThrows(
+                    IOException.class,
+                    () -> fileSystem(conf, server.getLocalPort()).getFileStatus(new Path("/")));
+            peer.get(DEADLINE_SECONDS, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void refusedDataProtectionClosesControlConnectionBeforeFileAccess() throws Exception {
+        Configuration conf = baseConf();
+        conf.set(FtpConf.FTPS_MODE, "EXPLICIT");
+        try (MockedConstruction<SecureFtpClient> mocked =
+                mockConstruction(
+                        SecureFtpClient.class,
+                        (client, context) -> {
+                            new Server().stub(client);
+                            Mockito.doThrow(new IOException("PROT refused"))
+                                    .when(client)
+                                    .execPROT("P");
+                        })) {
+            IOException failure =
+                    Assertions.assertThrows(
+                            IOException.class, () -> fileSystem(conf).getFileStatus(new Path("/")));
+            Assertions.assertEquals("PROT refused", failure.getMessage());
+            SecureFtpClient client = mocked.constructed().get(0);
+            InOrder order = Mockito.inOrder(client);
+            order.verify(client).login(anyString(), anyString());
+            order.verify(client).execPBSZ(0);
+            order.verify(client).execPROT("P");
+            order.verify(client).disconnect();
+            verify(client, never()).printWorkingDirectory();
+        }
+    }
+
+    @Test
+    void implicitFtpsHandshakeHonoursTheControlTimeout() throws Exception {
+        try (SilentFtpServer server = new SilentFtpServer()) {
+            server.start();
+            Configuration conf = confFor(server.port());
+            conf.set(FtpConf.FTPS_MODE, "IMPLICIT");
+            conf.setInt(SeaTunnelFTPFileSystem.FS_FTP_CONTROL_TIMEOUT, 1000);
+            Throwable failure =
+                    callWithinDeadline(
+                            server,
+                            () -> {
+                                fileSystem(conf, server.port()).getFileStatus(new Path("/"));
+                                return null;
+                            });
+            server.awaitAccepted();
+            Assertions.assertInstanceOf(SocketTimeoutException.class, failure);
+            server.awaitPeerClosed();
+        }
     }
 
     @Test
