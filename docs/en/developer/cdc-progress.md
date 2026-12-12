@@ -58,6 +58,8 @@ The reader's consumed position is the latest position it has observed. It is not
 checkpoint position, and an unchanged position alone does not prove source lag, backpressure or a
 stalled source.
 
+Between publications, a later successful emission makes the previous position `BEST_EFFORT`. Idle and completed readers keep that accuracy until another position is observed.
+
 ## Reader lifecycle
 
 `CdcProgressLifecycle` is derived from the split the reader is processing, so its values mean the
@@ -75,7 +77,7 @@ same thing in every startup mode:
 
 | Startup mode | Reader lifecycle sequence | Enumerator snapshot status | Consumed position before → after the first record |
 | --- | --- | --- | --- |
-| `initial` | `UNKNOWN` → `SNAPSHOT` → `CATCH_UP` → `INCREMENTAL` for readers that receive a change-stream split; `UNKNOWN` → `SNAPSHOT` → `COMPLETED` for the others when reader parallelism exceeds the incremental parallelism | `DISCOVERING` → `ASSIGNING` → `COMPLETED`; counts are retained during the incremental phase | `UNAVAILABLE` during snapshot → `BEST_EFFORT` (minimum snapshot watermark) → `EXACT` |
+| `initial` | `UNKNOWN` → `SNAPSHOT` → `CATCH_UP` → `INCREMENTAL` for readers that receive a change-stream split; `UNKNOWN` → `SNAPSHOT` → `COMPLETED` for the others when reader parallelism exceeds the incremental parallelism | `DISCOVERING` → `ASSIGNING` → `COMPLETED`; counts describe currently tracked splits; retired snapshots leave the counts | `UNAVAILABLE` during snapshot → `BEST_EFFORT` (minimum snapshot watermark) → `EXACT` |
 | `snapshot-only` | `UNKNOWN` → `SNAPSHOT` → `COMPLETED` | `DISCOVERING` → `ASSIGNING` → `COMPLETED` | `UNAVAILABLE` throughout |
 | `earliest`, `latest`, `specific`, `timestamp`, `committed-offset` | `UNKNOWN` → `INCREMENTAL` | `NOT_APPLICABLE`; counts `UNSUPPORTED` | `BEST_EFFORT` (configured or resolved start offset) → `EXACT` |
 

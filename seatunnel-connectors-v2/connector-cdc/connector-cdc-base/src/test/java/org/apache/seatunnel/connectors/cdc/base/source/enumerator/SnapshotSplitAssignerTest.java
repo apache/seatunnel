@@ -817,14 +817,16 @@ public class SnapshotSplitAssignerTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    void chunkFailurePreservesBusinessExceptionAndBaselineQueueSemantics() {
+    void chunkFailureLeavesTheTablePendingForRestoreAndRetry() {
         SourceConfig config = Mockito.mock(SourceConfig.class);
         DataSourceDialect<SourceConfig> dialect = Mockito.mock(DataSourceDialect.class);
         ChunkSplitter splitter = Mockito.mock(ChunkSplitter.class);
         TableId table = TableId.parse("db1.table1");
         IllegalStateException failure = new IllegalStateException("chunk failure");
         Mockito.when(dialect.createChunkSplitter(config)).thenReturn(splitter);
-        Mockito.when(splitter.generateSplits(table)).thenThrow(failure);
+        Mockito.when(splitter.generateSplits(table))
+                .thenThrow(failure)
+                .thenReturn(Collections.singletonList(createFinishedSnapshotSplit("retry")));
         SnapshotSplitAssigner<SourceConfig> assigner =
                 new SnapshotSplitAssigner<>(
                         new SplitAssigner.Context<>(
@@ -839,8 +841,14 @@ public class SnapshotSplitAssignerTest {
         assigner.open();
         Assertions.assertSame(
                 failure, Assertions.assertThrows(IllegalStateException.class, assigner::getNext));
-        Assertions.assertTrue(assigner.noMoreSplits());
-        Assertions.assertTrue(assigner.snapshotState(1).getRemainingTables().isEmpty());
+        Assertions.assertFalse(assigner.noMoreSplits());
+        Assertions.assertEquals(
+                Collections.singletonList(table), assigner.snapshotState(1).getRemainingTables());
+        Assertions.assertEquals(
+                CdcSnapshotAssignmentStatus.DISCOVERING,
+                assigner.getCdcEnumeratorProgress("MySQL-CDC", "MYSQL_BINLOG")
+                        .getSnapshotAssignmentStatus());
+        Assertions.assertEquals("retry", assigner.getNext().get().splitId());
     }
 
     @Test

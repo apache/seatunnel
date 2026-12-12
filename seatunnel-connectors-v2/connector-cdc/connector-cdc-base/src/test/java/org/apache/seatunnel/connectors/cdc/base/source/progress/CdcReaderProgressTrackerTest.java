@@ -65,6 +65,9 @@ class CdcReaderProgressTrackerTest {
         Assertions.assertEquals(
                 "10",
                 tracker.current().getCurrentConsumedPosition().getValue().getValues().get("pos"));
+        Assertions.assertEquals(
+                CdcProgressAccuracy.BEST_EFFORT,
+                tracker.current().getCurrentConsumedPosition().getAccuracy());
         nanos.set(TimeUnit.SECONDS.toNanos(1) - 1);
         Assertions.assertFalse(tracker.shouldRecordEmission(state));
         nanos.incrementAndGet();
@@ -378,6 +381,19 @@ class CdcReaderProgressTrackerTest {
 
         tracker.recordCompleted();
         Assertions.assertEquals(CdcProgressLifecycle.COMPLETED, tracker.current().getLifecycle());
+    }
+
+    @Test
+    void completionDoesNotPromoteAnOlderSampleToExact() {
+        CdcReaderProgressTracker tracker =
+                new CdcReaderProgressTracker("Test-CDC", "TEST", () -> 0L);
+        IncrementalSplitState split = createIncrementalSplitState(new TestOffset(10));
+        tracker.recordEmission(split, 90L, 100L);
+        Assertions.assertFalse(tracker.shouldRecordEmission(split));
+        tracker.recordCompleted();
+        Assertions.assertEquals(
+                CdcProgressAccuracy.BEST_EFFORT,
+                tracker.current().getCurrentConsumedPosition().getAccuracy());
     }
 
     @Test

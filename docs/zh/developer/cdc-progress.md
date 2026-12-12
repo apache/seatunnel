@@ -50,6 +50,8 @@ Source 通过 `SupportCdcProgress` 标记声明能力，其 Reader 或 Enumerato
 Reader 的已消费位置是其最近观测到的位置，不是已完成 checkpoint 的位置；位置不变化本身不能证明
 源端延迟、反压或数据源停滞。
 
+采样间隔内如果又成功处理了记录，之前的位置会标记为 `BEST_EFFORT`。Reader 空闲或结束时保留该精度。
+
 ## Reader 生命周期
 
 `CdcProgressLifecycle` 由 Reader 正在处理的 split 推导，因此各启动模式下含义一致：
@@ -66,7 +68,7 @@ Reader 的已消费位置是其最近观测到的位置，不是已完成 checkp
 
 | 启动模式 | Reader 生命周期顺序 | Enumerator 快照状态 | 首条记录前 → 后的已消费位置 |
 | --- | --- | --- | --- |
-| `initial` | 收到变更流 split 的 Reader：`UNKNOWN` → `SNAPSHOT` → `CATCH_UP` → `INCREMENTAL`；当 Reader 并行度大于增量并行度时，其余 Reader：`UNKNOWN` → `SNAPSHOT` → `COMPLETED` | `DISCOVERING` → `ASSIGNING` → `COMPLETED`；增量阶段保留计数 | 快照期间 `UNAVAILABLE` → `BEST_EFFORT`（最小快照水位）→ `EXACT` |
+| `initial` | 收到变更流 split 的 Reader：`UNKNOWN` → `SNAPSHOT` → `CATCH_UP` → `INCREMENTAL`；当 Reader 并行度大于增量并行度时，其余 Reader：`UNKNOWN` → `SNAPSHOT` → `COMPLETED` | `DISCOVERING` → `ASSIGNING` → `COMPLETED`；仅统计当前跟踪的 split；已移除的快照不再计数 | 快照期间 `UNAVAILABLE` → `BEST_EFFORT`（最小快照水位）→ `EXACT` |
 | `snapshot-only` | `UNKNOWN` → `SNAPSHOT` → `COMPLETED` | `DISCOVERING` → `ASSIGNING` → `COMPLETED` | 始终 `UNAVAILABLE` |
 | `earliest`、`latest`、`specific`、`timestamp`、`committed-offset` | `UNKNOWN` → `INCREMENTAL` | `NOT_APPLICABLE`；计数为 `UNSUPPORTED` | `BEST_EFFORT`（配置或解析出的起始 offset）→ `EXACT` |
 
