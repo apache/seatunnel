@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.client;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.core.JsonProcessingException;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
 import org.apache.seatunnel.common.config.Common;
@@ -59,6 +60,7 @@ import java.util.Map;
 import java.util.Spliterators;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
 
@@ -685,49 +687,19 @@ public class SeaTunnelClientTest {
                             .filter(e -> e.getKey().startsWith(SINK_WRITE_BYTES + "#"))
                             .mapToLong(Map.Entry::getValue)
                             .sum());
-            // Counts are integral; rates retain the fractional values reported by each task.
-            assertTableRate(jobMetricsStr, metricNameList, SOURCE_RECEIVED_QPS);
-            assertTableRate(jobMetricsStr, metricNameList, SINK_WRITE_QPS);
-            assertTableRate(jobMetricsStr, metricNameList, SOURCE_RECEIVED_BYTES_PER_SECONDS);
-            assertTableRate(jobMetricsStr, metricNameList, SINK_WRITE_BYTES_PER_SECONDS);
+            // Every rate is a double sampled from its own meter, so a table's rate and its part
+            // of the total differ slightly. Add them up unrounded: truncating each value first
+            // turns a gap of 0.01 into 1 when the two lie on either side of a whole number.
+            assertTableRatesAddUp(jobMetricsStr, SOURCE_RECEIVED_QPS);
+            assertTableRatesAddUp(jobMetricsStr, SINK_WRITE_QPS);
+            assertTableRatesAddUp(jobMetricsStr, SOURCE_RECEIVED_BYTES_PER_SECONDS);
+            assertTableRatesAddUp(jobMetricsStr, SINK_WRITE_BYTES_PER_SECONDS);
+
         } catch (ExecutionException | InterruptedException | JsonProcessingException e) {
             throw new RuntimeException(e);
         } finally {
             seaTunnelClient.close();
         }
-    }
-
-    private static void assertTableRate(JsonNode metrics, List<String> names, String rate) {
-        double total = sumRate(metrics.get(rate));
-        double tableTotal =
-                names.stream()
-                        .filter(name -> name.startsWith(rate + "#"))
-                        .mapToDouble(name -> sumRate(metrics.get(name)))
-                        .sum();
-        Assertions.assertTrue(
-                total == 0 ? tableTotal == 0 : Math.abs(total - tableTotal) < total * 0.02,
-                () -> rate + ": total=" + total + ", per-table sum=" + tableTotal);
-    }
-
-    private static double sumRate(JsonNode samples) {
-        return StreamSupport.stream(samples.spliterator(), false)
-                .mapToDouble(sample -> sample.get("value").asDouble())
-                .sum();
-    }
-
-    @Test
-    public void testFractionalTableRates() throws JsonProcessingException {
-        JsonNode metrics =
-                new ObjectMapper()
-                        .readTree(
-                                "{\"rate\":[{\"value\":19.9867},{\"value\":13.1234}],"
-                                        + "\"rate#first\":[{\"value\":20.0}],"
-                                        + "\"rate#second\":[{\"value\":13.1234}]}");
-        assertTableRate(metrics, Arrays.asList("rate", "rate#first", "rate#second"), "rate");
-        // Omitting the second table must still fail the same 2% comparison.
-        Assertions.assertThrows(
-                AssertionError.class,
-                () -> assertTableRate(metrics, Arrays.asList("rate", "rate#first"), "rate"));
     }
 
     @Test
@@ -742,5 +714,37 @@ public class SeaTunnelClientTest {
     @AfterAll
     public static void after() {
         INSTANCE.shutdown();
+    }
+
+    /** Asserts that the per-table values of a rate metric add up to its total within 2%. */
+    @Test
+    public void testFractionalTableRates() throws JsonProcessingException {
+        JsonNode metrics =
+                new ObjectMapper()
+                        .readTree(
+                                "{\"rate\":[{\"value\":19.9867},{\"value\":13.1234}],"
+                                        + "\"rate#first\":[{\"value\":20.0}],"
+                                        + "\"rate#second\":[{\"value\":13.1234}]}");
+        assertTableRatesAddUp(metrics, "rate");
+        // Omitting the second table must still fail the same 2% comparison.
+        ((ObjectNode) metrics).remove("rate#second");
+        Assertions.assertThrows(AssertionError.class, () -> assertTableRatesAddUp(metrics, "rate"));
+    }
+
+    private static void assertTableRatesAddUp(JsonNode metrics, String rate) {
+        double total = sumOfValues(metrics, name -> name.equals(rate));
+        double tables = sumOfValues(metrics, name -> name.startsWith(rate + "#"));
+        Assertions.assertTrue(
+                total == 0 ? tables == 0 : Math.abs(total - tables) < total * 0.02,
+                String.format("%s: total %s, sum of the tables %s", rate, total, tables));
+    }
+
+    private static double sumOfValues(JsonNode metrics, Predicate<String> names) {
+        return StreamSupport.stream(
+                        Spliterators.spliteratorUnknownSize(metrics.fieldNames(), 0), false)
+                .filter(names)
+                .flatMap(name -> StreamSupport.stream(metrics.get(name).spliterator(), false))
+                .mapToDouble(value -> value.get("value").asDouble())
+                .sum();
     }
 }
