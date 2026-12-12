@@ -476,6 +476,37 @@ public class KafkaSourceConfigTest {
         Assertions.assertEquals(4L, state.getCurrentOffset());
     }
 
+    @Test
+    void strictDebeziumFilterSkipsTablelessLogicalMessageThenEmitsNextRow() throws Exception {
+        KafkaSourceConfig config = cdcConfig("debezium_json", null, true);
+        RowCollector collector = new RowCollector();
+        KafkaSourceSplitState state = emitterState();
+        emit(
+                config,
+                6L,
+                bytes(
+                        "{\"op\":\"m\",\"source\":{\"connector\":\"postgresql\",\"schema\":null,\"table\":null}}"),
+                collector,
+                state);
+        Assertions.assertTrue(collector.rows.isEmpty());
+        Assertions.assertEquals(7L, state.getCurrentOffset());
+        emit(config, 7L, insert("debezium_json"), collector, state);
+        Assertions.assertEquals(1, collector.rows.size());
+        Assertions.assertEquals(8L, state.getCurrentOffset());
+        Assertions.assertThrows(
+                SeaTunnelRuntimeException.class,
+                () ->
+                        emit(
+                                config,
+                                8L,
+                                bytes(
+                                        "{\"op\":\"c\",\"source\":{\"connector\":\"postgresql\"},\"after\":{\"id\":2}}"),
+                                collector,
+                                state));
+        Assertions.assertEquals(8L, state.getCurrentOffset());
+        Assertions.assertEquals(1, collector.rows.size());
+    }
+
     private static KafkaSourceConfig cdcConfig(
             String format, String errorHandleWay, boolean debeziumTableFilter) {
         Map<String, Object> fields = new LinkedHashMap<>();

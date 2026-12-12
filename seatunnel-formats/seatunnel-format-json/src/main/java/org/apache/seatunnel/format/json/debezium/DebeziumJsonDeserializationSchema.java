@@ -43,7 +43,7 @@ import static java.lang.String.format;
 public class DebeziumJsonDeserializationSchema implements DeserializationSchema<SeaTunnelRow> {
     private static final long serialVersionUID = 1L;
 
-    private static final String OP_KEY = "op";
+    static final String OP_KEY = "op";
     private static final String OP_READ = "r"; // snapshot read
     private static final String OP_CREATE = "c"; // insert
     private static final String OP_UPDATE = "u"; // update
@@ -123,6 +123,10 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
         }
     }
 
+    static boolean isRowlessOperation(String op) {
+        return OP_TRUNCATE.equals(op) || OP_MESSAGE.equals(op);
+    }
+
     public void parsePayload(Collector<SeaTunnelRow> out, JsonNode payload) throws IOException {
         parsePayload(out, tablePath, payload);
     }
@@ -135,6 +139,9 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
     private void parsePayload(Collector<SeaTunnelRow> out, TablePath tablePath, JsonNode payload)
             throws IOException {
         String op = payload.get(OP_KEY).asText();
+        if (isRowlessOperation(op)) {
+            return;
+        }
         JsonNode tsNode = payload.get(DATA_TS);
         String resolvedTableId = resolveTableId(tablePath);
         Long eventTime = tsNode != null ? tsNode.asLong() : null;
@@ -171,10 +178,6 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
                 delete.setRowKind(RowKind.DELETE);
                 applyRowMeta(delete, resolvedTableId, eventTime);
                 out.collect(delete);
-                break;
-            case OP_TRUNCATE:
-            case OP_MESSAGE:
-                // truncate and logical-message events carry no row image; not parse errors
                 break;
             default:
                 throw new IllegalStateException(format("Unknown operation type '%s'.", op));

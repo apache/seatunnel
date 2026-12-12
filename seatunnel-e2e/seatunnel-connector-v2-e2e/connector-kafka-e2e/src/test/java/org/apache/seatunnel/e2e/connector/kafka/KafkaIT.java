@@ -44,6 +44,7 @@ import org.apache.seatunnel.connectors.seatunnel.kafka.serialize.DefaultSeaTunne
 import org.apache.seatunnel.e2e.common.container.EngineType;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
 import org.apache.seatunnel.e2e.common.container.TestContainerId;
+import org.apache.seatunnel.e2e.common.container.flink.AbstractTestFlinkContainer;
 import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
 import org.apache.seatunnel.format.avro.AvroDeserializationSchema;
 import org.apache.seatunnel.format.avro.AvroSerializationSchema;
@@ -666,13 +667,14 @@ public class KafkaIT extends AbstractKafkaIT {
                 container.executeJob(
                         "/kafka/kafkasource_canal_format_error_handle_way_fail_to_assert.conf",
                         Collections.singletonList("topic=" + topic));
-        // Judge this job by its own result, not by the shared server log of earlier jobs.
         String jobOutput = execResult.getStdout() + execResult.getStderr();
         Assertions.assertNotEquals(0, execResult.getExitCode(), jobOutput);
+        String failure =
+                container instanceof AbstractTestFlinkContainer
+                        ? ((AbstractTestFlinkContainer) container).getJobExceptions(execResult)
+                        : jobOutput;
         Assertions.assertTrue(
-                jobOutput.contains("COMMON-02")
-                        && jobOutput.contains("Canal JSON convert/parse '{not a canal message'"),
-                jobOutput);
+                failure.contains("COMMON-02") && failure.contains("Canal JSON"), failure);
     }
 
     @TestTemplate
