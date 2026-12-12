@@ -91,21 +91,24 @@ sink {
 }
 ```
 
-如果你需要更多 transform 能力，继续查看 [Transforms 目录](../transforms) 和 [Transform 通用参数](../transforms/common-options/common-options.md)。
+如果你需要更多 transform 能力，继续查看 [Transforms 目录](../transforms/overview.md) 和 [Transform 通用参数](../transforms/common-options/common-options.md)。
 
 ## 从源码仓库运行示例
 
 如果你是在源码仓库里运行示例，对应模块是：
 
-- `seatunnel-examples/seatunnel-flink-connector-v2-example`
+- `seatunnel-examples/seatunnel-flink-examples/seatunnel-flink-13-example`
+- `seatunnel-examples/seatunnel-flink-examples/seatunnel-flink-15-example`
+- `seatunnel-examples/seatunnel-flink-examples/seatunnel-flink-20-example`
 
 示例入口类是：
 
-- `org.apache.seatunnel.example.flink.v2.SeaTunnelApiExample`
+- `org.apache.seatunnel.example.flink.SeaTunnelBatchJobExample`
+- `org.apache.seatunnel.example.flink.SeaTunnelStreamingJobExample`
 
 ## 下一步
 
 - [Flink 引擎快速开始](../getting-started/locally/quick-start-flink.md)
 - [Flink 转换层](../architecture/api-design/flink-translation-layer.md)
-- [Transforms 目录](../transforms)
+- [Transforms 目录](../transforms/overview.md)
 - 如果你还想和默认引擎对比，可回看 [SeaTunnel Engine](./zeta/about.md)

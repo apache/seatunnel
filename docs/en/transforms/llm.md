@@ -19,17 +19,22 @@ more.
 | prompt                     | string | yes                                   |               |
 | inference_columns          | list   | no                                    |               |
 | model                      | string | yes                                   |               |
-| api_key                    | string | conditional (required for OPENAI, DOUBAO, MICROSOFT, QIANFAN; QIANFAN also needs `secret_key` and `oauth_path`) |             |
+| api_key                    | string | conditional (required for OPENAI, DOUBAO, MICROSOFT) |             |
 | api_path                   | string | no                                    |               |
+| process_batch_size         | int    | no                                    | 100           |
 | custom_config              | map    | no                                    |               |
 | custom_response_parse      | string | no                                    |               |
 | custom_request_headers     | map    | no                                    |               |
 | custom_request_body        | map    | no                                    |               |
 
+> Note: `process_batch_size` is accepted by the LLM transform factory for compatibility and defaults to `100`, but the LLM transform does not currently consume it: every row is sent to the model as a single-element request, so changing this option does not alter batching behavior.
+
 ### model_provider
 
 The model provider to use. The available options are:
 OPENAI, DOUBAO, DEEPSEEK, KIMIAI, MICROSOFT, ZHIPU, CUSTOM
+
+> Note: QIANFAN is accepted by the option enum but the LLM transform does not implement it and fails at initialization; it is only supported by the embedding transform.
 
 > tips: If you use Microsoft, please make sure api_path cannot be empty
 ### output_data_type
