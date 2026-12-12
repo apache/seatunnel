@@ -37,6 +37,7 @@ import org.apache.avro.io.DatumWriter;
 import java.io.Serializable;
 import java.lang.reflect.Array;
 import java.nio.ByteBuffer;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
@@ -45,6 +46,10 @@ import java.util.Map;
 public class RowToAvroConverter implements Serializable {
 
     private static final long serialVersionUID = -576124379280229724L;
+    private static final TimeConversions.TimestampMicrosConversion TIMESTAMP_MICROS_CONVERSION =
+            new TimeConversions.TimestampMicrosConversion();
+    private static final Schema TIMESTAMP_MICROS_SCHEMA =
+            TIMESTAMP_MICROS_CONVERSION.getRecommendedSchema();
 
     private final Schema schema;
     private final SeaTunnelRowType rowType;
@@ -100,13 +105,20 @@ public class RowToAvroConverter implements Serializable {
         for (int i = 0; i < fieldNames.length; i++) {
             String fieldName = rowType.getFieldName(i);
             Object value = element.getField(i);
-            builder.set(fieldName, resolveObject(value, rowType.getFieldType(i), fieldName));
+            builder.set(fieldName, resolveObject(value, rowType.getFieldType(i), fieldName, false));
         }
         return builder.build();
     }
 
+    /**
+     * Applies map-key restrictions through nested rows, arrays and maps. Offset timestamps remain
+     * unsupported anywhere within a key. Local TIMESTAMP values keep their existing representation.
+     */
     private Object resolveObject(
-            Object data, SeaTunnelDataType<?> seaTunnelDataType, String recordName) {
+            Object data,
+            SeaTunnelDataType<?> seaTunnelDataType,
+            String recordName,
+            boolean mapKey) {
         if (data == null) {
             return null;
         }
@@ -121,6 +133,13 @@ public class RowToAvroConverter implements Serializable {
             case DATE:
             case TIMESTAMP:
                 return data;
+            case TIMESTAMP_TZ:
+                if (mapKey) {
+                    throw new SeaTunnelAvroFormatException(
+                            AvroFormatErrorCode.UNSUPPORTED_DATA_TYPE,
+                            "Avro map keys cannot contain TIMESTAMP_TZ values");
+                }
+                return convertTimestampMicros((OffsetDateTime) data, recordName);
             case TINYINT:
             case SMALLINT:
                 Class<?> typeClass = seaTunnelDataType.getTypeClass();
@@ -143,7 +162,7 @@ public class RowToAvroConverter implements Serializable {
                 int length = Array.getLength(data);
                 ArrayList<Object> records = new ArrayList<>(length);
                 for (int i = 0; i < length; i++) {
-                    records.add(resolveObject(Array.get(data, i), basicType, recordName));
+                    records.add(resolveObject(Array.get(data, i), basicType, recordName, mapKey));
                 }
                 return records;
             case MAP:
@@ -153,8 +172,8 @@ public class RowToAvroConverter implements Serializable {
                 Map<Object, Object> mapData = new HashMap<>();
                 for (Map.Entry<?, ?> entry : ((Map<Object, Object>) data).entrySet()) {
                     mapData.put(
-                            resolveObject(entry.getKey(), keyType, recordName),
-                            resolveObject(entry.getValue(), valueType, recordName));
+                            resolveObject(entry.getKey(), keyType, recordName, true),
+                            resolveObject(entry.getValue(), valueType, recordName, mapKey));
                 }
                 return mapData;
 
@@ -169,7 +188,11 @@ public class RowToAvroConverter implements Serializable {
                 for (int i = 0; i < fieldNames.length; i++) {
                     recordBuilder.set(
                             fieldNames[i],
-                            resolveObject(seaTunnelRow.getField(i), fieldTypes[i], fieldNames[i]));
+                            resolveObject(
+                                    seaTunnelRow.getField(i),
+                                    fieldTypes[i],
+                                    fieldNames[i],
+                                    mapKey));
                 }
                 return recordBuilder.build();
             default:
@@ -179,6 +202,27 @@ public class RowToAvroConverter implements Serializable {
                                 seaTunnelDataType.getSqlType());
                 throw new SeaTunnelAvroFormatException(
                         AvroFormatErrorCode.UNSUPPORTED_DATA_TYPE, errorMsg);
+        }
+    }
+
+    /**
+     * Converts the instant to epoch microseconds, rounding down when sub-microsecond precision is
+     * present. Rejects values outside the signed long range before serializing the record.
+     */
+    private static long convertTimestampMicros(OffsetDateTime value, String fieldName) {
+        // Convert before writing so an out-of-range value cannot leave a partial Avro record.
+        // A raw long keeps the instant conversion out of Avro's shared data model.
+        try {
+            return TIMESTAMP_MICROS_CONVERSION.toLong(
+                    value.toInstant(),
+                    TIMESTAMP_MICROS_SCHEMA,
+                    TIMESTAMP_MICROS_SCHEMA.getLogicalType());
+        } catch (ArithmeticException e) {
+            throw new SeaTunnelAvroFormatException(
+                    AvroFormatErrorCode.SERIALIZATION_ERROR,
+                    "TIMESTAMP_TZ field '"
+                            + fieldName
+                            + "' is outside the Avro timestamp-micros range");
         }
     }
 
