@@ -19,13 +19,13 @@ package org.apache.seatunnel.core.starter.seatunnel;
 
 import org.apache.seatunnel.common.constants.EngineType;
 import org.apache.seatunnel.core.starter.SeaTunnel;
+import org.apache.seatunnel.core.starter.constants.SeaTunnelStarterConstants;
 import org.apache.seatunnel.core.starter.seatunnel.args.ApplicationCommandArgs;
 import org.apache.seatunnel.core.starter.seatunnel.command.ApplicationExecuteCommand;
 import org.apache.seatunnel.core.starter.utils.CommandLineUtils;
 
 /** User-facing entrypoint for native Zeta application deployment and management. */
 public final class SeaTunnelApplication {
-    private static final int HELP_EXIT_CODE = 0;
 
     public static void main(String[] args) {
         ApplicationCommandArgs applicationCommandArgs =
@@ -35,7 +35,7 @@ public final class SeaTunnelApplication {
                         EngineType.SEATUNNEL_APPLICATION.getStarterShellName(),
                         false,
                         ApplicationCommandArgs::validateCommandOptions,
-                        HELP_EXIT_CODE);
+                        SeaTunnelStarterConstants.HELP_EXIT_CODE);
         final int exitCode;
         try {
             ApplicationExecuteCommand command =

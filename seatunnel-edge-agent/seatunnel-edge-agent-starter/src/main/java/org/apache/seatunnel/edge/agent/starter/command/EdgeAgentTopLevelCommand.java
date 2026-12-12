@@ -49,7 +49,10 @@ public enum EdgeAgentTopLevelCommand {
     public EdgeAgentCommand<?> buildCommand(String[] rawArgs) {
         EdgeAgentCommandArgs commandArgs =
                 EdgeAgentCommandLineUtils.parse(
-                        remainingArgs(rawArgs), argsSupplier.get(), programName);
+                        remainingArgs(rawArgs),
+                        argsSupplier.get(),
+                        programName,
+                        EdgeAgentStarterConstants.HELP_EXIT_CODE);
         return commandArgs.buildCommand();
     }
 

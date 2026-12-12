@@ -18,6 +18,7 @@
 package org.apache.seatunnel.core.starter.seatunnel;
 
 import org.apache.seatunnel.core.starter.SeaTunnel;
+import org.apache.seatunnel.core.starter.constants.SeaTunnelStarterConstants;
 import org.apache.seatunnel.core.starter.seatunnel.args.MetadataExportCommandArgs;
 import org.apache.seatunnel.core.starter.utils.CommandLineUtils;
 
@@ -37,7 +38,12 @@ public class SeaTunnelMetadataExporter {
 
     public static void main(String[] args) {
         MetadataExportCommandArgs commandArgs =
-                CommandLineUtils.parse(args, new MetadataExportCommandArgs(), SHELL_NAME, true);
+                CommandLineUtils.parse(
+                        args,
+                        new MetadataExportCommandArgs(),
+                        SHELL_NAME,
+                        true,
+                        SeaTunnelStarterConstants.HELP_EXIT_CODE);
         SeaTunnel.run(commandArgs.buildCommand());
     }
 }

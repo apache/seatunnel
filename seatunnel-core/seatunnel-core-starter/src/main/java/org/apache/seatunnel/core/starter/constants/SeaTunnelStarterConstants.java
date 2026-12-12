@@ -19,4 +19,10 @@ package org.apache.seatunnel.core.starter.constants;
 
 public class SeaTunnelStarterConstants {
     public static final int USAGE_EXIT_CODE = 234;
+
+    /**
+     * Exit code for a help request that was served successfully. A help request is not an argument
+     * error, so wrappers and CI must be able to tell it apart from {@link #USAGE_EXIT_CODE}.
+     */
+    public static final int HELP_EXIT_CODE = 0;
 }
