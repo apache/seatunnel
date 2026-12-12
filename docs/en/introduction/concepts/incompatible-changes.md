@@ -5,6 +5,12 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Zeta HTTP Basic Auth requires explicit credentials
+
+The management HTTP and HTTPS listeners no longer supply a default username or password. When Basic Auth is enabled, either value being absent or blank prevents the service from starting.
+
+Before upgrading, set both `basic-auth-username` and `basic-auth-password` under `seatunnel.engine.http` on each affected node. Replace any credentials copied from older examples. Update clients at the same time and verify Web UI and REST access over HTTPS after restart. Deployments with Basic Auth disabled need no change.
+
 ### MongoDB sink: omitted buffer and retry options now use their documented defaults
 
 - **Behavior change: a non-transactional MongoDB sink without `buffer-flush.*` or `retry.*` options writes in batches and retries failed writes**

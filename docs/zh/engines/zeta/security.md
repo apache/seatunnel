@@ -15,15 +15,15 @@ title: 安全配置
 | `basic-auth-username` | 启用 Basic 认证时必填 | 自行设置的用户名，无默认值 |
 | `basic-auth-password` | 启用 Basic 认证时必填 | 独立的强密码，无默认值 |
 
-将以下配置加入现有的 HTTP 或 HTTPS 配置，并在启动 SeaTunnel 前替换两个示例值。
+将以下配置加入现有的 HTTP 或 HTTPS 配置，并在启动 SeaTunnel 前填写两个空值。
 
 ```yaml
 seatunnel:
   engine:
     http:
       enable-basic-auth: true
-      basic-auth-username: "ops-user" # 替换成自己的用户名。
-      basic-auth-password: "********" # 替换为独立的强密码。
+      basic-auth-username: "" # 替换成自己的用户名。
+      basic-auth-password: "" # 替换为独立的强密码。
 ```
 
 ## HTTPS 配置

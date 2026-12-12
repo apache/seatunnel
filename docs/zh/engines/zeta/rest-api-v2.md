@@ -75,15 +75,15 @@ seatunnel:
 
 ### Basic Auth 配置示例
 
-如果已启用 HTTP 或 HTTPS，请在 `seatunnel.yaml` 的 `seatunnel.engine.http` 下加入以下配置。本示例不会开启监听。重启前，请替换示例用户名，并将 `********` 换成独立的强密码。通过网络传输凭据时，请使用 HTTPS。
+如果已启用 HTTP 或 HTTPS，请在 `seatunnel.yaml` 的 `seatunnel.engine.http` 下加入以下配置。本示例不会开启监听。重启前，请填写用户名和独立的强密码。通过网络传输凭据时，请使用 HTTPS。
 
 ```yaml
 seatunnel:
   engine:
     http:
       enable-basic-auth: true
-      basic-auth-username: "ops-user" # 替换成自己的用户名。
-      basic-auth-password: "********" # 替换为独立的强密码。
+      basic-auth-username: "" # 替换成自己的用户名。
+      basic-auth-password: "" # 替换为独立的强密码。
 ```
 
 ## Web UI 与 8080 排查

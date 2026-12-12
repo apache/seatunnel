@@ -4,6 +4,12 @@
 
 ## dev
 
+### Zeta HTTP Basic Auth 需要显式配置凭据
+
+管理端 HTTP 和 HTTPS 监听不再提供默认用户名或密码。启用 Basic Auth 后，任一项缺失或为空白都会导致服务无法启动。
+
+升级前，在每个受影响节点的 `seatunnel.engine.http` 下设置 `basic-auth-username` 和 `basic-auth-password`。请更换从旧示例复制的凭据，并同步更新客户端。重启后通过 HTTPS 验证 Web UI 和 REST 访问。未启用 Basic Auth 的部署无需调整。
+
 ### MongoDB Sink：未配置的缓冲与重试选项使用文档中的默认值
 
 - **行为变更：未设置 `buffer-flush.*` 或 `retry.*` 选项的非事务 MongoDB Sink 会按批写入，并重试失败的写入**

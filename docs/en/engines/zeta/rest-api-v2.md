@@ -80,15 +80,15 @@ seatunnel:
 
 ### Basic Auth configuration example
 
-Add these settings under `seatunnel.engine.http` in `seatunnel.yaml` for an existing HTTP or HTTPS listener. The example does not enable a listener. Replace the example username and the `********` placeholder with your own credentials before restarting. Use HTTPS when sending credentials over the network.
+Add these settings under `seatunnel.engine.http` in `seatunnel.yaml` for an existing HTTP or HTTPS listener. The example does not enable a listener. Fill in both blank values before restarting. Use HTTPS when sending credentials over the network.
 
 ```yaml
 seatunnel:
   engine:
     http:
       enable-basic-auth: true
-      basic-auth-username: "ops-user" # Replace with your username.
-      basic-auth-password: "********" # Replace with a unique, strong password.
+      basic-auth-username: "" # Replace with your username.
+      basic-auth-password: "" # Replace with a unique, strong password.
 ```
 
 ## Web UI and Port 8080 Troubleshooting

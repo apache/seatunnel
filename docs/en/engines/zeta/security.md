@@ -10,15 +10,15 @@ Enable Basic Auth to require a username and password for the Web UI and REST API
 | `basic-auth-username` | When Basic Auth is enabled | Your chosen username; no default |
 | `basic-auth-password` | When Basic Auth is enabled | A unique, strong password; no default |
 
-Add these settings to your existing HTTP or HTTPS configuration. Replace both example values before starting SeaTunnel.
+Add these settings to your existing HTTP or HTTPS configuration. Fill in both blank values before starting SeaTunnel.
 
 ```yaml
 seatunnel:
   engine:
     http:
       enable-basic-auth: true
-      basic-auth-username: "ops-user" # Replace with your username.
-      basic-auth-password: "********" # Replace with a unique, strong password.
+      basic-auth-username: "" # Replace with your username.
+      basic-auth-password: "" # Replace with a unique, strong password.
 ```
 
 ## HTTPS Configuration
