@@ -97,6 +97,15 @@
   - **影响**：读取 Databend `BINARY` 或 `VARBINARY` 列的作业现在输出 `byte[]` 值，而不是 `TINYINT` 字段中的十六进制字符串。SeaTunnel 通过 `schema_save_mode` 从这类数据源创建的 Sink 表会得到字节类型的列（在 Databend 中为 `VARBINARY`），而不是 `TINYINT` 列。Sink 会把空字节数组写为 `NULL`，因为驱动的批量写入会把空值加载为 `NULL`。CDC 模式不受影响。当服务端设置 `binary_output_format` 不是 `hex` 时，读取这类列的作业现在会在读取任何数据行之前报错停止。在非 CDC 模式下，如果 Sink 的 `url` 中 `binary_format` 不是 `hex`，写入 `BYTES` 值的作业现在会在启动时停止。
   - **迁移指南**：服务端设置 `binary_output_format` 为默认值 `hex` 时无需修改配置。如果作业因该设置为其他值而停止，请在 `url` 中加入 `session_settings=binary_output_format=hex`。如果 Sink 作业因 `binary_format` 而停止，请从 `url` 中移除它或将其设置为 `hex`。如果下游步骤需要十六进制文本，请显式转换这些字节。早期运行中已创建为 `TINYINT` 列的 Sink 表会保留原有类型。早期版本从恰好是十六进制字符的字节写入的数据行存储的是其他字节，请从数据源重新写入。
 
+### LLM 转换：失败诊断安全处理
+
+`LLMTransform` 初始化/推理及 `Model.inference` 的错误消息和异常原因链不再暴露输入行、
+提示词、提供方原始响应、凭据或不安全的嵌套异常文本，保留安全的 `provider`、
+经过校验的 `model`、`errorType` 以及可用时的
+`httpStatus` 元数据。匹配旧版原始错误文本的监控应改用这些字段。无需迁移配置，
+成功输出和 LLM 调用尝试行为保持不变。此范围不包括 `close()`、调用构造函数前的
+配置校验、请求/响应测试辅助方法，以及配置日志和 HTTP wire 日志。
+
 ### Databend Source：DECIMAL 列按 DECIMAL 读取，而不再是 STRING
 
 - **行为变更：Databend 的 `DECIMAL(p, s)` 列在作业中的类型为 `DECIMAL(p, s)`**

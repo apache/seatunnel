@@ -28,6 +28,7 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRowAccessor;
 import org.apache.seatunnel.api.table.type.SqlType;
 import org.apache.seatunnel.transform.common.SingleFieldOutputTransform;
 import org.apache.seatunnel.transform.exception.TransformCommonError;
+import org.apache.seatunnel.transform.nlpmodel.ModelInvocationErrorType;
 import org.apache.seatunnel.transform.nlpmodel.ModelProvider;
 import org.apache.seatunnel.transform.nlpmodel.ModelTransformConfig;
 import org.apache.seatunnel.transform.nlpmodel.llm.remote.Model;
@@ -75,6 +76,14 @@ public class LLMTransform extends SingleFieldOutputTransform {
 
     @Override
     public void open() {
+        try {
+            initializeModel();
+        } catch (Exception failure) {
+            throw inferenceFailure(failure, ModelInvocationErrorType.CONFIGURATION_ERROR);
+        }
+    }
+
+    private void initializeModel() {
         ModelProvider provider = config.get(ModelTransformConfig.MODEL_PROVIDER);
         switch (provider) {
             case CUSTOM:
@@ -153,9 +162,9 @@ public class LLMTransform extends SingleFieldOutputTransform {
         try {
             values = model.inference(Collections.singletonList(seaTunnelRow));
         } catch (Exception e) {
-            throw inferenceFailure(seaTunnelRow, e);
+            throw inferenceFailure(e, ModelInvocationErrorType.UNKNOWN_REMOTE_ERROR);
         }
-        // Keep validation outside legacy error wrapping so rejected output does not expose the row.
+        // Preserve the strict-validation error contract independently of provider diagnostics.
         if (strictBooleanOutput && outputDataType.getSqlType() == SqlType.BOOLEAN) {
             return parseStrictBooleanOutput(values);
         }
@@ -176,7 +185,7 @@ public class LLMTransform extends SingleFieldOutputTransform {
                             "Unsupported output data type: " + outputDataType);
             }
         } catch (Exception e) {
-            throw inferenceFailure(seaTunnelRow, e);
+            throw inferenceFailure(e, ModelInvocationErrorType.RESPONSE_PARSE_ERROR);
         }
     }
 
@@ -193,9 +202,44 @@ public class LLMTransform extends SingleFieldOutputTransform {
                         + "for output_data_type=BOOLEAN, without surrounding whitespace");
     }
 
-    private RuntimeException inferenceFailure(SeaTunnelRow row, Exception cause) {
+    private RuntimeException inferenceFailure(
+            Exception failure, ModelInvocationErrorType fallback) {
+        boolean initializing = fallback == ModelInvocationErrorType.CONFIGURATION_ERROR;
+        String message = initializing ? "LLM initialization failed" : "LLM inference failed";
+        String providerName = "UNKNOWN";
+        String modelName = null;
+        try {
+            ModelProvider provider = config.get(ModelTransformConfig.MODEL_PROVIDER);
+            providerName = provider.name();
+            if (initializing && provider == ModelProvider.QIANFAN) {
+                message = "LLM initialization failed: Unsupported model provider";
+            } else if (initializing
+                    && provider == ModelProvider.CUSTOM
+                    && !config.getOptional(ModelTransformConfig.CustomRequestConfig.CUSTOM_CONFIG)
+                            .isPresent()) {
+                message = "LLM initialization failed: CUSTOM requires custom_config";
+            }
+            // A custom provider accepts arbitrary authentication headers and request parameters.
+            if (provider != ModelProvider.CUSTOM) {
+                modelName = config.getOptional(LLMTransformConfig.MODEL).orElse(null);
+                String apiKey = config.getOptional(LLMTransformConfig.API_KEY).orElse(null);
+                if (containsCredential(modelName, apiKey)) {
+                    modelName = null;
+                }
+            }
+        } catch (Exception ignored) {
+            // Invalid configuration must not escape again while building its diagnostic.
+            modelName = null;
+        }
         return new RuntimeException(
-                String.format("Failed to inference model with row %s", row), cause);
+                message, LLMDiagnostics.sanitize(failure, providerName, modelName, fallback));
+    }
+
+    private static boolean containsCredential(String modelName, String credential) {
+        return modelName != null
+                && credential != null
+                && !credential.isEmpty()
+                && modelName.contains(credential);
     }
 
     @Override
