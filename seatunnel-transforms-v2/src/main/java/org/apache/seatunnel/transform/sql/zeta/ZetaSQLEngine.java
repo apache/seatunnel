@@ -127,7 +127,9 @@ public class ZetaSQLEngine implements SQLEngine {
         this.sql = sql;
 
         udfList = loadUDFs();
-        udfContext = new ZetaUDFContext(inputCatalogTable);
+        // An engine with no providers cannot use table metadata. Avoid serializing it during
+        // planning and startup, including for schemas containing non-serializable defaults.
+        udfContext = new ZetaUDFContext(udfList.isEmpty() ? null : inputCatalogTable);
         initializationContext = udfContext.initializationContext();
 
         this.zetaSQLType = new ZetaSQLType(inputRowType, udfList);

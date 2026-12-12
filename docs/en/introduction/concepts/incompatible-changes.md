@@ -5,6 +5,10 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Zeta SQL opens referenced UDFs at startup
+
+A referenced UDF can now fail the job before the first row, even for an empty input or an unused conditional branch. Make dependencies available on every worker before submission. Move row-dependent initialization into evaluation. Allow per-table instances and overlapping instances during schema changes, and release resources in `close()`. Existing `open()` implementations continue to work.
+
 ### File connectors: ORC ZSTD output requires compatible readers
 
 - **Affected component**: `connector-file-base` and file connectors using its ORC reader/writer.

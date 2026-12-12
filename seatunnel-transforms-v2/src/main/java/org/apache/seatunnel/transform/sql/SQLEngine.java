@@ -41,6 +41,7 @@ public interface SQLEngine {
         init(inputTableName, catalogTableName, inputRowType, sql);
     }
 
+    /** Open the UDFs used by this runtime engine after planning and before processing rows. */
     default void openReferencedUdfs() {}
 
     SeaTunnelRowType typeMapping(List<String> inputColumnsMapping);

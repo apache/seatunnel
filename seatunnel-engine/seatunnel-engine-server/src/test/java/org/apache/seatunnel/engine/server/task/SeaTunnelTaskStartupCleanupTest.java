@@ -36,21 +36,27 @@ import java.util.Collections;
 class SeaTunnelTaskStartupCleanupTest {
     @Test
     void fatalTransformOpenClosesEarlierFlowsWithoutClosingThemAgain() throws Exception {
+        assertStartupRollback(new TransformOpenException("startup", new IllegalStateException()));
+    }
+
+    @Test
+    void laterNonTransformFailureAlsoRollsBackEarlierFlows() throws Exception {
+        assertStartupRollback(new IllegalStateException("later open"));
+    }
+
+    private void assertStartupRollback(RuntimeException failure) throws Exception {
         FlowLifeCycle first = Mockito.mock(FlowLifeCycle.class);
         FlowLifeCycle second = Mockito.mock(FlowLifeCycle.class);
         FlowLifeCycle failing = Mockito.mock(FlowLifeCycle.class);
         FlowLifeCycle notOpened = Mockito.mock(FlowLifeCycle.class);
         IOException closeFailure = new IOException("close failure");
         Mockito.doThrow(closeFailure).when(second).close();
-        TransformOpenException failure =
-                new TransformOpenException("startup", new IllegalStateException());
         Mockito.doThrow(failure).when(failing).open();
         TransformSeaTunnelTask task =
                 new TransformSeaTunnelTask(1L, null, 0, null, Collections.emptyMap());
         task.allCycles = Arrays.asList(first, second, failing, notOpened);
         Assertions.assertSame(
-                failure,
-                Assertions.assertThrows(TransformOpenException.class, task::openFlowLifeCycles));
+                failure, Assertions.assertThrows(failure.getClass(), task::openFlowLifeCycles));
         Assertions.assertArrayEquals(new Throwable[] {closeFailure}, failure.getSuppressed());
         Mockito.verify(first).close();
         Mockito.verify(second).close();

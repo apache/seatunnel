@@ -22,7 +22,6 @@ import org.apache.seatunnel.api.common.metrics.MetricsContext;
 import org.apache.seatunnel.api.table.type.Record;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.tracing.MDCTracer;
-import org.apache.seatunnel.api.transform.TransformOpenException;
 import org.apache.seatunnel.common.utils.function.ConsumerWithException;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
@@ -318,6 +317,7 @@ public abstract class SeaTunnelTask extends AbstractTask {
         }
     }
 
+    /** Roll back every successful open in reverse order if a later flow cannot start. */
     void openFlowLifeCycles() throws Exception {
         List<FlowLifeCycle> opened = new ArrayList<>();
         try {
@@ -325,7 +325,7 @@ public abstract class SeaTunnelTask extends AbstractTask {
                 cycle.open();
                 opened.add(cycle);
             }
-        } catch (TransformOpenException failure) {
+        } catch (Exception | Error failure) {
             Set<FlowLifeCycle> closed =
                     Collections.synchronizedSet(Collections.newSetFromMap(new IdentityHashMap<>()));
             closed.addAll(opened);
@@ -333,8 +333,10 @@ public abstract class SeaTunnelTask extends AbstractTask {
             for (int i = opened.size() - 1; i >= 0; i--) {
                 try {
                     opened.get(i).close();
-                } catch (Exception closeFailure) {
-                    failure.addSuppressed(closeFailure);
+                } catch (Exception | Error closeFailure) {
+                    if (closeFailure != failure) {
+                        failure.addSuppressed(closeFailure);
+                    }
                 }
             }
             throw failure;
