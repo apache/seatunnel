@@ -32,6 +32,9 @@ import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
 import org.apache.seatunnel.e2e.common.junit.TestContainerExtension;
 import org.apache.seatunnel.e2e.common.util.DependencyJar;
 
+import org.apache.iceberg.FileContent;
+import org.apache.iceberg.FileFormat;
+import org.apache.iceberg.FileScanTask;
 import org.apache.iceberg.HasTableOperations;
 import org.apache.iceberg.PartitionField;
 import org.apache.iceberg.Schema;
@@ -39,6 +42,7 @@ import org.apache.iceberg.Snapshot;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.data.IcebergGenerics;
 import org.apache.iceberg.data.Record;
+import org.apache.iceberg.expressions.Expressions;
 import org.apache.iceberg.io.CloseableIterable;
 
 import org.junit.jupiter.api.Assertions;
@@ -79,6 +83,8 @@ public class IcebergSinkIT extends TestSuiteBase {
     private static final String V4_TABLE = "iceberg_v4_table";
     private static final String FLUSH_UPSERT_TABLE = "iceberg_flush_upsert_table";
     private static final String FLUSH_CDC_TABLE = "iceberg_flush_cdc_table";
+    private static final String SAVE_MODE_CUSTOM_TABLE = "iceberg_save_mode_custom_table";
+    private static final String SAVE_MODE_DROP_TABLE = "iceberg_save_mode_drop_table";
 
     @TestContainerExtension
     protected final ContainerExtendedFactory extendedFactory =
@@ -166,17 +172,53 @@ public class IcebergSinkIT extends TestSuiteBase {
     }
 
     @TestTemplate
-    public void testFormatV3UpsertRejectedE2e(TestContainer container)
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.SPARK},
+            disabledReason = "Spark does not preserve CDC row kinds")
+    public void testFormatV3CdcE2e(TestContainer container)
             throws IOException, InterruptedException {
         resetTableDirectory(container, V3_UPSERT_TABLE);
 
-        Container.ExecResult execResult =
-                container.executeJob("/iceberg/fake_to_iceberg_v3_upsert.conf");
-        Assertions.assertNotEquals(0, execResult.getExitCode());
-        String output = execResult.getStdout() + execResult.getStderr();
-        Assertions.assertTrue(
-                output.contains("Upsert and CDC writes are not supported for Iceberg tables"),
-                "the job should report that upsert into a format version 3 table is unsupported");
+        // The second job also deletes the first job's committed rows by equality key.
+        for (int attempt = 0; attempt < 2; attempt++) {
+            Container.ExecResult execResult =
+                    container.executeJob("/iceberg/fake_to_iceberg_v3_upsert.conf");
+            Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
+            Table table = loadIcebergTableObject(V3_UPSERT_TABLE);
+            Assertions.assertEquals(
+                    "2", table.currentSnapshot().summary().get("seatunnel.commit-group-count"));
+            Assertions.assertEquals(
+                    "1", table.currentSnapshot().summary().get("seatunnel.commit-group"));
+            Map<Long, String> rows = new HashMap<>();
+            try (CloseableIterable<Record> records = IcebergGenerics.read(table).build()) {
+                for (Record record : records) {
+                    Assertions.assertNull(
+                            rows.put(
+                                    (Long) record.getField("id"), (String) record.getField("name")),
+                            "duplicate live primary key");
+                }
+            }
+            Assertions.assertEquals(2, rows.size());
+            Assertions.assertEquals("A_2", rows.get(1L));
+            Assertions.assertEquals("C_1", rows.get(3L));
+            boolean foundVector = false;
+            try (CloseableIterable<FileScanTask> tasks = table.newScan().planFiles()) {
+                for (FileScanTask task : tasks) {
+                    for (org.apache.iceberg.DeleteFile file : task.deletes()) {
+                        if (file.content() == FileContent.POSITION_DELETES) {
+                            Assertions.assertEquals(FileFormat.PUFFIN, file.format());
+                            Assertions.assertEquals(
+                                    task.file().location(), file.referencedDataFile());
+                            Assertions.assertTrue(file.contentOffset() > 0);
+                            Assertions.assertTrue(file.contentSizeInBytes() > 0);
+                            foundVector = true;
+                        }
+                    }
+                }
+            }
+            Assertions.assertTrue(foundVector, "CDC should persist actual deletion vectors");
+        }
     }
 
     @TestTemplate
@@ -222,6 +264,61 @@ public class IcebergSinkIT extends TestSuiteBase {
         assertFlushRowSizeJob(
                 container, "/iceberg/fake_to_iceberg_flush_row_size_cdc.conf", FLUSH_CDC_TABLE);
         Assertions.assertFalse(loadIcebergTableObject(FLUSH_CDC_TABLE).spec().isUnpartitioned());
+    }
+
+    /**
+     * CUSTOM_PROCESSING reruns one partition idempotently: the custom_sql deletes only partition
+     * 'A' before the job rewrites it, while partition 'B' stays untouched.
+     */
+    @TestTemplate
+    public void testDataSaveModeCustomProcessingRewritePartition(TestContainer container)
+            throws IOException, InterruptedException {
+        resetTableDirectory(container, SAVE_MODE_CUSTOM_TABLE);
+
+        // Seed partition 'A' with 10 rows and partition 'B' with 20 rows (APPEND_DATA).
+        Container.ExecResult seedA =
+                container.executeJob("/iceberg/fake_to_iceberg_save_mode_partition_a.conf");
+        Assertions.assertEquals(0, seedA.getExitCode(), seedA.getStderr());
+        Container.ExecResult seedB =
+                container.executeJob("/iceberg/fake_to_iceberg_save_mode_partition_b.conf");
+        Assertions.assertEquals(0, seedB.getExitCode(), seedB.getStderr());
+        Table table = loadIcebergTableObject(SAVE_MODE_CUSTOM_TABLE);
+        Assertions.assertEquals(10, countRows(table, "dt", "A"));
+        Assertions.assertEquals(20, countRows(table, "dt", "B"));
+
+        // CUSTOM_PROCESSING deletes only partition 'A' through custom_sql, then the job rewrites
+        // it with 5 rows.
+        Container.ExecResult rewrite =
+                container.executeJob("/iceberg/fake_to_iceberg_save_mode_custom_processing.conf");
+        Assertions.assertEquals(0, rewrite.getExitCode(), rewrite.getStderr());
+
+        table = loadIcebergTableObject(SAVE_MODE_CUSTOM_TABLE);
+        Assertions.assertEquals(5, countRows(table, "dt", "A"), "partition 'A' must be rewritten");
+        Assertions.assertEquals(20, countRows(table, "dt", "B"), "partition 'B' must be untouched");
+        Assertions.assertEquals(25, countRows(table));
+    }
+
+    /** DROP_DATA truncates the whole table before the new batch is written. */
+    @TestTemplate
+    public void testDataSaveModeDropDataRewritesWholeTable(TestContainer container)
+            throws IOException, InterruptedException {
+        resetTableDirectory(container, SAVE_MODE_DROP_TABLE);
+
+        Container.ExecResult seed =
+                container.executeJob("/iceberg/fake_to_iceberg_save_mode_drop_seed.conf");
+        Assertions.assertEquals(0, seed.getExitCode(), seed.getStderr());
+        Table table = loadIcebergTableObject(SAVE_MODE_DROP_TABLE);
+        Assertions.assertEquals(10, countRows(table));
+
+        Container.ExecResult rewrite =
+                container.executeJob("/iceberg/fake_to_iceberg_save_mode_drop_data.conf");
+        Assertions.assertEquals(0, rewrite.getExitCode(), rewrite.getStderr());
+
+        table = loadIcebergTableObject(SAVE_MODE_DROP_TABLE);
+        Assertions.assertEquals(7, countRows(table));
+        Assertions.assertEquals(7, countRows(table, "dt", "X"));
+        Assertions.assertEquals(
+                0, countRows(table, "dt", "A"), "DROP_DATA must remove the previous rows");
     }
 
     private void assertFlushRowSizeJob(TestContainer container, String conf, String tableName)
@@ -367,6 +464,30 @@ public class IcebergSinkIT extends TestSuiteBase {
                                 sourceFieldName.equals(
                                                 table.schema().findField(field.sourceId()).name())
                                         && transform.equals(field.transform().toString()));
+    }
+
+    private int countRows(Table table) throws IOException {
+        int count = 0;
+        try (CloseableIterable<Record> records = IcebergGenerics.read(table).build()) {
+            for (Record record : records) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private int countRows(Table table, String partitionColumn, String partitionValue)
+            throws IOException {
+        int count = 0;
+        try (CloseableIterable<Record> records =
+                IcebergGenerics.read(table)
+                        .where(Expressions.equal(partitionColumn, partitionValue))
+                        .build()) {
+            for (Record record : records) {
+                count++;
+            }
+        }
+        return count;
     }
 
     private Table loadIcebergTableObject() throws IOException {
