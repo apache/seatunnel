@@ -733,8 +733,14 @@ public class LocalFileStorageTest {
                     storage.getAllCheckpoints(jobId).isEmpty(),
                     "the published checkpoints must stay readable");
         } finally {
+            // Release the writer's gate and mark completion so a parked writer cannot wait
+            // forever, then terminate the writer before deleting storage: an observation
+            // failure must not race its own directory cleanup with a live writer.
             readerEnumerated.countDown();
             writerDone.set(true);
+            writer.interrupt();
+            writer.join(TimeUnit.SECONDS.toMillis(30));
+            Assertions.assertFalse(writer.isAlive(), "the writer must terminate before cleanup");
             storage.deleteCheckpoint(jobId);
         }
     }
