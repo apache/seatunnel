@@ -77,7 +77,7 @@ libfb303-xxx.jar
 
 列表（`LIST`）仅在元素类型为 `BOOLEAN`、`INT`、`BIGINT`、`FLOAT`、`DOUBLE` 或 `STRING` 时才能读取；其他元素类型（例如嵌套 STRUCT 或 DECIMAL）的列表会导致作业失败。
 
-`TIMESTAMP_NS`、`TIMESTAMPTZ_NS` 和 `UNKNOWN` 仅存在于格式版本 3 的表中。纳秒时间戳保留纳秒精度，并以列精度（scale）9 表示。暂不支持 `VARIANT`、`GEOMETRY` 和 `GEOGRAPHY` 列，读取时作业会失败；可通过 `query` 选项排除这些列，例如 `select id, ts from table`。被 deletion vector 删除的行不会被读取。不会读取行血缘（row lineage）字段（`_row_id`、`_last_updated_sequence_number`）。
+`TIMESTAMP_NS`、`TIMESTAMPTZ_NS` 和 `UNKNOWN` 仅存在于格式版本 3 的表中。纳秒时间戳保留纳秒精度，并以列精度（scale）9 表示。暂不支持 `VARIANT`、`GEOMETRY` 和 `GEOGRAPHY` 列，读取时作业会失败；可通过 `query` 选项排除这些列，例如 `select id, ts from table`。被 deletion vector 删除的行不会被读取。默认读取时不包含行级血缘字段（`_row_id`、`_last_updated_sequence_number`）。
 
 ## 源选项
 
@@ -118,6 +118,12 @@ Kerberos 认证的 principal。
 ### kerberos_keytab_path [string]
 
 Kerberos 认证的 keytab 文件路径。
+
+### Iceberg v3 行级血缘
+
+批处理作业读取包含 Avro 或 Parquet 数据文件的格式版本 3 表时，请让连接器推断 schema，然后在 `query` 的查询列中显式选择 `_row_id` 和 `_last_updated_sequence_number`。例如，`select id, _row_id, _last_updated_sequence_number from table`。如果启用此投影时读取到 ORC 文件，作业会报不支持该操作的错误。
+
+两列均为 `BIGINT`。行 ID 在文件重写后仍可标识同一行，序列号表示该行最后一次变更时的序列号。读取表升级到 v3 之前保留的快照时，如果数据文件尚未分配首行 ID，这两个行血缘列均为空。默认读取和 `select * from table` 返回表的数据列。
 
 ## 任务示例
 

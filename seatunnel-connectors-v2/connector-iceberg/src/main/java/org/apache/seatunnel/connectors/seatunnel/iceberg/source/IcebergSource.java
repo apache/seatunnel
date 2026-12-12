@@ -30,13 +30,17 @@ import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.common.constants.JobMode;
+import org.apache.seatunnel.common.exception.CommonErrorCodeDeprecated;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.IcebergCatalogLoader;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.config.IcebergSourceConfig;
+import org.apache.seatunnel.connectors.seatunnel.iceberg.exception.IcebergConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.source.enumerator.IcebergBatchSplitEnumerator;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.source.enumerator.IcebergSplitEnumeratorState;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.source.enumerator.IcebergStreamSplitEnumerator;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.source.reader.IcebergSourceReader;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.source.split.IcebergFileScanTaskSplit;
+import org.apache.seatunnel.connectors.seatunnel.iceberg.utils.ExpressionUtils;
+import org.apache.seatunnel.connectors.seatunnel.iceberg.utils.SchemaUtils;
 
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.Table;
@@ -46,6 +50,7 @@ import org.apache.iceberg.catalog.TableIdentifier;
 import lombok.SneakyThrows;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -70,6 +75,13 @@ public class IcebergSource
                 catalogTables.stream()
                         .collect(Collectors.toMap(CatalogTable::getTablePath, table -> table));
         this.tableSchemaProjections = loadIcebergSchemaProjections(config, this.catalogTables);
+    }
+
+    private static IcebergConnectorException lineageRequiresInferredSchema(TablePath tablePath) {
+        return new IcebergConnectorException(
+                CommonErrorCodeDeprecated.UNSUPPORTED_OPERATION,
+                "Select Iceberg row lineage columns with query and an inferred schema for table "
+                        + tablePath.getFullName());
     }
 
     @Override
@@ -97,8 +109,21 @@ public class IcebergSource
                                 TableIdentifier.of(
                                         tablePath.getDatabaseName(), tablePath.getTableName()));
                 Schema icebergSchema = icebergTable.schema();
+                String[] selectedColumns = catalogTable.getTableSchema().getFieldNames();
+                if (config.isExplicitSchema()
+                        && SchemaUtils.requestsRowLineage(
+                                icebergSchema,
+                                ExpressionUtils.parseSelectColumns(
+                                        config.getTableConfig(tablePath).getQuery()))) {
+                    throw lineageRequiresInferredSchema(tablePath);
+                }
                 Schema projectedSchema =
-                        icebergSchema.select(catalogTable.getTableSchema().getFieldNames());
+                        SchemaUtils.includeRequestedRowLineage(
+                                        icebergTable, Arrays.asList(selectedColumns))
+                                .select(selectedColumns);
+                if (config.isExplicitSchema() && SchemaUtils.projectsRowLineage(projectedSchema)) {
+                    throw lineageRequiresInferredSchema(tablePath);
+                }
                 icebergTables.put(tablePath, Pair.of(icebergSchema, projectedSchema));
             }
         } finally {
@@ -118,6 +143,17 @@ public class IcebergSource
 
     @Override
     public void setJobContext(JobContext jobContext) {
+        if (JobMode.STREAMING.equals(jobContext.getJobMode())) {
+            tableSchemaProjections.forEach(
+                    (tablePath, schemas) -> {
+                        if (SchemaUtils.projectsRowLineage(schemas.getRight())) {
+                            throw new IcebergConnectorException(
+                                    CommonErrorCodeDeprecated.UNSUPPORTED_OPERATION,
+                                    "Iceberg row lineage projection requires a batch job for table "
+                                            + tablePath.getFullName());
+                        }
+                    });
+        }
         this.jobContext = jobContext;
     }
 
