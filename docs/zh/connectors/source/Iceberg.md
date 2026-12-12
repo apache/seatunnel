@@ -274,14 +274,13 @@ source {
 }
 ```
 
-### Glue Compatible Catalog with Custom Endpoint and Static Credentials
+### 使用自定义端点和静态凭据的 Glue 兼容 Catalog
 
-The provider below supplies Glue credentials and is also the default S3 credential
-fallback. To use different S3 credentials, configure `s3.access-key-id` and
-`s3.secret-access-key` explicitly (`s3.session-token` is optional for session
-credentials); those explicit S3 values take precedence over this provider.
-Store production credentials through [configuration encryption](../../introduction/configuration/config-encryption-decryption.md)
-and restrict access to job configuration; the values below are placeholders.
+下面的凭据提供器为 Glue 提供凭据，也是 S3 未显式配置凭据时的默认回退。
+如需为 S3 使用不同的凭据，请显式配置 `s3.access-key-id` 和 `s3.secret-access-key`
+（使用临时会话凭据时可额外配置 `s3.session-token`）；这些显式配置的 S3 凭据优先于该凭据提供器。
+生产凭据应通过[配置加密](../../introduction/configuration/config-encryption-decryption.md)保护，
+并限制对作业配置的访问；以下值均为占位符。
 
 ```hocon
 source {
