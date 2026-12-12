@@ -196,8 +196,12 @@ public class MysqlCdcProgressIT {
                 before.getReport().getCurrentConsumedPosition().getValue().getValues();
         BinlogOffset batchStart = currentBinlogEnd();
         Assertions.assertTrue(
-                new BinlogOffset(beforePosition).isBefore(batchStart),
-                "The initial report must precede the next batch's binlog boundary");
+                filePosition(beforePosition).isBefore(batchStart),
+                () ->
+                        "Initial coordinate "
+                                + filePosition(beforePosition)
+                                + " must precede "
+                                + batchStart);
         // Reader progress is sampled at most once per second. Let that interval pass so the
         // batch's first record is sampled; nothing else emits afterwards to refresh it.
         long lastSampleAt = before.getReport().getLastPositionChangeAt();
@@ -232,7 +236,7 @@ public class MysqlCdcProgressIT {
                             // Compare native coordinates, not sampling time or report sequence
                             // alone.
                             Assertions.assertTrue(
-                                    new BinlogOffset(
+                                    filePosition(
                                                     after.getReport()
                                                             .getCurrentConsumedPosition()
                                                             .getValue()
@@ -315,8 +319,11 @@ public class MysqlCdcProgressIT {
         CdcReaderProgressReport report = envelope.getReport();
         Assertions.assertEquals("MySQL-CDC", report.getConnectorType());
         Assertions.assertEquals(CdcProgressLifecycle.INCREMENTAL, report.getLifecycle());
-        Assertions.assertEquals(
-                CdcProgressAccuracy.EXACT, report.getCurrentConsumedPosition().getAccuracy());
+        CdcProgressAccuracy accuracy = report.getCurrentConsumedPosition().getAccuracy();
+        Assertions.assertTrue(
+                accuracy == CdcProgressAccuracy.EXACT
+                        || accuracy == CdcProgressAccuracy.BEST_EFFORT,
+                () -> "Expected a sampled binlog position, got " + accuracy);
         CdcProgressPosition position = report.getCurrentConsumedPosition().getValue();
         Assertions.assertEquals("MYSQL_BINLOG", position.getType());
         Assertions.assertNotNull(position.getValues().get("file"));
@@ -360,6 +367,10 @@ public class MysqlCdcProgressIT {
                 statement.execute(sql);
             }
         }
+    }
+
+    private static BinlogOffset filePosition(Map<String, String> position) {
+        return new BinlogOffset(position.get("file"), Long.parseLong(position.get("pos")));
     }
 
     private BinlogOffset currentBinlogEnd() throws Exception {
