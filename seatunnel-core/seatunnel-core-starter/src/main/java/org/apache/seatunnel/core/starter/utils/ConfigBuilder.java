@@ -59,6 +59,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
@@ -328,6 +329,10 @@ public class ConfigBuilder {
         queryVariables.forEach(
                 (key, value) -> userValues.put(key, parseSubmittedValue(key, value)));
         userValues.putAll(bodyVariables);
+        // HOCON may concatenate native references with literal template text. Hide request
+        // strings containing dollar signs until the quoted-template interpolation is finished.
+        SubmittedStrings submittedStrings = new SubmittedStrings();
+        userValues.replaceAll((key, value) -> mapStrings(value, submittedStrings::protect));
         Map<String, Object> resolvedConfigMap;
         try {
             Config variableConfig =
@@ -357,40 +362,40 @@ public class ConfigBuilder {
         }
 
         resolvedConfigMap.replaceAll(
-                (key, value) -> substituteSubmittedValue(value, queryVariables, bodyVariables));
+                (key, value) ->
+                        mapStrings(
+                                value,
+                                text ->
+                                        substituteSubmittedValue(
+                                                text,
+                                                queryVariables,
+                                                bodyVariables,
+                                                submittedStrings)));
         return ConfigFactory.parseMap(ConfigMapPathUtils.quoteInvalidPathKeys(resolvedConfigMap));
     }
 
-    /**
-     * Replaces submitted placeholders once. A whole placeholder in JSON may yield a typed value; a
-     * placeholder embedded in text yields text. Preserve string payloads verbatim.
-     */
-    private static Object substituteSubmittedValue(
-            Object value, Map<String, String> queryVariables, Map<String, Object> bodyVariables) {
+    private static Object mapStrings(Object value, Function<String, Object> replace) {
         if (value instanceof Map) {
             Map<String, Object> result = new LinkedHashMap<>();
             ((Map<String, Object>) value)
-                    .forEach(
-                            (key, nested) ->
-                                    result.put(
-                                            key,
-                                            substituteSubmittedValue(
-                                                    nested, queryVariables, bodyVariables)));
+                    .forEach((key, nested) -> result.put(key, mapStrings(nested, replace)));
             return result;
         }
         if (value instanceof List) {
             return ((List<?>) value)
                     .stream()
-                            .map(
-                                    nested ->
-                                            substituteSubmittedValue(
-                                                    nested, queryVariables, bodyVariables))
+                            .map(nested -> mapStrings(nested, replace))
                             .collect(Collectors.toList());
         }
-        if (!(value instanceof String)) {
-            return value;
-        }
-        String stringValue = (String) value;
+        return value instanceof String ? replace.apply((String) value) : value;
+    }
+
+    /** A whole placeholder can yield a typed JSON value. Embedded placeholders yield text. */
+    private static Object substituteSubmittedValue(
+            String stringValue,
+            Map<String, String> queryVariables,
+            Map<String, Object> bodyVariables,
+            SubmittedStrings submittedStrings) {
         Matcher matcher = SUBMITTED_PLACEHOLDER.matcher(stringValue);
         if (matcher.matches()
                 && !TablePlaceholder.isSystemPlaceholder(matcher.group(1))
@@ -421,7 +426,7 @@ public class ConfigBuilder {
             matcher.appendReplacement(result, Matcher.quoteReplacement(replacement));
         }
         matcher.appendTail(result);
-        return result.toString();
+        return submittedStrings.restore(result.toString());
     }
 
     private static Object parseSubmittedValue(String key, String value) {
@@ -630,6 +635,35 @@ public class ConfigBuilder {
                                 ConfigFactory.systemProperties(),
                                 ConfigResolveOptions.defaults().setAllowUnresolved(true));
         return config.root().render(CONFIG_RENDER_OPTIONS);
+    }
+
+    private static final class SubmittedStrings {
+        private final String prefix = UUID.randomUUID().toString();
+        private final Pattern reference = Pattern.compile(prefix + "([0-9]+)!");
+        private final List<String> values = new ArrayList<>();
+
+        private String protect(String text) {
+            if (text.indexOf('$') < 0) {
+                return text;
+            }
+            String token = prefix + values.size() + "!";
+            values.add(text);
+            return token;
+        }
+
+        private String restore(String text) {
+            Matcher matcher = reference.matcher(text);
+            if (!matcher.find()) {
+                return text;
+            }
+            StringBuffer result = new StringBuffer();
+            do {
+                String value = values.get(Integer.parseInt(matcher.group(1)));
+                matcher.appendReplacement(result, Matcher.quoteReplacement(value));
+            } while (matcher.find());
+            matcher.appendTail(result);
+            return result.toString();
+        }
     }
 
     /** Supplies request variables only after the submitted config cannot resolve a reference. */

@@ -184,6 +184,18 @@ public class RestApiSubmitJobVariablesTest {
     }
 
     @Test
+    public void testUploadKeepsSubmittedLabelLiteral() throws Exception {
+        HttpResponse response =
+                postMultipart(
+                        "/submit-job/upload?variables="
+                                + encode("region=${rows},rows=1,db_password=pw-upload-literal"),
+                        "job.conf",
+                        HOCON.replace("\"sync_${region}\"", "sync_${region}"));
+
+        assertSubmittedAs(response, "sync_${rows}", "pw-upload-literal");
+    }
+
+    @Test
     public void testSubmitJobsUsesVariablesPerJob() throws Exception {
         String body =
                 "["

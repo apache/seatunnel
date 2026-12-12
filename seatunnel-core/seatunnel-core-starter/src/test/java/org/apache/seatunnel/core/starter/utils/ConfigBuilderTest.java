@@ -67,6 +67,27 @@ public class ConfigBuilderTest {
     }
 
     @Test
+    public void testSubmittedPlaceholdersStayLiteral() {
+        Map<String, String> variables = new LinkedHashMap<>();
+        variables.put("label", "${rows}");
+        variables.put("rows", "5");
+        Config config =
+                ConfigFactory.parseString(
+                        "bare = ${label}\nquoted = \"${label}\"\njoined = before${label}after"
+                                + "\nnested = ${input}\ninside = \"${label}:${rows}\"");
+        Map<String, Object> nested =
+                Collections.singletonMap("input", Collections.singletonList("${rows}"));
+        Config result = ConfigBuilder.substituteVariables(config, variables, nested);
+
+        Assertions.assertEquals("${rows}", result.getString("bare"));
+        Assertions.assertEquals("${rows}", result.getString("quoted"));
+        Assertions.assertEquals("before${rows}after", result.getString("joined"));
+        Assertions.assertEquals(
+                Collections.singletonList("${rows}"), result.getStringList("nested"));
+        Assertions.assertEquals("${rows}:5", result.getString("inside"));
+    }
+
+    @Test
     public void testSubmittedOptionalVariablesAndDefaultOverride() {
         Config resolved =
                 ConfigBuilder.substituteVariables(
