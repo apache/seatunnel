@@ -41,6 +41,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -269,6 +270,22 @@ public class LocalFileStorage extends AbstractCheckpointStorage {
                     }
                 });
         return pipelineStates;
+    }
+
+    /** Keep only one checkpoint payload in memory while rebuilding retention. */
+    @Override
+    public void forEachCheckpoint(String jobId, String pipelineId, Consumer<PipelineState> visitor)
+            throws CheckpointStorageException {
+        File directory = new File(getStorageParentDirectory() + jobId);
+        for (File file : FileUtils.listFiles(directory, FILE_EXTENSIONS, false)) {
+            if (pipelineId.equals(getPipelineIdByFileName(file.getName()))) {
+                try {
+                    visitor.accept(deserializeCheckPointData(FileUtils.readFileToByteArray(file)));
+                } catch (IOException e) {
+                    throw new CheckpointStorageException("Failed to read checkpoint " + file, e);
+                }
+            }
+        }
     }
 
     @Override

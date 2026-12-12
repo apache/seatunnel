@@ -44,6 +44,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 
 import static org.apache.seatunnel.engine.checkpoint.storage.constants.StorageConstants.STORAGE_NAME_SPACE;
 
@@ -231,6 +232,17 @@ public class HdfsStorage extends AbstractCheckpointStorage {
                     }
                 });
         return pipelineStates;
+    }
+
+    /** Keep only one checkpoint payload in memory while rebuilding retention. */
+    @Override
+    public void forEachCheckpoint(String jobId, String pipelineId, Consumer<PipelineState> visitor)
+            throws CheckpointStorageException {
+        for (String file : getFileNames(getStorageParentDirectory() + jobId)) {
+            if (pipelineId.equals(getPipelineIdByFileName(file))) {
+                visitor.accept(readPipelineState(file, jobId));
+            }
+        }
     }
 
     @Override

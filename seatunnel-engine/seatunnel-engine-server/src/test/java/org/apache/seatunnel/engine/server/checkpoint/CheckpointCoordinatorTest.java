@@ -520,14 +520,17 @@ public class CheckpointCoordinatorTest
         checkpointConfig.setStorage(storageConfig);
 
         CheckpointStorage checkpointStorage = Mockito.mock(CheckpointStorage.class);
+        Mockito.doCallRealMethod()
+                .when(checkpointStorage)
+                .forEachCheckpoint(Mockito.anyString(), Mockito.anyString(), Mockito.any());
         Mockito.when(checkpointStorage.getCheckpointsByJobIdAndPipelineId("1", "1"))
                 .thenReturn(
                         Arrays.asList(
-                                PipelineState.builder().checkpointId(4L).build(),
-                                PipelineState.builder().checkpointId(1L).build(),
-                                PipelineState.builder().checkpointId(5L).build(),
-                                PipelineState.builder().checkpointId(2L).build(),
-                                PipelineState.builder().checkpointId(3L).build()));
+                                retentionState(4L, CheckpointType.CHECKPOINT_TYPE),
+                                retentionState(1L, CheckpointType.CHECKPOINT_TYPE),
+                                retentionState(5L, CheckpointType.CHECKPOINT_TYPE),
+                                retentionState(2L, CheckpointType.CHECKPOINT_TYPE),
+                                retentionState(3L, CheckpointType.CHECKPOINT_TYPE)));
 
         CheckpointPlan plan = CheckpointPlan.builder().pipelineId(1).build();
         ExecutorService executorService = Executors.newSingleThreadExecutor();
@@ -550,7 +553,8 @@ public class CheckpointCoordinatorTest
                             false,
                             null);
 
-            Mockito.verify(checkpointStorage).deleteCheckpoint("1", "1", Arrays.asList("1", "2"));
+            Mockito.verify(checkpointStorage, Mockito.never())
+                    .deleteCheckpoint(Mockito.anyString(), Mockito.anyString(), Mockito.anyList());
 
             coordinator.completePendingCheckpoint(
                     new CompletedCheckpoint(
@@ -563,7 +567,8 @@ public class CheckpointCoordinatorTest
                             new HashMap<>(),
                             new HashMap<>()));
 
-            Mockito.verify(checkpointStorage).deleteCheckpoint("1", "1", Arrays.asList("3"));
+            Mockito.verify(checkpointStorage)
+                    .deleteCheckpoint("1", "1", Arrays.asList("1", "2", "3"));
             Mockito.verify(checkpointStorage).storeCheckPoint(Mockito.any(PipelineState.class));
         } finally {
             executorService.shutdownNow();
@@ -578,6 +583,9 @@ public class CheckpointCoordinatorTest
         checkpointConfig.setStorage(storageConfig);
 
         CheckpointStorage checkpointStorage = Mockito.mock(CheckpointStorage.class);
+        Mockito.doCallRealMethod()
+                .when(checkpointStorage)
+                .forEachCheckpoint(Mockito.anyString(), Mockito.anyString(), Mockito.any());
         CheckpointPlan plan = CheckpointPlan.builder().pipelineId(1).build();
         ExecutorService executorService = Executors.newSingleThreadExecutor();
         try {
@@ -612,41 +620,48 @@ public class CheckpointCoordinatorTest
     }
 
     @Test
-    void restoresCheckpointRetentionForCurrentSavepointJob() throws Exception {
+    void protectsSelectedRestorePointAndExcludesSavepoints() throws Exception {
         CheckpointStorageConfig storageConfig = new CheckpointStorageConfig();
         storageConfig.setMaxRetainedCheckpoints(2);
         CheckpointConfig checkpointConfig = new CheckpointConfig();
         checkpointConfig.setStorage(storageConfig);
 
         CheckpointStorage checkpointStorage = Mockito.mock(CheckpointStorage.class);
+        Mockito.doCallRealMethod()
+                .when(checkpointStorage)
+                .forEachCheckpoint(Mockito.anyString(), Mockito.anyString(), Mockito.any());
         Mockito.when(checkpointStorage.getCheckpointsByJobIdAndPipelineId("1", "1"))
                 .thenReturn(
                         Arrays.asList(
-                                PipelineState.builder().checkpointId(1L).build(),
-                                PipelineState.builder().checkpointId(2L).build(),
-                                PipelineState.builder().checkpointId(3L).build()));
+                                retentionState(1L, CheckpointType.CHECKPOINT_TYPE),
+                                retentionState(2L, CheckpointType.SAVEPOINT_TYPE),
+                                retentionState(3L, CheckpointType.CHECKPOINT_TYPE)));
         ExecutorService executorService = Executors.newSingleThreadExecutor();
         try {
-            new CheckpointCoordinator(
-                    Mockito.mock(CheckpointManager.class),
-                    checkpointStorage,
-                    checkpointConfig,
-                    1L,
-                    CheckpointPlan.builder().pipelineId(1).build(),
-                    Mockito.mock(CheckpointIDCounter.class),
-                    PipelineState.builder()
-                            .jobId("1")
-                            .pipelineId(1)
-                            .checkpointId(3L)
-                            .states(
-                                    new ProtoStuffSerializer()
-                                            .serialize(createCompletedCheckpoint(3L)))
-                            .build(),
-                    executorService,
-                    Mockito.mock(IMap.class),
-                    true,
-                    null);
+            CheckpointCoordinator coordinator =
+                    new CheckpointCoordinator(
+                            Mockito.mock(CheckpointManager.class),
+                            checkpointStorage,
+                            checkpointConfig,
+                            1L,
+                            CheckpointPlan.builder().pipelineId(1).build(),
+                            Mockito.mock(CheckpointIDCounter.class),
+                            PipelineState.builder()
+                                    .jobId("1")
+                                    .pipelineId(1)
+                                    .checkpointId(1L)
+                                    .states(
+                                            new ProtoStuffSerializer()
+                                                    .serialize(createCompletedCheckpoint(1L)))
+                                    .build(),
+                            executorService,
+                            Mockito.mock(IMap.class),
+                            true,
+                            null);
 
+            Mockito.verify(checkpointStorage, Mockito.never())
+                    .deleteCheckpoint(Mockito.anyString(), Mockito.anyString(), Mockito.anyList());
+            coordinator.completePendingCheckpoint(createCompletedCheckpoint(4L));
             Mockito.verify(checkpointStorage).getCheckpointsByJobIdAndPipelineId("1", "1");
             Mockito.verify(checkpointStorage)
                     .deleteCheckpoint("1", "1", Collections.singletonList("1"));
@@ -663,6 +678,15 @@ public class CheckpointCoordinatorTest
         checkpointConfig.setStorage(storageConfig);
 
         CheckpointStorage checkpointStorage = Mockito.mock(CheckpointStorage.class);
+        Mockito.doCallRealMethod()
+                .when(checkpointStorage)
+                .forEachCheckpoint(Mockito.anyString(), Mockito.anyString(), Mockito.any());
+        Mockito.when(checkpointStorage.getCheckpointsByJobIdAndPipelineId("1", "1"))
+                .thenReturn(
+                        Arrays.asList(
+                                retentionState(1L, CheckpointType.CHECKPOINT_TYPE),
+                                retentionState(2L, CheckpointType.CHECKPOINT_TYPE),
+                                retentionState(3L, CheckpointType.CHECKPOINT_TYPE)));
         Mockito.doThrow(new CheckpointStorageException("delete failed"))
                 .doNothing()
                 .when(checkpointStorage)
@@ -698,21 +722,30 @@ public class CheckpointCoordinatorTest
     }
 
     @Test
-    void continuesCoordinatorRecreationWhenRetentionCleanupFails() throws Exception {
+    void rescansAfterPartialDeletionAndUncheckedFailure() throws Exception {
         CheckpointStorageConfig storageConfig = new CheckpointStorageConfig();
         storageConfig.setMaxRetainedCheckpoints(3);
         CheckpointConfig checkpointConfig = new CheckpointConfig();
         checkpointConfig.setStorage(storageConfig);
 
         CheckpointStorage checkpointStorage = Mockito.mock(CheckpointStorage.class);
+        Mockito.doCallRealMethod()
+                .when(checkpointStorage)
+                .forEachCheckpoint(Mockito.anyString(), Mockito.anyString(), Mockito.any());
         Mockito.when(checkpointStorage.getCheckpointsByJobIdAndPipelineId("1", "1"))
                 .thenReturn(
                         Arrays.asList(
-                                PipelineState.builder().checkpointId(1L).build(),
-                                PipelineState.builder().checkpointId(2L).build(),
-                                PipelineState.builder().checkpointId(3L).build(),
-                                PipelineState.builder().checkpointId(4L).build()));
-        Mockito.doThrow(new CheckpointStorageException("delete failed"))
+                                retentionState(1L, CheckpointType.CHECKPOINT_TYPE),
+                                retentionState(2L, CheckpointType.CHECKPOINT_TYPE),
+                                retentionState(3L, CheckpointType.CHECKPOINT_TYPE),
+                                retentionState(4L, CheckpointType.CHECKPOINT_TYPE)))
+                .thenReturn(
+                        Arrays.asList(
+                                retentionState(2L, CheckpointType.CHECKPOINT_TYPE),
+                                retentionState(3L, CheckpointType.CHECKPOINT_TYPE),
+                                retentionState(4L, CheckpointType.CHECKPOINT_TYPE),
+                                retentionState(5L, CheckpointType.CHECKPOINT_TYPE)));
+        Mockito.doThrow(new IllegalStateException("partially deleted"))
                 .doNothing()
                 .when(checkpointStorage)
                 .deleteCheckpoint(Mockito.eq("1"), Mockito.eq("1"), Mockito.anyList());
@@ -742,8 +775,8 @@ public class CheckpointCoordinatorTest
 
             coordinator.completePendingCheckpoint(createCompletedCheckpoint(5L));
 
-            Mockito.verify(checkpointStorage)
-                    .deleteCheckpoint("1", "1", Collections.singletonList("1"));
+            coordinator.completePendingCheckpoint(createCompletedCheckpoint(6L));
+            Mockito.verify(checkpointStorage).deleteCheckpoint("1", "1", Arrays.asList("2", "3"));
             Mockito.verify(checkpointStorage).deleteCheckpoint("1", "1", Arrays.asList("1", "2"));
         } finally {
             executorService.shutdownNow();
@@ -1532,6 +1565,17 @@ public class CheckpointCoordinatorTest
         } finally {
             executorService.shutdownNow();
         }
+    }
+
+    private PipelineState retentionState(long id, CheckpointType type) {
+        CompletedCheckpoint checkpoint =
+                new CompletedCheckpoint(1L, 1, id, 1L, type, 2L, new HashMap<>(), new HashMap<>());
+        return PipelineState.builder()
+                .jobId("1")
+                .pipelineId(1)
+                .checkpointId(id)
+                .states(new ProtoStuffSerializer().serialize(checkpoint))
+                .build();
     }
 
     private CompletedCheckpoint createCompletedCheckpoint(long checkpointId) {

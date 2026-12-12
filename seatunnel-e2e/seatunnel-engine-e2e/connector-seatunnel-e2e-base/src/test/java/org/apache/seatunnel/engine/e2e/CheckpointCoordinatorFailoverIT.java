@@ -736,6 +736,27 @@ public class CheckpointCoordinatorFailoverIT {
                                         checkpoint.getCheckpointTimestamp() > failoverCompletedAt,
                                         "A checkpoint triggered after master shutdown must complete");
                             });
+            SeaTunnelServer recovered =
+                    newMaster.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+            int limit =
+                    secondConfig
+                            .getEngineConfig()
+                            .getCheckpointConfig()
+                            .getStorage()
+                            .getMaxRetainedCheckpoints();
+            Awaitility.await()
+                    .atMost(30, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                int retained =
+                                        recovered
+                                                .getCheckpointService()
+                                                .getCheckpointStorage()
+                                                .getCheckpointsByJobIdAndPipelineId(
+                                                        String.valueOf(jobId), "1")
+                                                .size();
+                                Assertions.assertTrue(retained > 0 && retained <= limit);
+                            });
             Assertions.assertEquals(20, FileUtils.getFileLineNumberFromDir(resources.getLeft()));
             job.cancelJob();
             Assertions.assertEquals(JobStatus.CANCELED, job.waitForJobComplete());
