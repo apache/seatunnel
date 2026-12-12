@@ -23,6 +23,7 @@ import org.apache.seatunnel.api.configuration.util.Conditions;
 import org.apache.seatunnel.api.configuration.util.ConfigValidator;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
 import org.apache.seatunnel.api.configuration.util.OptionValidationException;
+import org.apache.seatunnel.api.signal.FlushWindowValidator;
 import org.apache.seatunnel.api.table.factory.Factory;
 
 import com.google.auto.service.AutoService;

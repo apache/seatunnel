@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.api.options;
+package org.apache.seatunnel.api.signal;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.configuration.util.ConditionExtension;
@@ -32,7 +32,7 @@ import java.util.Set;
 
 import static org.apache.seatunnel.api.options.EnvCommonOptions.SINK_FLUSH_WINDOW;
 
-final class FlushWindowValidator implements ConditionExtension<Map<String, Object>> {
+public final class FlushWindowValidator implements ConditionExtension<Map<String, Object>> {
     private static final DateTimeFormatter TIME_FORMAT =
             DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                     .withResolverStyle(ResolverStyle.STRICT);
