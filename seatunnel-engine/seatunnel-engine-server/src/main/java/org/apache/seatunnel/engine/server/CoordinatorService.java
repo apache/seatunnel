@@ -113,6 +113,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -1266,8 +1267,11 @@ public class CoordinatorService {
         try {
             mdcExecutorService.submit(
                     () -> {
-                        long deadline = System.currentTimeMillis() + REDRIVE_SAVEPOINT_WAIT_MILLIS;
-                        while (System.currentTimeMillis() < deadline) {
+                        long deadline =
+                                System.nanoTime()
+                                        + TimeUnit.MILLISECONDS.toNanos(
+                                                REDRIVE_SAVEPOINT_WAIT_MILLIS);
+                        while (deadline - System.nanoTime() > 0) {
                             JobStatus status = jobMaster.getPhysicalPlan().getJobStatus();
                             if (status.isEndState()) {
                                 return;
@@ -1281,7 +1285,7 @@ public class CoordinatorService {
                                                             + " after its original savepoint"
                                                             + " request was left in flight.",
                                                     jobId));
-                                    if (Boolean.TRUE.equals(jobMaster.savePoint().get())) {
+                                    if (awaitRedrivenSavepoint(jobMaster.savePoint(), deadline)) {
                                         return;
                                     }
                                     logger.info(
@@ -1292,6 +1296,12 @@ public class CoordinatorService {
                                                             + " after task redeployment);"
                                                             + " retrying.",
                                                     jobId));
+                                } catch (TimeoutException timeout) {
+                                    logger.warning(
+                                            "Savepoint redrive for job "
+                                                    + jobId
+                                                    + " is still outstanding at the recovery deadline. Check its status before retrying.");
+                                    return;
                                 } catch (InterruptedException e) {
                                     Thread.currentThread().interrupt();
                                     return;
@@ -1304,7 +1314,10 @@ public class CoordinatorService {
                                 }
                             }
                             try {
-                                Thread.sleep(500);
+                                TimeUnit.NANOSECONDS.sleep(
+                                        Math.min(
+                                                TimeUnit.MILLISECONDS.toNanos(500),
+                                                deadline - System.nanoTime()));
                             } catch (InterruptedException e) {
                                 Thread.currentThread().interrupt();
                                 return;
@@ -1329,6 +1342,17 @@ public class CoordinatorService {
                             "Failed to schedule savepoint redrive for job %s: %s",
                             jobId, ExceptionUtils.getMessage(e)));
         }
+    }
+
+    /**
+     * Share the retry budget with the outstanding operation. Timing out the waiter must neither
+     * cancel the job's savepoint nor start another one while this attempt can still finish.
+     */
+    @VisibleForTesting
+    static boolean awaitRedrivenSavepoint(Future<Boolean> attempt, long deadlineNanos)
+            throws InterruptedException, ExecutionException, TimeoutException {
+        long remaining = Math.max(0L, deadlineNanos - System.nanoTime());
+        return Boolean.TRUE.equals(attempt.get(remaining, TimeUnit.NANOSECONDS));
     }
 
     private void cleanupTerminalZombieJob(long jobId, JobInfo jobInfo, JobStatus finalStatus) {

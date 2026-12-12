@@ -30,6 +30,7 @@ import org.apache.seatunnel.engine.client.job.ClientJobExecutionEnvironment;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
+import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.job.JobResult;
@@ -37,6 +38,7 @@ import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
 import org.apache.seatunnel.engine.core.checkpoint.PipelineCheckpointOverview;
+import org.apache.seatunnel.engine.e2e.savepointcancel.SavepointCancelGate;
 import org.apache.seatunnel.engine.serializer.protobuf.ProtoStuffSerializer;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
@@ -991,9 +993,7 @@ public class CheckpointCoordinatorFailoverIT {
     /**
      * Regression test for the third scenario named in the original bug report (apache/seatunnel
      * #10834, fixed by #10836): a STREAMING job is asked to stop via savepoint, and a master
-     * failover happens while that savepoint's shutdown sequence is genuinely in flight -- some
-     * parallel source subtasks have already acknowledged the savepoint's checkpoint barrier while
-     * others have not.
+     * failover happens while a sink deliberately holds the first savepoint acknowledgement.
      *
      * <p>#10836 only fixed {@code readyToCloseStartingTask} loss on failover (see {@link
      * #testBatchJobCompletesAfterMasterFailover} and {@link
@@ -1048,20 +1048,9 @@ public class CheckpointCoordinatorFailoverIT {
      * one where the underlying gap is real and independently confirmed by reading the restore path
      * rather than assumed from the issue text.
      *
-     * <p><b>Precise-timing technique:</b> the exact moment to kill the master is detected by
-     * white-box polling {@code CheckpointCoordinator}'s private {@code pendingCheckpoints} field
-     * via {@link ReflectionUtils#getField}, the same reflection idiom this module's own {@code
-     * CheckpointCoordinatorTest} unit tests already use to reach the same field, applied here at
-     * the live, in-process E2E level instead of against a mock -- this harness runs {@code
-     * HazelcastInstanceImpl} directly in the test JVM, the same reach-into-the-live-instance
-     * pattern {@link #checkpointCounterStore} above already relies on. A blind wall-clock or
-     * row-count delay is not precise enough here, because the window between the savepoint barrier
-     * being dispatched and the last parallel subtask acknowledging it is short and not observable
-     * from outside the coordinator: the test instead waits until (a) the job's top-level status has
-     * actually flipped to {@code DOING_SAVEPOINT} and (b) the coordinator holds a {@code
-     * SAVEPOINT_TYPE} {@code PendingCheckpoint} whose completable future is not yet done -- i.e.
-     * the barrier has been dispatched but not every subtask has acknowledged it -- before
-     * terminating the master.
+     * <p>The first member is master-only. A writer on the surviving member holds its first snapshot
+     * until the old master goes away. The checkpoint ID and DOING_SAVEPOINT status must agree with
+     * the gate before shutdown, regardless of polling speed.
      *
      * <p><b>Proof that the redrive ran:</b> reaching {@code SAVEPOINT_DONE} is necessary but not
      * sufficient, because the pre-shutdown checks are check-then-act and the old master could in
@@ -1077,6 +1066,7 @@ public class CheckpointCoordinatorFailoverIT {
         String testCaseName =
                 "testStreamJobResolvesToSavepointDoneAfterMasterFailoverDuringSavepointShutdown";
         String testClusterName = "CheckpointCoordinatorFailoverIT_" + testCaseName;
+        String holdKey = testCaseName + "_" + System.nanoTime();
 
         HazelcastInstanceImpl masterNode1 = null;
         HazelcastInstanceImpl masterNode2 = null;
@@ -1086,6 +1076,7 @@ public class CheckpointCoordinatorFailoverIT {
         SeaTunnelConfig config1 = ConfigProvider.locateAndGetSeaTunnelConfig();
         config1.getHazelcastConfig().setClusterName(TestUtils.getClusterName(testClusterName));
         config1.getEngineConfig().getHttpConfig().setEnabled(false);
+        config1.getEngineConfig().setClusterRole(EngineConfig.ClusterRole.MASTER);
 
         SeaTunnelConfig config2 = ConfigProvider.locateAndGetSeaTunnelConfig();
         config2.getHazelcastConfig().setClusterName(TestUtils.getClusterName(testClusterName));
@@ -1094,6 +1085,7 @@ public class CheckpointCoordinatorFailoverIT {
         DeployMode originalDeployMode = Common.getDeployMode();
         ExecutorService savepointCaller = Executors.newSingleThreadExecutor();
         try {
+            SavepointCancelGate.arm(holdKey);
             masterNode1 = SeaTunnelServerStarter.createHazelcastInstance(config1);
             masterNode2 = SeaTunnelServerStarter.createHazelcastInstance(config2);
 
@@ -1107,7 +1099,7 @@ public class CheckpointCoordinatorFailoverIT {
 
             Common.setDeployMode(DeployMode.CLUSTER);
             ImmutablePair<String, String> testResources =
-                    createTestResources(testCaseName, SAVEPOINT_TEMPLATE_CONF);
+                    createTestResources(holdKey, SAVEPOINT_TEMPLATE_CONF);
             JobConfig jobConfig = new JobConfig();
             jobConfig.setName(testCaseName);
 
@@ -1132,8 +1124,7 @@ public class CheckpointCoordinatorFailoverIT {
                                 Assertions.assertEquals(
                                         JobStatus.RUNNING, clientJobProxy.getJobStatus());
                                 Assertions.assertTrue(
-                                        FileUtils.getFileLineNumberFromDir(testResources.getLeft())
-                                                > 50);
+                                        SavepointCancelGate.rowsWritten(holdKey) > 50);
                             });
 
             log.info("Job {} is RUNNING with output flowing. Triggering client savepoint.", jobId);
@@ -1166,25 +1157,8 @@ public class CheckpointCoordinatorFailoverIT {
                                 }
                             });
 
-            // The poll ends as soon as either the savepoint is observably mid-shutdown or the
-            // client call has already ended. It must not throw for the latter: ignoreExceptions()
-            // (needed because the reflective read below can race the master's own state
-            // transitions) swallows AssertionError too, so a fail-fast raised inside this lambda
-            // would only ever surface as the 30 s ConditionTimeoutException. The verdict on a
-            // finished call is therefore taken on the test thread, right after the poll.
+            SavepointCancelGate.awaitHeld(holdKey, 30, TimeUnit.SECONDS);
             HazelcastInstanceImpl finalMaster1ForPoll = masterNode1;
-            Awaitility.await()
-                    .atMost(30, TimeUnit.SECONDS)
-                    .pollInterval(10, TimeUnit.MILLISECONDS)
-                    .ignoreExceptions()
-                    .until(
-                            () ->
-                                    savepointCall.isDone()
-                                            || findInFlightSavepointCheckpoint(
-                                                            finalMaster1ForPoll,
-                                                            jobId,
-                                                            SAVEPOINT_TEST_PIPELINE_ID)
-                                                    != null);
             assertSavepointCallStillPending(
                     savepointCall, savepointCallFailure, "before master failover");
 
@@ -1207,8 +1181,13 @@ public class CheckpointCoordinatorFailoverIT {
             long inFlightSavepointTriggeredAt = inFlightSavepoint.getCheckpointTimestamp();
             PassiveCompletableFuture<CompletedCheckpoint> oldSavepointCompletion =
                     inFlightSavepoint.getCompletableFuture();
+            Assertions.assertEquals(
+                    inFlightSavepoint.getCheckpointId(),
+                    SavepointCancelGate.heldCheckpointId(holdKey));
+            Assertions.assertTrue(SavepointCancelGate.isHolding(holdKey));
             masterNode1.shutdown();
             masterNode1 = null;
+            SavepointCancelGate.release(holdKey);
 
             // A reset or shutdown can resolve the pending checkpoint without a value or with
             // an exception. A non-null result means the old coordinator received every ACK,
@@ -1290,6 +1269,7 @@ public class CheckpointCoordinatorFailoverIT {
             // completion callback was racing the first observation.
             assertOldSavepointDidNotComplete(oldSavepointCompletion);
         } finally {
+            SavepointCancelGate.clear(holdKey);
             Common.setDeployMode(originalDeployMode);
             savepointCaller.shutdownNow();
             if (engineClient != null) {
