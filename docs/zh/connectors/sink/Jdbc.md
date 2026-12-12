@@ -362,7 +362,9 @@ Tip: 如果目标数据库有 SCHEMA 的概念，则表参数必须写成 `xxx.x
 
 生成数据库原生 UPSERT、UPDATE 和 DELETE 语句时使用的目标键列。未配置时，SeaTunnel 会尝试从上游 catalog 元数据继承主键或第一组唯一键；仍无可用键时，自动生成的 SQL 退回普通 INSERT。
 
-当 `multi_table_sink_replica` 大于 1 且 `is_exactly_once = false` 时，Sink 按表主键的第一列把每一行发往该表的某个写入器；表没有主键时，按 `primary_keys`（配置的，或从唯一键继承的）的第一列发送。这样同一个键的变更会按顺序到达同一个写入器。当该键列是二进制类型（SeaTunnel 类型 `BYTES`，例如 `BINARY`、`VARBINARY` 或 `BYTEA`）时，写入器按每一行键值对象的标识而不是内容选择，因此同一个键的变更仍可能到达不同的写入器；对于这类表，请将 `multi_table_sink_replica` 保持为 1。没有这类键的表的行，以及 `is_exactly_once = true` 时的所有行，会不考虑键地分散到各写入器。修改键值的更新可能把该记录移到另一个写入器，不同写入器中的行之间没有顺序。
+当 `is_exactly_once = false` 时，如果从表结构推断出的主键列被重命名，生成的写入语句和多表路由会使用新列名。如果变更删除了生成 SQL 所需的键列，每个 JDBC 写入器都会在自己执行目标表 DDL 前拒绝该变更。恢复的表结构缺少必需的键列时，写入器也会在重新打开前报错。
+
+当 `multi_table_sink_replica` 大于 1 且 `is_exactly_once = false` 时，Sink 按表主键的第一列把每一行发往该表的某个写入器；表没有主键时，按 `primary_keys`（配置的，或从唯一键继承的）的第一列发送。这样同一个键的变更会按顺序到达同一个写入器。当路由列是二进制类型（SeaTunnel 的 `BYTES`，例如 `BINARY`、`VARBINARY` 或 `BYTEA`）时，字节内容相同的行会发送给同一个写入器。没有这类键的表的行，以及 `is_exactly_once = true` 时的所有行，会不考虑键地分散到各写入器。修改键值的更新可能把该记录移到另一个写入器，不同写入器中的行之间没有顺序。
 
 ### connection_check_timeout_sec [int]
 
@@ -450,6 +452,8 @@ JDBC `executeBatch` 失败后的重试次数。在自动提交模式下，Postgr
 ### common options
 
 Sink插件常用参数，请参考 [Sink常用选项](../common-options/sink-common-options.md) 了解详情
+
+当 `multi_table_sink_replica > 1` 时，数据按第一个主键字段路由，同一主键的变更进入同一个写入器。`BINARY` 和 `VARBINARY` 主键按字节内容计算哈希。模式变更屏障排空之前的数据后，JDBC 会根据变更后的模式刷新主键位置。对于非 XA JDBC Sink，从上游继承的主键随模式重命名和恢复，即使旧列名被用作普通字段，生成的 SQL 和路由也使用当前主键。显式配置的 `primary_keys` 仍表示配置的目标列。删除路由字段后，写入器会输出警告并停止按该字段路由。不同主键之间不保证写入顺序。
 
 ### schema_save_mode [Enum]
 
