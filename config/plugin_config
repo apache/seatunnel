@@ -65,6 +65,7 @@ connector-azure-event-hubs
 connector-google-bigtable
 connector-google-ads
 connector-google-analytics4
+connector-google-search-console
 connector-facebook-ads
 connector-tiktok-ads
 connector-graphql
@@ -78,6 +79,7 @@ connector-http-intercom
 connector-http-typeform
 connector-http-matomo
 connector-http-mailchimp
+connector-http-freshdesk
 connector-http-amplitude
 connector-http-aha
 connector-http-feishu
