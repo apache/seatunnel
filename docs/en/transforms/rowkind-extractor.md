@@ -43,7 +43,7 @@ With `transform_type = FULL`, the field stores the full name instead: `row_kind=
 | custom_field_name | string | no       | row_kind      | The name of the new field used to store the original RowKind information |
 | transform_type    | enum   | no       | SHORT         | The output format of RowKind, options: SHORT (short format) or FULL (full format) |
 | table_match_regex | string | no       | `.*`          | Regex matched against the upstream table path. The transform level rule only applies to matching tables. |
-| table_transform   | array  | no       | -             | Per-table rules, see [Multi-Table Transform](transform-multi-table.md). |
+| table_transform   | array  | no       | []            | Per-table rules, see [Multi-Table Transform](transform-multi-table.md). |
 | rule_match_mode   | string | no       | `FIRST_MATCH` | How multiple `table_transform` entries with the same `table_path` are evaluated. |
 
 ### custom_field_name [string]

@@ -52,12 +52,35 @@ class SubPlanResourceRestoreTest {
         Assertions.assertEquals(PipelineStatus.FAILING, plan.getPipelineState());
         Assertions.assertEquals(1, plan.getPipelineRestoreNum());
         Mockito.verify(plan, Mockito.never()).restorePipeline();
-        Mockito.verify(master).releasePipelineResource(plan);
+        Mockito.verify(master).releasePipelineResourceForRestore(plan);
         Mockito.verify(vertex, Mockito.atLeastOnce()).cancel();
         Assertions.assertTrue(
                 plan.getErrorByPhysicalVertex().get().contains("required task-group slots: 1"));
         Assertions.assertTrue(
                 plan.getErrorByPhysicalVertex().get().contains(plan.getPipelineFullName()));
+    }
+
+    @Test
+    void failedReleaseMustBlockReplacementEvenWhenCapacityIsAvailable() {
+        JobMaster master = Mockito.mock(JobMaster.class, Mockito.RETURNS_DEEP_STUBS);
+        SubPlan plan = failedPipeline(master);
+        Mockito.when(master.preApplyResources(plan)).thenReturn(true);
+        Mockito.doThrow(new IllegalStateException("unconfirmed slot release"))
+                .doNothing()
+                .when(master)
+                .releasePipelineResourceForRestore(plan);
+
+        plan.startSubPlanStateProcess();
+        Assertions.assertEquals(PipelineStatus.FAILING, plan.getPipelineState());
+        Assertions.assertTrue(
+                plan.getErrorByPhysicalVertex().get().contains("unconfirmed slot release"));
+        Mockito.verify(master, Mockito.never()).preApplyResources(plan);
+        Mockito.verify(plan, Mockito.never()).restorePipeline();
+
+        plan.updatePipelineState(PipelineStatus.FAILED);
+        Mockito.verify(master, Mockito.times(2)).releasePipelineResourceForRestore(plan);
+        Mockito.verify(master).preApplyResources(plan);
+        Mockito.verify(plan).restorePipeline();
     }
 
     @Test
@@ -180,7 +203,8 @@ class SubPlanResourceRestoreTest {
         Assertions.assertEquals(PipelineStatus.CANCELING, plan.getPipelineState());
         Assertions.assertNull(plan.getErrorByPhysicalVertex().get());
         Mockito.verify(plan, Mockito.never()).restorePipeline();
-        Mockito.verify(master, Mockito.times(2)).releasePipelineResource(plan);
+        Mockito.verify(master).releasePipelineResourceForRestore(plan);
+        Mockito.verify(master).releasePipelineResource(plan);
     }
 
     @Test
