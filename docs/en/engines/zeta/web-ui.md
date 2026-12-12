@@ -120,8 +120,10 @@ links redirect to the corresponding filter without opening a separate page.
   running job count. Fixed slots show used/total and free slots; dynamic slots show only used slots.
 - Each refresh reads `/system-monitoring-information` and `/resource/workers` once.
   Filtering, sorting, and local pagination do not request another snapshot. The page fetches on
-  entry and on **Refresh**. Optional 30-second polling is off by default and pauses while the
-  tab is hidden or node details are open. At most one refresh is in flight; leaving stops polling.
+  entry and on **Refresh**. Opening the Master or Worker view directly, including through an
+  old manager bookmark, enables 30-second polling by default. The All view starts with polling off.
+  Changing filters keeps your choice. Polling pauses while the tab is hidden or node details are
+  open. Only one refresh runs at a time. Leaving the page stops polling.
 - The two endpoints are independent. Unavailable values are shown as `—`, not zero; a timed-out
   node can still have current Worker resource data. Resource response time is not the time of
   the last heartbeat. The monitoring endpoint still dispatches one RPC per member under its

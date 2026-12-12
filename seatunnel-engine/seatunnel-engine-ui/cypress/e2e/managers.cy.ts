@@ -148,8 +148,7 @@ describe('Node monitoring', () => {
     })
     cy.wait(['@monitoring', '@resources'])
     cy.contains('button', 'Refresh').should('not.be.disabled')
-    cy.contains('.n-checkbox', 'Auto-refresh every 30 seconds').click()
-    // Prove the real page's polling timer is armed before exercising the pause.
+    // The legacy bookmark must arm polling without a manual opt-in.
     cy.tick(30_000)
     cy.wait(['@monitoring', '@resources'])
     cy.contains('button', 'Refresh').should('not.be.disabled')

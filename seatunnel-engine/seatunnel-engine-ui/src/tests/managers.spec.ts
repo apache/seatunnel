@@ -553,7 +553,7 @@ describe('managers', () => {
     expect(managerService.getWorkerResources).toHaveBeenCalledTimes(1)
   })
   test.each(['workers', 'master'])('pauses hidden %s polling and resumes', async (role) => {
-    await setup(`/managers/${role}`, true)
+    await setup(`/managers/${role}`)
     await flushPromises()
     await vi.advanceTimersByTimeAsync(10_000)
     setVisibility('hidden')

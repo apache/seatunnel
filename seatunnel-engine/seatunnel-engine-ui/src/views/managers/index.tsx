@@ -89,7 +89,8 @@ export default defineComponent({
     const resourceUnavailable = ref(false)
     const collectedAt = ref<number>()
     const refreshedAt = ref<number>()
-    const autoRefresh = ref(false)
+    // Legacy manager bookmarks redirect to a role-specific view. Keep their polling default.
+    const autoRefresh = ref(role.value !== 'all')
     const selectedAddress = ref<string>()
     const selected = computed(() => rows.value.find((row) => row.address === selectedAddress.value))
     const canEdit = (row?: NodeResources) =>
