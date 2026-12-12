@@ -63,14 +63,14 @@ downloaded from Maven Central.
 | nodes          | list   | yes when mode=cluster   | -             | Redis cluster nodes in format `["host1:port1", "host2:port2"]` |
 | keys           | string | yes when tables_configs is absent | -   | Redis key pattern to scan. Supports fuzzy matching; users need to ensure the matched keys have the same type. Mutually exclusive with `tables_configs`. |
 | data_type      | enum   | yes when tables_configs is absent | -   | Redis data type of the matched keys: `key`, `string`, `hash`, `list`, `set`, `zset`. Required together with `keys` for single key pattern reading. |
-| tables_configs | list   | no                      | -             | List of table configurations for multi-table reading |
+| tables_configs | list   | yes when `keys` is absent | -           | List of table configurations for multi-table reading. Mutually exclusive with `keys`; exactly one of them must be configured. |
 | hash_key_parse_mode | string | no                | all           | Parse mode for HASH data (also honored per `tables_configs` entry): `all` emits the whole hash value as a single JSON string column, `kv` maps the hash fields (plus the key under `key_field_name`) onto the configured `schema`, one row per Redis hash key |
 | read_key_enabled | boolean | no                      | false         | If set to true, the source reads Redis values together with their keys. When enabled, `single_field_name` must be set |
 | key_field_name | string | no                      | key (`hash_key` for `data_type = hash`) | Field name used for the Redis key in the output row; always applied to `hash` data, and used when `read_key_enabled = true` |
 | single_field_name | string | yes when read_key_enabled=true | -      | Field name used for the value in the output row when reading single-value types (`string`, `list`, `set`, `zset`) |
 | batch_size     | int    | no                      | 10            | Batch size used to control the number of items fetched from Redis per round |
 | format         | string | no                      | json          | The format of upstream data: `json` or `text` |
-| schema         | config | no                      | -             | Schema of the produced rows; required for `format = text` and for `hash_key_parse_mode = kv` |
+| schema         | config | no                      | -             | Schema of the produced rows. Required for `hash_key_parse_mode = kv`; optional for `format = text` (when omitted, the whole text value is read into one column) |
 | field_delimiter | string | no                      | ,             | The separator between columns in a row of data. Only needed for `text` format |
 | common-options |        | no                      | -             | Source plugin common parameters, please refer to [Source Common Options](../common-options/source-common-options.md) for details |
 
