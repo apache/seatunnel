@@ -404,6 +404,7 @@ public class CoordinatorServiceTest {
                 JobMaster newPendingJob =
                         enqueueMockPendingJob(newCoordinator, 30001L, newRunLatch);
 
+                newMasterFlag.set(true);
                 invokeCheckNewActiveMaster(newCoordinator);
 
                 await().atMost(30, TimeUnit.SECONDS)
@@ -507,6 +508,7 @@ public class CoordinatorServiceTest {
             CountDownLatch runLatch = new CountDownLatch(1);
             JobMaster jobMaster = enqueueMockPendingJob(coordinatorService, 40001L, runLatch);
 
+            masterFlag.set(true);
             invokeCheckNewActiveMaster(coordinatorService);
             await().atMost(30, TimeUnit.SECONDS)
                     .untilAsserted(
@@ -627,6 +629,7 @@ public class CoordinatorServiceTest {
         EngineConfig engineConfig = new EngineConfig();
         engineConfig.setScheduleStrategy(ScheduleStrategy.REJECT);
         CoordinatorService coordinatorService = newMockCoordinatorService(server, engineConfig);
+        ExecutorService schedulerExecutor = Executors.newSingleThreadExecutor();
         CountDownLatch firstScheduleStarted = new CountDownLatch(1);
         CountDownLatch allowFirstScheduleToFinish = new CountDownLatch(1);
         try {
@@ -641,11 +644,26 @@ public class CoordinatorServiceTest {
                             });
 
             ReflectionUtils.setField(coordinatorService, "isActive", true);
-            invokePendingJobScheduler(coordinatorService);
+            // This instance must not leave its coordinator pool available to run a competing
+            // scheduler while the controlled scheduler performs the single test pass below.
+            getCoordinatorExecutor(coordinatorService).shutdownNow();
+            Future<?> schedulerFuture =
+                    schedulerExecutor.submit(
+                            () -> {
+                                try {
+                                    invokePendingJobSchedule(
+                                            coordinatorService,
+                                            getPendingJobScheduleEpoch(coordinatorService).get());
+                                } catch (Exception e) {
+                                    throw new RuntimeException(e);
+                                }
+                            });
 
+            // Invoke one production scheduling pass directly so this regression does not depend
+            // on a long-lived scheduler thread being dispatched before the assertion window.
             Assertions.assertTrue(
-                    firstScheduleStarted.await(30, TimeUnit.SECONDS),
-                    "Pending job scheduler did not enter preApplyResources");
+                    firstScheduleStarted.await(5, TimeUnit.SECONDS),
+                    "pending-job scheduling should enter resource pre-application");
 
             // Simulate a master step-down. The blocked JobMaster is interrupted; the
             // PendingJobInfo must be dropped from the queue so a later restore cannot
@@ -659,8 +677,11 @@ public class CoordinatorServiceTest {
                                         coordinatorService.getPendingJobQueue().contains(90001L));
                                 Mockito.verify(blockedJobMaster, Mockito.atLeastOnce()).interrupt();
                             });
+            allowFirstScheduleToFinish.countDown();
+            schedulerFuture.get(5, TimeUnit.SECONDS);
         } finally {
             allowFirstScheduleToFinish.countDown();
+            schedulerExecutor.shutdownNow();
             shutdownCoordinatorIfRunning(coordinatorService);
         }
     }
@@ -680,6 +701,7 @@ public class CoordinatorServiceTest {
             JobMaster jobMaster =
                     enqueueMockPendingJob(coordinatorService, 50001L, runLatch, false);
 
+            masterFlag.set(true);
             invokeCheckNewActiveMaster(coordinatorService);
             await().atMost(30, TimeUnit.SECONDS)
                     .untilAsserted(
@@ -710,6 +732,7 @@ public class CoordinatorServiceTest {
             JobMaster jobMaster =
                     enqueueMockPendingJob(coordinatorService, 60001L, runLatch, false);
 
+            masterFlag.set(true);
             invokeCheckNewActiveMaster(coordinatorService);
             await().atMost(30, TimeUnit.SECONDS)
                     .untilAsserted(
@@ -839,12 +862,18 @@ public class CoordinatorServiceTest {
     }
 
     private void stopCoordinatorSchedulers(CoordinatorService coordinatorService) {
+        // The listener starts with zero delay. It must be fully stopped before tests mutate
+        // isActive; otherwise a late ownership poll can call clearCoordinatorService() and shut
+        // down the executor that the test uses to run its scheduler.
         ReflectionUtils.getField(coordinatorService, "masterActiveListener")
                 .map(ScheduledExecutorService.class::cast)
                 .ifPresent(this::shutdownScheduler);
         ReflectionUtils.getField(coordinatorService, "pipelineCleanupScheduler")
                 .map(ScheduledExecutorService.class::cast)
                 .ifPresent(this::shutdownScheduler);
+        Assertions.assertFalse(
+                getCoordinatorExecutor(coordinatorService).isShutdown(),
+                "Coordinator test scheduler cleanup must not shut down the coordinator executor");
     }
 
     private void shutdownScheduler(ScheduledExecutorService scheduler) {
@@ -863,6 +892,14 @@ public class CoordinatorServiceTest {
         Method method = CoordinatorService.class.getDeclaredMethod("startPendingJobScheduleThread");
         method.setAccessible(true);
         method.invoke(coordinatorService);
+    }
+
+    private void invokePendingJobSchedule(CoordinatorService coordinatorService, long scheduleEpoch)
+            throws Exception {
+        Method method =
+                CoordinatorService.class.getDeclaredMethod("pendingJobSchedule", long.class);
+        method.setAccessible(true);
+        method.invoke(coordinatorService, scheduleEpoch);
     }
 
     private JobMaster enqueueMockPendingJob(

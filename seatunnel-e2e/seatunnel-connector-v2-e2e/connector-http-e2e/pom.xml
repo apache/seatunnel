@@ -28,6 +28,12 @@
     <dependencies>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
+            <artifactId>connector-salesforce</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.seatunnel</groupId>
             <artifactId>connector-assert</artifactId>
             <version>${project.version}</version>
             <scope>test</scope>
@@ -132,6 +138,12 @@
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
             <artifactId>connector-http-posthog</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.seatunnel</groupId>
+            <artifactId>connector-http-matomo</artifactId>
             <version>${project.version}</version>
             <scope>test</scope>
         </dependency>

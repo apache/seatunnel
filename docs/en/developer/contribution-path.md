@@ -21,6 +21,7 @@ Use this page if you want to:
 
 - fix a documentation issue
 - contribute a connector or transform
+- investigate and fix a performance problem
 - fix a bug
 - understand where to ask questions before opening a PR
 
@@ -69,7 +70,20 @@ Start here:
 
 - [Contribute Transform-V2 Plugins](./contribute-transform-v2-guide.md)
 - [Transform Plugin System](../architecture/transform-plugin-system.md)
-- [Transforms Catalog](../transforms)
+- [Transforms Catalog](../transforms/overview.md)
+
+### Performance Contribution
+
+Best first steps:
+
+- start from an observed problem or measured regression, not an arbitrary hot-looking method
+- discuss the workload, evidence, and expected benefit with the community before substantial implementation
+- contribute a reproducible benchmark before submitting the optimization
+
+Start here:
+
+- [Contribute Performance Improvements](./contribute-performance-guide.md)
+- [Zeta Benchmark](../engines/zeta/benchmark.md)
 
 ### Code or Architecture Contribution
 
@@ -118,6 +132,16 @@ A contribution is much easier to review when it includes:
 
 For code contributions, avoid mixing unrelated cleanup with the real fix.
 
+### Advisory review policy on `dev`
+
+The existing approval, `Build`, and merge queue rules continue to apply. The advisory `Review Policy` status reports whether two SeaTunnel Committers have approved the current PR head for a protected change. The status does not affect merge eligibility. It is published to PR heads, and the existing merge queue continues to use its own checks.
+
+Protected paths include production code and startup configuration for Zeta, Flink and Spark adapters and launchers, shared runtime APIs, selected read, write, recovery and commit paths in JDBC, Kafka, MySQL CDC, and the shared CDC and file modules. The PostgreSQL family includes PostgreSQL and openGauss CDC, the shared PostgreSQL CDC base, and the JDBC dialects and any catalogs for PostgreSQL (including legacy mode), openGauss, Kingbase, HighGo, Greenplum, CockroachDB, Aurora DSQL, and Redshift. ASF rulesets, CI workflows and actions, and the review policy files also count as protected. Ordinary connector changes, documentation, most tests, and the Zeta Web UI use the existing approval rule.
+
+The workflow uses the ASF-managed SeaTunnel Committer team to count approvals. Repository maintainers must configure the `REVIEW_POLICY_MEMBERS_TOKEN` Actions secret with read access to that team's membership for protected PRs to receive a count. A missing secret or inaccessible roster produces an unavailable report. To refresh any open `dev` PR, run **SeaTunnel review policy** with its PR number. The status is event-driven per PR head, so a change to the team membership alone does not re-evaluate an unchanged head: run that manual refresh for the affected open `dev` PRs after the Committer roster changes, otherwise the advisory count can keep reporting the earlier roster until the next review event.
+
+During the advisory rollout, check that a protected fork PR refreshes after approval and dismissal and that ordinary PRs remain under the existing rule. Refresh existing open PRs using the same workflow. Any future enforcement change needs separate validation of current approvals at merge time, including the merge queue and the project team's fallback.
+
 ## Understand Backend CI Coverage
 
 The required Backend `Build` on a pull request mirrors the `push` workflow run in the PR head repository, which is usually the contributor's fork. It is not a separate full-matrix run in the base repository.
@@ -132,6 +156,16 @@ The workflow selects jobs as follows:
 - if the CI scope helper fails or returns an invalid result, the workflow falls back to full API coverage
 
 Check the jobs listed under the Backend `Build` before assuming that a green result includes every connector integration-test shard.
+
+### If the Build check reports "Workflow run detection failed"
+
+This means no `Build` workflow run was found in your fork for the PR head commit — it is not a test failure. Recover as follows:
+
+1. **Actions disabled in the fork.** Open the **Actions** tab of your fork: if it shows an enable button or a billing banner (Actions can be disabled account-wide by a billing or spending-limit hold), resolve that first — while Actions is disabled, no build runs in the fork at all.
+2. **GitHub did not create a run for your push.** Select the **Build** workflow in your fork's **Actions** tab, click **Run workflow**, and pick the PR branch. The scheduled `Update build status workflow` links the run back to the PR `Build` check within 15 minutes. Alternatively, push an empty commit: `git commit --allow-empty -m "Trigger CI" && git push`.
+3. **Branch based on an old `dev`.** Rebase onto the latest `dev` and push again.
+
+If a run exists in your fork but the check stays failed or queued for more than 15 minutes, ask a committer to run the `Update build status workflow` manually from the repository's **Actions** tab.
 
 ## Good First Contribution Shapes
 
@@ -165,4 +199,5 @@ Pick one path based on your goal:
 - docs path: [Docs Format Specification](./docs-format-specification.md) -> [Getting Started Overview](../getting-started/overview.md)
 - connector path: [How to Create Your Connector](./how-to-create-your-connector.md) -> [Source Connector Development](./source-connector-development.md) or [Sink Connector Development](./sink-connector-development.md)
 - transform path: [Contribute Transform-V2 Plugins](./contribute-transform-v2-guide.md) -> [Transform Plugin System](../architecture/transform-plugin-system.md)
+- performance path: [Contribute Performance Improvements](./contribute-performance-guide.md) -> [Zeta Benchmark](../engines/zeta/benchmark.md)
 - engine path: [Set Up Develop Environment](./setup.md) -> [Architecture Overview](../architecture/overview.md)

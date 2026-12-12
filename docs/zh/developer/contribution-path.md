@@ -21,6 +21,7 @@ title: 贡献路径
 
 - 修文档
 - 贡献 connector 或 transform
+- 定位并修复性能问题
 - 修一个 bug
 - 想先知道应该去哪里提问、再决定要不要提 PR
 
@@ -69,7 +70,20 @@ title: 贡献路径
 
 - [贡献 Transform-V2 插件](./contribute-transform-v2-guide.md)
 - [Transform 插件体系](../architecture/transform-plugin-system.md)
-- [Transforms 目录](../transforms)
+- [Transforms 目录](../transforms/overview.md)
+
+### 性能贡献
+
+比较好的起点包括：
+
+- 从已观察到的问题或测得的性能回退出发，而不是随意选择看起来繁忙的方法
+- 在开始较大的实现之前，先与社区讨论负载、证据和预期收益
+- 先贡献可复现的 Benchmark，再提交性能优化
+
+建议先看：
+
+- [贡献性能优化](./contribute-performance-guide.md)
+- [Zeta 基准测试](../engines/zeta/benchmark.md)
 
 ### 代码或架构贡献
 
@@ -118,6 +132,16 @@ title: 贡献路径
 
 对代码贡献来说，不要把无关清理和真实修复混在一起。
 
+### `dev` 分支的审批提示
+
+现有审批、`Build` 检查和合并队列规则继续生效。PR 改到受保护路径时，`Review Policy` 会报告当前提交是否已获得两位 SeaTunnel Committer 的批准。该状态只用于提示，不影响合并资格。检查结果发布在 PR 的当前提交上，合并队列继续使用现有检查。
+
+受保护范围包括 Zeta 的运行代码与启动配置、Flink 和 Spark 的适配与启动代码、共用运行时 API，以及 JDBC、Kafka、MySQL CDC 和共享 CDC、文件模块中指定的读写、恢复与提交路径。PostgreSQL 系还包括 PostgreSQL CDC、openGauss CDC、共用的 PostgreSQL CDC 基础模块，以及 PostgreSQL（含旧版兼容模式）、openGauss、Kingbase、HighGo、Greenplum、CockroachDB、Aurora DSQL 和 Redshift 的 JDBC 方言及对应的 Catalog（如有）。ASF 规则、CI 工作流和动作、审批策略文件也在此范围内。普通连接器路径、文档、大多数测试和 Zeta Web UI 继续按现有规则审批。
+
+工作流从 ASF 管理的 SeaTunnel Committer 团队读取成员名单。仓库维护者需要配置具有该团队成员读取权限的 Actions 密钥 `REVIEW_POLICY_MEMBERS_TOKEN`，受保护的 PR 才能显示批准人数。密钥缺失或名单不可读取时会显示无法评估。要刷新已打开且目标为 `dev` 的 PR，可以手动运行 **SeaTunnel review policy** 并填入 PR 编号。该状态按 PR 的当前提交由事件触发，团队成员变更本身不会重新评估未变化的提交：Committer 名单调整后，请对受影响的已打开 `dev` PR 手动刷新一次，否则在下一次审批事件之前，提示的批准人数可能仍是旧名单的结果。
+
+试运行期间，应确认受保护的 fork PR 在审批与撤销后会刷新结果，普通 PR 继续使用现有规则。已有 PR 可通过同一工作流补跑。未来启用强制门禁前，应单独验证合并时的审批状态，覆盖合并队列和项目团队的备用合并路径。
+
 ## 理解 Backend CI 的覆盖范围
 
 Pull Request 上要求通过的 Backend `Build`，映射自 PR head 仓库（通常是贡献者的 fork）中的 `push` workflow；它不是 base 仓库另外执行的一次完整矩阵。
@@ -132,6 +156,16 @@ workflow 按下面的规则选择 jobs：
 - 如果 CI 范围判断工具执行失败或返回非法结果，workflow 会回退到完整 API 覆盖
 
 判断一次绿色 Backend `Build` 是否包含所有 connector 集成测试分片前，请先查看该 Build 实际列出的 jobs。
+
+### 如果 Build 检查报 "Workflow run detection failed"
+
+这表示在你的 fork 中找不到 PR head 提交对应的 `Build` workflow 运行，并不是测试失败。可以按以下方式恢复：
+
+1. **fork 的 Actions 被禁用。** 打开你 fork 的 **Actions** 标签页：如果显示启用按钮或账单提示（账户级的账单/额度问题会导致所有仓库的 Actions 被禁用），先处理它——Actions 被禁用期间，fork 里不会运行任何构建。
+2. **GitHub 没有为这次 push 创建运行。** 在 fork 的 **Actions** 标签页选择 **Build** workflow，点击 **Run workflow** 并选中 PR 分支；定时的 `Update build status workflow` 会在 15 分钟内把这次运行同步回 PR 的 `Build` 检查。也可以推一个空提交：`git commit --allow-empty -m "Trigger CI" && git push`。
+3. **分支基于旧的 `dev`。** rebase 到最新 `dev` 后重新推送。
+
+如果 fork 中已有运行，但检查超过 15 分钟仍处于失败或排队状态，可以请 committer 在仓库的 **Actions** 标签页手动运行一次 `Update build status workflow`。
 
 ## 哪类首个贡献更容易落地
 
@@ -165,4 +199,5 @@ workflow 按下面的规则选择 jobs：
 - 文档路径：[文档格式规范](./docs-format-specification.md) -> [快速入门总览](../getting-started/overview.md)
 - connector 路径：[开发自己的 Connector](./how-to-create-your-connector.md) -> [Source Connector 开发指南](./source-connector-development.md) 或 [Sink Connector 开发指南](./sink-connector-development.md)
 - transform 路径：[贡献 Transform-V2 插件](./contribute-transform-v2-guide.md) -> [Transform 插件体系](../architecture/transform-plugin-system.md)
+- 性能路径：[贡献性能优化](./contribute-performance-guide.md) -> [Zeta 基准测试](../engines/zeta/benchmark.md)
 - 引擎路径：[搭建开发环境](./setup.md) -> [架构概览](../architecture/overview.md)
