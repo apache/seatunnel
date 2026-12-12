@@ -26,6 +26,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 
@@ -195,5 +196,21 @@ public class UpdateConditionTest {
             condition.append(')');
         }
         Assertions.assertTrue(rejectionMessage(condition.toString()).contains("nested more than"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"AND", "OR"})
+    void testFlatChainIsBounded(String operator) {
+        // A flat chain has no nesting, so the nesting limit cannot catch it.
+        String term = ":version > target.version";
+        String atLimit = String.join(" " + operator + " ", Collections.nCopies(129, term));
+        Assertions.assertDoesNotThrow(() -> render(atLimit));
+
+        String overLimit = String.join(" " + operator + " ", Collections.nCopies(130, term));
+        Assertions.assertTrue(rejectionMessage(overLimit).contains("AND/OR operators"));
+
+        // A very long chain is rejected while parsing, before any recursive rendering happens.
+        String huge = String.join(" " + operator + " ", Collections.nCopies(200_000, term));
+        Assertions.assertTrue(rejectionMessage(huge).contains("AND/OR operators"));
     }
 }

@@ -51,6 +51,12 @@ public final class UpdateCondition {
     /** Limits nesting so that a deeply nested condition cannot exhaust the stack. */
     private static final int MAX_NESTING_DEPTH = 32;
 
+    /**
+     * Limits the number of AND/OR operators. A flat chain such as {@code a AND b AND c ...} builds
+     * a left-deep tree without any nesting, so it needs its own bound to keep rendering shallow.
+     */
+    private static final int MAX_LOGICAL_OPERATORS = 128;
+
     private final Node root;
 
     private UpdateCondition(Node root) {
@@ -230,6 +236,7 @@ public final class UpdateCondition {
         private int position;
         private Token current;
         private int depth;
+        private int logicalOperators;
 
         private Parser(String input, Set<String> columnNames) {
             this.input = input;
@@ -249,6 +256,7 @@ public final class UpdateCondition {
             Node node = parseAnd();
             while (current.type == TokenType.OR) {
                 advance();
+                countLogicalOperator();
                 node = new Logical("OR", node, parseAnd());
             }
             return node;
@@ -258,9 +266,20 @@ public final class UpdateCondition {
             Node node = parseNot();
             while (current.type == TokenType.AND) {
                 advance();
+                countLogicalOperator();
                 node = new Logical("AND", node, parseNot());
             }
             return node;
+        }
+
+        private void countLogicalOperator() {
+            logicalOperators++;
+            if (logicalOperators > MAX_LOGICAL_OPERATORS) {
+                throw invalid(
+                        "the condition has more than "
+                                + MAX_LOGICAL_OPERATORS
+                                + " AND/OR operators");
+            }
         }
 
         private Node parseNot() {
