@@ -104,6 +104,10 @@ JDBC 连接器读取和写入 DuckDB `TIME` 时保留微秒精度。该类型表
 > Sink 的写入并发度由作业或管道的并行度决定。`partition_column` 是 JDBC Source
 > 用于拆分读取的选项，不控制 Sink 的写入分配。
 
+### 批量写入使用原生 Appender
+
+设置 `duckdb_use_appender = true` 可在单表 INSERT 批任务使用原生 DuckDB Appender。已验证的驱动版本为 2.0.1.0。保持批任务 Checkpoint 关闭，设置 `auto_commit = false` 和 `enable_upsert = false`，并预建列名、顺序与输入一致的目标表。该模式使用自动生成的 INSERT，无主键路由。批次失败时作业终止，要求 `max_retries = 0`。选项默认关闭。支持字符串、布尔值、有符号整数、浮点数、定点数、字节数组、日期、本地时间和本地时间戳。
+
 ## 任务示例
 
 
