@@ -71,6 +71,15 @@ export default defineComponent({
       const value = route.query.role
       return value === 'worker' || value === 'master' ? value : 'all'
     })
+    const reportedOnly = computed(() => role.value === 'all' && route.query.health === 'reported')
+    const setView = (nextRole: NodeRole, onlyReported = false) =>
+      router.replace({
+        query: {
+          ...route.query,
+          role: nextRole === 'all' ? undefined : nextRole,
+          health: onlyReported ? 'reported' : undefined
+        }
+      })
     const search = ref('')
     const page = ref(1)
     const sort = ref<{ key: NodeMetric; descending: boolean }>()
@@ -94,6 +103,7 @@ export default defineComponent({
       const needle = search.value.trim().toLowerCase()
       const result = rows.value.filter((row) => {
         if (!matchesRole(row, role.value)) return false
+        if (reportedOnly.value && !hasHealthSample(row)) return false
         if (!needle || row.address.toLowerCase().includes(needle)) return true
         return [row.monitor?.tags, row.resource?.tags].some((tags) =>
           Object.entries(tags ?? {}).some(([key, value]) =>
@@ -113,7 +123,7 @@ export default defineComponent({
       }
       return result
     })
-    watch([role, search, sort], () => (page.value = 1))
+    watch([role, reportedOnly, search, sort], () => (page.value = 1))
     // Tag editor state. Only the member that serves the current REST request can be edited, so the
     // selection is keyed by member UUID and re-resolved after every refresh.
     const selectedMonitor = ref<Monitor | null>(null)
@@ -673,9 +683,9 @@ export default defineComponent({
                   value={role.value}
                   size="small"
                   onUpdateValue={(value) => {
-                    void router.replace({
-                      query: { ...route.query, role: value === 'all' ? undefined : value }
-                    })
+                    if (value === 'all' || value === 'worker' || value === 'master') {
+                      void setView(value)
+                    }
                   }}
                 >
                   {(['all', 'worker', 'master'] as const).map((filter) => (
@@ -703,12 +713,38 @@ export default defineComponent({
                   {{ prefix: () => <NIcon component={SearchOutline} /> }}
                 </NInput>
               </NSpace>
+              {reportedOnly.value && (
+                <NSpace class="mt-2" align="center" size="small">
+                  <NTag size="small" type="info">
+                    {t('managers.reportedOnly')}
+                  </NTag>
+                  <NButton text type="primary" onClick={() => void setView('all')}>
+                    {t('managers.clearReportedOnly')}
+                  </NButton>
+                </NSpace>
+              )}
             </div>
             {monitorUnavailable.value && (
               <NAlert type="warning">{t('managers.monitor_unavailable')}</NAlert>
             )}
             {resourceUnavailable.value && (
-              <NAlert type="warning">{t('managers.resource_unavailable')}</NAlert>
+              <NAlert type="warning">
+                <NSpace align="center" size="small">
+                  <span>{t('managers.resource_unavailable')}</span>
+                  {role.value === 'worker' && rows.value.some(hasHealthSample) && (
+                    <NButton
+                      text
+                      type="primary"
+                      onClick={() => {
+                        search.value = ''
+                        void setView('all', true)
+                      }}
+                    >
+                      {t('managers.viewReportingNodes')}
+                    </NButton>
+                  )}
+                </NSpace>
+              </NAlert>
             )}
             {collectedAt.value !== undefined && (
               <p class="px-3 pb-2 text-xs text-gray-600" title={t('managers.snapshot_hint')}>

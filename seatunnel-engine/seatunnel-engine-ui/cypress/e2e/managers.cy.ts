@@ -111,6 +111,30 @@ describe('Node monitoring', () => {
     cy.contains('Worker resources are unavailable').should('not.exist')
   })
 
+  it('opens reporting nodes from an old Worker link without another sample', () => {
+    cy.intercept('GET', '**/system-monitoring-information', [
+      { host: 'reporting', port: '5801', isMaster: 'false', 'load.process': '10%' },
+      { host: 'timed-out', port: '5801', error: 'timeout' }
+    ]).as('fallbackHealth')
+    cy.intercept('GET', '**/resource/workers', {
+      available: false,
+      collectedAt: 1723017610000,
+      workers: []
+    }).as('fallbackResources')
+    cy.visit('/#/managers/workers')
+    cy.wait(['@fallbackHealth', '@fallbackResources'])
+    cy.location('hash').should('eq', '#/operations?role=worker')
+    cy.contains('td', 'reporting:5801').should('not.exist')
+    cy.contains('button', 'View all reporting nodes').click()
+    cy.location('hash').should('eq', '#/operations?health=reported')
+    cy.contains('td', 'reporting:5801').parent().should('contain.text', 'Unknown role')
+    cy.contains('td', 'timed-out:5801').should('not.exist')
+    cy.contains('button', 'Show all nodes').click()
+    cy.contains('td', 'timed-out:5801').should('be.visible')
+    cy.get('@fallbackHealth.all').should('have.length', 1)
+    cy.get('@fallbackResources.all').should('have.length', 1)
+  })
+
   it('pauses hidden-tab polling and refreshes when visible again', () => {
     cy.clock(0, ['setTimeout', 'clearTimeout'])
     cy.visit('/#/managers/workers', {

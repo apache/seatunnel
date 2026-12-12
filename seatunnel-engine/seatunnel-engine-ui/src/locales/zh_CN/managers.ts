@@ -47,6 +47,9 @@ export default {
   refresh: '刷新',
   monitor_unavailable: '系统监控暂不可用，已清除之前的数值。',
   resource_unavailable: 'Worker 资源暂不可用，并不代表集群没有 Worker。',
+  viewReportingNodes: '查看全部上报节点',
+  reportedOnly: '仅已上报节点',
+  clearReportedOnly: '显示全部节点',
   snapshot_hint:
     '系统监控与 Worker 资源为独立快照。资源值来自最近一次心跳；响应时间不表示心跳新鲜度。',
   collected_at: '资源响应时间',

@@ -48,6 +48,9 @@ export default {
   monitor_unavailable: 'System monitoring is unavailable. Previous values have been cleared.',
   resource_unavailable:
     'Worker resources are unavailable. This does not mean the cluster has no workers.',
+  viewReportingNodes: 'View all reporting nodes',
+  reportedOnly: 'Reporting nodes only',
+  clearReportedOnly: 'Show all nodes',
   snapshot_hint:
     'Monitoring and worker resources are independent snapshots. Resource values come from the latest heartbeat; response time is not heartbeat freshness.',
   collected_at: 'Resource response time',

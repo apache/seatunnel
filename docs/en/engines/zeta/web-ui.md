@@ -126,6 +126,9 @@ links redirect to the corresponding filter without opening a separate page.
   node can still have current Worker resource data. Resource response time is not the time of
   the last heartbeat. The monitoring endpoint still dispatches one RPC per member under its
   existing shared deadline. The UI does not retain metric history.
+- If Worker resources are unavailable, **View all reporting nodes** shows members with health
+  metrics from the current snapshot without guessing which ones are Workers or fetching again.
+  Use **Show all nodes** to include members that did not report.
 
 Only the Worker serving this Web UI connection can edit tags. In its **Details** drawer, select
 **Edit Tags**, then confirm **Update Tags** or **Clear Tags**. The request carries the member UUID

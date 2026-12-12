@@ -468,6 +468,60 @@ describe('managers', () => {
     expect(wrapper.text()).toContain('3 / 4')
     expect(wrapper.text()).not.toContain('Worker resources are unavailable')
   })
+  test.each(['unavailable response', 'request failure'])(
+    'opens the legacy Worker fallback without reclassifying or refetching nodes: %s',
+    async (failure) => {
+      vi.mocked(managerService.getMonitors).mockResolvedValue([
+        { ...monitor('reported'), uuid: 'local', localMember: true },
+        { ...monitor('timed-out'), error: 'timeout' }
+      ])
+      if (failure === 'request failure') {
+        vi.mocked(managerService.getWorkerResources).mockRejectedValueOnce(new Error('timeout'))
+      } else {
+        vi.mocked(managerService.getWorkerResources).mockResolvedValueOnce(snapshot([], false))
+      }
+      const { wrapper, router } = await setup('/managers/workers?source=bookmark')
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual({ role: 'worker', source: 'bookmark' })
+      expect(addresses(wrapper)).toEqual([])
+      await wrapper.get('input[aria-label="Search node address or tags"]').setValue('not-a-match')
+      await wrapper
+        .findAllComponents(NButton)
+        .find((button) => button.text() === 'View all reporting nodes')!
+        .trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual({ health: 'reported', source: 'bookmark' })
+      expect(addresses(wrapper)).toEqual(['reported:5802'])
+      const row = wrapper.get('.n-data-table tbody tr')
+      expect(row.text()).toContain('Unknown role')
+      expect(row.text()).not.toContain('Worker')
+      await row.get('button').trigger('click')
+      await flushPromises()
+      expect(wrapper.text()).not.toContain('Edit Tags')
+      const updateShow = wrapper.getComponent(NDrawer).props('onUpdateShow') as (
+        value: boolean
+      ) => void
+      updateShow(false)
+      await flushPromises()
+      await wrapper
+        .findAllComponents(NButton)
+        .find((button) => button.text() === 'Show all nodes')!
+        .trigger('click')
+      await flushPromises()
+      expect(addresses(wrapper)).toEqual(['reported:5802', 'timed-out:5802'])
+      expect(managerService.getMonitors).toHaveBeenCalledTimes(1)
+      expect(managerService.getWorkerResources).toHaveBeenCalledTimes(1)
+    }
+  )
+  test('does not offer the Worker fallback when no node reported health metrics', async () => {
+    vi.mocked(managerService.getMonitors).mockResolvedValue([{ ...monitor(), error: 'timeout' }])
+    vi.mocked(managerService.getWorkerResources).mockResolvedValue(snapshot([], false))
+    const { wrapper } = await setup('/managers/workers')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Worker resources are unavailable')
+    expect(wrapper.text()).not.toContain('View all reporting nodes')
+    expect(addresses(wrapper)).toEqual([])
+  })
   test('keeps resources when monitoring fails and handles both endpoint failures without leaking errors', async () => {
     vi.mocked(managerService.getMonitors).mockRejectedValueOnce(new Error('secret server response'))
     const { wrapper } = await setup('/operations', true)
