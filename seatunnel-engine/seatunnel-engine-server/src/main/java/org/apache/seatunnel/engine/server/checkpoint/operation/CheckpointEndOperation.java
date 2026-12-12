@@ -27,7 +27,6 @@ import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.CheckpointDataSerializerHook;
-import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
 
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
@@ -38,7 +37,7 @@ import java.io.IOException;
 
 @Getter
 @NoArgsConstructor
-public class CheckpointEndOperation extends TaskOperation {
+public class CheckpointEndOperation extends DeploymentCheckpointOperation {
 
     private long checkpointId;
 
@@ -58,7 +57,9 @@ public class CheckpointEndOperation extends TaskOperation {
 
     @Override
     public int getClassId() {
-        return CheckpointDataSerializerHook.CHECKPOINT_END_OPERATOR;
+        return wireType(
+                CheckpointDataSerializerHook.CHECKPOINT_END_OPERATOR,
+                CheckpointDataSerializerHook.FENCED_CHECKPOINT_END_OPERATOR);
     }
 
     @Override
@@ -82,8 +83,10 @@ public class CheckpointEndOperation extends TaskOperation {
                 () -> {
                     try {
                         TaskGroupContext groupContext =
-                                server.getTaskExecutionService()
-                                        .getExecutionContext(taskLocation.getTaskGroupLocation());
+                                checkExecution(
+                                        server.getTaskExecutionService()
+                                                .getExecutionContext(
+                                                        taskLocation.getTaskGroupLocation()));
                         Task task = groupContext.getTaskGroup().getTask(taskLocation.getTaskID());
                         ClassLoader classLoader = Thread.currentThread().getContextClassLoader();
                         Thread.currentThread()
