@@ -48,6 +48,7 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.nio.ByteBuffer;
 import java.sql.Connection;
 import java.sql.Date;
 import java.sql.PreparedStatement;
@@ -59,8 +60,10 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.regex.Matcher;
@@ -182,23 +185,21 @@ public class JdbcMysqlMultipleTablesIT extends TestSuiteBase implements TestReso
                 container.executeJob("/jdbc_mysql_source_and_sink_with_multiple_tables.conf");
         Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
 
+        // The job reads both tables with their full projection, so this regression keeps the
+        // complete column coverage, including the binary, decimal and date values of table2.
         List<Executable> asserts =
                 TABLES.stream()
                         .map(
                                 (Function<String, Executable>)
                                         table ->
                                                 () ->
-                                                        Assertions.assertIterableEquals(
-                                                                query(
-                                                                        String.format(
-                                                                                "SELECT * FROM %s.%s",
-                                                                                SOURCE_DATABASE,
-                                                                                table)),
-                                                                query(
-                                                                        String.format(
-                                                                                "SELECT * FROM %s.%s",
-                                                                                SINK_DATABASE,
-                                                                                table))))
+                                                        assertSameRows(
+                                                                String.format(
+                                                                        "SELECT * FROM %s.%s",
+                                                                        SOURCE_DATABASE, table),
+                                                                String.format(
+                                                                        "SELECT * FROM %s.%s",
+                                                                        SINK_DATABASE, table)))
                         .collect(Collectors.toList());
         Assertions.assertAll(asserts);
 
@@ -208,6 +209,27 @@ public class JdbcMysqlMultipleTablesIT extends TestSuiteBase implements TestReso
                 container.executeJob("/jdbc_mysql_source_and_sink_with_multiple_tables.sql");
         Assertions.assertEquals(
                 0, sqlConfEexecResult.getExitCode(), sqlConfEexecResult.getStderr());
+    }
+
+    @TestTemplate
+    public void testMysqlJdbcMultipleTableMixedProjectionE2e(TestContainer container)
+            throws IOException, InterruptedException, SQLException {
+        clearSinkTables();
+
+        Container.ExecResult execResult =
+                container.executeJob(
+                        "/jdbc_mysql_source_and_sink_with_multiple_tables_projection.conf");
+        Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
+
+        // table1 keeps its full row layout while table2 is read with a narrower projection, so the
+        // same reader handles two row layouts and the sink receives only the projected columns.
+        assertSameRows(
+                String.format("SELECT * FROM %s.table1", SOURCE_DATABASE),
+                String.format("SELECT * FROM %s.table1", SINK_DATABASE));
+        String projected = "c_varchar, c_int, c_bigint, c_datetime";
+        assertSameRows(
+                String.format("SELECT %s FROM %s.table2", projected, SOURCE_DATABASE),
+                String.format("SELECT %s FROM %s.table2", projected, SINK_DATABASE));
     }
 
     @TestTemplate
@@ -393,6 +415,56 @@ public class JdbcMysqlMultipleTablesIT extends TestSuiteBase implements TestReso
                 }
                 statement.executeBatch();
             }
+        }
+    }
+
+    /**
+     * Asserts that two queries return the same rows. Neither the source projection nor the sink
+     * writer guarantees a row order, so the rows are compared as a multiset of their values instead
+     * of by access order. The values keep their JDBC types, so a SQL NULL never equals the literal
+     * text {@code null}, and binary columns are compared by content.
+     */
+    private void assertSameRows(String sourceSql, String sinkSql) {
+        Assertions.assertEquals(rowCounts(queryValues(sourceSql)), rowCounts(queryValues(sinkSql)));
+    }
+
+    private static Map<List<Object>, Integer> rowCounts(List<List<Object>> rows) {
+        Map<List<Object>, Integer> counts = new HashMap<>();
+        for (List<Object> row : rows) {
+            counts.merge(comparableRow(row), 1, Integer::sum);
+        }
+        return counts;
+    }
+
+    private static List<Object> comparableRow(List<Object> row) {
+        List<Object> values = new ArrayList<>(row.size());
+        for (Object value : row) {
+            // ByteBuffer compares byte content and never equals a String, so a binary column stays
+            // usable as a map key without changing its type.
+            values.add(value instanceof byte[] ? ByteBuffer.wrap((byte[]) value) : value);
+        }
+        return values;
+    }
+
+    /**
+     * Reads the rows of a query with their JDBC types so the comparison can distinguish a SQL NULL
+     * from a string value and keep numeric and temporal values strongly typed.
+     */
+    private List<List<Object>> queryValues(String sql) {
+        try (Statement statement = connection.createStatement();
+                ResultSet resultSet = statement.executeQuery(sql)) {
+            List<List<Object>> result = new ArrayList<>();
+            int columnCount = resultSet.getMetaData().getColumnCount();
+            while (resultSet.next()) {
+                List<Object> values = new ArrayList<>(columnCount);
+                for (int i = 1; i <= columnCount; i++) {
+                    values.add(resultSet.getObject(i));
+                }
+                result.add(values);
+            }
+            return result;
+        } catch (SQLException e) {
+            throw new RuntimeException(e);
         }
     }
 

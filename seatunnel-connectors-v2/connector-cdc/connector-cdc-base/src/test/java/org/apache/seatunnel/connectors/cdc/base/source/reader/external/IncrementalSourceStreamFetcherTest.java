@@ -60,9 +60,12 @@ import java.util.concurrent.atomic.AtomicReference;
 import static io.debezium.config.CommonConnectorConfig.TRANSACTION_TOPIC;
 import static io.debezium.connector.AbstractSourceInfo.DEBEZIUM_CONNECTOR_KEY;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 public class IncrementalSourceStreamFetcherTest {
@@ -683,6 +686,34 @@ public class IncrementalSourceStreamFetcherTest {
         try {
             Assertions.assertFalse(fetcher.shouldEmit(createDataEventWithSource(table, 170)));
             Assertions.assertTrue(fetcher.shouldEmit(createDataEventWithSource(table, 200)));
+        } finally {
+            fetcher.close();
+        }
+    }
+
+    @Test
+    public void testShouldEmitSkipsOffsetLookupOnceTableIsInPureBinlogPhase() {
+        // A table that passed the snapshot high watermark keeps every change record, so its binlog
+        // offset is not needed anymore. Building it per record would allocate an offset map with
+        // its string values only to discard it, which is the steady state of a running incremental
+        // read.
+        TableId table = new TableId("testdb", "public", "table1");
+        IncrementalSplit split =
+                new IncrementalSplit(
+                        "incremental-split-0",
+                        Collections.singletonList(table),
+                        new TestOffset(100),
+                        null,
+                        Collections.emptyList());
+        FetchTask.Context taskContext = exactlyOnceTaskContext();
+        IncrementalSourceStreamFetcher fetcher = submitTask(taskContext, split);
+        try {
+            // Reaching the high watermark moves the table into the pure binlog phase.
+            Assertions.assertTrue(fetcher.shouldEmit(createDataEventWithSource(table, 100)));
+
+            clearInvocations(taskContext);
+            Assertions.assertTrue(fetcher.shouldEmit(createDataEventWithSource(table, 120)));
+            verify(taskContext, never()).getStreamOffset(any());
         } finally {
             fetcher.close();
         }
