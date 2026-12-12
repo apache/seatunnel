@@ -74,6 +74,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -395,9 +396,34 @@ public class CheckpointCoordinatorFailoverIT {
                                     + " one pipeline (pipelineId=%d, before=%d, after=%d)",
                             observedPipelineId.get(), ckIdBefore.get(), ckIdAfter.get()));
 
+            CheckpointCoordinator recoveredCoordinator =
+                    getJobMaster(masterNode2, jobId)
+                            .getCheckpointManager()
+                            .getCheckpointCoordinator(observedPipelineId.get());
+            Assertions.assertNotNull(recoveredCoordinator);
             clientJobProxy.cancelJob();
             // Recovery must also resolve cancellation through the job completion future.
             Assertions.assertEquals(JobStatus.CANCELED, clientJobProxy.waitForJobComplete());
+            // Check before member shutdown, which would otherwise hide a replacement scheduler.
+            Awaitility.await()
+                    .atMost(10, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                ScheduledExecutorService scheduler =
+                                        (ScheduledExecutorService)
+                                                ReflectionUtils.getField(
+                                                                recoveredCoordinator, "scheduler")
+                                                        .orElseThrow(
+                                                                () ->
+                                                                        new IllegalStateException(
+                                                                                "Missing checkpoint scheduler"));
+                                Assertions.assertTrue(
+                                        scheduler.isShutdown(),
+                                        "A canceled recovered pipeline must not recreate its scheduler");
+                                Assertions.assertTrue(
+                                        scheduler.isTerminated(),
+                                        "All recovered checkpoint scheduler workers must exit after cancellation");
+                            });
         } finally {
             if (engineClient != null) {
                 engineClient.close();
@@ -648,7 +674,8 @@ public class CheckpointCoordinatorFailoverIT {
      * Closes a drained unbounded reader through the real idle-close checkpoint handshake, then
      * switches dedicated masters while its worker stays alive. A newly completed checkpoint must be
      * persisted after failover; allocating a checkpoint ID alone would miss a timeout caused by
-     * waiting for the finished reader's acknowledgement.
+     * waiting for the finished reader's acknowledgement. The fixed slot released by that reader
+     * must also stay free after failover.
      */
     @Test
     public void testCheckpointCompletesAfterMasterFailoverWithIdleClosedReader() throws Exception {
@@ -664,6 +691,10 @@ public class CheckpointCoordinatorFailoverIT {
         SeaTunnelConfig workerConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
         workerConfig.getHazelcastConfig().setClusterName(clusterName);
         workerConfig.getEngineConfig().getHttpConfig().setEnabled(false);
+        // Two reader/writer groups, an enumerator and a LocalFile committer.
+        int initialSlots = 4;
+        workerConfig.getEngineConfig().getSlotServiceConfig().setDynamicSlot(false);
+        workerConfig.getEngineConfig().getSlotServiceConfig().setSlotNum(initialSlots);
         HazelcastInstanceImpl first = null;
         HazelcastInstanceImpl second = null;
         HazelcastInstanceImpl worker = null;
@@ -720,6 +751,11 @@ public class CheckpointCoordinatorFailoverIT {
                                     .filter(SourceSeaTunnelTask.class::isInstance)
                                     .findFirst()
                                     .get();
+            SeaTunnelServer workerServer =
+                    worker.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+            Assertions.assertEquals(
+                    initialSlots,
+                    workerServer.getSlotService().getWorkerProfile().getAssignedSlots().length);
             jobMaster.getCheckpointManager().readyToCloseIdleTask(source.getTaskLocation());
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -728,6 +764,13 @@ public class CheckpointCoordinatorFailoverIT {
                                 Assertions.assertEquals(
                                         ExecutionState.FINISHED, idleReader.getExecutionState());
                                 Assertions.assertEquals(JobStatus.RUNNING, job.getJobStatus());
+                                Assertions.assertEquals(
+                                        initialSlots - 1,
+                                        workerServer
+                                                .getSlotService()
+                                                .getWorkerProfile()
+                                                .getAssignedSlots()
+                                                .length);
                             });
             CompletedCheckpoint checkpointBefore = latestCompletedCheckpoint(first, jobId);
             Assertions.assertNotNull(checkpointBefore);
@@ -753,8 +796,22 @@ public class CheckpointCoordinatorFailoverIT {
                                         "A checkpoint triggered after master shutdown must complete");
                             });
             Assertions.assertEquals(20, FileUtils.getFileLineNumberFromDir(resources.getLeft()));
+            Assertions.assertEquals(
+                    initialSlots - 1,
+                    workerServer.getSlotService().getWorkerProfile().getAssignedSlots().length);
             job.cancelJob();
             Assertions.assertEquals(JobStatus.CANCELED, job.waitForJobComplete());
+            Awaitility.await()
+                    .atMost(30, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            0,
+                                            workerServer
+                                                    .getSlotService()
+                                                    .getWorkerProfile()
+                                                    .getAssignedSlots()
+                                                    .length));
         } finally {
             if (client != null) {
                 client.close();
