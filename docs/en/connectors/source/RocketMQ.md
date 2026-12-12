@@ -56,6 +56,10 @@ Reads messages from Apache RocketMQ topics. The connector can read one or more t
 
 ## Option Notes
 
+### Batch Reads
+
+In batch mode, each queue is read up to the end offset captured at startup, excluding that offset. If broker retention or truncation makes required offsets unavailable, the batch fails with the affected queue and offset range. `batch.size` limits each pull. Streaming jobs continue reading new messages. The reader yields between messages so Zeta can inject checkpoints while a fetched batch is still being processed.
+
 ### Startup Position
 
 `start.mode` controls where the source starts reading:
