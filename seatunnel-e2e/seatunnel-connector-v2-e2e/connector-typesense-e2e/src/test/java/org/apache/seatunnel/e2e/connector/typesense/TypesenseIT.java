@@ -51,6 +51,7 @@ import org.testcontainers.lifecycle.Startables;
 import org.testcontainers.utility.DockerLoggerFactory;
 import org.typesense.api.FieldTypes;
 import org.typesense.model.Field;
+import org.typesense.model.SearchResultHit;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -242,10 +243,13 @@ public class TypesenseIT extends TestSuiteBase implements TestResource {
         String typesenseToTypesenseSource = "typesense_to_typesense_source";
         String typesenseToTypesenseSink = "typesense_to_typesense_sink";
         List<String> testData = new ArrayList<>();
+        // The two documents deliberately mix the value shapes the deserializer optimizes: a JSON
+        // integer for a LONG column, a JSON boolean, a JSON double that still needs the decimal
+        // conversion for a FLOAT column, and a string field the second document omits.
         testData.add(
-                "{\"c_row\":{\"c_array_int\":[12,45,96,8],\"c_int\":91,\"c_string\":\"String_412\"},\"company_name\":\"Company_9986\",\"company_name_list\":[\"Company_9986_Alias_1\",\"Company_9986_Alias_2\"],\"country\":\"Country_181\",\"id\":\"9986\",\"num_employees\":1914}");
+                "{\"c_row\":{\"c_array_int\":[12,45,96,8],\"c_int\":91,\"c_string\":\"String_412\"},\"company_name\":\"Company_9986\",\"company_name_list\":[\"Company_9986_Alias_1\",\"Company_9986_Alias_2\"],\"country\":\"Country_181\",\"flag\":true,\"id\":\"9986\",\"note\":\"kept\",\"num_employees\":1914,\"score\":12.5}");
         testData.add(
-                "{\"c_row\":{\"c_array_int\":[60],\"c_int\":9,\"c_string\":\"String_371\"},\"company_name\":\"Company_9988\",\"company_name_list\":[\"Company_9988_Alias_1\",\"Company_9988_Alias_2\",\"Company_9988_Alias_3\"],\"country\":\"Country_86\",\"id\":\"9988\",\"num_employees\":7366}");
+                "{\"c_row\":{\"c_array_int\":[60],\"c_int\":9,\"c_string\":\"String_371\"},\"company_name\":\"Company_9988\",\"company_name_list\":[\"Company_9988_Alias_1\",\"Company_9988_Alias_2\",\"Company_9988_Alias_3\"],\"country\":\"Country_86\",\"flag\":false,\"id\":\"9988\",\"num_employees\":7366,\"score\":7.25}");
         typesenseClient.createCollection(typesenseToTypesenseSource);
         typesenseClient.insert(typesenseToTypesenseSource, testData);
         Assertions.assertEquals(
@@ -254,16 +258,57 @@ public class TypesenseIT extends TestSuiteBase implements TestResource {
         Assertions.assertEquals(0, execResult.getExitCode());
         Assertions.assertEquals(
                 typesenseClient.search(typesenseToTypesenseSink, null, 0).getFound(), 2);
+
+        // Assert the named values of a real transport response, so the optimized conversions are
+        // proven on the path the connector actually reads instead of only in the unit test.
+        Map<String, Object> firstSinkDocument = findSinkDocument(typesenseToTypesenseSink, 1914L);
+        Assertions.assertEquals(
+                1914L,
+                ((Number) firstSinkDocument.get("num_employees")).longValue(),
+                "a JSON integer must reach the LONG column unchanged");
+        Assertions.assertEquals(
+                Boolean.TRUE,
+                firstSinkDocument.get("flag"),
+                "a JSON boolean must reach the BOOLEAN column unchanged");
+        Assertions.assertEquals(
+                12.5f,
+                ((Number) firstSinkDocument.get("score")).floatValue(),
+                "a JSON double must reach the FLOAT column through the decimal conversion");
+        Assertions.assertEquals(
+                "kept", firstSinkDocument.get("note"), "a present string must reach the sink");
+
+        Map<String, Object> secondSinkDocument = findSinkDocument(typesenseToTypesenseSink, 7366L);
+        Assertions.assertEquals(
+                Boolean.FALSE,
+                secondSinkDocument.get("flag"),
+                "a JSON false must not be turned into the null sentinel");
+        Assertions.assertEquals(
+                7.25f,
+                ((Number) secondSinkDocument.get("score")).floatValue(),
+                "a JSON double must reach the FLOAT column through the decimal conversion");
+        Assertions.assertFalse(
+                secondSinkDocument.containsKey("note"),
+                "a field the source document omits must stay omitted in the sink document");
+
         ObjectMapper objectMapper = new ObjectMapper();
         Map<String, Object> sourceData = objectMapper.readValue(testData.get(0), Map.class);
-        Map<String, Object> sinkData =
-                typesenseClient
-                        .search(typesenseToTypesenseSink, null, 0)
-                        .getHits()
-                        .get(0)
-                        .getDocument();
+        Map<String, Object> sinkData = new HashMap<>(firstSinkDocument);
         Assertions.assertNotEquals(sourceData.remove("id"), sinkData.remove("id"));
         Assertions.assertEquals(sourceData, sinkData);
+    }
+
+    /** Returns the sink document whose {@code num_employees} identifies the source document. */
+    private Map<String, Object> findSinkDocument(String collection, long numEmployees)
+            throws Exception {
+        for (SearchResultHit hit : typesenseClient.search(collection, null, 0).getHits()) {
+            Map<String, Object> document = hit.getDocument();
+            Object employees = document.get("num_employees");
+            if (employees instanceof Number && ((Number) employees).longValue() == numEmployees) {
+                return document;
+            }
+        }
+        throw new AssertionError(
+                "No sink document with num_employees = " + numEmployees + " in " + collection);
     }
 
     @TestTemplate
@@ -271,10 +316,13 @@ public class TypesenseIT extends TestSuiteBase implements TestResource {
         String typesenseToTypesenseSource = "typesense_to_typesense_source_with_query";
         String typesenseToTypesenseSink = "typesense_to_typesense_sink_with_query";
         List<String> testData = new ArrayList<>();
+        // The two documents deliberately mix the value shapes the deserializer optimizes: a JSON
+        // integer for a LONG column, a JSON boolean, a JSON double that still needs the decimal
+        // conversion for a FLOAT column, and a string field the second document omits.
         testData.add(
-                "{\"c_row\":{\"c_array_int\":[12,45,96,8],\"c_int\":91,\"c_string\":\"String_412\"},\"company_name\":\"Company_9986\",\"company_name_list\":[\"Company_9986_Alias_1\",\"Company_9986_Alias_2\"],\"country\":\"Country_181\",\"id\":\"9986\",\"num_employees\":1914}");
+                "{\"c_row\":{\"c_array_int\":[12,45,96,8],\"c_int\":91,\"c_string\":\"String_412\"},\"company_name\":\"Company_9986\",\"company_name_list\":[\"Company_9986_Alias_1\",\"Company_9986_Alias_2\"],\"country\":\"Country_181\",\"flag\":true,\"id\":\"9986\",\"note\":\"kept\",\"num_employees\":1914,\"score\":12.5}");
         testData.add(
-                "{\"c_row\":{\"c_array_int\":[60],\"c_int\":9,\"c_string\":\"String_371\"},\"company_name\":\"Company_9988\",\"company_name_list\":[\"Company_9988_Alias_1\",\"Company_9988_Alias_2\",\"Company_9988_Alias_3\"],\"country\":\"Country_86\",\"id\":\"9988\",\"num_employees\":7366}");
+                "{\"c_row\":{\"c_array_int\":[60],\"c_int\":9,\"c_string\":\"String_371\"},\"company_name\":\"Company_9988\",\"company_name_list\":[\"Company_9988_Alias_1\",\"Company_9988_Alias_2\",\"Company_9988_Alias_3\"],\"country\":\"Country_86\",\"flag\":false,\"id\":\"9988\",\"num_employees\":7366,\"score\":7.25}");
         testData.add(
                 "{\"c_row\":{\"c_array_int\":[18,97],\"c_int\":32,\"c_string\":\"String_48\"},\"company_name\":\"Company_9880\",\"company_name_list\":[\"Company_9880_Alias_1\",\"Company_9880_Alias_2\",\"Company_9880_Alias_3\",\"Company_9880_Alias_4\"],\"country\":\"Country_159\",\"id\":\"9880\",\"num_employees\":141}");
         typesenseClient.createCollection(typesenseToTypesenseSource);
