@@ -43,7 +43,7 @@ JsonPath 从输入行指定字段包含的 JSON 数据中提取值，并追加�
 
 - `src_field` 支持 `STRING`、`BYTES`、`ARRAY`、`MAP` 和 `ROW` 类型。其中 `ROW` 按表结构中的字段顺序读取为数组，例如 `$[0]` 表示选择第一个字段。
 - `path`、`dest_field` 和 `dest_type` 按位置一一对应。输出多个字段时，这三项都必须提供长度相同的数组。例如，从同一个 `payload` 字段提取两个值时，可设置 `path = ["$.user.id", "$.user.name"]`、`dest_field = ["user_id", "user_name"]` 和 `dest_type = ["int", "string"]`。支持的类型写法参见 [表结构配置](../introduction/concepts/schema-feature.md)。
-- `column_error_handle_way` 优先于行级策略，可选值为 `FAIL`（使作业失败）、`SKIP`（将出错的目标字段设为 `null`）和 `SKIP_ROW`（丢弃整行）。适用的错误类型参见 [配置异常数据处理策略](#配置异常数据处理策略)。
+- `column_error_handle_way` 优先于行级策略，可选值为 `FAIL`（使作业失败）、`SKIP`（将出错的目标字段设为 `null`）和 `SKIP_ROW`（丢弃整行）。列级同样接受 `ROUTE_TO_TABLE`，其行为与 `FAIL` 一致：异常继续向上传播，不会真正路由到表。适用的错误类型参见 [配置异常数据处理策略](#配置异常数据处理策略)。
 
 ### row_error_handle_way [Enum]
 

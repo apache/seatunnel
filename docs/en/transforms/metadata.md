@@ -35,10 +35,12 @@ The Metadata transform plugin is used to extract metadata information from data 
 
 ## Connector-Declared Metadata Fields
 
-Connectors can expose source-specific metadata through `CatalogTable.MetadataSchema` without registering every key in the global metadata registry. The `Metadata` transform accepts a logical key when **either**:
+Connectors can expose source-specific metadata through `CatalogTable.MetadataSchema` without registering every key in the global metadata registry. The `Metadata` transform accepts a logical key at configuration time when **either**:
 
 1. It is a globally supported metadata key (see the tables in this document), or
 2. It is explicitly declared by the input table's `MetadataSchema`
+
+Configuration acceptance is not the whole story, though. At runtime only `Database`, `Table` and `RowKind` are computed by the transform itself. Every other key is read from the row's metadata options, which exist only when the upstream declares the key in `CatalogTable.MetadataSchema` and writes values into `SeaTunnelRow.options`. Projecting any other globally registered key (for example `EventTime` or `Gtid`) against a table whose `MetadataSchema` does not declare it fails when the output schema is built. In practice CDC and Kafka sources declare these keys for their tables, which is why the examples in this document work with those connectors.
 
 For connector-declared keys, the output physical column keeps the declared data type, nullability, length, default value, and comment. Runtime values are read from `SeaTunnelRow.options`.
 
@@ -80,7 +82,7 @@ The `Metadata` transform does not generate Knowledge Sync metadata by itself. Th
 ### Important Notes
 
 1. **Metadata field names are case-sensitive**: Configuration must strictly follow the Key names in the tables above (e.g., `Database`, `Table`, `RowKind`) or the exact names declared in the input `MetadataSchema`.
-2. **Time fields**: `Delay` and `SourceTimestamp` are only available for CDC connectors. `EventTime` is also provided by the Kafka source via `ConsumerRecord.timestamp` when available.
+2. **Time fields**: `Delay` and `SourceTimestamp` are only available for CDC connectors. `EventTime` is also provided by the Kafka source via `ConsumerRecord.timestamp` when available. These keys must be declared in the input table's `MetadataSchema`; CDC and Kafka sources do this for their tables.
 3. **Kafka event time**: The Kafka source writes `ConsumerRecord.timestamp` (milliseconds) into `EventTime` when it is non-negative, so you can surface it with the `Metadata` transform.
 4. **Binlog/GTID fields**: `BinlogFile`, `BinlogPos`, `BinlogRow`, and `Gtid` are MySQL-CDC specific. For `startup.mode = initial`, snapshot rows return `null` for all four fields.
 5. **Knowledge Sync projection is explicit**: Knowledge Sync metadata fields are projected only when they are configured in `metadata_fields`, declared in the input table metadata schema, and present in row options. This transform reads logical row metadata; it does not read existing physical columns with the same names.
@@ -165,7 +167,7 @@ metadata_fields {
 ```
 
 **Notes:**
-- The left side must be a globally supported metadata Key (see the tables above) or a key declared in the input table `MetadataSchema`, and is strictly case-sensitive
+- The left side must be a globally supported metadata Key (see the tables above) or a key declared in the input table `MetadataSchema`, and is strictly case-sensitive. Besides `Database`, `Table` and `RowKind`, the key must also be declared in the input table's `MetadataSchema`, otherwise the job fails when the output schema is built
 - The right side is a custom output field name, which cannot duplicate existing field names
 - You can select only the metadata fields you need, not all of them must be configured
 

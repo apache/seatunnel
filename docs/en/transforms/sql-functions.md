@@ -831,7 +831,7 @@ DAY_OF_MONTH(CREATED)
 
 ```DAY_OF_WEEK(dateAndTime) -> INT```
 
-Returns the day of the week (1-7) (Monday-Sunday), locale-specific.
+Returns the day of the week (1-7) (Monday-Sunday). The result is always ISO-based (Monday is 1, Sunday is 7) and does not depend on the system locale.
 
 Example:
 
@@ -849,9 +849,9 @@ DAY_OF_YEAR(CREATED)
 
 ### EXTRACT
 
-```EXTRACT(datetimeField FROM dateAndTime) -> INT | NUMERIC```
+```EXTRACT(datetimeField FROM dateAndTime) -> INT```
 
-Returns a value of the specific time unit from a date/time value. This method returns a numeric value with EPOCH field and an int for all other fields.
+Returns a value of the specific time unit from a date/time value. Every field, including EPOCH, is returned as an `INT`. Note that EPOCH seconds are truncated to a 32-bit integer, so timestamps after 2038-01-19 (UTC) overflow.
 
 The following are valid field names for EXTRACT:
 
@@ -864,14 +864,14 @@ The following are valid field names for EXTRACT:
 - `HOUR`: The hour field (0-23)
 - `ISODOW`: The day of the week as Monday (1) to Sunday (7), matching ISO 8601
 - `ISOYEAR`: The ISO 8601 week-numbering year
-- `MICROSECONDS`: The seconds field, including fractional parts, multiplied by 1,000,000
+- `MICROSECONDS`: The microseconds field within the current second (0-999999); whole seconds are not included
 - `MILLENNIUM`: The millennium; for interval values, the year field divided by 1000
-- `MILLISECONDS`: The seconds field, including fractional parts, multiplied by 1,000
+- `MILLISECONDS`: The milliseconds field within the current second (0-999); whole seconds are not included
 - `MINUTE`: The minutes field (0-59)
 - `MONTH`: The number of the month within the year (1-12); for interval values, the number of months modulo 12 (0-11)
 - `QUARTER`: The quarter of the year (1-4) that the date is in
 - `SECOND`: The seconds field, including any fractional seconds
-- `WEEK`: The number of the ISO 8601 week-numbering week of the year (1-53)
+- `WEEK`: The week-of-year using the ISO week definition (weeks start on Monday and week 1 is the first week with at least 4 days in the new year, so it can start in the previous December); the days in early January that belong to the last ISO week of the previous year return 0 (0-53)
 - `YEAR`: The year field
 
 The EXTRACT function supports all four DateTime literal types:
@@ -1082,9 +1082,9 @@ SECOND(CREATED)
 
 ```WEEK(dateAndTime) -> INT```
 
-Returns the week (1-53) from a date/time value.
+Returns the week-of-year (0-53) from a date/time value.
 
-This function uses the current system locale.
+The calculation uses the ISO week definition (a week starts on Monday and week 1 is the first week with at least 4 days in the new year, so it can start in the previous December), so the days in early January that belong to the last ISO week of the previous year return 0. For example, 2020-01-01 returns 1 because its week already has four days in 2020, while 2021-01-01 returns 0 because its week belongs to 2020. The result does not depend on the system locale.
 
 Example:
 

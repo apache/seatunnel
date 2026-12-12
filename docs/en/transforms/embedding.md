@@ -28,7 +28,7 @@ different API endpoints.
 | custom_response_parse          | string | no       |               | Specifies how to parse the response from the model using JsonPath. Example: `$.choices[*].message.content`. Only read from inside the `custom_config` block; setting it at the top level has no effect. |
 | custom_request_headers         | map    | no       |               | Custom headers for the request to the model. Only read from inside the `custom_config` block; setting it at the top level has no effect.                                 |
 | custom_request_body            | map    | no       |               | Custom body for the request. Supports placeholders like `${model}`, `${input}`. Only read from inside the `custom_config` block; setting it at the top level has no effect. |
-| process_batch_size             | int    | no       | 100           | The row batch size of each process, i.e. how many SeaTunnel rows are vectorized per processing round. Legacy alias: `inference_batch_size`.                              |
+| process_batch_size             | int    | no       | 100           | Accepted by the Embedding transform factory for compatibility and defaults to `100`, but the Embedding transform does not currently consume it: every SeaTunnel row is vectorized immediately, so changing this option does not alter batching behavior. Legacy alias: `inference_batch_size`. |
 | table_transform                | array  | no       | -             | Per-table rules for multi-table processing, see [Multi-Table Transform](transform-multi-table.md).                                                                       |
 | table_match_regex              | string | no       | `.*`          | Regex of the table paths that the transform-level rules apply to.                                                                                                        |
 | rule_match_mode                | enum   | no       | `FIRST_MATCH` | How multiple `table_transform` entries with the same `table_path` are evaluated.                                                                                         |
@@ -48,6 +48,8 @@ different API endpoints.
 
 The providers for generating embeddings include common options such as `AMAZON`, `DOUBAO`, `QIANFAN`, `ZHIPU`, and `OPENAI`. Additionally,
 you can choose `CUSTOM` to implement requests and retrievals for custom embedding models.
+
+> Note: `LOCAL` is also part of the provider enum, but the embedding transform does not implement it and fails at initialization; it is not implemented by the LLM transform either.
 
 ### api_key
 

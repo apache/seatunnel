@@ -43,7 +43,7 @@ Extraction rules. Each entry reads an input field and extracts one or more value
 
 - `src_field` supports `STRING`, `BYTES`, `ARRAY`, `MAP`, and `ROW`. A `ROW` is read as an array in schema field order. For example, `$[0]` selects the first field.
 - `path`, `dest_field`, and `dest_type` correspond by position. For multiple output fields, all three must be arrays of equal length. For example, to extract two values from `payload`, set `path = ["$.user.id", "$.user.name"]`, `dest_field = ["user_id", "user_name"]`, and `dest_type = ["int", "string"]`. See [Schema Feature](../introduction/concepts/schema-feature.md) for supported type syntax.
-- `column_error_handle_way` takes precedence over the row policy. Available values are `FAIL` (fails the job), `SKIP` (sets the failing destination field to `null`), and `SKIP_ROW` (discards the entire row). See [Configure Error Data Handling](#configure-error-data-handling) for applicable errors.
+- `column_error_handle_way` takes precedence over the row policy. Available values are `FAIL` (fails the job), `SKIP` (sets the failing destination field to `null`), and `SKIP_ROW` (discards the entire row). `ROUTE_TO_TABLE` is also accepted at column level and behaves like `FAIL`: the error propagates and no routing happens. See [Configure Error Data Handling](#configure-error-data-handling) for applicable errors.
 
 ### row_error_handle_way [Enum]
 

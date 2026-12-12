@@ -26,7 +26,7 @@ Embedding 转换插件利用 embedding 模型将文本和多模态数据转换�
 | custom_response_parse          | string | 否    |        | 使用 JsonPath 解析模型响应的方式。示例：`$.choices[*].message.content`。仅从 `custom_config` 块内读取，写在顶层无效。 |
 | custom_request_headers         | map    | 否    |        | 发送到模型的请求的自定义头信息。仅从 `custom_config` 块内读取，写在顶层无效。                 |
 | custom_request_body            | map    | 否    |        | 请求体的自定义配置。支持占位符如 `${model}`、`${input}`。仅从 `custom_config` 块内读取，写在顶层无效。 |
-| process_batch_size             | int    | 否    | 100    | 每轮处理批量向量化的行数，即每轮处理多少条 SeaTunnel row。旧别名：`inference_batch_size`。 |
+| process_batch_size             | int    | 否    | 100    | 仅为兼容保留并被 Embedding 转换工厂接受，默认值为 `100`，但当前 Embedding 转换并未使用该配置：每条 SeaTunnel row 都会立即向量化，调整该值不会改变批处理行为。旧别名：`inference_batch_size`。 |
 | table_transform                | array  | 否    | -      | 多表处理的按表规则，参见 [多表转换](transform-multi-table.md)。                  |
 | table_match_regex              | string | 否    | `.*`   | 转换级规则生效的表路径正则。                                                  |
 | rule_match_mode                | enum   | 否    | `FIRST_MATCH` | 多个 `table_transform` 条目命中同一 `table_path` 时的评估方式。         |
@@ -46,6 +46,8 @@ Embedding 转换插件利用 embedding 模型将文本和多模态数据转换�
 
 用于生成 embedding 的模型提供商。常见选项包括 `AMAZON`、 `DOUBAO`、`QIANFAN`、`ZHIPU`、`OPENAI` 等，同时可选择 `CUSTOM` 实现自定义 embedding
 模型的请求以及获取。
+
+> 注意：`LOCAL` 同样是枚举中的合法取值，但 Embedding 转换并未实现该提供者，初始化时会抛出不支持的异常；LLM 转换同样未实现它。
 
 ### api_key
 
@@ -274,9 +276,10 @@ vectorization_fields {
 
 ### process_batch_size
 
-每轮处理批量向量化的 SeaTunnel row 数量，默认值为 100。这是行级批处理，与 `single_vectorized_input_number` 不同，
-后者是对单行内的多个待向量化输入做请求级批处理。为了向后兼容，废弃的选项名 `inference_batch_size` 仍作为
-`process_batch_size` 的兜底别名被接受。
+`process_batch_size` 仅为向后兼容保留，默认值为 100，当前 Embedding 转换并未使用该配置：每条 SeaTunnel row
+都会立即向量化，调整该值不会改变批处理行为。真正控制请求级批处理的是 `single_vectorized_input_number`，
+它决定单行内的多个待向量化输入如何合并到一次请求中。为了向后兼容，废弃的选项名 `inference_batch_size`
+仍作为 `process_batch_size` 的兜底别名被接受。
 
 ### 多表处理
 
