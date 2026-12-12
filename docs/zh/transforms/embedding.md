@@ -83,6 +83,7 @@ Embedding provider 通过通用模型调用运行时执行远程调用。Provide
 若要允许该延迟，请将上限提高到至少 `30000`，或设置 `model_retry_max_backoff_ms = 0`，不限制提供商延迟。
 设置为 `0` 时，本地退避时间仍为 `model_retry_backoff_ms`，不会随尝试次数增加。
 尝试次数上限仍然生效；无论响应头如何，`model_retry_max_attempts = 1` 仍然表示不重试。
+建议保留正数上限，避免提供商返回过长的等待时间而长时间阻塞转换线程。
 
 此响应头处理仅适用于上述 HTTP 适配器，不适用于 `AMAZON` Bedrock 等由 SDK 管理的调用。
 它不会使不可重试的错误变为可重试，也不会改变 AWS SDK 的重试策略。

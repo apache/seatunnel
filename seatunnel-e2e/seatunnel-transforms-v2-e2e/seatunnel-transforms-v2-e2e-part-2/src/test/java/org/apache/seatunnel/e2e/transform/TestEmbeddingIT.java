@@ -47,8 +47,6 @@ import java.io.IOException;
 import java.net.URL;
 import java.time.Duration;
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
-import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.Map;
@@ -143,9 +141,8 @@ public class TestEmbeddingIT extends TestSuiteBase implements TestResource {
             disabledReason = "Verifies Zeta failure without engine-level job retries")
     public void testRetryAfterHttpDateExceedingMaxBackoff(TestContainer container)
             throws IOException, InterruptedException {
-        String date =
-                DateTimeFormatter.RFC_1123_DATE_TIME.format(
-                        ZonedDateTime.now(ZoneOffset.UTC).plusMinutes(2));
+        // The over-cap branch must remain deterministic even when the job takes minutes to start.
+        String date = "Fri, 31 Dec 9999 23:59:59 GMT";
         given().contentType("application/json")
                 .body(
                         MAPPER.writeValueAsString(

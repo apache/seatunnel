@@ -202,12 +202,11 @@ public class ModelInvocationRuntime {
         boolean canRetry =
                 invocationException.isRetryable() && attempt < options.getRetryMaxAttempts();
         Long retryAfterMs = invocationException.getRetryAfterMs();
-        boolean exceedsBackoffLimit =
-                retryAfterMs != null
-                        && options.getRetryMaxBackoffMs() > 0
-                        && retryAfterMs > options.getRetryMaxBackoffMs();
-        canRetry = canRetry && !exceedsBackoffLimit;
-        if (exceedsBackoffLimit) {
+        if (canRetry
+                && retryAfterMs != null
+                && options.getRetryMaxBackoffMs() > 0
+                && retryAfterMs > options.getRetryMaxBackoffMs()) {
+            canRetry = false;
             log.warn(
                     "Model retry stopped: provider={}, model={}, retryAfterMs={}, maxBackoffMs={}",
                     context.getProvider(),

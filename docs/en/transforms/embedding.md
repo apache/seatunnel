@@ -94,6 +94,7 @@ invocation even when attempts remain. Raise the limit to at least `30000` to all
 `model_retry_max_backoff_ms = 0` to accept an unbounded provider delay. With `0`, the local backoff
 remains `model_retry_backoff_ms`; it does not increase between attempts. Attempt limits still apply,
 and `model_retry_max_attempts = 1` still means no retry, regardless of the header.
+Keep a positive limit to bound the time a provider can block the transform thread.
 
 This header handling applies only to these HTTP adapters, not to SDK-managed calls such as `AMAZON`
 Bedrock. It does not enable retries for non-retryable errors or change the AWS SDK retry policy.
