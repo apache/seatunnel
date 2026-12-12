@@ -122,6 +122,57 @@ public class DorisSinkWriterTest {
     }
 
     @Test
+    void testCsvPipelineClosesStreamLoadWhenFlushingFails() throws Exception {
+        DorisStreamLoad frontendLoad = mock(DorisStreamLoad.class);
+        IOException uploadFailure = new IOException("CSV upload failed");
+        when(frontendLoad.isCsvBatchPipelineEnabled()).thenReturn(true);
+        when(frontendLoad.stopLoad()).thenThrow(uploadFailure);
+
+        RecordingStreamLoadFactory factory = new RecordingStreamLoadFactory();
+        factory.register("fe1:8030", frontendLoad);
+        DorisSinkWriter writer =
+                new DorisSinkWriter(
+                        mock(SinkWriter.Context.class),
+                        new ArrayList<>(),
+                        mockCatalogTable(),
+                        createSinkConfig(false, false),
+                        "job_1",
+                        factory);
+
+        Assertions.assertSame(
+                uploadFailure, Assertions.assertThrows(IOException.class, writer::close));
+        verify(frontendLoad).close();
+    }
+
+    @Test
+    void testSnapshotWithoutPrepareCommitFlushesActiveCsvPipeline() throws Exception {
+        DorisStreamLoad frontendLoad = mock(DorisStreamLoad.class);
+        when(frontendLoad.hasActiveCsvPipeline()).thenReturn(true);
+        when(frontendLoad.stopLoad()).thenReturn(successRespContent(1L));
+
+        RecordingStreamLoadFactory factory = new RecordingStreamLoadFactory();
+        factory.register("fe1:8030", frontendLoad);
+        DorisSinkWriter writer =
+                new DorisSinkWriter(
+                        mock(SinkWriter.Context.class),
+                        new ArrayList<>(),
+                        mockCatalogTable(),
+                        createSinkConfig(false, false),
+                        "job_1",
+                        factory);
+        try {
+            writer.snapshotState(1L);
+
+            InOrder order = inOrder(frontendLoad);
+            order.verify(frontendLoad).startLoad(anyString());
+            order.verify(frontendLoad).stopLoad();
+            order.verify(frontendLoad).startLoad(anyString());
+        } finally {
+            writer.close();
+        }
+    }
+
+    @Test
     void testTimerFlushNotRegisteredForTwoPhaseCommit() throws Exception {
         DorisStreamLoad frontendLoad = mock(DorisStreamLoad.class);
         doNothing().when(frontendLoad).abortPreCommit(anyString(), anyLong());

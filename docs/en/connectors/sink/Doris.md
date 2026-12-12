@@ -53,6 +53,7 @@ The internal implementation of Doris sink connector is cached and imported by st
 | table.identifier               | String  | No       | -                            | Deprecated table identifier. Please use `database` and `table` instead.                                                                                                                                                                                                                 |
 | sink.label-prefix              | String  | Yes      | -                            | The label prefix used by stream load imports. In the 2pc scenario, global uniqueness is required to ensure the EOS semantics of SeaTunnel.                                                                                                                                             |
 | sink.enable-2pc                | bool    | No       | false                        | Whether to enable two-phase commit (2pc), the default is false. For two-phase commit, please refer to [here](https://doris.apache.org/docs/data-operate/transaction?_highlight=two&_highlight=phase#stream-load-2pc).                                                              |
+| sink.csv.async-batch           | bool    | No       | false                        | Prepare the next non-2PC CSV batch while uploading the preceding batch. |
 | sink.visibility-timeout-ms     | long    | No       | 300000                       | Maximum time in milliseconds to wait for a 2PC load to reach the VISIBLE state on Doris FE after a successful stream-load commit. ABORTED and CANCELLED remain terminal failures. Must be greater than 0.                                                                            |
 | sink.enable-delete             | bool    | No       | false                        | Whether to enable deletion. This option requires Doris table to enable batch delete function (0.15+ version is enabled by default), and only supports Unique model. you can get more detail at this [link](https://doris.apache.org/docs/dev/data-operate/delete/batch-delete-manual/) |
 | sink.check-interval            | int     | No       | 10000                        | check exception with the interval while loading                                                                                                                                                                                                                      |
@@ -196,6 +197,8 @@ When writing to Doris `VARIANT` columns from SeaTunnel `STRING` fields, the fiel
 valid JSON document.
 
 ## Tuning Guide
+For non-2PC CSV jobs, enable `sink.csv.async-batch` to overlap preparing a batch and sending the preceding batch. Each writer can retain two batch buffers of up to 16 MiB each. If a batch exceeds the buffer limit, it uses the existing streaming upload path. Account for the memory budget across all writers before enabling the option.
+
 Appropriately increasing the value of `sink.buffer-size` and `doris.batch.size` can increase the write performance.
 
 In stream mode, if the `doris.batch.size` and `checkpoint.interval` are both configured with a large value, The last data to arrive may have a large delay(The delay time is the checkpoint interval).

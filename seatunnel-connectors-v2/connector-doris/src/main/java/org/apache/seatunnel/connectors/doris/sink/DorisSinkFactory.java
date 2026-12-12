@@ -73,6 +73,7 @@ public class DorisSinkFactory implements TableSinkFactory {
                         DorisSinkOptions.QUERY_PORT,
                         DorisSinkOptions.DORIS_BATCH_SIZE,
                         DorisSinkOptions.SINK_ENABLE_2PC,
+                        DorisSinkOptions.SINK_CSV_ASYNC_BATCH,
                         DorisSinkOptions.SINK_ENABLE_DELETE,
                         DorisSinkOptions.SAVE_MODE_CREATE_TEMPLATE,
                         DorisSinkOptions.NEEDS_UNSUPPORTED_TYPE_CASTING,
