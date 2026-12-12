@@ -25,15 +25,18 @@ import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.serializable.ResourceDataSerializerHook;
 
 import com.hazelcast.cluster.Address;
+import com.hazelcast.cluster.Member;
 import com.hazelcast.internal.nio.BufferObjectDataInput;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 import com.hazelcast.spi.impl.operationservice.Operation;
+import com.hazelcast.spi.impl.operationservice.TargetAware;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * Carries the periodic Worker heartbeat to the active master.
@@ -55,7 +58,8 @@ import java.util.Map;
  * falls back to object serialization, and a slot count that cannot fit in the remaining frame is
  * rejected before the array is allocated.
  */
-public class WorkerHeartbeatOperation extends Operation implements IdentifiedDataSerializable {
+public class WorkerHeartbeatOperation extends Operation
+        implements IdentifiedDataSerializable, TargetAware {
 
     /**
      * Codec version a master advertises when it can decode the compact fixed-slot heartbeat.
@@ -66,7 +70,9 @@ public class WorkerHeartbeatOperation extends Operation implements IdentifiedDat
      */
     public static final int COMPACT_HEARTBEAT_VERSION = 1;
 
-    private final boolean compactFixedSlots;
+    private boolean compactFixedSlots;
+    // Sender-only identity, checked by Hazelcast on each invocation attempt before serialization.
+    private transient UUID negotiatedMaster;
     private WorkerProfile workerProfile;
 
     public WorkerHeartbeatOperation() {
@@ -91,6 +97,24 @@ public class WorkerHeartbeatOperation extends Operation implements IdentifiedDat
     public WorkerHeartbeatOperation(WorkerProfile workerProfile, boolean compactFixedSlots) {
         this(compactFixedSlots);
         this.workerProfile = workerProfile;
+    }
+
+    /** Associates an outgoing heartbeat with the member that advertised the compact codec. */
+    public WorkerHeartbeatOperation(WorkerProfile workerProfile, UUID negotiatedMaster) {
+        this(workerProfile, negotiatedMaster != null);
+        this.negotiatedMaster = negotiatedMaster;
+    }
+
+    /**
+     * Hazelcast can resolve a reused socket to another member when invoking or retrying. Downgrade
+     * before the serializer chooses the operation type for this attempt.
+     */
+    @Override
+    public void setTarget(Address address) {
+        if (compactFixedSlots && negotiatedMaster != null) {
+            Member member = getNodeEngine().getClusterService().getMember(address);
+            compactFixedSlots = member != null && negotiatedMaster.equals(member.getUuid());
+        }
     }
 
     @Override

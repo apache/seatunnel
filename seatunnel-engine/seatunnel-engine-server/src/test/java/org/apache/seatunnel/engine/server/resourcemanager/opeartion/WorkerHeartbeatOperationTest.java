@@ -27,12 +27,14 @@ import org.apache.seatunnel.engine.server.serializable.ResourceDataSerializerHoo
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.internal.nio.BufferObjectDataOutput;
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.internal.serialization.InternalSerializationService;
 import com.hazelcast.internal.serialization.impl.DefaultSerializationServiceBuilder;
+import com.hazelcast.spi.impl.NodeEngine;
 
 import java.io.IOException;
 import java.util.Collections;
@@ -100,6 +102,21 @@ class WorkerHeartbeatOperationTest {
         assertArrayEquals(
                 serialization.toData(profile).toByteArray(),
                 serialization.toData(decoded).toByteArray());
+    }
+
+    @Test
+    void rechecksTheAdvertisedMemberAtInvocationAndOnRetry() throws Exception {
+        Address address = new Address("127.0.0.1", 5801);
+        UUID advertised = UUID.randomUUID();
+        NodeEngine engine = Mockito.mock(NodeEngine.class, Mockito.RETURNS_DEEP_STUBS);
+        Mockito.when(engine.getClusterService().getMember(address).getUuid())
+                .thenReturn(advertised, UUID.randomUUID());
+        WorkerHeartbeatOperation heartbeat = new WorkerHeartbeatOperation(null, advertised);
+        heartbeat.setNodeEngine(engine);
+        heartbeat.setTarget(address);
+        assertEquals(ResourceDataSerializerHook.FIXED_SLOT_HEARTBEAT_TYPE, heartbeat.getClassId());
+        heartbeat.setTarget(address);
+        assertEquals(ResourceDataSerializerHook.WORKER_HEARTBEAT_TYPE, heartbeat.getClassId());
     }
 
     @Test

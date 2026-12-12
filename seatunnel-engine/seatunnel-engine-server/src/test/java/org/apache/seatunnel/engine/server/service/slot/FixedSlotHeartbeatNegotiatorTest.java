@@ -109,6 +109,15 @@ class FixedSlotHeartbeatNegotiatorTest {
     }
 
     @Test
+    void ignoresAnAdvertisementWithNoMemberIdentity() {
+        FixedSlotHeartbeatNegotiator negotiator = new FixedSlotHeartbeatNegotiator();
+        negotiator.onHeartbeatResponse(
+                WorkerHeartbeatOperation.COMPACT_HEARTBEAT_VERSION, MASTER, null);
+        Assertions.assertFalse(negotiator.useCompactPayload(MASTER, null));
+        Assertions.assertFalse(negotiator.useCompactPayload(MASTER, MASTER_UUID));
+    }
+
+    @Test
     void keepsTheLegacyPayloadWhenTheMasterIsNotKnownYet() {
         FixedSlotHeartbeatNegotiator negotiator = new FixedSlotHeartbeatNegotiator();
         negotiator.onHeartbeatResponse(

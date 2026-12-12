@@ -70,6 +70,7 @@ public class FixedSlotHeartbeatNegotiator {
     public synchronized boolean useCompactPayload(Address master, UUID masterUuid) {
         return compactAdvertised
                 && master != null
+                && masterUuid != null
                 && Objects.equals(masterAddress, master)
                 && Objects.equals(this.masterUuid, masterUuid);
     }
@@ -89,7 +90,9 @@ public class FixedSlotHeartbeatNegotiator {
         this.masterAddress = master;
         this.masterUuid = masterUuid;
         boolean advertised =
-                supportedVersion != null
+                master != null
+                        && masterUuid != null
+                        && supportedVersion != null
                         && supportedVersion >= WorkerHeartbeatOperation.COMPACT_HEARTBEAT_VERSION;
         if (advertised != compactAdvertised) {
             LOGGER.info(

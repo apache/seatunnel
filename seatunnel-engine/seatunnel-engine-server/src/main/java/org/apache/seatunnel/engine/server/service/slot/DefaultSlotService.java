@@ -163,7 +163,8 @@ public class DefaultSlotService implements SlotService {
                         Object heartbeatResponse =
                                 sendHeartbeatToMaster(
                                                 new WorkerHeartbeatOperation(
-                                                        workerProfile, compactFixedSlots),
+                                                        workerProfile,
+                                                        compactFixedSlots ? masterUuid : null),
                                                 master)
                                         .join();
                         // An older master answers nothing, which keeps the legacy payload.
