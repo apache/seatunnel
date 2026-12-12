@@ -364,11 +364,14 @@ public class SplitClusterFaultToleranceIT {
      * well as the siblings that {@code SubPlan#stateProcess}, which cancels vertices one by one,
      * has not reached yet and that are therefore still RUNNING. A CANCELING vertex of a job the
      * user did not cancel (the engine cancels tasks itself on a master-switch reschedule, a
-     * checkpoint error or a failing sibling) keeps resolving to FAILED. Since this job is cancelled
-     * by the user, each of its vertices reaches CANCELED on either side of the ack, and the
-     * end-state consistency check inside {@code updateTaskState} rejects any later attempt to move
-     * it elsewhere, which is why this test asserts CANCELED rather than FAILED as the outcome
-     * regardless of where the worker shutdown lands.
+     * checkpoint error or a failing sibling) keeps resolving to FAILED.
+     *
+     * <p>The relevant condition is that the job is CANCELING when the master processes the member
+     * removal. A cancel request by itself does not guarantee that ordering. Under that condition, a
+     * vertex resolved locally before the ack and a vertex resolved by membership loss after the ack
+     * both end in CANCELED. Terminal states reject later updates. The worker may also own RUNNING
+     * siblings that have not received cancellation yet. The resolution matrix covers those siblings
+     * independently of the assignment in this run.
      *
      * <p>No existing fault-tolerance test combines "cancel requested" with "worker crashes before
      * the cancel ack arrives": {@link #testStreamJobRunOk()} cancels a job on a fully healthy
