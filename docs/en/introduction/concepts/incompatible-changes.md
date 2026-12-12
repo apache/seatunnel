@@ -5,6 +5,10 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### LLM transform batch settings now take effect
+
+An explicitly configured `process_batch_size` or its alias `inference_batch_size` above 1 now buffers rows per table and sends them in a single model request. Previously both options were accepted and ignored. To retain one request per row and immediate output, set the value to 1 or omit both keys. Larger batches can delay rows and checkpoint acknowledgements. Model failures now report a category and an HTTP status when available without including row contents or response bodies.
+
 ### File connectors: ORC ZSTD output requires compatible readers
 
 - **Affected component**: `connector-file-base` and file connectors using its ORC reader/writer.

@@ -30,6 +30,7 @@ import org.apache.seatunnel.api.transform.SeaTunnelFlatMapTransform;
 import org.apache.seatunnel.transform.common.SingleFieldOutputTransform;
 import org.apache.seatunnel.transform.exception.TransformCommonError;
 import org.apache.seatunnel.transform.nlpmodel.ModelInvocationErrorType;
+import org.apache.seatunnel.transform.nlpmodel.ModelInvocationException;
 import org.apache.seatunnel.transform.nlpmodel.ModelProvider;
 import org.apache.seatunnel.transform.nlpmodel.ModelTransformConfig;
 import org.apache.seatunnel.transform.nlpmodel.llm.remote.Model;
@@ -87,6 +88,11 @@ public class LLMTransform extends SingleFieldOutputTransform
                             "%s must be at least 1, but was %d",
                             LLMTransformConfig.PROCESS_BATCH_SIZE.key(), processBatchSize));
         }
+        if (processBatchSize > 100) {
+            log.warn(
+                    "LLM process_batch_size={} buffers more than 100 rows per table; check the model context window and checkpoint timeout",
+                    processBatchSize);
+        }
     }
 
     /** Restored legacy instances have no stored batch size and still use one request per row. */
@@ -126,8 +132,8 @@ public class LLMTransform extends SingleFieldOutputTransform
 
     /**
      * One request for every pending row. The model has to answer with one value per row; when it
-     * does not, or when the request fails, the rows are sent one by one so that a model that breaks
-     * the array contract neither fails nor misaligns the whole batch.
+     * does not, or when the response cannot be parsed, the rows are sent one by one so a model that
+     * breaks the array contract neither fails nor misaligns the whole batch.
      */
     private List<SeaTunnelRow> inferPendingRows() {
         List<SeaTunnelRow> rows = new ArrayList<>(pendingRows);
@@ -146,9 +152,14 @@ public class LLMTransform extends SingleFieldOutputTransform
                                 values == null ? 0 : values.size(), rows.size());
                 values = null;
             }
-        } catch (Exception e) {
-            // The message may carry the provider response, so only the class is logged.
-            fallbackReason = "the request failed with " + e.getClass().getName();
+        } catch (ModelInvocationException e) {
+            if (e.getErrorType() != ModelInvocationErrorType.RESPONSE_PARSE_ERROR
+                    && e.getErrorType() != ModelInvocationErrorType.RESPONSE_COUNT_MISMATCH) {
+                throw inferenceFailure(e, ModelInvocationErrorType.UNKNOWN_REMOTE_ERROR);
+            }
+            fallbackReason = e.getErrorType().name();
+        } catch (Exception failure) {
+            throw inferenceFailure(failure, ModelInvocationErrorType.UNKNOWN_REMOTE_ERROR);
         }
         List<SeaTunnelRow> outputs = new ArrayList<>(rows.size());
         if (values == null) {

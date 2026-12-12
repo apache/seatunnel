@@ -232,6 +232,10 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
                                 currentTaskLocation.getJobId(), currentTaskLocation.getTaskID());
                     } catch (Exception | Error failure) {
                         timerFlushFailure = failure;
+                        log.error(
+                                "Timer flush failed for source task {} ({}); the task will fail before acknowledging another checkpoint",
+                                currentTaskLocation,
+                                failure.getClass().getName());
                     }
                 }
             }

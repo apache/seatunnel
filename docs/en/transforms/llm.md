@@ -27,8 +27,6 @@ more.
 | custom_request_headers     | map    | no                                    |               |
 | custom_request_body        | map    | no                                    |               |
 
-> Note: `process_batch_size` is accepted by the LLM transform factory for compatibility and defaults to `100`, but the LLM transform does not currently consume it: every row is sent to the model as a single-element request, so changing this option does not alter batching behavior.
-
 ### model_provider
 
 The model provider to use. The available options are:
@@ -142,15 +140,14 @@ each partition or micro-batch. In a streaming job a row can therefore wait up to
 set `sink.flush.interval` (Zeta) or a shorter checkpoint interval when latency matters. Fewer
 requests mean fewer rate-limit rejections; rows per request are bounded by the model's context size.
 
-When the model does not answer with exactly one value per row, or the batch request fails, the
-rows of that batch are sent one by one instead, with a warning in the log. Row order and row
+If the model returns an unreadable response or the wrong number of answers, the transform logs the category and retries those rows individually. Authentication, rate-limit, transport, and other provider request failures fail the task immediately. Row order and row
 metadata (table, row kind) are unchanged by batching. `inference_batch_size` is accepted as an
 alias of this option. If both keys are configured, `process_batch_size` takes precedence.
 Java extensions should use `LLMTransformConfig.PROCESS_BATCH_SIZE`. The old
 `INFERENCE_BATCH_SIZE` field remains available for code compiled against earlier releases.
 
 If a Zeta timer-triggered flush fails, the source task fails before a later
-checkpoint can acknowledge the buffered input.
+checkpoint can acknowledge the buffered input. Flushes run synchronously with checkpoints. Allow enough checkpoint time for one model call and, after an invalid batch response, up to one call per buffered row. Batch sizes above 100 produce a startup warning. Choose the size for the provider's context window and the job's checkpoint timeout.
 
 ```hocon
 process_batch_size = 20

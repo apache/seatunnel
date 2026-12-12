@@ -43,6 +43,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
@@ -144,25 +146,27 @@ class LLMBatchInferenceTest {
                 Collections.singletonList("two"), requestedRows(server.takeRequest()));
     }
 
-    @Test
-    void failedBatchRequestFallsBackToOneRequestPerRow() throws Exception {
+    @ParameterizedTest
+    @ValueSource(ints = {401, 403, 429, 500})
+    void failedBatchRequestDoesNotFanOut(int status) throws Exception {
         LLMTransform llm = transform(options("STRING", 2));
-        server.enqueue(new MockResponse().setResponseCode(500).setBody("rate limited"));
+        server.enqueue(new MockResponse().setResponseCode(status).setBody("private-response"));
         enqueue("[\"a\"]");
         enqueue("[\"b\"]");
 
         llm.flatMap(row("one"));
-        List<SeaTunnelRow> outputs = llm.flatMap(row("two"));
-
-        Assertions.assertEquals(Arrays.asList("a", "b"), outputValues(outputs));
-        Assertions.assertEquals(3, server.getRequestCount());
+        RuntimeException failure =
+                Assertions.assertThrows(RuntimeException.class, () -> llm.flatMap(row("two")));
+        Assertions.assertTrue(failure.getCause().getMessage().contains(Integer.toString(status)));
+        Assertions.assertFalse(failure.getCause().getMessage().contains("private-response"));
+        Assertions.assertEquals(1, server.getRequestCount());
     }
 
     @Test
-    void rowThatStillFailsAfterTheFallbackFailsTheTransform() {
+    void rowThatStillFailsAfterTheFallbackFailsTheTransform() throws Exception {
         LLMTransform llm = transform(options("STRING", 2));
-        server.enqueue(new MockResponse().setResponseCode(500).setBody("rate limited"));
-        server.enqueue(new MockResponse().setResponseCode(500).setBody("rate limited"));
+        enqueue("[\"only-one\"]");
+        server.enqueue(new MockResponse().setResponseCode(500));
 
         llm.flatMap(row("one"));
         Assertions.assertThrows(RuntimeException.class, () -> llm.flatMap(row("two")));

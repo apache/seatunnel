@@ -37,13 +37,15 @@ public interface SeaTunnelFlatMapTransform<T> extends SeaTunnelTransform<T> {
      * and return an empty list from {@link #flatMap(Object)} meanwhile. The engine calls this
      * method before a checkpoint barrier is forwarded, when a flush signal passes the transform,
      * before a schema change event is applied and at the end of the input, so that held rows reach
-     * the sink before any of those boundaries. The returned rows are in input order and after the
-     * call the transform holds no rows.
+     * the sink before any of those boundaries. Engines serialize flushing with row delivery. After
+     * success the transform holds no rows. Each input table retains its row order; there is no
+     * ordering guarantee across tables. Failure must propagate to the engine before the boundary is
+     * acknowledged. Closing releases resources and must not be used to emit rows.
      *
      * <p>Transforms that emit every row from {@link #flatMap(Object)} keep the default, which
      * returns an empty list.
      *
-     * @return the rows held back so far, in input order; never {@code null}.
+     * @return the rows held back so far, in order within each input table; never {@code null}.
      */
     default List<T> flush() {
         return Collections.emptyList();
