@@ -1189,7 +1189,8 @@ public class CheckpointCoordinatorTest
                             CheckpointType.CHECKPOINT_TYPE,
                             new HashSet<>(Collections.singleton(task.getTaskID())),
                             Collections.singletonMap(
-                                    task.getTaskVertexId(), new TaskStatistics(task.getTaskVertexId(), 1)),
+                                    task.getTaskVertexId(),
+                                    new TaskStatistics(task.getTaskVertexId(), 1)),
                             new HashMap<>());
             @SuppressWarnings("unchecked")
             Map<Long, PendingCheckpoint> pendingCheckpoints =
