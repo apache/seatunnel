@@ -66,6 +66,10 @@ public class NebulaGraphSink extends AbstractSimpleSink<SeaTunnelRow, Void> {
     @Override
     public AbstractSinkWriter<SeaTunnelRow, Void> createWriter(SinkWriter.Context context)
             throws IOException {
+        return createNebulaWriter();
+    }
+
+    NebulaGraphSinkWriter createNebulaWriter() {
         return new NebulaGraphSinkWriter(config, catalogTable.getSeaTunnelRowType());
     }
 

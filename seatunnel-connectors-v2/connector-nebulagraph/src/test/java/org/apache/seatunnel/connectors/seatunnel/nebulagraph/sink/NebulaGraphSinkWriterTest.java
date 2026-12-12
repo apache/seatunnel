@@ -19,6 +19,7 @@ package org.apache.seatunnel.connectors.seatunnel.nebulagraph.sink;
 
 import org.apache.seatunnel.api.common.JobContext;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.DecimalType;
 import org.apache.seatunnel.api.table.type.RowKind;
@@ -26,6 +27,7 @@ import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.common.constants.JobMode;
+import org.apache.seatunnel.connectors.seatunnel.common.sink.AbstractSinkWriter;
 import org.apache.seatunnel.connectors.seatunnel.nebulagraph.client.NebulaGraphClient;
 import org.apache.seatunnel.connectors.seatunnel.nebulagraph.config.NebulaGraphSinkConfig;
 import org.apache.seatunnel.connectors.seatunnel.nebulagraph.exception.NebulaGraphConnectorException;
@@ -183,7 +185,7 @@ class NebulaGraphSinkWriterTest {
         writer.close();
 
         assertEquals(1, client.executeCount);
-        assertTrue(client.closed);
+        assertEquals(1, client.closeCount);
     }
 
     @Test
@@ -328,9 +330,38 @@ class NebulaGraphSinkWriterTest {
                                 writer.write(
                                         new SeaTunnelRow(new Object[] {"left", "right", 4L, 12})));
         assertTrue(exception.getMessage().contains("1 edges to NebulaGraph edge type 'follows'"));
+        assertEquals(1, client.closeCount);
         writer.close();
         assertEquals(1, client.executeCount);
-        assertTrue(client.closed);
+        assertEquals(1, client.closeCount);
+    }
+
+    @Test
+    void retainsReleasedConcreteWriterDescriptor() throws Exception {
+        assertEquals(
+                AbstractSinkWriter.class,
+                NebulaGraphSink.class
+                        .getDeclaredMethod("createWriter", SinkWriter.Context.class)
+                        .getReturnType());
+        assertTrue(AbstractSinkWriter.class.isAssignableFrom(NebulaGraphSinkWriter.class));
+    }
+
+    @Test
+    void abortDiscardsPendingRowsAndReleasesTheClientOnce() throws Exception {
+        RecordingClient client = new RecordingClient();
+        NebulaGraphSinkWriter writer =
+                new NebulaGraphSinkWriter(config(Collections.emptyMap()), ROW_TYPE, client);
+        NebulaGraphRuntimeSink.Writer jobWriter = new NebulaGraphRuntimeSink.Writer(writer);
+        jobWriter.write(row("first", "Alice", 30));
+
+        jobWriter.abortPrepare();
+        assertEquals(1, client.closeCount);
+        assertThrows(IOException.class, () -> jobWriter.write(row("second", "Bob", 31)));
+        jobWriter.abortPrepare();
+        jobWriter.close();
+
+        assertEquals(0, client.executeCount);
+        assertEquals(1, client.closeCount);
     }
 
     @Test
@@ -359,7 +390,7 @@ class NebulaGraphSinkWriterTest {
         writer.write(new SeaTunnelRow(new Object[] {"left", "bad\u0000", 4L, 12}));
         assertThrows(IOException.class, writer::close);
         assertEquals(0, client.executeCount);
-        assertTrue(client.closed);
+        assertEquals(1, client.closeCount);
         writer.close();
     }
 
@@ -398,7 +429,7 @@ class NebulaGraphSinkWriterTest {
         private final List<Map<String, Object>> parameters = new ArrayList<>();
         private IOException failure;
         private int executeCount;
-        private boolean closed;
+        private int closeCount;
 
         @Override
         public void execute(String statement, Map<String, Object> parameters) throws IOException {
@@ -412,7 +443,7 @@ class NebulaGraphSinkWriterTest {
 
         @Override
         public void close() {
-            closed = true;
+            closeCount++;
         }
     }
 }

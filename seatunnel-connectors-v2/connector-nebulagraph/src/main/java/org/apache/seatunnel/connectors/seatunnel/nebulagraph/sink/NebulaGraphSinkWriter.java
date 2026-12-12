@@ -41,7 +41,6 @@ public class NebulaGraphSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void
     private final NebulaGraphStatementBuilder statementBuilder;
     private final List<NebulaGraphWriteRow> buffer;
 
-    private boolean failed;
     private boolean closed;
 
     public NebulaGraphSinkWriter(NebulaGraphSinkConfig config, SeaTunnelRowType rowType) {
@@ -101,27 +100,23 @@ public class NebulaGraphSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void
         if (closed) {
             return;
         }
-        IOException failure = null;
-        if (!failed) {
-            try {
-                flush();
-            } catch (IOException e) {
-                failure = e;
-            }
-        }
         try {
-            client.close();
-        } catch (IOException e) {
-            if (failure == null) {
-                failure = e;
-            } else {
-                failure.addSuppressed(e);
-            }
+            flush();
         } finally {
-            closed = true;
+            closeClient();
         }
-        if (failure != null) {
-            throw failure;
+    }
+
+    // Spark 2 does not close a writer after aborting a task.
+    void abort() throws IOException {
+        buffer.clear();
+        closeClient();
+    }
+
+    private void closeClient() throws IOException {
+        if (!closed) {
+            closed = true;
+            client.close();
         }
     }
 
@@ -134,24 +129,30 @@ public class NebulaGraphSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void
             client.execute(request.getStatement(), request.getParameters());
             buffer.clear();
         } catch (IOException | RuntimeException e) {
-            failed = true;
-            throw new IOException(
-                    "Failed to write "
-                            + buffer.size()
-                            + (config.writesEdges()
-                                    ? " edges to NebulaGraph edge type '" + config.getEdgeType()
-                                    : " vertices to NebulaGraph tag '" + config.getTag())
-                            + "'. The writer will not retry this batch during close.",
-                    e);
+            IOException failure =
+                    new IOException(
+                            "Failed to write "
+                                    + buffer.size()
+                                    + (config.writesEdges()
+                                            ? " edges to NebulaGraph edge type '"
+                                                    + config.getEdgeType()
+                                            : " vertices to NebulaGraph tag '" + config.getTag())
+                                    + "'. The writer will not retry this batch during close.",
+                            e);
+            // Older serialized sinks use a writer whose inherited abort hook is a no-op.
+            // A terminal flush failure must therefore release its session here as well.
+            try {
+                closeClient();
+            } catch (IOException | RuntimeException cleanupFailure) {
+                failure.addSuppressed(cleanupFailure);
+            }
+            throw failure;
         }
     }
 
     private void ensureWritable() throws IOException {
         if (closed) {
             throw new IOException("NebulaGraph sink writer is already closed.");
-        }
-        if (failed) {
-            throw new IOException("NebulaGraph sink writer is in a failed state.");
         }
     }
 

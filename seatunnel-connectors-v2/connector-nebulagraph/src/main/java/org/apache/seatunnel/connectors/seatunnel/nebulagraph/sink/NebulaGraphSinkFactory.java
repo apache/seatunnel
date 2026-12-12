@@ -39,7 +39,8 @@ public class NebulaGraphSinkFactory implements TableSinkFactory {
     @Override
     public TableSink createSink(TableSinkFactoryContext context) {
         NebulaGraphSinkConfig config = NebulaGraphSinkConfig.of(context.getOptions());
-        return () -> new NebulaGraphSink(config, context.getCatalogTable());
+        return () ->
+                new NebulaGraphRuntimeSink(new NebulaGraphSink(config, context.getCatalogTable()));
     }
 
     @Override

@@ -49,10 +49,12 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class NebulaGraphIT extends TestSuiteBase implements TestResource {
 
+    private static final Duration BATCH_JOB_TIMEOUT = Duration.ofMinutes(3);
     private static final String VERSION = "v3.8.0";
     private static final String EDGE_CONFIG = "/nebulagraph/fake_to_nebulagraph_edge_insert.conf";
 
@@ -175,7 +177,7 @@ public class NebulaGraphIT extends TestSuiteBase implements TestResource {
         execute("DELETE VERTEX \"person-1\", \"person-2\"");
 
         Container.ExecResult insert =
-                container.executeJob("/nebulagraph/fake_to_nebulagraph_insert.conf");
+                executeBatchJob(container, "/nebulagraph/fake_to_nebulagraph_insert.conf");
         assertEquals(0, insert.getExitCode(), insert.getStderr());
 
         ResultSet inserted =
@@ -186,7 +188,7 @@ public class NebulaGraphIT extends TestSuiteBase implements TestResource {
         assertEquals(30L, inserted.rowValues(0).get("age").asLong());
 
         Container.ExecResult update =
-                container.executeJob("/nebulagraph/fake_to_nebulagraph_update.conf");
+                executeBatchJob(container, "/nebulagraph/fake_to_nebulagraph_update.conf");
         assertEquals(0, update.getExitCode(), update.getStderr());
 
         ResultSet updated =
@@ -205,15 +207,14 @@ public class NebulaGraphIT extends TestSuiteBase implements TestResource {
         execute("DELETE EDGE follows " + firstEdge + "," + otherRank + "," + reverse);
 
         Container.ExecResult insert =
-                container.executeJob(
-                        EDGE_CONFIG, Arrays.asList("jobMode=BATCH", "edgeType=follows"));
+                executeBatchJob(container, EDGE_CONFIG, "jobMode=BATCH", "edgeType=follows");
         assertEquals(0, insert.getExitCode(), insert.getStdout() + insert.getStderr());
         assertEdgeStrength(firstEdge, 12);
         assertEdgeStrength(otherRank, 19);
         assertEdgeStrength(reverse, 22);
 
         Container.ExecResult overwrite =
-                container.executeJob("/nebulagraph/fake_to_nebulagraph_edge_replay.conf");
+                executeBatchJob(container, "/nebulagraph/fake_to_nebulagraph_edge_replay.conf");
         assertEquals(0, overwrite.getExitCode(), overwrite.getStdout() + overwrite.getStderr());
         assertEdgeStrength(firstEdge, 31);
         assertEdgeStrength(otherRank, 19);
@@ -223,8 +224,8 @@ public class NebulaGraphIT extends TestSuiteBase implements TestResource {
     @TestTemplate
     public void reportsMissingEdgeTypeAsJobFailure(TestContainer container) throws Exception {
         Container.ExecResult result =
-                container.executeJob(
-                        EDGE_CONFIG, Arrays.asList("jobMode=BATCH", "edgeType=missing_edge_type"));
+                executeBatchJob(
+                        container, EDGE_CONFIG, "jobMode=BATCH", "edgeType=missing_edge_type");
         String output = result.getStdout() + result.getStderr();
         assertNotEquals(0, result.getExitCode(), output);
         assertTrue(output.contains("edges to NebulaGraph edge type 'missing_edge_type'"), output);
@@ -282,6 +283,16 @@ public class NebulaGraphIT extends TestSuiteBase implements TestResource {
         Container.ExecResult result = job.awaitResult(90);
         assertEquals(0, result.getExitCode(), result.getStdout() + result.getStderr());
         assertEquals("CANCELED", container.getJobStatus(jobId));
+    }
+
+    private static Container.ExecResult executeBatchJob(
+            TestContainer container, String config, String... variables) {
+        // Each invocation owns its engine. On timeout JUnit interrupts the submitter and the
+        // template's after-test callback stops that engine, including its client-mode driver.
+        return assertTimeoutPreemptively(
+                BATCH_JOB_TIMEOUT,
+                () -> container.executeJob(config, Arrays.asList(variables)),
+                () -> container.identifier() + " " + config + " " + Arrays.toString(variables));
     }
 
     /** Owns the submission and cancellation tasks for one test job. */
