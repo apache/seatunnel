@@ -30,6 +30,10 @@
     <artifactId>checkpoint-storage-api</artifactId>
     <name>SeaTunnel : Engine : Storage : Checkpoint Storage Api</name>
 
+    <properties>
+        <engine.contract.check.phase>validate</engine.contract.check.phase>
+    </properties>
+
     <dependencies>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
@@ -37,5 +41,4 @@
             <version>${project.version}</version>
         </dependency>
     </dependencies>
-
 </project>

@@ -31,16 +31,27 @@ import org.apache.seatunnel.api.table.connector.TableSink;
 import org.apache.seatunnel.api.table.factory.TableSinkFactoryContext;
 import org.apache.seatunnel.api.table.schema.SchemaChangeType;
 import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.common.exception.CommonErrorCodeDeprecated;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.exception.JdbcConnectorException;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
+import java.sql.Connection;
+import java.sql.Driver;
+import java.sql.DriverPropertyInfo;
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
+import java.sql.SQLFeatureNotSupportedException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Properties;
+import java.util.logging.Logger;
 
 class JdbcSinkFactoryTest {
 
@@ -410,5 +421,105 @@ class JdbcSinkFactoryTest {
 
         Assertions.assertEquals(
                 1, createJdbcSink(cfg, createCatalogTable(true)).routingKeyIndex().get());
+    }
+
+    /**
+     * A custom query writes to a table chosen by the user, not to the upstream table that {@link
+     * JdbcSinkFactory} copies into {@code database}/{@code table} when they are not configured. A
+     * failed insert into {@code sales.orders} from an upstream {@code source_db.customers} must
+     * keep the legacy batch-failure message instead of naming the source as the destination.
+     */
+    @Test
+    void testCustomQueryBatchFailureDoesNotLabelTheUpstreamTable() throws Exception {
+        SQLException batchFailure = new SQLException("Table 'sales.orders' doesn't exist", "42S02");
+        StubDriver.connection = failingConnection(batchFailure);
+
+        Map<String, Object> cfg = new HashMap<>();
+        cfg.put("url", "jdbc:stub:custom-query");
+        cfg.put("driver", StubDriver.class.getName());
+        cfg.put("schema_save_mode", "CREATE_SCHEMA_WHEN_NOT_EXIST");
+        cfg.put("data_save_mode", "APPEND_DATA");
+        cfg.put("generate_sink_sql", false);
+        cfg.put("query", "INSERT INTO sales.orders (id, name) VALUES (:id, :name)");
+
+        TableSchema schema =
+                TableSchema.builder()
+                        .column(PhysicalColumn.of("id", BasicType.LONG_TYPE, 22, false, null, "id"))
+                        .column(
+                                PhysicalColumn.of(
+                                        "name", BasicType.STRING_TYPE, 128, false, null, "name"))
+                        .build();
+        CatalogTable upstream =
+                CatalogTable.of(
+                        TableIdentifier.of("catalog", "source_db", null, "customers"),
+                        schema,
+                        new HashMap<>(),
+                        new ArrayList<>(),
+                        null,
+                        "catalog");
+
+        JdbcSink sink = createJdbcSink(cfg, upstream);
+        JdbcSinkWriter writer = (JdbcSinkWriter) sink.createWriter(null);
+        writer.outputFormat.open();
+        writer.outputFormat.writeRecord(new SeaTunnelRow(new Object[] {1L, "alice"}));
+
+        JdbcConnectorException exception =
+                Assertions.assertThrows(JdbcConnectorException.class, writer.outputFormat::flush);
+
+        Assertions.assertEquals(
+                CommonErrorCodeDeprecated.FLUSH_DATA_FAILED, exception.getSeaTunnelErrorCode());
+        Assertions.assertSame(batchFailure, exception.getCause());
+        Assertions.assertEquals(
+                CommonErrorCodeDeprecated.FLUSH_DATA_FAILED.getErrorMessage(),
+                exception.getMessage());
+        Assertions.assertFalse(exception.getMessage().contains("source_db.customers"));
+    }
+
+    private static Connection failingConnection(SQLException batchFailure) throws SQLException {
+        Connection connection = Mockito.mock(Connection.class);
+        PreparedStatement statement = Mockito.mock(PreparedStatement.class);
+        Mockito.when(connection.prepareStatement(Mockito.anyString())).thenReturn(statement);
+        Mockito.when(statement.executeBatch()).thenThrow(batchFailure);
+        return connection;
+    }
+
+    /** A minimal public JDBC driver so the sink opens a mocked connection without a database. */
+    public static class StubDriver implements Driver {
+        private static Connection connection;
+
+        @Override
+        public Connection connect(String url, Properties info) {
+            return connection;
+        }
+
+        @Override
+        public boolean acceptsURL(String url) {
+            return url != null && url.startsWith("jdbc:stub:");
+        }
+
+        @Override
+        public DriverPropertyInfo[] getPropertyInfo(String url, Properties info) {
+            return new DriverPropertyInfo[0];
+        }
+
+        @Override
+        public int getMajorVersion() {
+            return 1;
+        }
+
+        @Override
+        public int getMinorVersion() {
+            return 0;
+        }
+
+        @Override
+        public boolean jdbcCompliant() {
+            return false;
+        }
+
+        @Override
+        public Logger getParentLogger() throws SQLFeatureNotSupportedException {
+            throw new SQLFeatureNotSupportedException();
+        }
     }
 }
