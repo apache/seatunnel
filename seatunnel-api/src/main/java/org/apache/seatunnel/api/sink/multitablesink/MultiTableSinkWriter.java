@@ -543,15 +543,20 @@ public class MultiTableSinkWriter
                         || failures.stream()
                                 .anyMatch(
                                         failure ->
-                                                (failure.registration ? registrationRetries : ddlRetries)
-                                                        .getOrDefault(failure.target, 0)
+                                                (failure.registration
+                                                                                ? registrationRetries
+                                                                                : ddlRetries)
+                                                                        .getOrDefault(
+                                                                                failure.target, 0)
                                                                 >= tableRetryTimes
                                                         || containsFatalRowErrorHandlingFailure(
                                                                 failure.getError()))) {
                     break;
                 }
-                failures.forEach(failure -> (failure.registration ? registrationRetries : ddlRetries)
-                        .merge(failure.target, 1, Integer::sum));
+                failures.forEach(
+                        failure ->
+                                (failure.registration ? registrationRetries : ddlRetries)
+                                        .merge(failure.target, 1, Integer::sum));
                 log.warn(
                         "Retry runtime CREATE for {} (up to {} retries per operation)",
                         event.tablePath(),
@@ -770,7 +775,8 @@ public class MultiTableSinkWriter
             } catch (Throwable error) {
                 if (failurePolicy.continueOtherTables()) {
                     schemaChangeFailures.add(
-                            new SchemaChangeFailure(target.getTableIdentifier(), target, false, error));
+                            new SchemaChangeFailure(
+                                    target.getTableIdentifier(), target, false, error));
                     continue;
                 }
                 throwAsIOException(error);
@@ -940,7 +946,9 @@ public class MultiTableSinkWriter
             SinkWriter<SeaTunnelRow, ?, ?> newWriter = null;
             SupportMultiTableSinkWriter<?> newMultiTableWriter;
             try {
-                newWriter = createRuntimeSinkWriter(catalogTable, tableIdentifier, sinkWriterTemplate, context);
+                newWriter =
+                        createRuntimeSinkWriter(
+                                catalogTable, tableIdentifier, sinkWriterTemplate, context);
                 newMultiTableWriter = (SupportMultiTableSinkWriter<?>) newWriter;
                 initializeResourceManagerIfNeeded(newMultiTableWriter);
                 newMultiTableWriter.setMultiTableResourceManager(resourceManager, i);
@@ -956,7 +964,9 @@ public class MultiTableSinkWriter
                 }
                 if (failurePolicy.continueOtherTables()) {
                     // Quarantine takes worker monitors; defer it until the barrier is released.
-                    failures.add(new SchemaChangeFailure(tableIdentifier, sinkIdentifier, true, failure));
+                    failures.add(
+                            new SchemaChangeFailure(
+                                    tableIdentifier, sinkIdentifier, true, failure));
                     return false;
                 }
                 throwAsIOException(failure);
