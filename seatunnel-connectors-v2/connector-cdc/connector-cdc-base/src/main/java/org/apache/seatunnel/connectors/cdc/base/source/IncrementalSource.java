@@ -438,8 +438,7 @@ public abstract class IncrementalSource<T, C extends SourceConfig>
                         hybridCheckpointState.getIncrementalPhaseState() != null
                                 && hybridCheckpointState
                                         .getIncrementalPhaseState()
-                                        .isSplitAssigned()
-                                && !checkpointSnapshotState.getRemainingTables().isEmpty());
+                                        .isSplitAssigned());
             }
             splitAssigner = hybridSplitAssigner;
         } else if (checkpointState instanceof IncrementalPhaseState) {

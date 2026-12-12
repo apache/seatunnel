@@ -585,6 +585,9 @@ public class MultiTableSinkWriter
                 throw new IOException(
                         "CreateTableEvent identity does not match its catalog table: " + tableId);
             }
+            if (isTableFailed(tableId)) {
+                return false;
+            }
             if (!runtimeCreatedTables.containsKey(tableId)
                     && runtimeCreatedTables.size() >= MAX_RUNTIME_TABLES
                     && sinkWriters.keySet().stream()
