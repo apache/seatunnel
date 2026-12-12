@@ -245,6 +245,24 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         }
     }
 
+    /** A late delivery must not consume the current attempt's single backup opportunity. */
+    @Test
+    public void testOnlyFrozenCurrentAttemptCanClaimFinalSnapshotOnce() {
+        TaskGroupLocation location = new TaskGroupLocation(1L, 1, 1);
+        TaskGroupContext context = new TaskGroupContext(7L, null, null, null, "run", 2, "worker");
+        TaskExecutionState current =
+                new TaskExecutionState(
+                        location, FINISHED, (String) null, "run", 2, 7L, "worker", null);
+        Assertions.assertFalse(TaskExecutionService.claimFinalSnapshot(context, current));
+        context.getMetricsFrozen().set(true);
+        TaskExecutionState stale =
+                new TaskExecutionState(
+                        location, FINISHED, (String) null, "run", 1, 6L, "worker", null);
+        Assertions.assertFalse(TaskExecutionService.claimFinalSnapshot(context, stale));
+        Assertions.assertTrue(TaskExecutionService.claimFinalSnapshot(context, current));
+        Assertions.assertFalse(TaskExecutionService.claimFinalSnapshot(context, current));
+    }
+
     @Test
     public void testCancel() {
         TaskExecutionService taskExecutionService = server.getTaskExecutionService();

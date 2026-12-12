@@ -89,6 +89,9 @@ public class TaskGroupContext {
     /** Guard ensuring dynamic metrics are frozen exactly once after all tasks close. */
     private final AtomicBoolean metricsFrozen = new AtomicBoolean(false);
 
+    /** A terminal status retry must never replay a previous execution's live snapshot. */
+    private final AtomicBoolean finalSnapshotClaimed = new AtomicBoolean();
+
     public TaskGroupContext(
             long executionId,
             TaskGroup taskGroup,

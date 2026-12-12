@@ -287,6 +287,9 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 new TerminalStatusReporter(
                         hzInstanceName,
                         (location, state, stateDelivered, sampleDelivered) -> {
+                            if (!stateDelivered && state.getJobRunId() != null) {
+                                publishFinalSnapshot(location, state);
+                            }
                             Object resp =
                                     nodeEngine
                                             .getOperationService()
@@ -1258,6 +1261,48 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 reportMetricsOperationLastPayloadTaskCount.get(),
                 reportMetricsOperationLastInvocationLatencyMs.get(),
                 reportMetricsOperationMaxInvocationLatencyMs.get());
+    }
+
+    /**
+     * Short jobs may finish before the periodic backup. Publish the final live counters used by
+     * savepoint restore on the reporter thread before status delivery can trigger cleanup. The
+     * archive summary is separate and cannot be read by TaskExecutionContext on restart.
+     */
+    private void publishFinalSnapshot(TaskGroupLocation location, TaskExecutionState state) {
+        TaskGroupContext finished = finishedExecutionContexts.get(location);
+        if (executionContexts.containsKey(location) || !claimFinalSnapshot(finished, state)) {
+            return;
+        }
+        try {
+            Map<TaskLocation, SeaTunnelMetricsContext> snapshot = new HashMap<>();
+            for (Task task : finished.getTaskGroup().getTasks()) {
+                if (task instanceof SeaTunnelTask) {
+                    SeaTunnelTask runtimeTask = (SeaTunnelTask) task;
+                    if (runtimeTask.getMetricsContext() != null) {
+                        snapshot.put(
+                                runtimeTask.getTaskLocation(), runtimeTask.getMetricsContext());
+                    }
+                }
+            }
+            if (!snapshot.isEmpty()
+                    && finishedExecutionContexts.get(location) == finished
+                    && !executionContexts.containsKey(location)) {
+                engineContext.getStateStores().metricsSnapshotStore().merge(snapshot);
+            }
+        } catch (Exception failure) {
+            logger.warning("Final live metrics backup failed for " + location, failure);
+        }
+    }
+
+    static boolean claimFinalSnapshot(TaskGroupContext context, TaskExecutionState state) {
+        return context != null
+                && context.getMetricsFrozen().get()
+                && state.getJobRunId() != null
+                && Objects.equals(context.getJobRunId(), state.getJobRunId())
+                && context.getAttemptSeq() == state.getAttemptSeq()
+                && Objects.equals(context.getExecutionId(), state.getExecutionId())
+                && Objects.equals(context.getMemberUuid(), state.getMemberUuid())
+                && context.getFinalSnapshotClaimed().compareAndSet(false, true);
     }
 
     private HashMap<TaskLocation, SeaTunnelMetricsContext> collectLocalMetricsMap() {
