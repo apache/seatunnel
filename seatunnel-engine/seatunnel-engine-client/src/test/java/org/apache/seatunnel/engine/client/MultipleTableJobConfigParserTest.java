@@ -909,7 +909,7 @@ public class MultipleTableJobConfigParserTest {
                 JobPipelineCheckpointData.builder().pipelineId(1).taskStates(taskStates).build();
         Map<String, ChangeStreamTableSourceCheckpoint> restoredSources = new HashMap<>();
 
-        dynamicLookupParser(
+        twoSourceParser(
                         config,
                         factTable,
                         Collections.singleton("FACT_SOURCE_GATE_V1"),
@@ -937,7 +937,7 @@ public class MultipleTableJobConfigParserTest {
                 Assertions.assertThrows(
                         IllegalStateException.class,
                         () ->
-                                dynamicLookupParser(
+                                twoSourceParser(
                                                 config,
                                                 factTable,
                                                 Collections.singleton("FACT_SOURCE_GATE_V1"),
@@ -950,6 +950,99 @@ public class MultipleTableJobConfigParserTest {
                 error.getMessage()
                         .contains("The pipeline checkpoint 2 contains none of the configured"),
                 error.getMessage());
+    }
+
+    @Test
+    public void testOrdinaryRestorePreservesPositionalPipelineValidation() {
+        Common.setDeployMode(DeployMode.CLIENT);
+        Map<String, JobPipelineCheckpointData.ActionState> firstState =
+                Collections.singletonMap(
+                        "ActionStateKey - pipeline-1 [Source[0]-FakeSource]",
+                        actionState((byte) 1, (byte) 11));
+        JobPipelineCheckpointData firstPipeline =
+                JobPipelineCheckpointData.builder().pipelineId(1).taskStates(firstState).build();
+        JobPipelineCheckpointData secondPipeline =
+                JobPipelineCheckpointData.builder()
+                        .pipelineId(2)
+                        .taskStates(
+                                Collections.singletonMap(
+                                        "ActionStateKey - pipeline-2 [Source[1]-FakeSource]",
+                                        actionState((byte) 2, (byte) 22)))
+                        .build();
+        Map<String, ChangeStreamTableSourceCheckpoint> restoredSources = new HashMap<>();
+
+        ordinaryRestoreParser(Arrays.asList(firstPipeline, secondPipeline), restoredSources)
+                .parse(null);
+        Assertions.assertEquals(2, restoredSources.size());
+        Assertions.assertArrayEquals(
+                new byte[] {1}, restoredSources.get("fact").getEnumeratorState());
+        Assertions.assertArrayEquals(
+                new byte[] {11}, restoredSources.get("fact").getSplits().get(0).get(0));
+        Assertions.assertArrayEquals(
+                new byte[] {2}, restoredSources.get("dimension").getEnumeratorState());
+        Assertions.assertArrayEquals(
+                new byte[] {22}, restoredSources.get("dimension").getSplits().get(0).get(0));
+
+        Map<String, ChangeStreamTableSourceCheckpoint> rejectedSources = new HashMap<>();
+        IllegalStateException missingPipeline =
+                Assertions.assertThrows(
+                        IllegalStateException.class,
+                        () ->
+                                ordinaryRestoreParser(
+                                                Collections.singletonList(firstPipeline),
+                                                rejectedSources)
+                                        .parse(null));
+        Assertions.assertTrue(
+                missingPipeline.getMessage().contains("pipeline checkpoints must be equal"),
+                missingPipeline.getMessage());
+        Assertions.assertTrue(rejectedSources.isEmpty());
+
+        // The first state's action name still matches; only the positional pipeline ID is wrong.
+        JobPipelineCheckpointData wrongId =
+                JobPipelineCheckpointData.builder().pipelineId(3).taskStates(firstState).build();
+        IllegalArgumentException wrongPipeline =
+                Assertions.assertThrows(
+                        IllegalArgumentException.class,
+                        () ->
+                                ordinaryRestoreParser(
+                                                Arrays.asList(wrongId, secondPipeline),
+                                                rejectedSources)
+                                        .parse(null));
+        Assertions.assertTrue(
+                wrongPipeline
+                        .getMessage()
+                        .contains(
+                                "The pipeline id in the checkpoint data is 3, but the config index is 1."),
+                wrongPipeline.getMessage());
+        Assertions.assertTrue(rejectedSources.isEmpty());
+    }
+
+    private static MultipleTableJobConfigParser ordinaryRestoreParser(
+            List<JobPipelineCheckpointData> checkpoints,
+            Map<String, ChangeStreamTableSourceCheckpoint> restoredSources) {
+        Config config =
+                ConfigFactory.parseString(
+                        "env { job.mode = STREAMING, parallelism = 1 }\n"
+                                + "source = [\n"
+                                + "  { plugin_name = FakeSource, plugin_output = fact },\n"
+                                + "  { plugin_name = FakeSource, plugin_output = dimension }\n"
+                                + "]\n"
+                                + "sink = [\n"
+                                + "  { plugin_name = Console, plugin_input = fact },\n"
+                                + "  { plugin_name = Console, plugin_input = dimension }\n"
+                                + "]\n");
+        CatalogTable factTable =
+                catalogTable("fact_table", column("fact_id", BasicType.INT_TYPE, false));
+        CatalogTable dimensionTable =
+                catalogTable("dimension_table", column("dimension_id", BasicType.INT_TYPE, false));
+        return twoSourceParser(
+                config,
+                factTable,
+                Collections.emptySet(),
+                dimensionTable,
+                Collections.emptySet(),
+                checkpoints,
+                restoredSources);
     }
 
     private static JobPipelineCheckpointData.ActionState actionState(
@@ -967,7 +1060,7 @@ public class MultipleTableJobConfigParserTest {
             Set<String> factCapabilities,
             CatalogTable dimensionCatalogTable,
             Set<String> dimensionCapabilities) {
-        return dynamicLookupParser(
+        return twoSourceParser(
                 config,
                 factCatalogTable,
                 factCapabilities,
@@ -978,11 +1071,10 @@ public class MultipleTableJobConfigParserTest {
     }
 
     /**
-     * Same fixture as the 5-argument overload, optionally started in restore mode. When {@code
-     * pipelineCheckpoints} is not empty the parser restores from them, and each source's resolved
-     * checkpoint is recorded in {@code restoredSources} by plugin_output.
+     * Supplies source metadata without starting connectors. In restore mode, records the checkpoint
+     * selected by the parser for each source output.
      */
-    private static MultipleTableJobConfigParser dynamicLookupParser(
+    private static MultipleTableJobConfigParser twoSourceParser(
             Config config,
             CatalogTable factCatalogTable,
             Set<String> factCapabilities,
