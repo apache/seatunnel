@@ -269,7 +269,8 @@ public class CsvReadStrategy extends AbstractReadStrategy {
         SeaTunnelRowType userDefinedRowTypeWithPartition =
                 mergePartitionTypes(partitionPath, rowType);
         ReadonlyConfig readonlyConfig = ReadonlyConfig.fromConfig(pluginConfig);
-        CsvDeserializationSchema.Builder builder = CsvDeserializationSchema.builder();
+        CsvDeserializationSchema.Builder builder =
+                CsvDeserializationSchema.builder().setCatalogTable(catalogTable);
         initConfig(builder, readonlyConfig);
         if (isMergePartition) {
             deserializationSchema =
