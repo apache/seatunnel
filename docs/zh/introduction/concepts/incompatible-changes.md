@@ -4,6 +4,12 @@
 
 ## dev
 
+### Zeta 客户端：负责 Savepoint 的 Master 丢失后不再重放带 Savepoint 的停止请求
+
+- **影响组件**：`seatunnel-engine-client`（`SeaTunnelSavePointJobCodec`）以及 `SeaTunnelEngine.yaml` 中的 `savePointJob` 请求定义。
+- **变更说明**：`savePointJob` 请求现在被标记为不可重试。当带 Savepoint 的停止请求仍在等待 barrier 确认、而负责该请求的成员连接丢失时，调用方会收到错误，客户端不会再把同一个请求重放到新选举出的 Master 上。
+- **兼容性影响**：依赖自动重放的调用方现在会看到失败。此前重放的请求会把刚恢复的作业重新推入 `DOING_SAVEPOINT`，其 Checkpoint 不会被确认，作业会在 `checkpoint.timeout` 之后失败。
+- **迁移指南**：重发前请先检查作业状态与 Checkpoint 历史，并等待恢复后的作业稳定处于 `RUNNING`。REST `stop-job` 接口不受影响：它从未使用客户端编解码代码。(#13486)
 ### HTTP Source 空响应与多行响应的分页
 
 - 成功的空响应（包括无响应体的 HTTP 200 和 HTTP 204）现在也会更新分页状态，即使 `enable_multi_lines = false`。此前空响应体会跳过分页状态更新，可能导致请求循环持续运行。现在，空响应会结束总页数未知（`pageing.total_page_size = 0`）的 `PageNumber` 分页，也会因缺少下一页游标而结束 `Cursor` 分页。配置正数 `pageing.total_page_size` 时，`PageNumber` 仍会越过中间空页，读取至配置的最后一页。
