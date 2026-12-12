@@ -902,9 +902,14 @@ public class MultipleTableJobConfigParserTest {
                         column("dimension_id", BasicType.INT_TYPE, false),
                         column("dimension_name", BasicType.STRING_TYPE, false));
         Map<String, JobPipelineCheckpointData.ActionState> taskStates = new HashMap<>();
-        taskStates.put("Source[0]-FakeSource", actionState((byte) 1, (byte) 11));
-        taskStates.put("Source[1]-FakeSource", actionState((byte) 2, (byte) 22));
-        taskStates.put("lookup_test", actionState((byte) 3, (byte) 33));
+        taskStates.put(
+                "ActionStateKey - pipeline-1 [Source[0]-FakeSource]",
+                actionState((byte) 1, (byte) 11));
+        taskStates.put(
+                "ActionStateKey - pipeline-1 [Source[1]-FakeSource]",
+                actionState((byte) 2, (byte) 22));
+        taskStates.put(
+                "ActionStateKey - pipeline-1 [lookup_test]", actionState((byte) 3, (byte) 33));
         JobPipelineCheckpointData lookupPipeline =
                 JobPipelineCheckpointData.builder().pipelineId(1).taskStates(taskStates).build();
         Map<String, ChangeStreamTableSourceCheckpoint> restoredSources = new HashMap<>();
@@ -929,13 +934,50 @@ public class MultipleTableJobConfigParserTest {
         Assertions.assertArrayEquals(
                 new byte[] {22}, restoredSources.get("dimension").getSplits().get(0).get(0));
 
-        Map<String, JobPipelineCheckpointData.ActionState> foreignStates = new HashMap<>();
-        foreignStates.put("Source[0]-OtherSource", actionState((byte) 4, (byte) 44));
-        JobPipelineCheckpointData foreignPipeline =
-                JobPipelineCheckpointData.builder().pipelineId(2).taskStates(foreignStates).build();
-        IllegalStateException error =
+        for (String factory : Arrays.asList("OtherSource", "FakeSourceArchive")) {
+            JobPipelineCheckpointData foreignPipeline =
+                    JobPipelineCheckpointData.builder()
+                            .pipelineId(2)
+                            .taskStates(
+                                    Collections.singletonMap(
+                                            "ActionStateKey - pipeline-2 [Source[0]-"
+                                                    + factory
+                                                    + "]",
+                                            actionState((byte) 4, (byte) 44)))
+                            .build();
+            Map<String, ChangeStreamTableSourceCheckpoint> rejectedSources = new HashMap<>();
+            IllegalStateException error =
+                    Assertions.assertThrows(
+                            IllegalStateException.class,
+                            () ->
+                                    twoSourceParser(
+                                                    config,
+                                                    factTable,
+                                                    Collections.singleton("FACT_SOURCE_GATE_V1"),
+                                                    dimensionTable,
+                                                    Collections.singleton("ORDERED_BOOTSTRAP_V1"),
+                                                    Arrays.asList(lookupPipeline, foreignPipeline),
+                                                    rejectedSources)
+                                            .parse(null));
+            Assertions.assertTrue(
+                    error.getMessage()
+                            .contains("The pipeline checkpoint 2 contains none of the configured"),
+                    error.getMessage());
+            Assertions.assertTrue(rejectedSources.isEmpty());
+        }
+
+        // A valid fact key admits this pipeline, but the dimension must not receive foreign state.
+        Map<String, JobPipelineCheckpointData.ActionState> mixedStates = new HashMap<>(taskStates);
+        mixedStates.remove("ActionStateKey - pipeline-1 [Source[1]-FakeSource]");
+        mixedStates.put(
+                "ActionStateKey - pipeline-1 [Source[1]-FakeSourceArchive]",
+                actionState((byte) 4, (byte) 44));
+        JobPipelineCheckpointData mixedPipeline =
+                JobPipelineCheckpointData.builder().pipelineId(1).taskStates(mixedStates).build();
+        Map<String, ChangeStreamTableSourceCheckpoint> partiallyRestoredSources = new HashMap<>();
+        IllegalArgumentException wrongDimension =
                 Assertions.assertThrows(
-                        IllegalStateException.class,
+                        IllegalArgumentException.class,
                         () ->
                                 twoSourceParser(
                                                 config,
@@ -943,13 +985,15 @@ public class MultipleTableJobConfigParserTest {
                                                 Collections.singleton("FACT_SOURCE_GATE_V1"),
                                                 dimensionTable,
                                                 Collections.singleton("ORDERED_BOOTSTRAP_V1"),
-                                                Arrays.asList(lookupPipeline, foreignPipeline),
-                                                new HashMap<>())
+                                                Collections.singletonList(mixedPipeline),
+                                                partiallyRestoredSources)
                                         .parse(null));
         Assertions.assertTrue(
-                error.getMessage()
-                        .contains("The pipeline checkpoint 2 contains none of the configured"),
-                error.getMessage());
+                wrongDimension.getMessage().contains("Source[1]-FakeSource"),
+                wrongDimension.getMessage());
+        Assertions.assertTrue(
+                wrongDimension.getMessage().contains("matched 0"), wrongDimension.getMessage());
+        Assertions.assertEquals(Collections.singleton("fact"), partiallyRestoredSources.keySet());
     }
 
     @Test

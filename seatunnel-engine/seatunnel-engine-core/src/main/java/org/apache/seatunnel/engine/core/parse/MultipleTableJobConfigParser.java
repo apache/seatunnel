@@ -1761,8 +1761,13 @@ public class MultipleTableJobConfigParser {
         for (JobPipelineCheckpointData pipelineCheckpointData : pipelineCheckpoints) {
             Set<String> checkpointKeys = pipelineCheckpointData.getTaskStates().keySet();
             boolean containsConfiguredSource =
-                    checkpointKeys.stream()
-                            .anyMatch(key -> sourceActionNames.stream().anyMatch(key::contains));
+                    sourceActionNames.stream()
+                            .anyMatch(
+                                    name ->
+                                            checkpointKeys.contains(
+                                                    lookupSourceStateKey(
+                                                            pipelineCheckpointData.getPipelineId(),
+                                                            name)));
             Preconditions.checkState(
                     containsConfiguredSource,
                     String.format(
@@ -1772,6 +1777,11 @@ public class MultipleTableJobConfigParser {
                             sourceActionNames,
                             checkpointKeys));
         }
+    }
+
+    /** Matches the full key written by Zeta for a pipeline-qualified source action. */
+    private static String lookupSourceStateKey(int pipelineId, String sourceActionName) {
+        return "ActionStateKey - pipeline-" + pipelineId + " [" + sourceActionName + "]";
     }
 
     /**
@@ -1787,8 +1797,9 @@ public class MultipleTableJobConfigParser {
             int sourceConfigIndex, String sourceFactoryId) {
         String sourceActionName =
                 JobConfigParser.createSourceActionName(sourceConfigIndex, sourceFactoryId);
+        boolean lookupRestore = !dynamicLookupConfigs.isEmpty();
         List<JobPipelineCheckpointData> sourcePipelines;
-        if (dynamicLookupConfigs.isEmpty()) {
+        if (!lookupRestore) {
             JobPipelineCheckpointData pipelineCheckpointData =
                     pipelineCheckpoints.get(sourceConfigIndex);
             Preconditions.checkArgument(
@@ -1802,13 +1813,27 @@ public class MultipleTableJobConfigParser {
         }
         List<JobPipelineCheckpointData.ActionState> sourceCheckpointData =
                 sourcePipelines.stream()
-                        .flatMap(pipeline -> pipeline.getTaskStates().entrySet().stream())
-                        .filter(entry -> entry.getKey().contains(sourceActionName))
-                        .map(Map.Entry::getValue)
+                        .flatMap(
+                                pipeline -> {
+                                    if (lookupRestore) {
+                                        return Stream.ofNullable(
+                                                pipeline.getTaskStates()
+                                                        .get(
+                                                                lookupSourceStateKey(
+                                                                        pipeline.getPipelineId(),
+                                                                        sourceActionName)));
+                                    }
+                                    return pipeline.getTaskStates().entrySet().stream()
+                                            .filter(
+                                                    entry ->
+                                                            entry.getKey()
+                                                                    .contains(sourceActionName))
+                                            .map(Map.Entry::getValue);
+                                })
                         .collect(Collectors.toList());
         Preconditions.checkArgument(
                 sourceCheckpointData.size() == 1,
-                dynamicLookupConfigs.isEmpty()
+                !lookupRestore
                         ? String.format(
                                 "The source action name %s is not found in the checkpoint keys %s.",
                                 sourceActionName, sourcePipelines.get(0).getTaskStates().keySet())
