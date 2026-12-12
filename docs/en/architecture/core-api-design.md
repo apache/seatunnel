@@ -142,7 +142,7 @@ The transform contract is what allows a job to remain declarative even when the 
 Related docs:
 
 - [Transform Plugin System](./transform-plugin-system.md)
-- [Transforms Catalog](../transforms)
+- [Transforms Catalog](../transforms/overview.md)
 
 ### 5. Metadata Contract
 

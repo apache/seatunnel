@@ -78,7 +78,7 @@ Clickhouse source 和 ClickhouseFile sink 的行为不变。
 
 Sink 对这些字段使用显式 UTC 转换，包括更新和删除条件。包含这些字段的插入使用驱动的 SQL 批处理路径，而不是二进制输入路径。不包含这些字段的插入保持原有路径不变。
 
-运行作业前请先创建目标表。此映射不支持为 `TIMESTAMP_TZ` 自动建表，也不支持数组或 Map 中的带时区时间戳。
+Sink 自动建表时，标量 `TIMESTAMP_TZ` 字段映射为 `DateTime64(scale, 'UTC')`。源列的 scale 必须在 0 到 9 之间。源列未指定 scale 时，Sink 使用 9。可存储的时间范围取决于所选的 `DateTime64` 精度。此映射仅适用于标量字段。
 
 ## Sink 选项
 

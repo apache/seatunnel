@@ -37,6 +37,7 @@ import org.apache.seatunnel.connectors.seatunnel.databend.config.DatabendSinkCon
 import org.apache.seatunnel.connectors.seatunnel.databend.exception.DatabendConnectorErrorCode;
 import org.apache.seatunnel.connectors.seatunnel.databend.exception.DatabendConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.databend.schema.SchemaChangeManager;
+import org.apache.seatunnel.connectors.seatunnel.databend.util.DatabendUtil;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -149,6 +150,16 @@ public class DatabendSinkWriter
         this.conflictKey = databendSinkConfig.getConflictKey();
         this.enableDelete = databendSinkConfig.isEnableDelete();
         this.targetTableName = table;
+        if (!isCdcMode) {
+            try {
+                DatabendUtil.checkSinkBinaryFormat(connection, runtimeRowType);
+            } catch (SQLException e) {
+                throw new DatabendConnectorException(
+                        DatabendConnectorErrorCode.SQL_OPERATION_FAILED,
+                        "Failed to read the binary_format of the connection: " + e.getMessage(),
+                        e);
+            }
+        }
 
         log.info("DatabendSinkWriter constructor - catalogTable: {}", catalogTable);
         log.info("DatabendSinkWriter constructor - tableSchema: {}", tableSchema);
@@ -745,6 +756,12 @@ public class DatabendSinkWriter
                     // keeps only milliseconds. Write the timestamp as text.
                     preparedStatement.setString(
                             i + 1, ((LocalDateTime) field).format(TIMESTAMP_FORMATTER));
+                } else if (field instanceof byte[]) {
+                    // databend-jdbc's setObject and setBytes send a byte[] as the raw bytes, and a
+                    // BINARY column parses them as hex: most values fail and some are stored as
+                    // other bytes. Write the hex text instead. The driver's batch insert stores an
+                    // empty value as NULL, so an empty byte array becomes NULL.
+                    preparedStatement.setString(i + 1, DatabendUtil.toHex((byte[]) field));
                 } else {
                     preparedStatement.setObject(i + 1, field);
                 }

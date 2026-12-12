@@ -124,6 +124,12 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
     private static final String MT_SOURCE_TABLE_A = "mt_source_a";
     private static final String MT_SOURCE_TABLE_B = "mt_source_b";
     private static final String MT_SINK_TABLE = "mt_sink_table";
+
+    private static final String REORDER_SOURCE_TABLE = "reorder_source";
+
+    private static final String REORDER_SINK_TABLE = "reorder_sink";
+
+    private static final String REORDER_JOB_CONFIG = "/cassandra_reordered_fields.conf";
     private static final String MT_INSERT_A = "mt_insert_a";
     private static final String MT_INSERT_B = "mt_insert_b";
     private static final int MT_ROWS_PER_TABLE = 5;
@@ -397,6 +403,47 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
         Assertions.assertNull(getRow());
     }
 
+    /**
+     * The configured sink field order differs from the input row order, so every value has to be
+     * bound through the cached row position. A writer that reused the configured order would bind
+     * the id into the int column and the values would not match the named assertions below.
+     */
+    @TestTemplate
+    public void testCassandraBindsFieldsByRowPositionWhenTheOrderDiffers(TestContainer container)
+            throws Exception {
+        session.execute(
+                SimpleStatement.builder(
+                                "insert into reorder_source (id, c_text, c_int)"
+                                        + " values (1001, 'kept', 42)")
+                        .setKeyspace(KEYSPACE)
+                        .build());
+        try {
+            Container.ExecResult execResult = container.executeJob(REORDER_JOB_CONFIG);
+            Assertions.assertEquals(0, execResult.getExitCode());
+            Row row =
+                    session.execute(
+                                    SimpleStatement.builder(
+                                                    "select c_int, c_text, id from reorder_sink"
+                                                            + " where id = 1001")
+                                            .setKeyspace(KEYSPACE)
+                                            .build())
+                            .one();
+            Assertions.assertNotNull(row, "the sink row must exist");
+            Assertions.assertEquals(42, row.getInt("c_int"));
+            Assertions.assertEquals("kept", row.getString("c_text"));
+            Assertions.assertEquals(1001L, row.getLong("id"));
+        } finally {
+            session.execute(
+                    SimpleStatement.builder("delete from reorder_source where id = 1001")
+                            .setKeyspace(KEYSPACE)
+                            .build());
+            session.execute(
+                    SimpleStatement.builder("delete from reorder_sink where id = 1001")
+                            .setKeyspace(KEYSPACE)
+                            .build());
+        }
+    }
+
     @TestTemplate
     public void testNullPrimaryKeyFailsTheJob(TestContainer container) throws Exception {
         Container.ExecResult execResult = container.executeJob(NULL_PRIMARY_KEY_JOB_CONFIG);
@@ -471,6 +518,7 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
         this.batchInsertData();
         this.initializeMTTables();
         this.batchInsertMTData();
+        this.initializeReorderTables();
     }
 
     private void initializeCassandraTable() {
@@ -750,6 +798,23 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
         }
     }
 
+    private void initializeReorderTables() {
+        try {
+            session.execute(
+                    SimpleStatement.builder(config.getString("reorder_source"))
+                            .setKeyspace(KEYSPACE)
+                            .setTimeout(Duration.ofSeconds(10))
+                            .build());
+            session.execute(
+                    SimpleStatement.builder(config.getString("reorder_sink"))
+                            .setKeyspace(KEYSPACE)
+                            .setTimeout(Duration.ofSeconds(10))
+                            .build());
+        } catch (Exception e) {
+            throw new RuntimeException("Initializing the reordered-field tables failed!", e);
+        }
+    }
+
     private void initializeMTTables() {
         try {
             session.execute(
@@ -838,7 +903,9 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
                 && config.hasPath(MT_SOURCE_TABLE_B)
                 && config.hasPath(MT_SINK_TABLE)
                 && config.hasPath(MT_INSERT_A)
-                && config.hasPath(MT_INSERT_B);
+                && config.hasPath(MT_INSERT_B)
+                && config.hasPath("reorder_source")
+                && config.hasPath("reorder_sink");
         this.config = config;
     }
 
