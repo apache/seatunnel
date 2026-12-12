@@ -30,10 +30,13 @@ import lombok.extern.slf4j.Slf4j;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReadWriteLock;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.BiConsumer;
 import java.util.function.Supplier;
@@ -47,32 +50,49 @@ import java.util.function.Supplier;
  * already in flight to the previous master can update the IMap without updating the successor's
  * counters, so the gauges may under-report until the next per-pipeline mutation or {@link
  * #refreshStats()} corrects them. No cleanup, recovery or scheduling decision depends on them.
+ *
+ * <p>The coordination state this store keeps for a pipeline is strictly bounded: mutation ordering
+ * uses a fixed stripe array, and the scan-overlap markers exist only for the duration of one {@link
+ * #refreshStats()} scan, so a long-lived member retains nothing per historical pipeline.
  */
 @Slf4j
 public class HazelcastMetricsSnapshotStateStore
         implements MetricsSnapshotStateStore, AutoCloseable {
 
+    /** Number of striped mutation monitors; fixed, so the array never grows with pipelines. */
+    private static final int MUTATION_LOCK_STRIPES = 1024;
+
     private final IMap<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> metricsImap;
     private final AtomicLong taskSnapshotCount = new AtomicLong();
-    /** Bumped by every local mutation, so a scan that overlapped one is not published. */
-    private final AtomicLong mutationVersion = new AtomicLong();
 
     /**
-     * Version at which each pipeline was last mutated on this member. A refresh only drops the
-     * pipelines that mutated while its scan ran instead of discarding the whole scan, and keeps the
-     * local counters of those pipelines, which the mutation itself maintained. Entries are pruned
-     * by {@link #refreshStats()} once no scan that started before them can still be published.
+     * Pipelines mutated while the scan of the currently running {@link #refreshStats()} reads the
+     * map, or {@code null} when no scan runs. A mutation records its pipeline here so a scan that
+     * read the pre-mutation value cannot publish that stale value after the mutation applied its
+     * own authoritative count. The set is installed before the scan starts and cleared once the
+     * scan published (or failed), so steady-state operation retains no per-pipeline state. All
+     * accesses happen under {@link #statsLock}, whose read and write sides provide the
+     * happens-before ordering between a mutation and a scan.
      */
-    private final ConcurrentMap<PipelineLocation, Long> lastMutationVersionByPipeline =
-            new ConcurrentHashMap<>();
+    private Set<PipelineLocation> activeScanMutatedPipelines;
 
     /**
-     * One monitor per pipeline. It keeps the mutations of a single pipeline, and the counts they
-     * return, in order without holding {@link #statsLock} or a counter-map bin lock across the
-     * remote invocation.
+     * Single-flight guard for {@link #refreshStats()}. The scan-scoped marker set can track only
+     * one scan at a time: two overlapping refreshes would let the newer one clear markers the older
+     * scan still needs and republish a pipeline that a concurrent mutation removed. The guard is
+     * also what makes the marker set safe even though {@link #refreshStats()} is public.
      */
-    private final ConcurrentMap<PipelineLocation, Object> pipelineMutationLocks =
-            new ConcurrentHashMap<>();
+    private final Lock refreshLock = new ReentrantLock();
+
+    /**
+     * Fixed striped monitors, one per {@code hash(pipeline) % MUTATION_LOCK_STRIPES}. They keep the
+     * mutations of a single pipeline, and the counts they return, in order without holding {@link
+     * #statsLock} or a counter-map bin lock across the remote invocation, and they use constant
+     * memory. A per-pipeline lock map would grow without bound on a long-lived member and would
+     * also race an eviction against a waiter that still holds the evicted monitor; distinct
+     * pipelines that share a stripe only over-serialize each other.
+     */
+    private final Object[] pipelineMutationLocks = createMutationLockStripes();
 
     private final ReadWriteLock statsLock = new ReentrantReadWriteLock();
     private final ConcurrentMap<PipelineLocation, Integer> taskCountsByPartitionKey =
@@ -85,6 +105,14 @@ public class HazelcastMetricsSnapshotStateStore
         // so a distributed scan in this constructor would delay the first authoritative access of
         // the checkpoint counter on a fresh member. Seeding belongs to the activation-time refresh,
         // which the server submits on its dedicated observability executor.
+    }
+
+    private static Object[] createMutationLockStripes() {
+        Object[] stripes = new Object[MUTATION_LOCK_STRIPES];
+        for (int i = 0; i < stripes.length; i++) {
+            stripes[i] = new Object();
+        }
+        return stripes;
     }
 
     @Override
@@ -102,6 +130,17 @@ public class HazelcastMetricsSnapshotStateStore
                                 .computeIfAbsent(pipelineOf(taskLocation), key -> new HashMap<>())
                                 .put(taskLocation, metrics));
 
+        // A single-pipeline report is the common case for one pipeline per job; run it inline so
+        // it does not borrow a JVM-global common-pool thread for one blocking remote invocation.
+        if (byPipeline.size() == 1) {
+            Map.Entry<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> entry =
+                    byPipeline.entrySet().iterator().next();
+            MergeTaskMetricsEntryProcessor processor =
+                    new MergeTaskMetricsEntryProcessor(entry.getValue());
+            mutatePipeline(
+                    entry.getKey(), () -> metricsImap.executeOnKey(entry.getKey(), processor));
+            return;
+        }
         byPipeline
                 .entrySet()
                 .parallelStream()
@@ -186,8 +225,7 @@ public class HazelcastMetricsSnapshotStateStore
         try {
             taskCountsByPartitionKey.clear();
             taskSnapshotCount.set(0L);
-            lastMutationVersionByPipeline.clear();
-            pipelineMutationLocks.clear();
+            activeScanMutatedPipelines = null;
         } finally {
             statsLock.writeLock().unlock();
         }
@@ -195,47 +233,74 @@ public class HazelcastMetricsSnapshotStateStore
 
     @Override
     public void refreshStats() {
-        // Scan outside the write lock so concurrent merge/remove on this member are not blocked for
-        // the duration of a distributed value-carrying scan; only the counter swap below is
-        // serialized against mutations. A mutation that landed while the scan ran is ordered after
-        // the value the scan read, so publishing that pipeline would resurrect a removal that
-        // cleared a finished pipeline. Only such pipelines are dropped from the published scan:
-        // every other scanned pipeline is still authoritative, and the dropped ones keep the
-        // counters their own mutation applied.
-        long scannedAtVersion = mutationVersion.get();
-        Map<PipelineLocation, Integer> snapshotCounts = scanPipelineCounts();
-        statsLock.writeLock().lock();
+        // Single flight: the scan-scoped marker set below tracks exactly one scan, so a second
+        // refresh that overlapped the first could clear markers the first scan still needs and
+        // republish a pipeline that a concurrent mutation removed.
+        refreshLock.lock();
         try {
-            Map<PipelineLocation, Integer> published = new HashMap<>();
-            for (Map.Entry<PipelineLocation, Integer> scanned : snapshotCounts.entrySet()) {
-                Long mutatedAt = lastMutationVersionByPipeline.get(scanned.getKey());
-                if (mutatedAt == null || mutatedAt <= scannedAtVersion) {
-                    published.put(scanned.getKey(), scanned.getValue());
-                }
+            // Install the scan-scoped marker set before the scan reads any value: a mutation that
+            // acquires the read lock after this point records itself, while a mutation that
+            // completed before this point is already visible to the scan.
+            Set<PipelineLocation> scanMarkers = ConcurrentHashMap.newKeySet();
+            statsLock.writeLock().lock();
+            try {
+                activeScanMutatedPipelines = scanMarkers;
+            } finally {
+                statsLock.writeLock().unlock();
             }
-            // A pipeline mutated during the scan that the scan did not see keeps its local counter,
-            // which its own mutation maintained.
-            for (Map.Entry<PipelineLocation, Long> mutated :
-                    lastMutationVersionByPipeline.entrySet()) {
-                if (mutated.getValue() > scannedAtVersion) {
-                    Integer local = taskCountsByPartitionKey.get(mutated.getKey());
-                    if (local != null) {
-                        published.put(mutated.getKey(), local);
+            try {
+                // Scan outside the write lock so concurrent merge/remove on this member are not
+                // blocked for the duration of a distributed value-carrying scan; only the counter
+                // swap below is serialized against mutations. A mutation that landed while the
+                // scan ran is ordered after the value the scan read, so publishing that pipeline
+                // would resurrect a removal that cleared a finished pipeline. Only such pipelines
+                // are dropped from the published scan: every other scanned pipeline is still
+                // authoritative, and the dropped ones keep the counters their own mutation
+                // applied.
+                Map<PipelineLocation, Integer> snapshotCounts = scanPipelineCounts();
+                statsLock.writeLock().lock();
+                try {
+                    publishScan(snapshotCounts, scanMarkers);
+                } finally {
+                    statsLock.writeLock().unlock();
+                }
+            } finally {
+                // Clear the scan-scoped markers even when the scan itself throws: no publication
+                // happened, and a leaked set would keep recording every later mutation while no
+                // scan ever consumes it.
+                statsLock.writeLock().lock();
+                try {
+                    if (activeScanMutatedPipelines == scanMarkers) {
+                        activeScanMutatedPipelines = null;
                     }
+                } finally {
+                    statsLock.writeLock().unlock();
                 }
             }
-            taskCountsByPartitionKey.clear();
-            taskCountsByPartitionKey.putAll(published);
-            taskSnapshotCount.set(published.values().stream().mapToLong(Integer::longValue).sum());
-            // No scan that started before these versions can still be published, so the markers are
-            // no longer needed.
-            long publishedAtVersion = mutationVersion.get();
-            lastMutationVersionByPipeline
-                    .entrySet()
-                    .removeIf(e -> e.getValue() <= publishedAtVersion);
         } finally {
-            statsLock.writeLock().unlock();
+            refreshLock.unlock();
         }
+    }
+
+    private void publishScan(
+            Map<PipelineLocation, Integer> snapshotCounts, Set<PipelineLocation> scanMarkers) {
+        Map<PipelineLocation, Integer> published = new HashMap<>();
+        for (Map.Entry<PipelineLocation, Integer> scanned : snapshotCounts.entrySet()) {
+            if (!scanMarkers.contains(scanned.getKey())) {
+                published.put(scanned.getKey(), scanned.getValue());
+            }
+        }
+        // A pipeline mutated during the scan that the scan did not see keeps its local counter,
+        // which its own mutation maintained.
+        for (PipelineLocation mutated : scanMarkers) {
+            Integer local = taskCountsByPartitionKey.get(mutated);
+            if (local != null) {
+                published.put(mutated, local);
+            }
+        }
+        taskCountsByPartitionKey.clear();
+        taskCountsByPartitionKey.putAll(published);
+        taskSnapshotCount.set(published.values().stream().mapToLong(Integer::longValue).sum());
     }
 
     private Map<PipelineLocation, Integer> scanPipelineCounts() {
@@ -274,12 +339,17 @@ public class HazelcastMetricsSnapshotStateStore
     }
 
     private Object pipelineMutationLock(PipelineLocation pipeline) {
-        return pipelineMutationLocks.computeIfAbsent(pipeline, key -> new Object());
+        // Spread the hash bits so the sequential pipeline ids of one job do not crowd the same
+        // stripes; the stripe of a pipeline is stable, so its mutations stay ordered.
+        int hash = pipeline.hashCode();
+        hash ^= hash >>> 16;
+        return pipelineMutationLocks[Math.floorMod(hash, MUTATION_LOCK_STRIPES)];
     }
 
     /**
-     * Applies the count a mutation returned and marks the pipeline as mutated. A {@code null} count
-     * only invalidates overlapping scans; the counters themselves stay as they are.
+     * Applies the count a mutation returned and marks the pipeline as mutated for a scan that is
+     * currently reading the map. A {@code null} count only invalidates overlapping scans; the
+     * counters themselves stay as they are.
      */
     private void applyMutationResult(PipelineLocation pipeline, Integer count) {
         statsLock.readLock().lock();
@@ -292,14 +362,16 @@ public class HazelcastMetricsSnapshotStateStore
                             return count == 0 ? null : count;
                         });
             }
-            // Bumped after the mutation completed, while the read lock is still held, and also when
-            // the invocation failed: a failed invocation may still have been applied on the
-            // partition owner. A refresh that read the version before this mutation finished can
-            // therefore not publish the pipeline it read: it either waited for the write lock and
-            // observes the new version, or acquired the write lock only after this read lock was
-            // released.
-            long version = mutationVersion.incrementAndGet();
-            lastMutationVersionByPipeline.put(pipeline, version);
+            // Recorded while the read lock is held, and also when the invocation failed: a failed
+            // invocation may still have been applied on the partition owner. A scan that installed
+            // its marker set before this point either waited for the write lock in its publish
+            // step (and observes this record), or acquires the write lock only after this read
+            // lock was released, so the pipeline it read before this mutation finished cannot be
+            // published.
+            Set<PipelineLocation> scanMarkers = activeScanMutatedPipelines;
+            if (scanMarkers != null) {
+                scanMarkers.add(pipeline);
+            }
         } finally {
             statsLock.readLock().unlock();
         }

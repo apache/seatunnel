@@ -37,6 +37,7 @@ import com.hazelcast.internal.serialization.impl.DefaultSerializationServiceBuil
 import com.hazelcast.map.IMap;
 import com.hazelcast.map.listener.MapListener;
 
+import java.lang.reflect.Field;
 import java.util.AbstractMap;
 import java.util.Collections;
 import java.util.HashMap;
@@ -47,6 +48,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 
 import static org.awaitility.Awaitility.await;
@@ -726,6 +728,154 @@ class HazelcastMetricsSnapshotStateStoreTest {
             assertSame(failure, thrown);
             assertCounterValue(1, store.get(target));
         }
+    }
+
+    @Test
+    void churnShouldNotRetainPerPipelineBookkeeping() throws Exception {
+        IMap<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> iMap =
+                hazelcast().getMap("metrics-snapshot-churn");
+        // More pipelines than mutation-lock stripes, so per-pipeline lock or version maps would
+        // necessarily grow past any fixed bound.
+        int churnedPipelines = 3000;
+
+        try (HazelcastMetricsSnapshotStateStore store =
+                new HazelcastMetricsSnapshotStateStore(iMap)) {
+            for (int pipelineId = 0; pipelineId < churnedPipelines; pipelineId++) {
+                TaskLocation task = taskLocation(14L, pipelineId, 1400L + pipelineId, 0L, 0);
+                store.merge(snapshot(task, pipelineId));
+                // A pipeline that never reported metrics must not retain bookkeeping either.
+                store.removePipeline(new PipelineLocation(14L, churnedPipelines + pipelineId));
+                store.removePipeline(task.getTaskGroupLocation().getPipelineLocation());
+            }
+
+            assertStats(store, 0, 0);
+            // No refresh and no close ran, so any retained per-pipeline state is a leak: every map
+            // the store owns must be empty once no pipeline is live, and no scan marker set may be
+            // installed.
+            for (Field field : HazelcastMetricsSnapshotStateStore.class.getDeclaredFields()) {
+                field.setAccessible(true);
+                if (Map.class.isAssignableFrom(field.getType())) {
+                    Object value = field.get(store);
+                    assertTrue(((Map<?, ?>) value).isEmpty(), field.getName() + " must be empty");
+                }
+            }
+            assertNull(scanMarkerField().get(store), "no scan ran, so no marker set may exist");
+        }
+    }
+
+    @Test
+    void overlappingRefreshesAreSerialized() throws Exception {
+        IMap<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> realMap =
+                hazelcast().getMap("metrics-snapshot-overlapping-refresh");
+        TaskLocation kept = taskLocation(16L, 160, 1600L, 0L, 0);
+        TaskLocation removed = taskLocation(17L, 170, 1700L, 0L, 0);
+        realMap.set(kept.getTaskGroupLocation().getPipelineLocation(), snapshot(kept, 1));
+        realMap.set(removed.getTaskGroupLocation().getPipelineLocation(), snapshot(removed, 1));
+        PipelineLocation removedPipeline = removed.getTaskGroupLocation().getPipelineLocation();
+
+        @SuppressWarnings("unchecked")
+        IMap<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> iMap =
+                mock(IMap.class, delegatesTo(realMap));
+        CountDownLatch firstScanRead = new CountDownLatch(1);
+        CountDownLatch releaseFirstScan = new CountDownLatch(1);
+        AtomicInteger scans = new AtomicInteger();
+        doAnswer(
+                        invocation -> {
+                            BiConsumer<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>>
+                                    scanner = invocation.getArgument(0);
+                            realMap.forEach(scanner);
+                            if (scans.incrementAndGet() == 1) {
+                                // The first scan already read both pipelines; it stays parked
+                                // until the test lets it publish.
+                                firstScanRead.countDown();
+                                assertTrue(
+                                        releaseFirstScan.await(10, TimeUnit.SECONDS),
+                                        "the test must release the first scan");
+                            } else {
+                                // The scan-scoped markers cannot track two overlapping scans, so
+                                // a second scan may only start once the first was released.
+                                assertEquals(
+                                        0L,
+                                        releaseFirstScan.getCount(),
+                                        "the refreshes must be serialized");
+                            }
+                            return null;
+                        })
+                .when(iMap)
+                .forEach(any(BiConsumer.class));
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try (HazelcastMetricsSnapshotStateStore store =
+                new HazelcastMetricsSnapshotStateStore(iMap)) {
+            Future<?> first = executor.submit(store::refreshStats);
+            assertTrue(
+                    firstScanRead.await(10, TimeUnit.SECONDS),
+                    "the first scan must read the map before the test continues");
+            // The removal completes between the first scan's read and its publication.
+            store.removePipeline(removedPipeline);
+            Future<?> second = executor.submit(store::refreshStats);
+            releaseFirstScan.countDown();
+            first.get(10, TimeUnit.SECONDS);
+            second.get(10, TimeUnit.SECONDS);
+
+            // The parked first scan read the removed pipeline, and the removal recorded its
+            // marker, so neither the first nor the second publication may resurrect it.
+            assertStats(store, 1, 1);
+            assertEquals(2, scans.get());
+            assertNull(scanMarkerField().get(store));
+        } finally {
+            releaseFirstScan.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void scanFailureMustReleaseTheScanTrackingState() throws Exception {
+        IMap<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> realMap =
+                hazelcast().getMap("metrics-snapshot-scan-failure");
+        TaskLocation task = taskLocation(15L, 150, 1500L, 0L, 0);
+        realMap.set(task.getTaskGroupLocation().getPipelineLocation(), snapshot(task, 1));
+
+        @SuppressWarnings("unchecked")
+        IMap<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> iMap =
+                mock(IMap.class, delegatesTo(realMap));
+        AtomicBoolean failedOnce = new AtomicBoolean();
+        doAnswer(
+                        invocation -> {
+                            if (failedOnce.compareAndSet(false, true)) {
+                                throw new IllegalStateException("the scan failed");
+                            }
+                            BiConsumer<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>>
+                                    scanner = invocation.getArgument(0);
+                            realMap.forEach(scanner);
+                            return null;
+                        })
+                .when(iMap)
+                .forEach(any(BiConsumer.class));
+
+        try (HazelcastMetricsSnapshotStateStore store =
+                new HazelcastMetricsSnapshotStateStore(iMap)) {
+            assertThrows(IllegalStateException.class, store::refreshStats);
+
+            // The marker set must not survive a failed scan: nothing consumes it any more, so
+            // every later mutation would be recorded forever.
+            assertNull(scanMarkerField().get(store));
+
+            // A later refresh still works, publishes the authoritative scan and clears the
+            // markers again.
+            store.merge(snapshot(task, 2));
+            store.refreshStats();
+            assertStats(store, 1, 1);
+            assertNull(scanMarkerField().get(store));
+        }
+    }
+
+    private static Field scanMarkerField() throws Exception {
+        Field field =
+                HazelcastMetricsSnapshotStateStore.class.getDeclaredField(
+                        "activeScanMutatedPipelines");
+        field.setAccessible(true);
+        return field;
     }
 
     private static <T> T roundTrip(InternalSerializationService serializationService, T value) {
