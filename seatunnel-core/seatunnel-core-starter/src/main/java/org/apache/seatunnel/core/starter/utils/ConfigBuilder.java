@@ -329,8 +329,8 @@ public class ConfigBuilder {
         queryVariables.forEach(
                 (key, value) -> userValues.put(key, parseSubmittedValue(key, value)));
         userValues.putAll(bodyVariables);
-        // HOCON may concatenate native references with literal template text. Hide request
-        // strings containing dollar signs until the quoted-template interpolation is finished.
+        // HOCON can join a literal "$" with a submitted "{name}". Keep every submitted
+        // string opaque until interpolation of the template itself has finished.
         SubmittedStrings submittedStrings = new SubmittedStrings();
         userValues.replaceAll((key, value) -> mapStrings(value, submittedStrings::protect));
         Map<String, Object> resolvedConfigMap;
@@ -643,9 +643,6 @@ public class ConfigBuilder {
         private final List<String> values = new ArrayList<>();
 
         private String protect(String text) {
-            if (text.indexOf('$') < 0) {
-                return text;
-            }
             String token = prefix + values.size() + "!";
             values.add(text);
             return token;

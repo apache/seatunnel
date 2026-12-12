@@ -67,6 +67,18 @@ public class ConfigBuilderTest {
     }
 
     @Test
+    public void testSubmittedFragmentsCannotFormAnotherPlaceholder() {
+        Map<String, String> variables = new LinkedHashMap<>();
+        variables.put("suffix", "\"{rows}\"");
+        variables.put("rows", "5");
+        Config config =
+                ConfigFactory.parseString("native = \"$\"${suffix}\nquoted = \"$${suffix}\"");
+        Config result = ConfigBuilder.substituteVariables(config, variables);
+        Assertions.assertEquals("${rows}", result.getString("native"));
+        Assertions.assertEquals("${rows}", result.getString("quoted"));
+    }
+
+    @Test
     public void testSubmittedPlaceholdersStayLiteral() {
         Map<String, String> variables = new LinkedHashMap<>();
         variables.put("label", "${rows}");
