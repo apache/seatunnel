@@ -21,6 +21,7 @@ import org.apache.seatunnel.connectors.cdc.base.source.offset.Offset;
 import org.apache.seatunnel.connectors.cdc.base.source.split.IncrementalSplit;
 
 import io.debezium.relational.TableId;
+import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.Setter;
 
@@ -39,6 +40,15 @@ public class IncrementalSplitState extends SourceSplitStateBase {
 
     /** Minimum watermark for SnapshotSplits for all tables in this IncrementalSplit */
     private Offset startupOffset;
+
+    // A connector can update and reassign the same mutable offset object.
+    @Setter(AccessLevel.NONE)
+    private long positionRevision;
+
+    public void setStartupOffset(Offset startupOffset) {
+        this.startupOffset = startupOffset;
+        positionRevision++;
+    }
 
     /** Obtained by configuration, may not end */
     private Offset stopOffset;
