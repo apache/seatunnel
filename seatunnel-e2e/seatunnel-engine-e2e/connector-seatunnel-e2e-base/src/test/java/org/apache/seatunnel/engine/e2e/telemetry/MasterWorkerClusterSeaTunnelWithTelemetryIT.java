@@ -41,6 +41,8 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -150,15 +152,16 @@ public class MasterWorkerClusterSeaTunnelWithTelemetryIT extends SeaTunnelContai
      */
     @Test
     public void testClusterHealthMetricsTrackWorkerJoinAndLeave() throws Exception {
+        Map<String, Double> baseline = clusterMetricsSnapshot(server);
         double joinBaseline =
-                clusterMetricValue(server, "seatunnel_engine_cluster_member_join_total");
+                clusterMetricValue(baseline, "seatunnel_engine_cluster_member_join_total");
         double leaveBaseline =
-                clusterMetricValue(server, "seatunnel_engine_cluster_member_leave_total");
+                clusterMetricValue(baseline, "seatunnel_engine_cluster_member_leave_total");
         double masterChangeBaseline =
-                clusterMetricValue(server, "seatunnel_engine_cluster_master_change_total");
+                clusterMetricValue(baseline, "seatunnel_engine_cluster_master_change_total");
         double lastJoinBaseline =
                 clusterMetricValue(
-                        server, "seatunnel_engine_cluster_last_member_join_timestamp_ms");
+                        baseline, "seatunnel_engine_cluster_last_member_join_timestamp_ms");
 
         extraWorker = createServer("extraWorker", "worker");
 
@@ -177,40 +180,43 @@ public class MasterWorkerClusterSeaTunnelWithTelemetryIT extends SeaTunnelContai
                                         .body(not(containsString(CLUSTER_HEALTH_METRIC_PREFIX))));
 
         // The active master counts the join exactly once, advances the join timestamp, keeps the
-        // converged cluster state, and never mistakes membership churn for a master change.
+        // converged cluster state, and never mistakes membership churn for a master change. All
+        // values are read from one scrape, so the asserted conjunction really coexisted.
         Awaitility.await()
                 .atMost(2, TimeUnit.MINUTES)
                 .untilAsserted(
                         () -> {
+                            Map<String, Double> snapshot = clusterMetricsSnapshot(server);
                             Assertions.assertEquals(
                                     3.0,
                                     clusterMetricValue(
-                                            server, "seatunnel_engine_cluster_member_count"),
+                                            snapshot, "seatunnel_engine_cluster_member_count"),
                                     "The master must count the joined worker as a member");
                             Assertions.assertEquals(
                                     joinBaseline + 1,
                                     clusterMetricValue(
-                                            server, "seatunnel_engine_cluster_member_join_total"),
+                                            snapshot, "seatunnel_engine_cluster_member_join_total"),
                                     "Exactly one join must be tallied for the new worker");
                             Assertions.assertTrue(
                                     clusterMetricValue(
-                                                    server,
+                                                    snapshot,
                                                     "seatunnel_engine_cluster_last_member_join_timestamp_ms")
                                             > lastJoinBaseline,
                                     "The join timestamp must advance past the previous join");
                             Assertions.assertEquals(
                                     masterChangeBaseline,
                                     clusterMetricValue(
-                                            server, "seatunnel_engine_cluster_master_change_total"),
+                                            snapshot,
+                                            "seatunnel_engine_cluster_master_change_total"),
                                     "A member join must not be tallied as a master change");
                             Assertions.assertEquals(
                                     1.0,
-                                    clusterMetricValue(server, "seatunnel_engine_cluster_safe"),
+                                    clusterMetricValue(snapshot, "seatunnel_engine_cluster_safe"),
                                     "The cluster must be converged after the worker joined");
                             Assertions.assertEquals(
                                     0.0,
                                     clusterMetricValue(
-                                            server,
+                                            snapshot,
                                             "seatunnel_engine_cluster_partition_migration_in_progress"),
                                     "No partition migration may be in progress after the join");
                         });
@@ -218,40 +224,44 @@ public class MasterWorkerClusterSeaTunnelWithTelemetryIT extends SeaTunnelContai
         extraWorker.stop();
 
         // Stopping the worker counts exactly one leave and brings the member count back, and the
-        // cluster must converge again while the job keeps running through the whole churn.
+        // cluster must converge again while the job keeps running through the whole churn. The
+        // leave state is likewise asserted from one scrape.
         Awaitility.await()
                 .atMost(2, TimeUnit.MINUTES)
                 .untilAsserted(
                         () -> {
+                            Map<String, Double> snapshot = clusterMetricsSnapshot(server);
                             Assertions.assertEquals(
                                     2.0,
                                     clusterMetricValue(
-                                            server, "seatunnel_engine_cluster_member_count"),
+                                            snapshot, "seatunnel_engine_cluster_member_count"),
                                     "The master must drop the stopped worker from the count");
                             Assertions.assertEquals(
                                     leaveBaseline + 1,
                                     clusterMetricValue(
-                                            server, "seatunnel_engine_cluster_member_leave_total"),
+                                            snapshot,
+                                            "seatunnel_engine_cluster_member_leave_total"),
                                     "Exactly one leave must be tallied for the stopped worker");
                             Assertions.assertTrue(
                                     clusterMetricValue(
-                                                    server,
+                                                    snapshot,
                                                     "seatunnel_engine_cluster_last_member_leave_timestamp_ms")
                                             > 0,
                                     "The leave timestamp must be recorded");
                             Assertions.assertEquals(
                                     masterChangeBaseline,
                                     clusterMetricValue(
-                                            server, "seatunnel_engine_cluster_master_change_total"),
+                                            snapshot,
+                                            "seatunnel_engine_cluster_master_change_total"),
                                     "A worker leave must not change the active master");
                             Assertions.assertEquals(
                                     1.0,
-                                    clusterMetricValue(server, "seatunnel_engine_cluster_safe"),
+                                    clusterMetricValue(snapshot, "seatunnel_engine_cluster_safe"),
                                     "The cluster must be safe again after the worker left");
                             Assertions.assertEquals(
                                     0.0,
                                     clusterMetricValue(
-                                            server,
+                                            snapshot,
                                             "seatunnel_engine_cluster_partition_migration_in_progress"),
                                     "No partition migration may be left in progress");
                         });
@@ -790,24 +800,47 @@ public class MasterWorkerClusterSeaTunnelWithTelemetryIT extends SeaTunnelContai
     }
 
     /**
-     * Reads the value of a cluster health metric from a member's Prometheus scrape. Values are
-     * rendered with {@code Double#toString}, so large timestamp gauges may use scientific notation.
+     * Reads every cluster health metric from a single Prometheus scrape, so the returned values are
+     * one consistent snapshot of the member's view. Each metric must be exported with exactly one
+     * sample. Values are rendered with {@code Double#toString}, so large timestamp gauges may use
+     * scientific notation.
      *
      * @param container the member to scrape
+     * @return the sample values of {@link #CLUSTER_HEALTH_METRICS} keyed by metric name
+     */
+    private Map<String, Double> clusterMetricsSnapshot(GenericContainer<?> container) {
+        Response response = getMetrics(container);
+        response.then().statusCode(200);
+        String body = response.getBody().asString();
+        Map<String, Double> snapshot = new HashMap<>();
+        for (String metricName : CLUSTER_HEALTH_METRICS) {
+            Matcher matcher =
+                    Pattern.compile(
+                                    Pattern.quote(metricName)
+                                            + "\\{cluster=\"seatunnel\",\\} ([0-9Ee.+-]+)")
+                            .matcher(body);
+            Assertions.assertTrue(
+                    matcher.find(), "Metric " + metricName + " must be exported with one sample");
+            String value = matcher.group(1);
+            Assertions.assertFalse(
+                    matcher.find(),
+                    "Metric " + metricName + " must be exported with exactly one sample");
+            snapshot.put(metricName, Double.parseDouble(value));
+        }
+        return snapshot;
+    }
+
+    /**
+     * Reads the value of a cluster health metric from one snapshot of a member's scrape.
+     *
+     * @param snapshot the scrape snapshot to read from
      * @param metricName the exported sample name, including any {@code _total} suffix
      * @return the sample value as a double
      */
-    private double clusterMetricValue(GenericContainer<?> container, String metricName) {
-        Response response = getMetrics(container);
-        response.then().statusCode(200);
-        Matcher matcher =
-                Pattern.compile(
-                                Pattern.quote(metricName)
-                                        + "\\{cluster=\"seatunnel\",\\} ([0-9Ee.+-]+)")
-                        .matcher(response.getBody().asString());
-        Assertions.assertTrue(
-                matcher.find(), "Metric " + metricName + " must be exported with one sample");
-        return Double.parseDouble(matcher.group(1));
+    private double clusterMetricValue(Map<String, Double> snapshot, String metricName) {
+        Double value = snapshot.get(metricName);
+        Assertions.assertNotNull(value, "Metric " + metricName + " must be part of the snapshot");
+        return value;
     }
 
     private Response submitJob(
