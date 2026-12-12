@@ -55,11 +55,11 @@ This parameter configures the parallelism of source and sink.
 
 ### read_limit.rows_per_second
 
-The per-parallelism row limit per second for reading data from the source. When set in `env`, each source reader emits at most this many rows per second, throttling the whole pipeline's read rate. Not set (default) means no row-rate limit.
+The per-parallelism sustained row rate for reading data from the source. When set in `env`, each source reader throttles how fast it collects rows with a permit-based rate limiter set to this rate, so this is a sustained reader rate rather than a strict per-second ceiling: short bursts can exceed it. Not set (default) means no row-rate limit.
 
 ### read_limit.bytes_per_second
 
-The per-parallelism bytes limit per second for reading data from the source. When set in `env`, each source reader emits at most this many bytes per second, throttling the whole pipeline's read rate. Not set (default) means no bytes-rate limit.
+The per-parallelism sustained byte rate for reading data from the source. When set in `env`, each source reader charges the estimated size of every collected row to a permit-based rate limiter set to this rate. The counted bytes are the estimated row size at the collector, not raw input bytes, and a row whose estimated size is zero consumes no byte budget. Not set (default) means no bytes-rate limit.
 
 ### shade.identifier
 
