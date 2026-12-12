@@ -40,6 +40,8 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TestTask;
+import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
+import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 
 import org.junit.jupiter.api.Assertions;
@@ -965,6 +967,80 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             taskQueue.add(new StopTimeTestTask(callTime, stopList, stopMart));
         }
         return taskQueue;
+    }
+
+    @Test
+    void testCleanupWaitsOnlyForReportsContainingTheTaskGroup() throws Exception {
+        TaskExecutionService worker = Mockito.spy(server.getTaskExecutionService());
+        TaskGroupLocation completed = new TaskGroupLocation(jobId, pipeLineId, 204L);
+        TaskGroupLocation running = new TaskGroupLocation(jobId + 1, pipeLineId, 205L);
+        TaskGroupLocation unrelated = new TaskGroupLocation(jobId + 2, pipeLineId, 206L);
+        TaskLocation completedTask = new TaskLocation(completed, 0, 0);
+        TaskLocation runningTask = new TaskLocation(running, 0, 0);
+        ConcurrentMap<TaskGroupLocation, TaskGroupContext> finished =
+                getField(worker, "finishedExecutionContexts");
+        ConcurrentMap<TaskGroupLocation, TaskGroupContext> active =
+                getField(worker, "executionContexts");
+        finished.put(completed, metricsContext(completedTask));
+        active.put(running, metricsContext(runningTask));
+
+        CompletableFuture<Object> response = new CompletableFuture<>();
+        AtomicReference<Set<TaskLocation>> reported = new AtomicReference<>();
+        CountDownLatch reportSent = new CountDownLatch(1);
+        Mockito.doAnswer(
+                        invocation -> {
+                            Map<TaskLocation, SeaTunnelMetricsContext> metrics =
+                                    invocation.getArgument(0);
+                            reported.set(metrics.keySet());
+                            reportSent.countDown();
+                            return response;
+                        })
+                .when(worker)
+                .sendMetricsReport(Mockito.anyMap());
+
+        ExecutorService publisher = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> publication = publisher.submit(worker::updateMetricsContextInImap);
+            assertTrue(reportSent.await(5, TimeUnit.SECONDS));
+            assertTrue(reported.get().contains(completedTask));
+            assertTrue(reported.get().contains(runningTask));
+
+            assertTrue(
+                    worker.notifyCleanTaskGroupContext(unrelated).toCompletableFuture().isDone());
+            java.util.concurrent.CompletableFuture<Void> cleanup =
+                    worker.notifyCleanTaskGroupContext(completed).toCompletableFuture();
+            Assertions.assertFalse(cleanup.isDone());
+            Assertions.assertFalse(finished.containsKey(completed));
+
+            response.complete(null);
+            cleanup.get(5, TimeUnit.SECONDS);
+            publication.get(5, TimeUnit.SECONDS);
+
+            worker.updateMetricsContextInImap();
+            Assertions.assertFalse(reported.get().contains(completedTask));
+            assertTrue(reported.get().contains(runningTask));
+        } finally {
+            response.complete(null);
+            publisher.shutdownNow();
+            finished.remove(completed);
+            active.remove(running);
+        }
+    }
+
+    private static TaskGroupContext metricsContext(TaskLocation location) {
+        SeaTunnelTask task = Mockito.mock(SeaTunnelTask.class);
+        Mockito.when(task.getTaskLocation()).thenReturn(location);
+        Mockito.when(task.getMetricsContext()).thenReturn(new SeaTunnelMetricsContext());
+        TaskGroup group =
+                new TaskGroupDefaultImpl(
+                        location.getTaskGroupLocation(),
+                        "metrics-test",
+                        Collections.singletonList(task));
+        return new TaskGroupContext(
+                FLAKE_ID_GENERATOR.newId(),
+                group,
+                new ConcurrentHashMap<>(),
+                new ConcurrentHashMap<>());
     }
 
     @Test

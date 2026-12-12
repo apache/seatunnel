@@ -722,6 +722,16 @@ public class CoordinatorService {
         if (pipelineLocation == null || record == null) {
             return;
         }
+        JobMaster owner = runningJobMasterMap.get(pipelineLocation.getJobId());
+        if (owner != null) {
+            owner.tryRunAfterTerminalHistory(() -> cleanPendingPipeline(pipelineLocation, record));
+        } else {
+            cleanPendingPipeline(pipelineLocation, record);
+        }
+    }
+
+    private void cleanPendingPipeline(
+            PipelineLocation pipelineLocation, PipelineCleanupRecord record) {
         IMap<PipelineLocation, PipelineCleanupRecord> pendingCleanupIMap =
                 pendingPipelineCleanupIMap;
         if (pendingCleanupIMap == null) {
@@ -753,10 +763,6 @@ public class CoordinatorService {
             PipelineCleanupRecord updated = copy(record);
             updated.setLastAttemptTimeMillis(now);
             updated.setAttemptCount(record.getAttemptCount() + 1);
-
-            if (!updated.isMetricsImapCleaned() && cleanupPipelineMetrics(pipelineLocation)) {
-                updated.setMetricsImapCleaned(true);
-            }
 
             Map<TaskGroupLocation, Address> taskGroups = updated.getTaskGroups();
             if (taskGroups != null && !taskGroups.isEmpty()) {
@@ -791,6 +797,16 @@ public class CoordinatorService {
                                 e);
                     }
                 }
+            }
+
+            // Preserve best-effort cleanup for unreachable workers, but only retire the record
+            // after another clear following all acknowledgements. Older records may already have
+            // the flag set from a clear that raced a report.
+            boolean allTaskGroupsCleaned =
+                    taskGroups != null
+                            && updated.getCleanedTaskGroups().containsAll(taskGroups.keySet());
+            if (allTaskGroupsCleaned || !updated.isMetricsImapCleaned()) {
+                updated.setMetricsImapCleaned(cleanupPipelineMetrics(pipelineLocation));
             }
 
             boolean replaced = pendingCleanupIMap.replace(pipelineLocation, record, updated);

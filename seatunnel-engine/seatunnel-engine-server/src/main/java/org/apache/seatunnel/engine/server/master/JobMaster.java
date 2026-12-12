@@ -36,6 +36,7 @@ import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.RetryUtils;
+import org.apache.seatunnel.common.utils.function.RunnableWithException;
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
 import org.apache.seatunnel.engine.common.Constant;
@@ -118,6 +119,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Collectors;
 
 import static com.hazelcast.jet.impl.util.ExceptionUtil.withTryCatch;
@@ -128,6 +130,8 @@ public class JobMaster {
     private static final ILogger LOGGER = Logger.getLogger(JobMaster.class);
 
     private final Object metricsLock = new Object();
+
+    private final ReentrantLock terminalHistoryLock = new ReentrantLock();
 
     private PhysicalPlan physicalPlan;
 
@@ -1209,6 +1213,27 @@ public class JobMaster {
                     }
                 });
         return metrics;
+    }
+
+    /** Serializes the local owner's terminal history retries with pending cleanup. */
+    public void runWithTerminalHistoryLock(RunnableWithException action) throws Exception {
+        terminalHistoryLock.lock();
+        try {
+            action.run();
+        } finally {
+            terminalHistoryLock.unlock();
+        }
+    }
+
+    /** Lets the cleanup loop move on to other jobs if terminal history is still in progress. */
+    public void tryRunAfterTerminalHistory(Runnable cleanup) {
+        if (terminalHistoryLock.tryLock()) {
+            try {
+                cleanup.run();
+            } finally {
+                terminalHistoryLock.unlock();
+            }
+        }
     }
 
     public void savePipelineMetricsToHistory(PipelineLocation pipelineLocation) {

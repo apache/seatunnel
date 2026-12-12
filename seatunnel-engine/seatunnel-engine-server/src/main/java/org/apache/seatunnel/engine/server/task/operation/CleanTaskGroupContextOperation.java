@@ -43,7 +43,24 @@ public class CleanTaskGroupContextOperation extends TracingOperation
 
         // remove TaskGroupContext for TaskExecutionService
         SeaTunnelServer service = getService();
-        service.getTaskExecutionService().notifyCleanTaskGroupContext(taskGroupLocation);
+        service.getLiveOperationRegistry().register(this);
+        try {
+            service.getTaskExecutionService()
+                    .notifyCleanTaskGroupContext(taskGroupLocation)
+                    .whenComplete(
+                            (ignored, failure) -> {
+                                service.getLiveOperationRegistry().deregister(this);
+                                sendResponse(failure);
+                            });
+        } catch (RuntimeException | Error failure) {
+            service.getLiveOperationRegistry().deregister(this);
+            throw failure;
+        }
+    }
+
+    @Override
+    public boolean returnsResponse() {
+        return false;
     }
 
     @Override
