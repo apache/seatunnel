@@ -4,6 +4,85 @@
 
 ## dev
 
+### HTTP Source 空响应与多行响应的分页
+
+- 成功的空响应（包括无响应体的 HTTP 200 和 HTTP 204）现在也会更新分页状态，即使 `enable_multi_lines = false`。此前空响应体会跳过分页状态更新，可能导致请求循环持续运行。现在，空响应会结束总页数未知（`pageing.total_page_size = 0`）的 `PageNumber` 分页，也会因缺少下一页游标而结束 `Cursor` 分页。配置正数 `pageing.total_page_size` 时，`PageNumber` 仍会越过中间空页，读取至配置的最后一页。
+- 当 `enable_multi_lines = true` 时，分页现在会在完整响应处理后推进一次。总页数未知的 `PageNumber` 分页会将 `pageing.batch_size` 与整份响应经过字段提取后实际输出的行数比较，满页继续，短页或空页结束。游标分页使用最后一个非空白行中的游标，当其缺失、为空或等于请求游标时结束。此前逐行更新进度可能导致分页提前终止。非多行的非空响应仍使用原有的 JSON 大小计算方式。
+- 如果 API 会返回中间空页，请在 `PageNumber` 模式下将 `pageing.total_page_size` 配置为已知的正数总页数。对于总页数未知或游标分页的接口，请调整 API，使其在仍有数据时返回非空页，并在 `Cursor` 模式下提供可用的下一页游标。对于多行响应，请将 `pageing.batch_size` 设置为每个完整响应预期输出的行数，包括字段提取展开的行，并在使用 `Cursor` 模式时确保最后一个非空白行包含下一页游标。
+
+### 文件连接器：ORC ZSTD 输出需要兼容的读取器
+
+- **影响组件**：`connector-file-base` 及使用其 ORC 读写实现的文件连接器。
+- **变更说明**：`orc-core:nohive` 从 1.5.6 升级为 1.8.7，共享 ORC sink 配置规则接受 ZSTD，并将 ZSTD 映射为 ORC `CompressionKind.ZSTD`。现在可以读取 ZSTD 压缩的 ORC 文件，且 `compress_codec = "zstd"` 会实际生成 ZSTD 压缩文件，而不是映射为 NONE。此前，文件工厂会在配置校验阶段拒绝 ORC/ZSTD；绕过该规则的调用路径则可能静默生成未压缩文件。
+- **兼容性影响**：新生成的 ZSTD 文件要求下游读取器支持 ORC ZSTD。保留 ORC 文件版本 0.12 并不能让旧读取器支持该压缩格式。已有文件不会被重写，默认压缩仍为 NONE。
+- **迁移指南**：启用 ORC ZSTD 前先验证或升级下游读取器。分阶段升级期间，可显式保留双方均支持的 SNAPPY 或 ZLIB 等压缩格式。 (#13084)
+
+### HBase sink：DELETE 行删除映射的数据
+
+`DELETE` 行现在会删除本 sink 映射列簇中不晚于该变更时间戳的所有单元格版本。此前这些行会将旧值作为 Put 写入，未映射列簇仍不受影响。仅投影 rowkey 和版本列时，没有映射列簇，sink 会拒绝 DELETE 行。请在投影中包含目标列簇的至少一个数据列。
+需要原先仅追加行为的作业应在 sink 前过滤 DELETE 行。`UPDATE_BEFORE` 行现在会被忽略，不再作为 Put 写入。修改 rowkey 时需要上游显式发送旧键 DELETE 和新键 INSERT。
+使用 `version_column` 提供正确排序的时间戳：相同或更早时间戳的 Put 无法覆盖删除标记。
+关闭 HBase 客户端定时刷新（默认行为）时，checkpoint 刷新会等待 region server 接受数据。依赖 checkpoint 刷新的作业应保持定时刷新关闭。`wal_write = false` 仍不能防止 region server 崩溃导致的数据丢失。
+无需迁移配置或 checkpoint 格式。
+
+### MongoDB Sink：未配置的缓冲与重试选项使用文档中的默认值
+
+- **行为变更：未设置 `buffer-flush.*` 或 `retry.*` 选项的非事务 MongoDB Sink 会按批写入，并重试失败的写入**
+  - **影响范围**：`transaction = false`（默认值）且未设置 `buffer-flush.max-rows`、`buffer-flush.interval`、`retry.max`、`retry.interval` 中任意一个或多个选项的 MongoDB Sink。`transaction = true` 的 Sink 不受影响：它们会把数据保留到下一次 checkpoint，再由 committer 在一个事务中写入，既不使用缓冲选项，也不使用 `retry.*`。
+  - **描述**：`MongodbSinkFactory` 此前只在显式设置时才把这些选项传给 writer，未设置的选项实际为 `0` 而不是声明的默认值，因此每一行都单独执行一次 `bulkWrite`，失败的批量写入也不会重试。现在会使用声明并写入文档的默认值：`buffer-flush.max-rows = 1000`、`buffer-flush.interval = 30000` 毫秒、`retry.max = 3`、`retry.interval = 1000` 毫秒。
+  - **影响**：数据按批写入目标端，每批最多 1000 行，而不再逐行写入，写入远端服务器的吞吐量会大幅提升。每个 writer 的第一行仍会立即写入。30 秒间隔只在有新数据到达时检查，因此在没有后续数据时，它不能限制未写满的批次等待多久。未写满的批次会在下一次 checkpoint、writer 关闭时写入；如果在 `env` 中设置了 `sink.flush.interval`，引擎的定时 flush 也会写入（仅 Zeta 支持，默认关闭）。失败的批量写入会在作业失败前最多重试 3 次，依次等待 1、2、3 秒。重试会重新发送整个有序批次，因此在 `upsert-enable = false` 时，如果批次已部分写入，重试可能因主键重复而失败；这与此前显式设置 `retry.max` 时的行为相同。显式设置了这些选项的作业不受影响。
+  - **迁移指南**：如需文档中描述的行为，无需修改配置。如需保持此前的行为，请显式设置 `buffer-flush.max-rows = 1` 和 `retry.max = 0`。把 `buffer-flush.max-rows` 调小到大于 1 的值只能减少缓冲的行数，在没有后续数据时，不能限制未写满的批次等待多久。如果流式作业需要缓冲的数据在一定时间内可见，请依赖 checkpoint，或在 `env` 中设置 `sink.flush.interval`（Zeta）。如需每一行立即写入，请设置 `buffer-flush.max-rows = 1`。(#13198)
+
+### Flink schema evolution：checkpoint 协议与按表路由
+
+启用 schema evolution 的 Flink CDC 任务改为使用按表 keyed state 保存 Sink schema 进度和等待行。
+源端协议和算子拓扑也不同于此前的本地协调器实现及 broadcast/union state 实现。
+这些旧实现生成的 checkpoint 和 savepoint 不支持直接用于升级恢复，当前没有状态迁移适配器。
+`--allowNonRestoredState` 不是安全迁移方案：保留源端位点但丢弃 schema 进度或等待行，
+可能导致数据丢失或使用错误表结构解释数据。
+
+请保留旧任务构件和可恢复的 savepoint 用于回滚。建议规划受控切换：向独立目标执行新的全量快照，
+校验表结构和数据后再切换消费者。复用已有目标时必须显式对账并协调目标结构；
+不要简单丢弃状态后从最新源端位点继续。
+
+增量读取并行度必须为一。Sink 仍支持表间并行，但每张源表只分配给一个 Flink Sink 子任务。
+连接器要求及共享物理目标表的限制见 [Flink 路由与故障恢复](../configuration/schema-evolution.md#flink-路由与故障恢复)。
+
+### Http Sink：`array_mode = true` 时每行作为 JSON 对象发送
+
+- **行为变更：请求体数组的元素是 JSON 对象，而不再是字符串**
+  - **描述**：`array_mode = true` 时，Http Sink 此前把每行的序列化结果作为字符串加入请求数组，请求体为 `["{\"id\":1}","{\"id\":2}"]`，而不是文档描述的 JSON 数组。现在发送的是 `[{"id":1},{"id":2}]`。自 2.3.11 起的各版本发送的都是字符串数组。`array_mode = false` 不受影响。
+  - **影响**：此前因请求体格式报错的接口现在可以正常接收。专门适配旧格式、把每个元素再按 JSON 字符串解码的接收方，现在收到的是对象，需要修改。
+  - **迁移指南**：无需修改配置。如果接收方会把数组的每个元素从字符串解码，请改为直接使用该元素。
+
+### Cassandra：NULL 单元格保持为 NULL
+
+- **影响范围**：使用 Cassandra Source 读取 NULL 单元格，或使用 Cassandra Sink 写入 NULL 值的作业。
+- **行为变化**：Source 以前会把 NULL 的 `tinyint`、`smallint`、`int`、`bigint`、`float`、`double`、
+  `boolean` 读取为 `0` 或 `false`，把 NULL 的 `list`、`set`、`map` 读取为空集合；NULL 的 `decimal`、
+  `varint`、`uuid`、`timeuuid`、`inet`、`blob` 会导致作业失败。现在 Source 对以上类型都输出 NULL。Sink
+  现在把 NULL 值写为 NULL，并覆盖目标行该列已有的值；以前大多数类型会导致作业失败，NULL 的 `inet` 会被写为
+  `127.0.0.1`。主键列为 NULL 时，作业现在会失败并给出表名和列名；对于 `text`、`ascii`、`time` 或 `date` 主键，以前作业会成功但丢失数据行。为此，Sink 在启动时从驱动的 schema 元数据中读取目标表的主键，读取不到时作业失败。
+- **迁移方式**：无需修改配置。依赖 NULL 单元格读取为 `0`、`false` 或空集合的 Transform、Sink 和查询需要
+  改为处理 NULL；目标列声明为 `NOT NULL` 时，这些行现在会被拒绝。请在 Cassandra Sink 之前过滤掉主键为 NULL 的行。
+
+### Cassandra Sink：无法写入的行会导致作业失败
+
+- **影响范围**：使用 Cassandra Sink 的作业，`async_write` 取任意值。
+- **行为变化**：`async_write = true`（默认值）时，被 Cassandra 拒绝或超时的写入以前只会记录日志，作业会在缺少该行的情况下
+  正常结束。`async_write = false` 时，为下一批缓冲的行以前要等下一次 checkpoint 完成后才发送，因此此时的失败会让作业从该
+  checkpoint 恢复并跳过这些行。现在 Sink 在每次 checkpoint、每写入 `batch_size` 行以及关闭时，都会写入缓冲的行并等待正在进行的
+  写入完成；无法写入的行会使作业失败，错误码为 `CASSANDRA-07`，并给出表名和 Cassandra 返回的错误。
+- **迁移方式**：无需修改配置。以前在丢失数据行的情况下仍成功结束的作业，现在会失败；请修正被 Cassandra 拒绝的行或表，例如超过其
+  mutation 大小上限的值。恢复后的作业可能会再次写入上次 checkpoint 之后的行。
+
+### Doris Source：`case_sensitive = false` 现在会将单表 `database`/`table` 转为小写
+
+- **行为变更：单表 Doris Source 配置 `case_sensitive = false` 时，`database` 与 `table` 名称按小写解析**
+  - **描述**：`case_sensitive` 选项自 2.3.11 起就已存在于 Doris Source，但小写转换作用在一个随后被丢弃的中间对象上，该选项从未生效，配置中的原始大小写会原样进入 query-plan 请求。现在转换作用于 Source 实际使用的表配置。该选项只影响通过 `database` 和 `table` 配置的单表；`table_list` 条目与默认值（`true`）行为不变。
+  - **影响**：配置 `case_sensitive = false` 且名称含大写的作业，现在会把 `TestDB.TestTable` 解析为 `testdb.testtable`。在名称匹配区分大小写的集群上，这会选中另一个对象，或导致查找失败。早期版本保存的 checkpoint 中也可能持有原始大小写名称的 split：恢复到如今按小写名称索引表的 Source 时，Reader 会报 `the table 'TestDB.TestTable' cannot be found in table_list of job configuration` 而失败，而不是读取该 split。
+  - **迁移指南**：要保持历史拼写，请设置 `case_sensitive = true` 或删除该选项（默认值为 `true`）。要继续使用 `case_sensitive = false`，请在升级后从新的 checkpoint 启动作业，而不要恢复旧的 checkpoint；已保存的 split 不会被改写，因此旧的混大小写 checkpoint 无法服务于标识符已变为小写的作业。
+
 ### Lance Sink：BIGINT 列创建为 int64
 
 - **行为变更：Lance Sink 创建的数据集中，`BIGINT` 列为 Arrow `int64`**
@@ -21,12 +100,37 @@
 `LOG` 和 `ROUTE` 行级错误处理策略无法恢复初始化失败，因为此时尚未处理任何记录。
 初始化成功时的行为、配置项和 checkpoint 格式保持不变。
 
+### Databend：BINARY 和 VARBINARY 列按字节读取和写入
+
+- **行为变更：Databend 的 `BINARY` 或 `VARBINARY` 列在作业中的类型为 `BYTES`，Sink 按字节写入 `BYTES` 值**
+  - **描述**：`DatabendCatalog` 此前把 `BINARY` 和 `VARBINARY` 列映射为 `TINYINT`，而 Source 传递的是 databend-jdbc 0.3.7 为这些列返回的十六进制文本，例如 `00FF10`。现在该列为 `BYTES`，Source 会把该文本解码为字节。Sink 此前用 `setObject` 绑定 `BYTES` 值，驱动会按原始字节发送，`BINARY` 列再把它当作十六进制解析：除非这些字节恰好是偶数个十六进制字符，否则写入会以 `Illegal hex string` 失败；而在那种情况下会被存为其他字节（文本 `CAFE` 的四个字节变成两个字节 `CA FE`）。现在 Sink 写入该值的十六进制文本。
+  - **影响**：读取 Databend `BINARY` 或 `VARBINARY` 列的作业现在输出 `byte[]` 值，而不是 `TINYINT` 字段中的十六进制字符串。SeaTunnel 通过 `schema_save_mode` 从这类数据源创建的 Sink 表会得到字节类型的列（在 Databend 中为 `VARBINARY`），而不是 `TINYINT` 列。Sink 会把空字节数组写为 `NULL`，因为驱动的批量写入会把空值加载为 `NULL`。CDC 模式不受影响。当服务端设置 `binary_output_format` 不是 `hex` 时，读取这类列的作业现在会在读取任何数据行之前报错停止。在非 CDC 模式下，如果 Sink 的 `url` 中 `binary_format` 不是 `hex`，写入 `BYTES` 值的作业现在会在启动时停止。
+  - **迁移指南**：服务端设置 `binary_output_format` 为默认值 `hex` 时无需修改配置。如果作业因该设置为其他值而停止，请在 `url` 中加入 `session_settings=binary_output_format=hex`。如果 Sink 作业因 `binary_format` 而停止，请从 `url` 中移除它或将其设置为 `hex`。如果下游步骤需要十六进制文本，请显式转换这些字节。早期运行中已创建为 `TINYINT` 列的 Sink 表会保留原有类型。早期版本从恰好是十六进制字符的字节写入的数据行存储的是其他字节，请从数据源重新写入。
+
 ### Databend Source：DECIMAL 列按 DECIMAL 读取，而不再是 STRING
 
 - **行为变更：Databend 的 `DECIMAL(p, s)` 列在作业中的类型为 `DECIMAL(p, s)`**
   - **描述**：Databend Source 的所有列类型都来自 `DatabendCatalog`。Catalog 此前用驱动上报的类型名（例如 `decimal(10, 2)`）与不带参数的 `DECIMAL` 比较，因此所有 decimal 列都回退为 `STRING`，其值按文本读取。现在该列会按其自身的 precision 和 scale 映射为 `DECIMAL`。在默认语言环境为土耳其语或阿塞拜疆语的工作节点上，`TINYINT`、`SMALLINT`、`INT`、`BIGINT`、`TIMESTAMP` 和 `BINARY` 列此前也会回退为 `STRING`，现在同样得到对应的映射类型。
   - **影响**：读取 Databend `DECIMAL` 列的作业现在输出 decimal 值。SeaTunnel 通过 `schema_save_mode` 创建的 Sink 表会得到 decimal 列而不是字符串列，原本期望字符串的 Transform 或 Sink 现在会收到 decimal。
   - **迁移指南**：无需修改配置。如果下游步骤需要文本，请显式转换该列，例如在 SQL Transform 中使用 `CAST(price AS STRING)`。早期运行中已创建为字符串列的 Sink 表会保留原有类型。
+
+### Databend Sink：应用主键最新的 CDC 事件
+
+- **影响范围**：CDC 模式（设置了 `conflict_key`）下的 Databend Sink。
+- **行为变化**：以前如果 INSERT 事件的主键已存在于目标表，该事件会被忽略，目标行保留旧值。现在它会像更新事件一样覆盖该行。
+  这也包括 `enable_delete = false` 丢弃 DELETE 后的重新插入，以及在已有表上重新运行快照。当同一 writer 中同一主键的多个事件进入
+  同一次合并时，现在最新事件生效；以前同一毫秒内的事件可能使该行保留旧值，或删除已重新插入的行。合并按 `add_time` 对事件排序，
+  writer 从自己的时钟按 JVM 的本地时区取得该值。夏令时结束时，本地时间会重复一个小时，因此在这一小时内，同一主键的事件仍可能
+  在同一次合并中输给更早的事件。这个限制并非新引入；使用没有夏令时的 JVM 时区（例如 UTC）时不存在该问题。来自不同 writer 的
+  同一主键事件只按各自 worker 的时钟排序。
+- **迁移方式**：无需修改配置。依赖 INSERT 不改变已有行的作业，需要在 Sink 之前过滤这些事件。
+
+### JDBC Source：可空的键列不再被选为分片键
+
+- **行为变化：自动选择分片键时跳过可空列**
+  - **描述**：未配置 `partition_column` 时，JDBC Source 依次从主键和唯一索引中选择分片键。范围和哈希分片条件都不会匹配 NULL（CockroachDB 的哈希分片除外），而唯一索引可以包含 NULL 值，因此当选中可空的键列并按其分片时，该列为 NULL 的行不会被任何分片读取，作业也不会报错。现在自动选择会跳过可空的主键列和唯一键列，与 CDC Source 的做法一致，并为每个被跳过的列输出一条 WARN 日志。
+  - **影响**：之前按可空主键列或唯一键列分片的表，现在会按下一个 NOT NULL 的键列分片；如果没有这样的列，则作为一个分片读取。这样表中的所有行都会被读取，回退为单个分片时并行度会降低。按 NOT NULL 主键或唯一键列分片的表、未配置 `partition_column` 的 `query` 数据源，以及配置了 `partition_column` 的作业不受影响。从 checkpoint 恢复的作业会保留已生成的分片，此变化只作用于恢复后才分片的表。
+  - **迁移指南**：无需修改配置。如需重新并行读取这类表，请将该键列声明为 `NOT NULL`，或将 `partition_column` 设置为不含 NULL 值的列。如果下游表由受影响的作业写入，请重新加载以补齐被跳过的行。
 
 ### JDBC Sink：未提交数据丢失后拒绝提交
 
@@ -39,6 +143,27 @@
   因为仅重试提交无法重放已回滚的事务。此前这些路径可能在记录缺失时仍完成 checkpoint。
 - **升级说明**：无需迁移配置或 checkpoint 格式。受影响的作业可能由批次原地重试或忽略行级错误继续运行，
   转为失败恢复。自动提交连接、未开启 checkpoint 的作业和 XA Writer 保持原有行为。
+
+### JDBC Sink：行级错误只上报 batch 中出错的行
+
+- **影响范围**：配置了 `sink_error_handler`（或全局 `error_handler`）、使用手动提交连接（`auto_commit = false`，
+  或始终使用手动提交的 Oracle）的非 XA JDBC Sink，且 JDBC 驱动支持 savepoint 或未开启 checkpoint。
+- **行为变化**：当一个 batch 因行级错误（`22` 或 `23` 类 SQLState）失败时，Sink 会回滚该 batch，并逐条重新写入
+  其中的记录。只有单独写入时仍然失败的记录会交给错误处理器，batch 中的其它记录会写入目标表。此前失败 batch 中的
+  所有记录都会交给错误处理器，且都不会被写入。开启 checkpoint 时，在已 flush 两个或更多 batch 之后，回滚到最新
+  savepoint 现在能够成功；此前可能因 "no such savepoint" 失败（例如 SQLite 和 PostgreSQL），行级错误会导致作业失败。
+  在多表 Sink 中，共用一个连接的多张表现在也共用这个 savepoint，因此在另一张表移动 savepoint 或提交事务之后，
+  行级错误仍能被正常处理，并且回滚不会再丢弃另一张表已 flush 的 batch。
+- **升级说明**：无需修改配置。错误表和日志现在只包含出错的记录，因此此前从错误表中补写失败 batch 合法记录的流程
+  不再需要。自动提交连接、开启 checkpoint 但驱动不支持 savepoint 的情况、只有一条记录的 batch，以及未配置错误处理器的
+  作业保持原有行为。
+
+### GraphQL 连接器：响应中带有 GraphQL errors 时作业会失败
+
+- **行为变更：服务端报告错误时，GraphQL Sink 和 GraphQL Source 的 HTTP 查询模式会失败**
+  - **描述**：GraphQL 服务通常用 HTTP 200 加 `errors` 数组来表示查询或 mutation 被拒绝。Sink 此前只检查状态码，状态码不是 200 时也只记录日志，因此被拒绝的 mutation 会被丢弃，作业照常结束。Source 会把这样的响应当作数据读取，因此被拒绝的查询不会产生任何行。现在两者都会失败，并在错误信息中带上服务端返回的错误；状态码不是 200 时 Sink 也会失败。日期和时间字段现在以 ISO 8601 字符串发送；此前在 Java 11 上会被发送为嵌套的 JSON 对象，在 Java 17 上写入会失败。未配置 `variables` 时，现在发送空对象，而不是服务端会拒绝的字符串 `"{}"`；此前未配置 `variables` 的 Sink 每一行都会失败。
+  - **影响**：请求被服务端拒绝的作业现在会失败，而不是在缺少数据的情况下正常结束。这也包括同时带有 `data` 和非空 `errors` 数组的 Source 响应：此前会被读取为数据行，出错的字段为 `null`；现在作业会失败，且没有选项可以恢复以前的行为。在流式 HTTP 查询模式下，只要有一次轮询的响应带有错误，任务现在就会失败；此前这次轮询不产生数据，轮询继续进行。订阅模式不受影响。
+  - **迁移指南**：无需修改配置。如果作业开始失败，请根据错误信息查看服务端拒绝的内容，并修正查询、mutation、变量类型或服务端的权限。例如，对于 PostgreSQL 的 `double precision` 列，Hasura 期望的类型是 `float8` 而不是 `Float`。
 
 ### Lance Sink：TIMESTAMP 值保留微秒
 
@@ -121,12 +246,39 @@ MySQL JDBC Sink 现在直接绑定 SeaTunnel `TIMESTAMP`（`LocalDateTime`），
   - **影响**：这类列的源类型会变化，例如从 `NVARCHAR(20)` 变为 `NVARCHAR(10)`；Sink 自动建表使用的列长度变为原来的 1/2（GB18030）或 1/4（UTF-8），例如 `NVARCHAR(10)` 写入 MySQL Sink 时建为 `VARCHAR(40)`，而不是 `VARCHAR(80)`。由于长度按字符计算，新列仍能容纳源列的所有值。下游已存在的表不会被修改。`CHAR`、`VARCHAR`、`VARCHAR2` 和 `NCHAR` 列不受影响。
   - **迁移指南**：无需修改。如果作业依赖原来较宽的自动建表列（例如还要从其他数据源向同一张表写入更长的值），请自行创建 Sink 表。
 
+### Iceberg Sink：有序发布与检查点重放
+
+- **描述**：格式版本 2 和 3 的 upsert 或 CDC 作业中，schema 变更或 `flush_row_size` 触发写入器轮换时，同一 checkpoint 可能按顺序提交为多个快照，使后续的 equality delete 能作用于先前写入代。普通提交和恢复提交都会在配置的分支上检查文件发布情况。没有指纹的旧快照通过匹配的 manifest 验证文件标识，检查点号和分组序号本身不能证明文件已发布。
+- **影响**：读取端可能只看到拆分 checkpoint 的一个前缀。纯追加仍只使用一个快照。检查点号被重复使用时，新提交也可能读取旧 manifest。仅部分文件匹配或读取 manifest 出错时，提交失败，并报告表、分支和检查点。
+- **迁移指南**：在不再需要从该检查点恢复之前，保留相关快照、manifest 和待提交的数据及删除文件。出现部分匹配错误时，重试前先核对报告分支和检查点上的快照与待提交文件。请从发布证据完整的检查点恢复，或在重启前完成目标表的数据核对。不要通过删除匹配的快照或手工重放部分文件绕过检查。Zeta 和 Flink 1.20 可将恢复的 committable 传给发布检查，Flink 1.13 和 1.15 会丢弃它们。详见 Iceberg Sink 重放说明。
+
 ### File Sink：XML 应用 `date_format`、`datetime_format` 和 `time_format`
 
 - **行为变更：文件类 Sink 的 XML 写入器按配置的格式输出 DATE、TIME 和 TIMESTAMP**
   - **描述**：使用 `file_format_type = "xml"` 时，此前 DATE、TIME 和 TIMESTAMP 直接用 Java `toString()` 写出，忽略 `date_format`、`datetime_format` 和 `time_format`。时间戳会写成 `2026-01-02T10:13:45.123`，秒为 0 时写成 `2026-01-02T10:13`，同一个文件里可能混有多种格式，无法用同一个 `datetime_format` 读回。现在会按配置的格式输出，与 CSV、Text、Excel 写入器一致。
   - **影响**：使用默认配置时，时间戳写成 `yyyy-MM-dd HH:mm:ss`（`T` 改为空格，丢弃小数秒），时间写成 `HH:mm:ss`。依赖原 ISO 格式的下游需要调整。
   - **迁移指南**：如需保留 ISO 格式，请在 Sink 上配置 `datetime_format`，例如 `YYYY_MM_DD_HH_MM_SS_ISO8601`（`yyyy-MM-dd'T'HH:mm:ss`），或使用 `YYYY_MM_DD_HH_MM_SS_SSS_ISO8601`（`yyyy-MM-dd'T'HH:mm:ss.SSS`）保留毫秒，并在读取时为 Source 配置对应的 `datetime_format`。
+
+### 条件选项规则按 AND 优先于 OR 的顺序求值
+
+SeaTunnel 使用 `Condition` 校验条件选项规则，并通过 Zeta REST API 和元数据导出 CLI 描述这些规则。3.1.0 中已废弃的 `Expression` 类及相关公共构造器、工厂方法、getter 和校验方法仍可供已有插件 jar 调用。
+
+升级后，运行时会将旧表达式展开为一条条件链，按 AND 优先于 OR 的顺序求值。这个变化也适用于已编译的插件。例如，3.1.0 将 `A.and(B).or(C)` 求值为 `A && (B || C)`，现在则是 `(A && B) || C`。当 A、B 为假且 C 为真时，现在会触发必填校验。多个旧表达式节点内部的分组边界也会被展开。如果规则依赖原有分组，请明确改写，例如将 `A && (B || C)` 写成 `(A && B) || (A && C)`。
+
+新规则可使用 `conditional(trigger, requiredOptions...)` 添加条件必填项，或使用 `conditionalRule(trigger, nestedRule)` 添加嵌套规则。先声明触发条件引用的选项，再通过 `getCondition()` 读取触发条件。旧的 `getExpression()` 返回独立副本。每个 OR 分支对应一个外层节点，分支内的 AND 条件保存在该节点中。如需修改规则，请使用新的触发条件重新构建。
+
+```java
+Condition<?> trigger = Condition.of(MODE, "snapshot").or(REPLAY, true);
+OptionRule rule = OptionRule.builder()
+        .optional(MODE, REPLAY)
+        .conditional(trigger, START_TIME)
+        .conditionalRule(trigger, OptionRule.builder().bundled(USERNAME, PASSWORD).build())
+        .build();
+```
+
+依赖校验报错或导出元数据的工具，请按 AND 优先于 OR 的规则解读表达式文本。遍历条件规则导出的触发条件树时，请读取表达式节点上的 `operator` 和 `next`。每个节点的 `condition` 描述一个谓词。
+
+`Condition.equals` 和 `hashCode` 会计入每个节点的 `ConditionExtension`。如果工厂要求等价规则比较相等，可以复用扩展实例，或为扩展实现按值比较的 `equals` 和 `hashCode`。
 
 ### 原生 CLI 帮助退出码
 
@@ -146,6 +298,12 @@ MySQL JDBC Sink 现在直接绑定 SeaTunnel `TIMESTAMP`（`LocalDateTime`），
 - **行为变更**：使用 `decoding.plugin.name = "pgoutput"` 的流式作业会从源表结构中排除 PostgreSQL 发布未发布的列，包括 PostgreSQL 18 之前的生成列、虚拟生成列以及发布列列表中省略的列。仅快照作业和其他解码插件不受影响。
 - **影响**：下次启动或恢复作业时，快照和自动创建的目标表将不再包含未发布的非主键列。依赖这些列的现有目标表和下游使用方可能需要调整表结构或字段映射；此前流式更新可能将这些列写为 NULL，或因表结构不匹配而失败。如果必需的主键未发布（包括仅发布 INSERT 的发布），作业现在会在启动时失败，而不是保留该列并在流式同步中输出 NULL 主键。
 - **迁移指南**：升级前检查发布配置及下游表结构。在 PostgreSQL 18 中，设置 `publish_generated_columns = stored` 的发布可以保留存储生成列；虚拟生成列仍不会发布。使用发布列列表时，请加入所有必需主键列（包括 `table-names-config.primaryKeys` 配置的主键）和其他必需列。发布 UPDATE/DELETE 时，PostgreSQL 还要求包含副本标识列。请调整目标表结构和下游映射，移除其他未发布的列；没有显式列列表的发布仍遵循生成列规则。
+
+### PostgreSQL CDC：新增用户自定义枚举和范围类型列
+
+- **行为变更**：使用 `decoding.plugin.name = "pgoutput"` 并开启 Schema 变更时，用户自定义枚举、范围或多范围类型的新增列，类型名改为 `format_type(oid, NULL)` 的结果：需要时加引号，类型所在 schema 不在源连接 `search_path` 中时带上 schema。此前下游收到的是不带引号和 schema 的 `pg_type.typname`。
+- **影响**：PostgreSQL JDBC Sink 现在执行的是类似 `ALTER TABLE ... ADD c inv.mood` 的语句，而不是 `ADD c mood`。如果 Sink 此前把不带 schema 的类型名解析为另一个 schema 中的同名类型，现在会在 Sink 端失败。如果无法从源端 `pg_type` 读取列类型名，作业会以 `POSTGRES-05` 失败。
+- **迁移指南**：升级前，请在 Sink 数据库中按源端相同的 schema 创建新增列用到的用户自定义类型。
 
 ### Markdown File Source 的 `child_ids` 数组
 
@@ -273,6 +431,22 @@ Zeta SQL ARRAY 函数现在将 TINYINT 元素声明为 `ARRAY<TINYINT>`，与实
     例如 `COALESCE(decimal_col, bigint_col)`。但重排并非等价替换：当两个参数都非空时，
     返回哪一个也会随之改变。
 
+### DuckDB 时间戳 Source 值
+
+DuckDB 的 `TIMESTAMP_S`、`TIMESTAMP_MS` 和 `TIMESTAMP_NS` Source 值现在映射为 SeaTunnel `TIMESTAMP`，不再回退为 `STRING`。四种时间戳类型均上报其原生小数秒精度（`TIMESTAMP` 6、`TIMESTAMP_S` 0、`TIMESTAMP_MS` 3、`TIMESTAMP_NS` 9）。MySQL 自动建表会使用该精度，最多保留 6 位小数，因此 `TIMESTAMP_NS` 源列会生成 `DATETIME(6)`，无法保留源值的全部 9 位小数。升级时请检查下游 schema，并移除此前为这些值额外应用的时区补偿。
+
+DuckDB Sink 自动建表时，精度为 0、3、6、9 的 SeaTunnel `TIMESTAMP` 列分别生成 `TIMESTAMP_S`、`TIMESTAMP_MS`、`TIMESTAMP`、`TIMESTAMP_NS`。中间的正数精度使用下一个更宽的原生精度；未指定精度时保留默认的 `TIMESTAMP` 映射。显式精度 0 表示整秒：这类列此前自动生成为微秒精度的 `TIMESTAMP`，现在改为 `TIMESTAMP_S`。已有目标表不会自动迁移；依赖小数秒之前，请检查源列声明的精度和目标列类型。
+
+写入器将本地 `TIMESTAMP` 值按时间戳文本绑定，保留 `LocalDateTime` 的原始时刻及目标列支持的小数位数。这避免了测试所用 DuckDB JDBC 驱动（1.3.1.0）的类型化时间戳绑定对夏令时缺失区间、公历切换日期产生偏移，以及丢失微秒以下小数位的问题。SQL `NULL` 仍写为 `NULL`，其他数据类型保留原有 JDBC 绑定方式。
+
+标准 DuckDB `TIMESTAMP` Source 现在上报精度 6，因此自动建表语句可显式声明小数秒精度，例如 MySQL `DATETIME(6)`、PostgreSQL `timestamp(6)`、SQL Server `DATETIME2(6)` 和 Oracle `TIMESTAMP(6)`，而不再依赖目标数据库的默认精度。对于精度 0，当前 MySQL、PostgreSQL、SQL Server 和 Oracle 转换器会省略精度参数；这是连接器的映射策略，并非这些数据库不支持精度 0。已有目标表不会自动调整，升级时请检查生成的 DDL 和现有列定义。
+
+标准 `TIMESTAMP` 以 `LocalDateTime` 读取，避免 JVM 时区和公历切换日期的规范化。对于 SeaTunnel 测试使用的 DuckDB JDBC 版本（1.3.1.0），三种时间戳别名会协调 UTC Calendar 与普通时间戳接口的读取结果，以保留夏令时切换前后的原始时刻；仅当 UTC 结果落在 JVM 默认时区春季跳时产生的缺失时刻内时，才优先采用该结果。1970-01-01 之前的别名值保留原有时间戳接口的行为：落在 JVM 默认时区春季跳时缺失区间内的 1970 年之前时刻仍会被顺移，公历切换之前的日期仍会偏移。这部分 1970 年之前的别名值属于延后处理项，不在上面的写入器改动范围内，该改动只影响写入。`table_path`、`table_list` 和 `query` 三种读取方式均适用。标准 `TIMESTAMP` 的读取错误会被报出，不再静默降级为有损的读取。
+
+历史别名日期、1970 年之前带小数秒的值和 `infinity` 仍受驱动限制，类型化读取也不能保证这些边界值无损。在测试使用的驱动中，`getString` 返回的是 `java.sql.Timestamp` 渲染的文本，因此读取文本再解析也无法恢复原始值。
+
+如果在 Source 查询中将时间戳投影为字符串，并在下游保持 `STRING` 类型，请先验证该转换在所用 DuckDB 版本上的结果。测试使用的引擎 v1.3.1 对 `TIMESTAMP_NS` 执行 `CAST(... AS VARCHAR)` 时，可能将小数部分的前导零输出为 NUL 字节；例如 `2024-06-15 12:34:56.000000001` 会在 `001` 前输出 6 个 NUL 字节。不能假定该转换无损。
+
 ### DuckDB BIT 和 ENUM 自动建表
 
 - Catalog 未提供长度时，标量 `BIT` 和 `ENUM` 列现在保留未指定的 STRING 长度，不再使用原来的 1/255 回退值。
@@ -282,6 +456,18 @@ Zeta SQL ARRAY 函数现在将 TINYINT 元素声明为 `ARRAY<TINYINT>`，与实
   使用完整列值的主键。请提前创建目标表，为主键显式选择能够容纳源数据且符合 MySQL 索引限制的有界类型，
   并使用 `schema_save_mode = "ERROR_WHEN_SCHEMA_NOT_EXIST"` 保留该表结构。不要对手动定义的目标表使用
   `RECREATE_SCHEMA`。任意指定索引前缀长度可能拒绝前缀相同但完整值不同的源主键，因此无法保持原有主键语义。
+
+### 作业事件 HTTP 上报
+
+- **行为变更：不再跟随 HTTP 重定向**
+  - **影响范围**：Zeta 作业事件 HTTP 上报（`JobEventHttpReportHandler`）。
+  - **变更说明**：重定向响应被视为上报失败，不再将请求转发到其他地址，避免转发配置的请求头，也避免重定向将事件 POST 请求改为 GET 请求。
+  - **升级指南**：直接配置最终的事件上报 URL，确保该地址接受 POST 请求并返回成功的 2xx 响应。配置项名称不变。
+
+- **行为变更：HTTPS 事件上报要求 TLS 1.2 或更高版本**
+  - **影响范围**：Zeta 作业事件 HTTP 上报（`JobEventHttpReportHandler`）。
+  - **变更说明**：升级后的 HTTP 客户端保留更强的默认 TLS 策略，支持 TLS 1.2 和 TLS 1.3，不再兼容旧客户端支持的 TLS 1.0/1.1。仅支持 TLS 1.0 或 TLS 1.1 的端点将无法接收 HTTPS 事件上报。普通 HTTP 端点不受此 TLS 变更影响。
+  - **升级指南**：升级 HTTPS 收集器或网关以支持 TLS 1.2 或 TLS 1.3，并使用 SeaTunnel JVM 支持的协议和密码套件。不要依赖旧版 TLS 回退；配置项名称不变。
 
 ### JsonPath 转换
 
@@ -526,6 +712,14 @@ Zeta SQL ARRAY 函数现在将 TINYINT 元素声明为 `ARRAY<TINYINT>`，与实
 
 ### 依赖升级
 
+### HTTP 二进制分片大小校验
+
+`format = binary` 的 `Http` Source 要求 `binary_chunk_size` 在 `1` 到
+`2147483647` 字节之间。此前非正数或溢出值可能被接收，随后读取失败或静默输出零字节；
+现在会在初始化时明确报错。请改为适合 Worker 堆内存的正数，或删除该配置以使用保持不变的
+10 MiB 默认值。此校验不影响 text/JSON Source 或缓冲式二进制收集器 API。
+
+
 ## 3.0.0
 
 ### MySQL CDC Schema-Change 解析
@@ -666,6 +860,14 @@ Zeta SQL ARRAY 函数现在将 TINYINT 元素声明为 `ARRAY<TINYINT>`，与实
   - **变更说明**：此前 XML 读取器使用默认的 dom4j `SAXReader` 解析用户提供的文件，DTD 处理和外部实体解析均保持 JAXP 默认行为。精心构造的 `DOCTYPE`/外部实体载荷可能导致 worker 节点本地文件泄露、SSRF 式请求，或通过实体展开（"billion laughs"）耗尽内存。现在 `XmlReadStrategy` 的所有解析都会经过加固后的 reader：启用 JAXP 安全处理特性、彻底拒绝任何 `<!DOCTYPE ...>` 声明、禁用外部通用/参数实体及外部 DTD 加载，并额外安装一个拒绝一切解析请求的 `EntityResolver` 作为与具体解析器实现无关的兜底防护。
   - **影响**：此前仅因携带 `<!DOCTYPE ...>` 声明才能被解析的 XML 文件——即使该声明是不引用任何外部 `SYSTEM`/`PUBLIC` 资源的良性声明——现在会以 `FileConnectorException(FILE_READ_FAILED)` 失败。该行为没有配置项可以恢复为旧版本的处理方式。
   - **迁移指南**：在使用 SeaTunnel 读取前，移除 XML 文件中的 `DOCTYPE` 声明，或对文件做预处理/重新导出。不带 `DOCTYPE` 声明的合法 XML 文件不受影响。(#11250)
+
+### CDC 连接器变更
+
+- **弃用说明：兼容窗口结束后将拒绝继承的 CDC Sink schema change no-op**
+  - **影响范围**：`schema-changes.enabled = true` 且 Sink writer 未实现 `SupportSchemaEvolutionSinkWriter` 的 CDC 作业
+  - **变更说明**：在 `evolve` 模式下，两个受支持的 Flink sink 路径优先使用 `SupportSchemaEvolutionSinkWriter`，并在调用显式覆写的 deprecated `SinkWriter.applySchemaChange` 时记录告警。在一个版本的兼容窗口内，继承默认 no-op 的 writer 也会记录告警并丢弃事件；该兜底将在下一个版本移除。(#11162)
+  - **影响**：仅继承 deprecated no-op 的现有 CDC 作业在兼容窗口内仍能运行，但 Sink schema 不会演进；兼容兜底移除后此类作业会失败。
+  - **迁移指南**：实现幂等的 `SupportSchemaEvolutionSinkWriter` 以完成端到端 schema evolution。也可以关闭 `schema-changes.enabled`，或排除 Sink 不应接收的事件类型。`schema-changes.behavior = ignore` 只适用于纯注释变更，不能屏蔽行结构变更。
 
 ### 转换变更
 

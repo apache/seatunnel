@@ -82,6 +82,12 @@ Databend sink 内部通过 stage attachment 实现数据的批量导入。
 
 ## 数据类型映射
 
+列实际使用的映射取决于目标表是如何产生的。建表（save mode）与 CDC Schema 变更 DDL 使用的是两套不同的转换器，二者并不完全一致。
+
+### Schema 变更 DDL（CDC）
+
+对于 CDC 的 `ADD COLUMN` / `MODIFY COLUMN` 事件，连接器通过 `SchemaChangeManager` 生成 DDL，其中列类型由 `DatabendTypeConverter` 转换：
+
 | SeaTunnel 数据类型 | Databend 数据类型 |
 |-----------------|---------------|
 | BOOLEAN | BOOLEAN |
@@ -95,8 +101,22 @@ Databend sink 内部通过 stage attachment 实现数据的批量导入。
 | STRING | STRING |
 | BYTES | VARBINARY |
 | DATE | DATE |
-| TIME | TIME |
+| TIME | STRING |
 | TIMESTAMP | TIMESTAMP |
+| ARRAY | ARRAY(STRING) |
+| MAP | MAP(STRING, STRING) |
+| ROW | STRING |
+| NULL | NULL |
+
+### 建表（Save Mode）
+
+当 `schema_save_mode` 创建目标表时，`DatabendCatalog.buildCreateTableSql` 使用的是另一套转换，与上表存在差异：`STRING` 映射为 `VARCHAR`，`TIME` 映射为 `TIME`，并且不支持 `ARRAY`、`MAP`、`ROW`、`NULL` 类型（建表时会因数据类型不支持而失败）。
+
+### BYTES 值
+
+`BYTES` 值以十六进制文本写入，因为 databend-jdbc 会把字节数组参数按原始字节发送，而 `BINARY` 列会把它当作十六进制解析。空字节数组会被存为 `NULL`：驱动的批量写入会把空值加载为 `NULL`。在 CDC 模式下，数据行会先写入 JSON 暂存表，`BYTES` 值在其中以 Base64 文本写入。
+
+驱动按 `url` 中的 `binary_format` 加载该十六进制文本，除非 `url` 另行设置，否则为十六进制。如果设置为其他值（例如 `binary_format=base64`），十六进制文本会被存为其他字节，因此在非 CDC 模式下写入 `BYTES` 值的作业会在启动时报错停止。请从 `url` 中移除 `binary_format`，或将其设置为 `hex`。服务端设置 `binary_input_format` 和 `binary_output_format` 不影响这一写入。
 
 ## 任务示例
 
@@ -168,6 +188,9 @@ sink {
 
 `conflict_key` 用来指定合并更新/删除事件的主键列。只有当 DELETE 事件需要删除
 Databend 中的数据时，才需要设置 `enable_delete = true`。
+如果主键已存在，INSERT 事件会像更新事件一样更新该行。
+当同一 writer 中同一主键的多个事件进入同一次合并时，最新事件生效。该顺序来自 writer 按 JVM 本地时区读取的时钟，
+因此在夏令时结束、本地时间重复的那一小时内，较早的事件仍可能生效；使用没有夏令时的时区（例如 UTC）可以避免这一点。
 如果不配置 `conflict_key`，sink 会按普通批量插入方式写入。
 
 下面的端到端示例将 CDC 行类型（`INSERT`、`UPDATE_BEFORE`、`UPDATE_AFTER`、`DELETE`）

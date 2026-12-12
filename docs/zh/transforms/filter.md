@@ -10,7 +10,7 @@
 
 ## 描述
 
-Filter 转换用于决定表中的哪些字段会传递给下一步。使用 `include_fields` 列出需要保留的字段，或使用 `exclude_fields` 列出需要删除的字段，二者必须设置其一。表名不会改变；只有当主键和约束键的所有列都仍然保留在输出中时，主键和约束键才会被保留。Filter 支持多表配置，参见 [多表配置](#多表配置)。
+Filter 转换用于决定表中的哪些字段会传递给下一步。使用 `include_fields` 列出需要保留的字段，或使用 `exclude_fields` 列出需要删除的字段。没有配置非空的 `table_transform` 列表时，转换级别必须设置其中一个；配置了表级条目时，可以省略转换级别规则，未匹配的表会原样透传。表名不会改变；只有当主键和约束键的所有列都仍然保留在输出中时，主键和约束键才会被保留。Filter 支持多表配置，参见 [多表配置](#多表配置)。
 
 ## 主要特性
 
@@ -26,13 +26,13 @@ Filter 转换用于决定表中的哪些字段会传递给下一步。使用 `in
 | include_fields    | Array&lt;String&gt; | 否    | -     | 需要保留的字段，其余字段将被删除。与 `exclude_fields` 互斥。                 |
 | exclude_fields    | Array&lt;String&gt; | 否    | -     | 需要删除的字段，其余字段将被保留。与 `include_fields` 互斥。                 |
 | table_match_regex | String        | 否    | `.*`  | 转换级别规则所适用的表路径的正则表达式。                                     |
-| table_transform   | Array&lt;Map&gt;    | 否    | -     | 针对单表的规则，参见 [多表转换](transform-multi-table.md)。             |
+| table_transform   | Array&lt;Map&gt;    | 否    | `[]`  | 针对单表的规则，参见 [多表转换](transform-multi-table.md)。             |
 | rule_match_mode   | String        | 否    | `FIRST_MATCH` | 当多个 `table_transform` 条目的 `table_path` 相同时，决定它们的匹配方式。 |
 | common options    | -             | 否    | -     | 转换插件的通用参数，参见 [Transform Plugin](common-options/common-options.md)。 |
 
 :::caution
 
-每条规则中，`include_fields` 和 `exclude_fields` 必须设置且只能设置其中一个。同时设置两个或都不设置，都属于配置错误。
+每条已配置的规则中，`include_fields` 和 `exclude_fields` 必须设置且只能设置其中一个。在同一条规则中同时设置两个或都不设置，属于配置错误。
 
 :::
 

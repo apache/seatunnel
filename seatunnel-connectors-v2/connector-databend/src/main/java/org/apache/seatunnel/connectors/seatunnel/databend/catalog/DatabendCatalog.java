@@ -33,6 +33,7 @@ import org.apache.seatunnel.api.table.catalog.exception.TableNotExistException;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.DecimalType;
 import org.apache.seatunnel.api.table.type.LocalTimeType;
+import org.apache.seatunnel.api.table.type.PrimitiveByteArrayType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.connectors.seatunnel.databend.config.DatabendOptions;
 import org.apache.seatunnel.connectors.seatunnel.databend.exception.DatabendConnectorErrorCode;
@@ -420,7 +421,14 @@ public class DatabendCatalog implements Catalog {
         return sb.toString();
     }
 
-    private String toDatabendTypeString(SeaTunnelDataType<?> dataType) {
+    /**
+     * Converts a SeaTunnel type to the Databend column type used in CREATE TABLE. Package private
+     * so the mapping can be asserted directly in unit tests.
+     *
+     * @param dataType the SeaTunnel type of the column
+     * @return the Databend column type
+     */
+    static String toDatabendTypeString(SeaTunnelDataType<?> dataType) {
         switch (dataType.getSqlType()) {
             case BOOLEAN:
                 return "BOOLEAN";
@@ -447,7 +455,9 @@ public class DatabendCatalog implements Catalog {
             case DATE:
                 return "DATE";
             case TIME:
-                return "TIME";
+                // Databend has no TIME type, so a CREATE TABLE naming TIME fails to parse. A time
+                // of day is stored as text, as DatabendTypeConverter does for schema changes.
+                return "STRING";
             case TIMESTAMP:
                 LocalTimeType timeType = (LocalTimeType) dataType;
                 return "TIMESTAMP";
@@ -515,7 +525,9 @@ public class DatabendCatalog implements Catalog {
                 return LocalTimeType.LOCAL_DATE_TIME_TYPE;
             case "VARBINARY":
             case "BINARY":
-                return BasicType.BYTE_TYPE;
+                // Databend reports both as "binary". They hold a byte sequence, not one TINYINT;
+                // DatabendUtil decodes the hex text the driver returns into the bytes.
+                return PrimitiveByteArrayType.INSTANCE;
             default:
                 log.warn("Unsupported Databend type: {}, fallback to STRING type", typeName);
                 return BasicType.STRING_TYPE;

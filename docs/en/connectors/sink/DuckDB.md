@@ -35,10 +35,10 @@ works against a local database file path (`jdbc:duckdb:/path/to/database.db`) or
 
 - [ ] [exactly-once](../../introduction/concepts/connector-v2-features.md)
 - [x] [cdc](../../introduction/concepts/connector-v2-features.md)
+- [x] [timer flush](../../introduction/concepts/connector-v2-features.md)
 
 > The generic JDBC sink implements exactly-once through XA transactions. The DuckDB JDBC driver does not
 > provide an XA datasource; do not set `is_exactly_once = true` for DuckDB.
-- [ ] [timer flush](../../introduction/concepts/connector-v2-features.md)
 
 ## Supported DataSource Info
 
@@ -66,6 +66,10 @@ works against a local database file path (`jdbc:duckdb:/path/to/database.db`) or
 | TIMESTAMP_TZ                                                        | TIMESTAMP WITH TIME ZONE  |
 | BYTES                                                               | BLOB                      |
 | ARRAY<br/>ROW<br/>MAP                                               | Not supported             |
+
+When the DuckDB sink creates a table, SeaTunnel `TIMESTAMP` columns with scales 0, 3, 6 and 9 become `TIMESTAMP_S`, `TIMESTAMP_MS`, `TIMESTAMP` and `TIMESTAMP_NS`, respectively. Intermediate positive scales use the next wider native precision; an unspecified scale retains the default `TIMESTAMP` mapping. An explicit scale 0 means whole seconds: automatic DDL now creates `TIMESTAMP_S` where it previously created a microsecond `TIMESTAMP`. Existing target tables are not migrated; check the declared source scale and target type before relying on fractional seconds.
+
+The writer binds local `TIMESTAMP` values as timestamp text, preserving the wall clock of `LocalDateTime` and every fractional digit the target column supports. This avoids the tested DuckDB JDBC driver (1.3.1.0) shifting DST-gap values and Gregorian-cutover dates through its typed timestamp binding, or dropping sub-microsecond digits. SQL `NULL` remains `NULL`; other data types retain their existing JDBC binding.
 
 DuckDB `TIME` values preserve microsecond precision when read or written through the JDBC connector. They represent a local time of day without a time zone.
 
@@ -101,7 +105,8 @@ DuckDB `TIME` values preserve microsecond precision when read or written through
 
 ### Tips
 
-> If partition_column is not set, it will run in single concurrency, and if partition_column is set, it will be executed  in parallel according to the concurrency of tasks.
+> Sink concurrency follows the job or pipeline parallelism. `partition_column` is a JDBC
+> source option for splitting reads; it does not control how the sink distributes writes.
 
 ## Task Example
 
@@ -116,7 +121,7 @@ env {
 source {
   FakeSource {
     parallelism = 1
-    row_num = 1000
+    row.num = 1000
     schema = {
       fields {
         id = "int"

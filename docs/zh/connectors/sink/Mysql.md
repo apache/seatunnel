@@ -49,8 +49,9 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 
 |                                                          Mysql 数据类型                                                          |                                                                 SeaTunnel 数据类型                                                                 |
 |-----------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------|
-| BIT(1)                                                                                                                            | BOOLEAN                                                                                                                                             |
-| TINYINT                                                                                                                           | TINYINT                                                                                                                                             |
+| BIT(1)                                                                                                                            | `int_type_narrowing` 为 `true`（默认）时为 BOOLEAN；否则为 BYTES                                                                                      |
+| TINYINT(1)                                                                                                                        | `int_type_narrowing` 为 `true`（默认）时为 BOOLEAN；否则为 BYTE                                                                                       |
+| TINYINT                                                                                                                           | BYTE                                                                                                                                                |
 | TINYINT UNSIGNED<br/>SMALLINT                                                                                                     | SMALLINT                                                                                                                                            |
 | SMALLINT UNSIGNED<br/>MEDIUMINT<br/>MEDIUMINT UNSIGNED<br/>INT<br/>INTEGER<br/>YEAR                                               | INT                                                                                                                                                 |
 | INT UNSIGNED<br/>INTEGER UNSIGNED<br/>BIGINT                                                                                      | BIGINT                                                                                                                                              |
@@ -65,7 +66,7 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 | TIME                                                                                                                              | TIME                                                                                                                                                |
 | DATETIME                                                                                                                          | TIMESTAMP                                                                                                                                           |
 | TIMESTAMP                                                                                                                         | TIMESTAMP_TZ                                                                                                                                        |
-| TINYBLOB<br/>MEDIUMBLOB<br/>BLOB<br/>LONGBLOB<br/>BINARY<br/>VARBINAR<br/>BIT(n)<br/>GEOMETRY                                     | BYTES                                                                                                                                               |
+| TINYBLOB<br/>MEDIUMBLOB<br/>BLOB<br/>LONGBLOB<br/>BINARY<br/>VARBINARY<br/>BIT(n)<br/>GEOMETRY                                    | BYTES                                                                                                                                               |
 | UNKNOWN                                                                                                                           | Not supported yet                                                                                                                                   |
 
 ## Sink 参数
@@ -101,7 +102,8 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 
 ### 提示
 
->如果未设置partition_column，它将以单并发运行，如果设置了partition_column，它将根据任务的并发性并行执行。
+> Sink 的写入并发度由作业或管道的并行度决定。`partition_column` 是 JDBC Source
+> 用于拆分读取的选项，不控制 Sink 的写入分配。
 
 ## 任务示例
 

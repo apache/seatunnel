@@ -52,8 +52,9 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 |--------------------------------------------------------------------------------------|---------------------|
 | INTEGER                                                                              | DECIMAL(38,0)       |
 | FLOAT                                                                                | DECIMAL(38, 18)     |
-| NUMBER(precision <= 9, scale == 0)                                                   | INT                 |
-| NUMBER(9 < precision <= 18, scale == 0)                                              | BIGINT              |
+| NUMBER(precision == 1, scale == 0)                                                   | `decimal_type_narrowing` 为 `true`（默认）时为 BOOLEAN；否则为 `DECIMAL(1, 0)` |
+| NUMBER(2 <= precision <= 9, scale == 0)                                              | `decimal_type_narrowing` 为 `true`（默认）时为 INT；否则为 `DECIMAL(precision, 0)` |
+| NUMBER(9 < precision <= 18, scale == 0)                                              | `decimal_type_narrowing` 为 `true`（默认）时为 BIGINT；否则为 `DECIMAL(precision, 0)` |
 | NUMBER(18 < precision < 38, scale == 0)                                              | DECIMAL(precision, 0) |
 | NUMBER(precision >= 38, scale == 0)                                                  | DECIMAL(38, 0)      |
 | NUMBER(scale > 0)                                                                    | DECIMAL(precision, min(scale, 18)) |
@@ -98,7 +99,8 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 
 ### 提示
 
->如果未设置partition_column，它将以单并发运行，如果设置了partition_column，它将根据任务的并发数并行执行。
+> Sink 的写入并发度由作业或管道的并行度决定。`partition_column` 是 JDBC Source
+> 用于拆分读取的选项，不控制 Sink 的写入分配。
 
 ## 任务示例
 
