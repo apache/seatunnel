@@ -351,7 +351,8 @@ class NebulaGraphSinkWriterTest {
         RecordingClient client = new RecordingClient();
         NebulaGraphSinkWriter writer =
                 new NebulaGraphSinkWriter(config(Collections.emptyMap()), ROW_TYPE, client);
-        NebulaGraphRuntimeSink.Writer jobWriter = new NebulaGraphRuntimeSink.Writer(writer);
+        NebulaGraphSink.RuntimeSink.Writer jobWriter =
+                new NebulaGraphSink.RuntimeSink.Writer(writer);
         jobWriter.write(row("first", "Alice", 30));
 
         jobWriter.abortPrepare();

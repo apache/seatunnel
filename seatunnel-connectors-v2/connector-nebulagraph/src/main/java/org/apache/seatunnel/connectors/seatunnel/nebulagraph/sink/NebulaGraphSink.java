@@ -18,6 +18,7 @@
 package org.apache.seatunnel.connectors.seatunnel.nebulagraph.sink;
 
 import org.apache.seatunnel.api.common.JobContext;
+import org.apache.seatunnel.api.sink.SeaTunnelSink;
 import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
@@ -30,6 +31,7 @@ import org.apache.seatunnel.connectors.seatunnel.nebulagraph.exception.NebulaGra
 import org.apache.seatunnel.connectors.seatunnel.nebulagraph.exception.NebulaGraphConnectorException;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.Optional;
 
 public class NebulaGraphSink extends AbstractSimpleSink<SeaTunnelRow, Void> {
@@ -76,5 +78,69 @@ public class NebulaGraphSink extends AbstractSimpleSink<SeaTunnelRow, Void> {
     @Override
     public Optional<CatalogTable> getWriteCatalogTable() {
         return Optional.of(catalogTable);
+    }
+
+    /** Shares the sink options while preserving the released concrete writer signature. */
+    static final class RuntimeSink implements SeaTunnelSink<SeaTunnelRow, Void, Void, Void> {
+
+        private static final long serialVersionUID = 1L;
+        private final NebulaGraphSink sink;
+
+        RuntimeSink(NebulaGraphSink sink) {
+            this.sink = sink;
+        }
+
+        @Override
+        public String getPluginName() {
+            return sink.getPluginName();
+        }
+
+        @Override
+        public Optional<CatalogTable> getWriteCatalogTable() {
+            return sink.getWriteCatalogTable();
+        }
+
+        @Override
+        public void setJobContext(JobContext jobContext) {
+            sink.setJobContext(jobContext);
+        }
+
+        @Override
+        public SinkWriter<SeaTunnelRow, Void, Void> createWriter(SinkWriter.Context context) {
+            return new Writer(sink.createNebulaWriter());
+        }
+
+        static final class Writer implements SinkWriter<SeaTunnelRow, Void, Void> {
+            private final NebulaGraphSinkWriter writer;
+
+            Writer(NebulaGraphSinkWriter writer) {
+                this.writer = writer;
+            }
+
+            @Override
+            public void write(SeaTunnelRow row) throws IOException {
+                writer.write(row);
+            }
+
+            @Override
+            public Optional<Void> prepareCommit() {
+                return writer.prepareCommit();
+            }
+
+            @Override
+            public void abortPrepare() {
+                try {
+                    writer.abort();
+                } catch (IOException e) {
+                    throw new UncheckedIOException(
+                            "Failed to close the NebulaGraph client after abort.", e);
+                }
+            }
+
+            @Override
+            public void close() throws IOException {
+                writer.close();
+            }
+        }
     }
 }
