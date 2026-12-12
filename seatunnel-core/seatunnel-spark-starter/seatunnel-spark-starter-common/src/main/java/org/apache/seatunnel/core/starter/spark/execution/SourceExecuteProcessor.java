@@ -27,8 +27,10 @@ import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.options.EnvCommonOptions;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
 import org.apache.seatunnel.api.source.SourceSplit;
+import org.apache.seatunnel.api.source.SupportSchemaEvolution;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.factory.FactoryUtil;
+import org.apache.seatunnel.api.table.schema.SchemaChangeType;
 import org.apache.seatunnel.common.Constants;
 import org.apache.seatunnel.common.constants.EngineType;
 import org.apache.seatunnel.common.constants.PluginType;
@@ -142,6 +144,13 @@ public class SourceExecuteProcessor extends SparkAbstractPluginExecuteProcessor<
 
             source._1().setJobContext(jobContext);
             ensureJobModeMatch(jobContext, source._1());
+            if (source._1() instanceof SupportSchemaEvolution
+                    && ((SupportSchemaEvolution) source._1())
+                            .supports()
+                            .contains(SchemaChangeType.CREATE_TABLE)) {
+                throw new IllegalArgumentException(
+                        "Spark does not support runtime CDC table registration (CREATE_TABLE).");
+            }
             sources.add(new SourceTableInfo(source._1(), source._2()));
         }
         sparkRuntimeEnvironment.registerPlugin(new ArrayList<>(jars));

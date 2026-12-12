@@ -20,13 +20,16 @@ package org.apache.seatunnel.connectors.cdc.debezium.row;
 import org.apache.seatunnel.api.event.EventType;
 import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.catalog.PrimaryKey;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.schema.event.AlterTableColumnEvent;
 import org.apache.seatunnel.api.table.schema.event.AlterTableColumnsEvent;
 import org.apache.seatunnel.api.table.schema.event.AlterTableCommentEvent;
+import org.apache.seatunnel.api.table.schema.event.CreateTableEvent;
 import org.apache.seatunnel.api.table.schema.event.RestoreTableSchemaEvent;
 import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
+import org.apache.seatunnel.api.table.schema.exception.SchemaEvolutionErrorCode;
 import org.apache.seatunnel.api.table.schema.exception.SchemaEvolutionException;
 import org.apache.seatunnel.api.table.schema.handler.TableSchemaChangeEventDispatcher;
 import org.apache.seatunnel.api.table.schema.handler.TableSchemaChangeEventHandler;
@@ -37,6 +40,7 @@ import org.apache.seatunnel.connectors.cdc.base.schema.SchemaChangeEventFilter;
 import org.apache.seatunnel.connectors.cdc.base.schema.SchemaChangeResolver;
 import org.apache.seatunnel.connectors.cdc.base.utils.SourceRecordUtils;
 import org.apache.seatunnel.connectors.cdc.debezium.AbstractDebeziumDeserializationSchema;
+import org.apache.seatunnel.connectors.cdc.debezium.ConnectTableChangeSerializer;
 import org.apache.seatunnel.connectors.cdc.debezium.DebeziumDeserializationConverterFactory;
 import org.apache.seatunnel.connectors.cdc.debezium.MetadataConverter;
 
@@ -46,12 +50,14 @@ import org.apache.kafka.connect.source.SourceRecord;
 
 import io.debezium.data.Envelope;
 import io.debezium.relational.TableId;
+import io.debezium.relational.history.TableChanges;
 import lombok.AccessLevel;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 import lombok.experimental.Accessors;
 import lombok.extern.slf4j.Slf4j;
 
+import java.io.Serializable;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -59,7 +65,10 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.apache.seatunnel.connectors.cdc.base.source.split.wartermark.WatermarkEvent.isSchemaChangeAfterWatermarkEvent;
 import static org.apache.seatunnel.connectors.cdc.base.source.split.wartermark.WatermarkEvent.isSchemaChangeBeforeWatermarkEvent;
@@ -72,6 +81,16 @@ import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.ch
 public final class SeaTunnelRowDebeziumDeserializeSchema
         extends AbstractDebeziumDeserializationSchema<SeaTunnelRow> {
     private static final long serialVersionUID = 1L;
+    private static final String RUNTIME_TABLE_MARKER = "seatunnel.cdc.binlog-created-table";
+    static final int MAX_RUNTIME_TABLES = 1000;
+
+    /**
+     * Identifies binlog-admitted tables even when savepoint planning includes them in the catalog.
+     */
+    public static boolean isRuntimeTable(CatalogTable table) {
+        return "true".equals(table.getOptions().get(RUNTIME_TABLE_MARKER));
+    }
+
     private static final String DEFAULT_TABLE_NAME_KEY = null;
 
     private final MetadataConverter[] metadataConverters;
@@ -80,9 +99,36 @@ public final class SeaTunnelRowDebeziumDeserializeSchema
     private final SchemaChangeResolver schemaChangeResolver;
     private final SchemaChangeEventFilter schemaChangeEventFilter;
     private final TableSchemaChangeEventHandler tableSchemaChangeHandler;
+
+    /**
+     * Whether CREATE TABLE records from the binlog should register tables that were not known when
+     * the reader was initialized.
+     */
+    private final boolean scanBinlogNewlyAddedTableEnabled;
+
+    /**
+     * Converts Debezium table metadata from a schema change record to a SeaTunnel catalog table.
+     */
+    private final TableChangeCatalogTableConverter tableChangeCatalogTableConverter;
+
+    // Two-part runtime IDs are catalog/table in MySQL and schema/table by default.
+    private final boolean runtimeTableIdCatalogFirst;
+
+    /** The initial catalog owns these routes even when their CREATE is replayed from binlog. */
+    private final Set<TablePath> startupTablePaths;
+
     private List<CatalogTable> tables;
     private Map<String, SeaTunnelRowDebeziumDeserializationConverters> tableRowConverters;
+    /** Tables discovered from CREATE TABLE records that still need create-table events emitted. */
+    private final List<CatalogTable> pendingCreateTables = new ArrayList<>();
+
     private List<CatalogTable> pendingRestoreTables = Collections.emptyList();
+
+    /**
+     * Runtime-admitted tables restored from checkpoint metadata whose {@link CreateTableEvent} must
+     * be re-established downstream before the first resumed record is emitted.
+     */
+    private List<CatalogTable> pendingRestoreCreateTables = Collections.emptyList();
 
     SeaTunnelRowDebeziumDeserializeSchema(
             MetadataConverter[] metadataConverters,
@@ -91,14 +137,27 @@ public final class SeaTunnelRowDebeziumDeserializeSchema
             DebeziumDeserializationConverterFactory userDefinedConverterFactory,
             SchemaChangeResolver schemaChangeResolver,
             SchemaChangeEventFilter schemaChangeEventFilter,
+            boolean scanBinlogNewlyAddedTableEnabled,
+            TableChangeCatalogTableConverter tableChangeCatalogTableConverter,
+            boolean runtimeTableIdCatalogFirst,
             Map<TableId, Struct> tableIdTableChangeMap) {
         super(tableIdTableChangeMap);
         this.metadataConverters = metadataConverters;
         this.serverTimeZone = serverTimeZone;
         this.userDefinedConverterFactory = userDefinedConverterFactory;
         this.tables = checkNotNull(tables);
+        this.startupTablePaths =
+                tables.stream()
+                        .filter(
+                                table ->
+                                        !scanBinlogNewlyAddedTableEnabled || !isRuntimeTable(table))
+                        .map(CatalogTable::getTablePath)
+                        .collect(Collectors.toSet());
         this.schemaChangeResolver = schemaChangeResolver;
         this.schemaChangeEventFilter = schemaChangeEventFilter;
+        this.scanBinlogNewlyAddedTableEnabled = scanBinlogNewlyAddedTableEnabled;
+        this.tableChangeCatalogTableConverter = tableChangeCatalogTableConverter;
+        this.runtimeTableIdCatalogFirst = runtimeTableIdCatalogFirst;
         this.tableSchemaChangeHandler = new TableSchemaChangeEventDispatcher();
         this.tableRowConverters =
                 createTableRowConverters(
@@ -106,10 +165,120 @@ public final class SeaTunnelRowDebeziumDeserializeSchema
     }
 
     @Override
+    protected void handleTableChangeStruct(Struct tableChangeStruct) {
+        if (!scanBinlogNewlyAddedTableEnabled || tableChangeCatalogTableConverter == null) {
+            return;
+        }
+        TableChanges tableChanges =
+                new ConnectTableChangeSerializer()
+                        .deserialize(
+                                Collections.singletonList(tableChangeStruct),
+                                runtimeTableIdCatalogFirst);
+        tableChanges.forEach(
+                tableChange -> {
+                    if (tableChange.getType() != TableChanges.TableChangeType.CREATE) {
+                        return;
+                    }
+                    TableId id = tableChange.getId();
+                    TablePath path = TablePath.of(id.catalog(), id.schema(), id.table());
+                    // Startup tables may have user-supplied metadata and use the JDBC catalog
+                    // representation. Only routes admitted by this reader use the binlog schema.
+                    if (startupTablePaths.contains(path)) {
+                        return;
+                    }
+                    CatalogTable registered =
+                            Stream.concat(tables.stream(), pendingCreateTables.stream())
+                                    .filter(table -> table.getTablePath().equals(path))
+                                    .findFirst()
+                                    .orElse(null);
+                    CatalogTable catalogTable;
+                    try {
+                        catalogTable = tableChangeCatalogTableConverter.convert(tableChange);
+                    } catch (IllegalArgumentException e) {
+                        if (registered != null) {
+                            throw new SchemaEvolutionException(
+                                    SchemaEvolutionErrorCode.INVALID_SCHEMA_STRUCTURE,
+                                    "Cannot reuse the registered CDC schema for CREATE TABLE "
+                                            + path
+                                            + ": the incoming schema is unsupported",
+                                    e);
+                        }
+                        log.warn(
+                                "Skip newly added CDC table {} because its identifier or schema is unsupported",
+                                tableChange.getId(),
+                                e);
+                        return;
+                    }
+                    if (catalogTable == null) {
+                        return;
+                    }
+                    if (registered != null) {
+                        // A compatible replay can reuse the route. Re-creating a table with a
+                        // different schema requires replacing both the converter and sink writer.
+                        if (!hasCompatibleCreateSchema(registered, catalogTable)) {
+                            throw new SchemaEvolutionException(
+                                    SchemaEvolutionErrorCode.INVALID_SCHEMA_STRUCTURE,
+                                    "Cannot reuse the registered CDC schema for CREATE TABLE "
+                                            + path
+                                            + ": the incoming schema differs");
+                        }
+                        return;
+                    }
+                    if (tables.size() - startupTablePaths.size() + pendingCreateTables.size()
+                            >= MAX_RUNTIME_TABLES) {
+                        throw new IllegalStateException(
+                                "Runtime CDC table limit ("
+                                        + MAX_RUNTIME_TABLES
+                                        + ") reached while registering "
+                                        + path);
+                    }
+                    Map<String, String> options = new HashMap<>(catalogTable.getOptions());
+                    options.put(RUNTIME_TABLE_MARKER, "true");
+                    pendingCreateTables.add(
+                            CatalogTable.of(
+                                    catalogTable.getTableId(),
+                                    catalogTable.getTableSchema(),
+                                    options,
+                                    catalogTable.getPartitionKeys(),
+                                    catalogTable.getComment(),
+                                    catalogTable.getCatalogName(),
+                                    catalogTable.getMetadataSchema()));
+                });
+    }
+
+    @Override
+    protected boolean shouldCheckpointTableHistory(TableId id) {
+        if (!scanBinlogNewlyAddedTableEnabled) {
+            return true;
+        }
+        TablePath path = TablePath.of(id.catalog(), id.schema(), id.table());
+        return startupTablePaths.contains(path)
+                || tables.stream().anyMatch(table -> path.equals(table.getTablePath()));
+    }
+
+    private static boolean hasCompatibleCreateSchema(
+            CatalogTable registered, CatalogTable incoming) {
+        TableSchema current = registered.getTableSchema();
+        TableSchema next = incoming.getTableSchema();
+        // JDBC metadata and the binlog converter can use different names for the same key.
+        return current.getColumns().equals(next.getColumns())
+                && Objects.equals(primaryKeyColumns(current), primaryKeyColumns(next));
+    }
+
+    private static List<String> primaryKeyColumns(TableSchema schema) {
+        PrimaryKey primaryKey = schema.getPrimaryKey();
+        return primaryKey == null ? Collections.emptyList() : primaryKey.getColumnNames();
+    }
+
+    @Override
     public void deserialize(SourceRecord record, Collector<SeaTunnelRow> collector)
             throws Exception {
         emitPendingRestoreSchemaEvents(collector);
-        super.deserialize(record, collector);
+        try {
+            super.deserialize(record, collector);
+        } finally {
+            pendingCreateTables.clear();
+        }
 
         if (isSchemaChangeBeforeWatermarkEvent(record)) {
             collector.markSchemaChangeBeforeCheckpoint();
@@ -120,7 +289,6 @@ public final class SeaTunnelRowDebeziumDeserializeSchema
             return;
         }
         if (isSchemaChangeEvent(record)) {
-            deserializeSchemaChangeRecord(record, collector);
             return;
         }
 
@@ -132,8 +300,12 @@ public final class SeaTunnelRowDebeziumDeserializeSchema
         log.debug("Unsupported record {}, just skip.", record);
     }
 
-    private void deserializeSchemaChangeRecord(
+    @Override
+    protected void handleSchemaChangeRecord(
             SourceRecord record, Collector<SeaTunnelRow> collector) {
+        if (emitPendingCreateTableEvents(record, collector)) {
+            return;
+        }
         SchemaChangeEvent schemaChangeEvent = null;
         try {
             if (schemaChangeResolver != null) {
@@ -165,6 +337,7 @@ public final class SeaTunnelRowDebeziumDeserializeSchema
         }
 
         boolean tableExist = false;
+        List<CatalogTable> updatedTables = new ArrayList<>(tables);
         for (int i = 0; i < tables.size(); i++) {
             CatalogTable changeBefore = tables.get(i);
             if (!schemaChangeEvent.tablePath().equals(changeBefore.getTablePath())) {
@@ -210,7 +383,7 @@ public final class SeaTunnelRowDebeziumDeserializeSchema
                                 changeBefore.getPartitionKeys(),
                                 getChangeAfterTableComment(changeBefore, schemaChangeEvent));
             }
-            tables.set(i, changeAfter);
+            updatedTables.set(i, changeAfter);
             schemaChangeEvent.setChangeAfter(changeAfter);
             log.debug(
                     "Table[{}] change after: {}",
@@ -223,10 +396,60 @@ public final class SeaTunnelRowDebeziumDeserializeSchema
                     "Not found table {}, skip schema change event {}",
                     schemaChangeEvent.tablePath());
         }
-        tableRowConverters =
+        Map<String, SeaTunnelRowDebeziumDeserializationConverters> updatedConverters =
                 createTableRowConverters(
-                        tables, metadataConverters, serverTimeZone, userDefinedConverterFactory);
+                        updatedTables,
+                        metadataConverters,
+                        serverTimeZone,
+                        userDefinedConverterFactory);
         collector.collect(schemaChangeEvent);
+        tables = updatedTables;
+        tableRowConverters = updatedConverters;
+    }
+
+    /**
+     * Emits create-table schema events for tables that were registered from Debezium CREATE TABLE
+     * metadata earlier in the same source record.
+     */
+    private boolean emitPendingCreateTableEvents(
+            SourceRecord record, Collector<SeaTunnelRow> collector) {
+        if (pendingCreateTables.isEmpty()) {
+            return false;
+        }
+        String ddl = SourceRecordUtils.getDdl(record);
+        List<CatalogTable> updatedTables = new ArrayList<>(tables);
+        updatedTables.addAll(pendingCreateTables);
+        Map<String, SeaTunnelRowDebeziumDeserializationConverters> updatedConverters =
+                createTableRowConverters(
+                        updatedTables,
+                        metadataConverters,
+                        serverTimeZone,
+                        userDefinedConverterFactory);
+        for (CatalogTable catalogTable : pendingCreateTables) {
+            // Runtime table registration is a control event, not a filterable schema change. The
+            // table and its row converter have been validated, and every following DML record
+            // depends on the downstream row type and sink
+            // writer this event creates. Applying schema-changes.include/exclude here (a nonempty
+            // include list has no canonical name for CREATE) would keep the rows but drop the
+            // event, and the engine would then dereference a missing row type on the first row.
+            // The filter only governs column-level DDL of captured tables; see
+            // SchemaChangeEventFilter.
+            emitCreateTableEvent(catalogTable, ddl, collector);
+            log.info("Registered newly added CDC table {}", catalogTable.getTablePath());
+        }
+        tables = updatedTables;
+        tableRowConverters = updatedConverters;
+        return true;
+    }
+
+    /** Builds and emits the CREATE control event that registers {@code catalogTable} downstream. */
+    private void emitCreateTableEvent(
+            CatalogTable catalogTable, String ddl, Collector<SeaTunnelRow> collector) {
+        CreateTableEvent createTableEvent =
+                new CreateTableEvent(catalogTable.getTableId(), catalogTable);
+        createTableEvent.setStatement(ddl);
+        createTableEvent.setSourceDialectName(catalogTable.getTableId().getCatalogName());
+        collector.collect(createTableEvent);
     }
 
     private String getChangeAfterTableComment(
@@ -248,10 +471,19 @@ public final class SeaTunnelRowDebeziumDeserializeSchema
         if (tables.size() > 1) {
             converters = tableRowConverters.get(tableId);
             if (converters == null) {
-                log.debug("Ignore newly added table {}", tableId);
+                log.debug(
+                        "Ignore newly added table {} because scan.binlog.newly-added-table.enabled is disabled or the table schema has not been registered yet",
+                        tableId);
                 return;
             }
         } else {
+            if (tables.isEmpty() || !tables.get(0).getTablePath().equals(tablePath)) {
+                log.debug(
+                        "Ignore table {} because the single-table deserializer is initialized for {}",
+                        tablePath,
+                        tables.isEmpty() ? "<empty>" : tables.get(0).getTablePath());
+                return;
+            }
             converters = tableRowConverters.get(DEFAULT_TABLE_NAME_KEY);
         }
         Long fetchTimestamp = SourceRecordUtils.getFetchTimestamp(record);
@@ -373,10 +605,32 @@ public final class SeaTunnelRowDebeziumDeserializeSchema
                 checkpointDataType.stream()
                         .collect(Collectors.toMap(CatalogTable::getTablePath, t -> t));
         List<CatalogTable> restoreEvents = new ArrayList<>();
+        List<CatalogTable> restoreCreateTables = new ArrayList<>();
         for (TablePath tablePath : restoreTableMap.keySet()) {
             CatalogTable latestTable = latestTableMap.get(tablePath);
             CatalogTable restoreTable = restoreTableMap.get(tablePath);
             if (latestTable == null) {
+                if (scanBinlogNewlyAddedTableEnabled) {
+                    // Restore-admission reasoning: the restored reader is rebuilt from the
+                    // submitted source catalog, which predates every table admitted from a binlog
+                    // CREATE after startup, so "absent from the initial catalog" does not mean
+                    // "deleted" here. The checkpoint is the only place that still carries that
+                    // table's schema; dropping it would make deserializeDataChangeRecord silently
+                    // ignore every resumed row of the table. Debezium does not replay the CREATE
+                    // either (it is before the restart offset), so the downstream row type and
+                    // sink writer are re-established by emitting a CreateTableEvent before the
+                    // first resumed record; sinks treat a replayed CREATE as idempotent. A table
+                    // dropped or excluded while the job was stopped is pruned from the checkpoint
+                    // tables by the reader against the live captured set before this method runs,
+                    // so it is not re-admitted here.
+                    log.info(
+                            "Restore runtime-admitted table[{}] from checkpoint: {}",
+                            tablePath,
+                            restoreTable.getSeaTunnelRowType());
+                    latestTableMap.put(tablePath, restoreTable);
+                    restoreCreateTables.add(restoreTable);
+                    continue;
+                }
                 log.info("Ignore restore table[{}] has been deleted.", tablePath);
                 continue;
             }
@@ -384,18 +638,34 @@ public final class SeaTunnelRowDebeziumDeserializeSchema
             log.info("Table[{}] restore before: {}", tablePath, latestTable.getSeaTunnelRowType());
             latestTableMap.put(tablePath, restoreTable);
             log.info("Table[{}] restore after: {}", tablePath, restoreTable.getSeaTunnelRowType());
-            if (!latestTable.getSeaTunnelRowType().equals(restoreTable.getSeaTunnelRowType())) {
+            if (scanBinlogNewlyAddedTableEnabled && isRuntimeTable(restoreTable)) {
+                restoreCreateTables.add(restoreTable);
+            } else if (!latestTable
+                    .getSeaTunnelRowType()
+                    .equals(restoreTable.getSeaTunnelRowType())) {
                 restoreEvents.add(restoreTable);
             }
         }
         this.tables = new ArrayList<>(latestTableMap.values());
         this.pendingRestoreTables = restoreEvents;
+        this.pendingRestoreCreateTables = restoreCreateTables;
         this.tableRowConverters =
                 createTableRowConverters(
                         tables, metadataConverters, serverTimeZone, userDefinedConverterFactory);
     }
 
     private void emitPendingRestoreSchemaEvents(Collector<SeaTunnelRow> collector) {
+        List<CatalogTable> restoreCreateTables = pendingRestoreCreateTables;
+        if (!restoreCreateTables.isEmpty()) {
+            pendingRestoreCreateTables = Collections.emptyList();
+            for (CatalogTable restoreCreateTable : restoreCreateTables) {
+                log.info(
+                        "Emit create table event for runtime-admitted table[{}] restored from checkpoint: {}",
+                        restoreCreateTable.getTablePath(),
+                        restoreCreateTable.getSeaTunnelRowType());
+                emitCreateTableEvent(restoreCreateTable, null, collector);
+            }
+        }
         List<CatalogTable> restoreTables = pendingRestoreTables;
         if (restoreTables.isEmpty()) {
             return;
@@ -418,6 +688,9 @@ public final class SeaTunnelRowDebeziumDeserializeSchema
                     DebeziumDeserializationConverterFactory userDefinedConverterFactory) {
         Map<String, SeaTunnelRowDebeziumDeserializationConverters> tableRowConverters =
                 new HashMap<>();
+        if (tables.isEmpty()) {
+            return tableRowConverters;
+        }
         if (tables.size() > 1) {
             for (CatalogTable table : tables) {
                 SeaTunnelRowDebeziumDeserializationConverters itemRowConverter =
@@ -458,6 +731,22 @@ public final class SeaTunnelRowDebeziumDeserializeSchema
         private SchemaChangeResolver schemaChangeResolver;
         private SchemaChangeEventFilter schemaChangeEventFilter;
 
+        /**
+         * Enables table converter registration from CREATE TABLE binlog schema records.
+         *
+         * <p>The default remains disabled so existing jobs keep ignoring unknown binlog tables.
+         */
+        private boolean scanBinlogNewlyAddedTableEnabled;
+
+        /**
+         * Connector-specific converter used because Debezium table metadata does not contain a
+         * SeaTunnel catalog table directly.
+         */
+        private TableChangeCatalogTableConverter tableChangeCatalogTableConverter;
+
+        /** Whether two-part IDs in runtime CREATE records start with a catalog. */
+        private boolean runtimeTableIdCatalogFirst;
+
         public SeaTunnelRowDebeziumDeserializeSchema build() {
             return new SeaTunnelRowDebeziumDeserializeSchema(
                     metadataConverters,
@@ -466,7 +755,25 @@ public final class SeaTunnelRowDebeziumDeserializeSchema
                     userDefinedConverterFactory,
                     schemaChangeResolver,
                     schemaChangeEventFilter,
+                    scanBinlogNewlyAddedTableEnabled,
+                    tableChangeCatalogTableConverter,
+                    runtimeTableIdCatalogFirst,
                     tableIdTableChangeMap);
         }
+    }
+
+    /**
+     * Converts a Debezium table change into the SeaTunnel table metadata required by row
+     * converters.
+     */
+    @FunctionalInterface
+    public interface TableChangeCatalogTableConverter extends Serializable {
+
+        /**
+         * Converts one Debezium table change into one SeaTunnel catalog table.
+         *
+         * <p>The returned catalog table is used immediately to build runtime row converters.
+         */
+        CatalogTable convert(TableChanges.TableChange tableChange);
     }
 }

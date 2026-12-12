@@ -4,6 +4,15 @@
 
 ## dev
 
+### MySQL-CDC：包含运行期新表的 checkpoint 不支持降级
+
+- **影响范围**：设置 `scan.binlog.newly-added-table.enabled = true`，并在任务启动后接纳新建表的
+  MySQL-CDC 任务（例如 JDBC Sink 配置 `table = "${database_name}_${table_name}"`）。
+- **行为变化**：`MultiTableState` checkpoint 现在还会保存运行期接纳表的元数据及 writer state。旧格式
+  checkpoint 仍可恢复，运行期表列表为空。已包含运行期表的 checkpoint 不能由未实现该能力的版本恢复。
+- **迁移方式**：保持该选项关闭（默认值）的任务不受影响。开启前应保留升级前的 checkpoint 或 savepoint，
+  并保证 binlog 保留时间足以在回退时从该位置重放。详见 [MySQL CDC](../../connectors/source/MySQL-CDC.md)。
+
 ### HTTP Source 空响应与多行响应的分页
 
 - 成功的空响应（包括无响应体的 HTTP 200 和 HTTP 204）现在也会更新分页状态，即使 `enable_multi_lines = false`。此前空响应体会跳过分页状态更新，可能导致请求循环持续运行。现在，空响应会结束总页数未知（`pageing.total_page_size = 0`）的 `PageNumber` 分页，也会因缺少下一页游标而结束 `Cursor` 分页。配置正数 `pageing.total_page_size` 时，`PageNumber` 仍会越过中间空页，读取至配置的最后一页。

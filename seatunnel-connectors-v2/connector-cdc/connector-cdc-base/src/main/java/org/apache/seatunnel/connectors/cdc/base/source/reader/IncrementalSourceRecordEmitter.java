@@ -162,8 +162,9 @@ public class IncrementalSourceRecordEmitter<T>
             }
         } else if (isSchemaChangeEvent(element) && splitState.isIncrementalSplitState()) {
             Offset position = resolvePosition(element);
-            splitState.asIncrementalSplitState().setStartupOffset(position);
             emitElement(element, output);
+            // A rejected schema record must not advance the checkpoint past that DDL.
+            splitState.asIncrementalSplitState().setStartupOffset(position);
         } else if (isDataChangeRecord(element) || isHeartbeatRecord(element)) {
             if (splitState.isIncrementalSplitState()) {
                 Offset position = resolvePosition(element);

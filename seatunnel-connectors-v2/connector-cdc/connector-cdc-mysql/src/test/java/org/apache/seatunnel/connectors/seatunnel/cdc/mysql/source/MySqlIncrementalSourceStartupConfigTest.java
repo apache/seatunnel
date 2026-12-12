@@ -19,20 +19,45 @@ package org.apache.seatunnel.connectors.seatunnel.cdc.mysql.source;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.configuration.util.ConfigValidator;
+import org.apache.seatunnel.api.configuration.util.OptionValidationException;
+import org.apache.seatunnel.api.source.SourceSplitEnumerator;
+import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.catalog.TableIdentifier;
+import org.apache.seatunnel.api.table.catalog.TablePath;
+import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.connectors.cdc.base.config.JdbcSourceConfig;
+import org.apache.seatunnel.connectors.cdc.base.config.SourceConfig;
 import org.apache.seatunnel.connectors.cdc.base.config.StartupConfig;
+import org.apache.seatunnel.connectors.cdc.base.config.StopConfig;
+import org.apache.seatunnel.connectors.cdc.base.dialect.DataSourceDialect;
 import org.apache.seatunnel.connectors.cdc.base.option.SourceOptions;
+import org.apache.seatunnel.connectors.cdc.base.option.StartupMode;
+import org.apache.seatunnel.connectors.cdc.base.option.StopMode;
+import org.apache.seatunnel.connectors.cdc.base.source.enumerator.state.HybridPendingSplitsState;
+import org.apache.seatunnel.connectors.cdc.base.source.enumerator.state.IncrementalPhaseState;
+import org.apache.seatunnel.connectors.cdc.base.source.enumerator.state.PendingSplitsState;
+import org.apache.seatunnel.connectors.cdc.base.source.enumerator.state.SnapshotPhaseState;
 import org.apache.seatunnel.connectors.cdc.base.source.offset.Offset;
 import org.apache.seatunnel.connectors.cdc.base.source.offset.OffsetFactory;
+import org.apache.seatunnel.connectors.cdc.base.source.split.IncrementalSplit;
+import org.apache.seatunnel.connectors.cdc.base.source.split.SourceSplitBase;
+import org.apache.seatunnel.connectors.cdc.debezium.DebeziumDeserializationSchema;
+import org.apache.seatunnel.connectors.cdc.debezium.DeserializeFormat;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.config.MySqlIncrementalSourceOptions;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.source.offset.BinlogOffset;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 import io.debezium.config.Configuration;
 import io.debezium.connector.mysql.MySqlConnectorConfig;
 import io.debezium.connector.mysql.MySqlOffsetContext;
+import io.debezium.relational.TableId;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
@@ -40,6 +65,210 @@ import java.util.Map;
 public class MySqlIncrementalSourceStartupConfigTest {
 
     private static final String GTID_SET = "3E11FA47-71CA-11E1-9E33-C80AA9429562:1-10";
+
+    @Test
+    public void testHybridRestoreDoesNotSnapshotPreviouslyAdmittedRuntimeTable() throws Exception {
+        TableId startup = new TableId("db1", null, "old_table");
+        TableId runtime = new TableId("db1", null, "new_table");
+        TableId fresh = new TableId("db1", null, "fresh_table");
+        Map<String, Object> options = new HashMap<>();
+        options.put(
+                MySqlIncrementalSourceOptions.SCAN_BINLOG_NEWLY_ADDED_TABLE_ENABLED.key(), true);
+        RestoreTestSource source = new RestoreTestSource(ReadonlyConfig.fromMap(options));
+        Mockito.when(source.dialect().discoverDataCollections(Mockito.any()))
+                .thenReturn(Arrays.asList(startup, runtime, fresh));
+        TablePath runtimePath = TablePath.of("db1", "new_table");
+        Mockito.when(source.dialect().toTableId(runtimePath)).thenReturn(runtime);
+        SnapshotPhaseState snapshot =
+                new SnapshotPhaseState(
+                        new ArrayList<>(Collections.singletonList(startup)),
+                        new ArrayList<>(),
+                        new HashMap<>(),
+                        new HashMap<>(),
+                        true,
+                        new ArrayList<>(),
+                        true,
+                        true);
+        HybridPendingSplitsState checkpoint =
+                new HybridPendingSplitsState(snapshot, new IncrementalPhaseState(null, null, true));
+        SourceSplitEnumerator.Context<SourceSplitBase> context =
+                Mockito.mock(SourceSplitEnumerator.Context.class);
+        Mockito.when(context.currentParallelism()).thenReturn(1);
+        SourceSplitEnumerator<SourceSplitBase, PendingSplitsState> enumerator =
+                source.restoreEnumerator(context, checkpoint);
+        HybridPendingSplitsState missingReaderState =
+                new HybridPendingSplitsState(
+                        new SnapshotPhaseState(
+                                new ArrayList<>(Collections.singletonList(startup)),
+                                new ArrayList<>(),
+                                new HashMap<>(),
+                                new HashMap<>(),
+                                true,
+                                new ArrayList<>(),
+                                true,
+                                true),
+                        new IncrementalPhaseState(null, null, true));
+        SourceSplitEnumerator<SourceSplitBase, PendingSplitsState> missingReader =
+                source.restoreEnumerator(context, missingReaderState);
+        IllegalStateException missingSplit =
+                Assertions.assertThrows(IllegalStateException.class, missingReader::run);
+        Assertions.assertTrue(missingSplit.getMessage().contains("no reader returned it"));
+
+        CatalogTable admitted =
+                CatalogTable.of(
+                        TableIdentifier.of("MySQL", runtimePath),
+                        TableSchema.builder().build(),
+                        Collections.singletonMap("seatunnel.cdc.binlog-created-table", "true"),
+                        Collections.emptyList(),
+                        null);
+        enumerator.addSplitsBack(
+                Collections.singletonList(
+                        new IncrementalSplit(
+                                "incremental-0",
+                                Collections.singletonList(startup),
+                                new TestOffset(Collections.emptyMap()),
+                                null,
+                                Collections.emptyList(),
+                                Collections.singletonList(admitted),
+                                Collections.emptyMap())),
+                0);
+
+        HybridPendingSplitsState restored = (HybridPendingSplitsState) enumerator.snapshotState(2L);
+        Assertions.assertEquals(
+                Collections.singletonList(fresh),
+                restored.getSnapshotPhaseState().getRemainingTables());
+        Assertions.assertFalse(restored.getSnapshotPhaseState().isAssignerCompleted());
+    }
+
+    @Test
+    public void testRuntimeAdmissionRejectsUnsupportedSourceModes() {
+        Map<String, Object> options = new HashMap<>();
+        options.put(
+                MySqlIncrementalSourceOptions.SCAN_BINLOG_NEWLY_ADDED_TABLE_ENABLED.key(), true);
+        options.put(SourceOptions.EXACTLY_ONCE.key(), true);
+        OptionValidationException exactlyOnce =
+                Assertions.assertThrows(
+                        OptionValidationException.class,
+                        () ->
+                                new MySqlIncrementalSource<>(
+                                        ReadonlyConfig.fromMap(options), Collections.emptyList()));
+        Assertions.assertTrue(exactlyOnce.getMessage().contains("exactly_once = false"));
+
+        options.remove(SourceOptions.EXACTLY_ONCE.key());
+        options.put(SourceOptions.FORMAT.key(), DeserializeFormat.COMPATIBLE_DEBEZIUM_JSON.name());
+        OptionValidationException json =
+                Assertions.assertThrows(
+                        OptionValidationException.class,
+                        () ->
+                                new MySqlIncrementalSource<>(
+                                        ReadonlyConfig.fromMap(options), Collections.emptyList()));
+        Assertions.assertTrue(
+                json.getMessage().contains("requires the default SeaTunnel row format"));
+        options.remove(SourceOptions.FORMAT.key());
+        options.put(
+                MySqlIncrementalSourceOptions.STARTUP_MODE.key(), StartupMode.SNAPSHOT_ONLY.name());
+        OptionValidationException snapshot =
+                Assertions.assertThrows(
+                        OptionValidationException.class,
+                        () ->
+                                new MySqlIncrementalSource<>(
+                                        ReadonlyConfig.fromMap(options), Collections.emptyList()));
+        Assertions.assertTrue(snapshot.getMessage().contains("requires a binlog phase"));
+    }
+
+    /**
+     * Existing hybrid checkpoints must still snapshot newly matched tables unless explicitly opted
+     * out; runtime binlog discovery remains disabled in this legacy configuration.
+     */
+    @Test
+    public void testRestorePreservesNewTableDiscoveryDefault() throws Exception {
+        TableId oldTable = new TableId("db1", null, "old_table");
+        TableId newTable = new TableId("db1", null, "new_table");
+        for (Boolean enabled : Arrays.asList(null, Boolean.TRUE, Boolean.FALSE)) {
+            Map<String, Object> options = new HashMap<>();
+            if (enabled != null) {
+                options.put(
+                        MySqlIncrementalSourceOptions.SCAN_NEWLY_ADDED_TABLE_ENABLED.key(),
+                        enabled);
+            }
+            RestoreTestSource source = new RestoreTestSource(ReadonlyConfig.fromMap(options));
+            SnapshotPhaseState snapshot =
+                    new SnapshotPhaseState(
+                            new ArrayList<>(Collections.singletonList(oldTable)),
+                            new ArrayList<>(),
+                            new HashMap<>(),
+                            new HashMap<>(),
+                            true,
+                            new ArrayList<>(),
+                            true,
+                            true);
+            HybridPendingSplitsState checkpoint =
+                    new HybridPendingSplitsState(snapshot, new IncrementalPhaseState());
+            SourceSplitEnumerator.Context<SourceSplitBase> context =
+                    Mockito.mock(SourceSplitEnumerator.Context.class);
+            Mockito.when(context.currentParallelism()).thenReturn(1);
+            SourceSplitEnumerator<SourceSplitBase, PendingSplitsState> enumerator =
+                    source.restoreEnumerator(context, checkpoint);
+            HybridPendingSplitsState restored =
+                    (HybridPendingSplitsState) enumerator.snapshotState(1L);
+            Assertions.assertEquals(
+                    Boolean.FALSE.equals(enabled)
+                            ? Collections.emptyList()
+                            : Collections.singletonList(newTable),
+                    restored.getSnapshotPhaseState().getRemainingTables());
+            Assertions.assertEquals(
+                    Boolean.FALSE.equals(enabled),
+                    restored.getSnapshotPhaseState().isAssignerCompleted());
+            Assertions.assertEquals(
+                    Collections.singletonList(oldTable),
+                    restored.getSnapshotPhaseState().getAlreadyProcessedTables());
+        }
+    }
+
+    /**
+     * Replaces database I/O only; restoreEnumerator and its checkpoint transformation remain real.
+     */
+    private static class RestoreTestSource extends MySqlIncrementalSource<SeaTunnelRow> {
+        RestoreTestSource(ReadonlyConfig options) {
+            super(options, Collections.emptyList());
+        }
+
+        DataSourceDialect<JdbcSourceConfig> dialect() {
+            return dataSourceDialect;
+        }
+
+        @Override
+        public SourceConfig.Factory<JdbcSourceConfig> createSourceConfigFactory(
+                ReadonlyConfig options) {
+            JdbcSourceConfig config = Mockito.mock(JdbcSourceConfig.class);
+            Mockito.when(config.getStartupConfig()).thenReturn(createStartupConfig(options));
+            Mockito.when(config.getStopConfig())
+                    .thenReturn(new StopConfig(StopMode.NEVER, null, null, null));
+            return index -> config;
+        }
+
+        @Override
+        public DataSourceDialect<JdbcSourceConfig> createDataSourceDialect(ReadonlyConfig options) {
+            DataSourceDialect<JdbcSourceConfig> dialect = Mockito.mock(DataSourceDialect.class);
+            Mockito.when(dialect.discoverDataCollections(Mockito.any()))
+                    .thenReturn(
+                            Arrays.asList(
+                                    new TableId("db1", null, "old_table"),
+                                    new TableId("db1", null, "new_table")));
+            return dialect;
+        }
+
+        @Override
+        public DebeziumDeserializationSchema<SeaTunnelRow> createDebeziumDeserializationSchema(
+                ReadonlyConfig options) {
+            return Mockito.mock(DebeziumDeserializationSchema.class);
+        }
+
+        @Override
+        public OffsetFactory createOffsetFactory(ReadonlyConfig options) {
+            return new TestOffsetFactory();
+        }
+    }
 
     @Test
     public void testOptionRuleAcceptsGtidSpecificStartup() {
