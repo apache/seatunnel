@@ -129,7 +129,7 @@ def test_sync_waits_for_terminal_status(launch, endpoint, status, error, code):
     if error:
         assert error in result.stderr
     assert [(method, path) for method, path, _ in calls] == [
-        ("POST", "/zeta/submit-job?format=hocon"), ("GET", "/zeta/job-info/123")
+        ("POST", "/zeta/submit-job?format=hocon"), ("GET", "/zeta/job-info/123?statusOnly=true")
     ]
 
 
@@ -179,6 +179,23 @@ def test_wait_continues_past_previous_cli_poll_limit(monkeypatch):
     assert rest.wait_for_result(client, "123") == 0
     assert sum(call[0][0] for call in sleep.call_args_list) > 300
     assert client.request.call_count == 312
+
+
+@pytest.mark.parametrize("terminal, code", [("FINISHED", 0), ("FAILED", 1)])
+def test_wait_survives_missing_status_after_confirmation(monkeypatch, capsys, terminal, code):
+    client = Mock()
+    client.request.side_effect = [
+        {"found": False}, {"found": False}, {}, {"jobStatus": "UNKNOWABLE"},
+        {"jobStatus": "RUNNING"}, {"jobStatus": terminal},
+    ]
+    sleep = Mock()
+    monkeypatch.setattr(rest.time, "sleep", sleep)
+    assert rest.wait_for_result(client, "123") == code
+    assert client.request.call_count == 6
+    assert all(call[0] == ("GET", "/job-info/123?statusOnly=true")
+               for call in client.request.call_args_list)
+    assert [call[0][0] for call in sleep.call_args_list] == [0.25, 0.5, 1, 2, 0.25]
+    assert capsys.readouterr().err.count("Waiting for status of job 123") == 1
 
 
 def test_cancel_is_sent_once_for_interrupt(monkeypatch):

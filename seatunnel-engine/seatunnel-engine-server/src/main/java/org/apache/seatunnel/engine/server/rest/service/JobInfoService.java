@@ -74,6 +74,41 @@ public class JobInfoService extends BaseService {
         super(nodeEngine);
     }
 
+    /** Resolve one job without fetching its DAG, metrics or diagnostics during client waits. */
+    public JsonObject getJobStatusJson(long jobId) {
+        SeaTunnelServer master = getSeaTunnelServer(true);
+        JobStatus status;
+        if (master != null) {
+            status = master.getCoordinatorService().getJobStatus(jobId);
+        } else {
+            int ordinal =
+                    (Integer)
+                            NodeEngineUtil.sendOperationToMasterNode(
+                                            nodeEngine, new GetJobStatusOperation(jobId))
+                                    .join();
+            status = JobStatus.values()[ordinal];
+        }
+        JsonObject response =
+                new JsonObject()
+                        .add(RestConstant.JOB_ID, Long.toString(jobId))
+                        .add(RestConstant.JOB_STATUS, status.name());
+        if (status == JobStatus.UNKNOWABLE) {
+            return response.add(RestConstant.FOUND, false);
+        }
+        if (status.isEndState()) {
+            JobState history =
+                    (JobState)
+                            nodeEngine
+                                    .getHazelcastInstance()
+                                    .getMap(Constant.IMAP_FINISHED_JOB_STATE)
+                                    .get(jobId);
+            if (history != null && history.getJobStatus() == status) {
+                response.add(RestConstant.ERROR_MSG, history.getErrorMessage());
+            }
+        }
+        return response;
+    }
+
     public JsonObject getJobInfoJson(Long jobId) {
         IMap<Object, Object> jobInfoMap =
                 nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);

@@ -134,11 +134,10 @@ def parse_submission(argv):
 def wait_for_result(client, submitted_id):
     """Wait without a job deadline while keeping each status request bounded."""
     delay = 0.25
-    missing = False
     interrupted = False
     while True:
         try:
-            info = client.request("GET", f"/job-info/{submitted_id}")
+            info = client.request("GET", f"/job-info/{submitted_id}?statusOnly=true")
         except HttpError as exc:
             if exc.status not in (408, 429, 500, 502, 503, 504):
                 raise
@@ -153,24 +152,27 @@ def wait_for_result(client, submitted_id):
             delay = min(delay * 2, 5)
             continue
 
+        status = info.get("jobStatus")
+        if info.get("found") is False or status in (None, "", "UNKNOWABLE"):
+            # The coordinator may be recovering or moving this job to history.
+            if not interrupted:
+                print(f"Waiting for status of job {submitted_id}.", file=sys.stderr, flush=True)
+            interrupted = True
+            time.sleep(delay)
+            delay = min(delay * 2, 5)
+            continue
+
         if interrupted:
             interrupted = False
             delay = 0.25
-        status = info.get("jobStatus")
-        if info.get("found") is False or status in (None, "", "UNKNOWABLE"):
-            if missing:
-                raise ValueError("Zeta no longer reports this job")
-            missing = True
-        else:
-            missing = False
-            if status in ("FINISHED", "FAILED", "CANCELED", "SAVEPOINT_DONE"):
-                error = info.get("errorMsg")
-                print(f"Job {submitted_id} ended with status {status}", file=sys.stderr, flush=True)
-                if error:
-                    print(error, file=sys.stderr)
-                return 1 if error or status == "FAILED" else 0
+        if status in ("FINISHED", "FAILED", "CANCELED", "SAVEPOINT_DONE"):
+            error = info.get("errorMsg")
+            print(f"Job {submitted_id} ended with status {status}", file=sys.stderr, flush=True)
+            if error:
+                print(error, file=sys.stderr)
+            return 1 if error or status == "FAILED" else 0
         time.sleep(delay)
-        delay = min(delay * 2, 1)
+        delay = min(delay * 2, 5)
 
 
 def submit(endpoint, options, config):
