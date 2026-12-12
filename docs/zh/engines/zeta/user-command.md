@@ -91,6 +91,29 @@ Paimon source 缺少 `SELECT` 权限，达到配置的重试上限后，作业�
 ./bin/seatunnel.sh --config $SEATUNNEL_HOME/config/v2.batch.config.template --async -n myjob
 ```
 
+### 通过 HTTP 向常驻 Zeta 集群提交
+
+在调用环境中设置 `SEATUNNEL_REST_URL`，即可从 `bin/seatunnel.sh` 轻量提交作业。
+地址可以包含 Zeta HTTP 的上下文路径。提交端需要 Python 3.6 或更新版本，作业所需的插件安装在集群上。
+
+```bash
+export SEATUNNEL_REST_URL=https://zeta.example.net:8080
+bash bin/seatunnel.sh -c job.conf
+bash bin/seatunnel.sh -c job.conf --async
+```
+
+提交独立的 HOCON 配置时，客户端在 Zeta 确认接收后将作业 ID 写到标准输出。同步方式持续等待作业进入终态，
+没有作业总时限。作业失败时返回非零退出码。提交确认后中断同步等待会请求取消作业。使用 `--async` 时，
+客户端输出作业 ID 后立即退出。如果提交响应丢失，重新提交前先在集群中核对。调用方需要预先知道作业 ID 时，
+可以使用 `--set-job-id`。
+
+启用 HTTPS Basic 认证时，在调用环境中设置 `SEATUNNEL_REST_USERNAME` 和
+`SEATUNNEL_REST_PASSWORD`。客户端会校验 HTTPS 证书。
+
+未配置 HTTP 地址或缺少 Python 可执行文件时，启动器沿用 Java 路径。本地执行（`-m local` 及其别名）、
+`--dry-run`、`--list`、恢复作业，以及使用客户端变量替换或 include 的配置也沿用 Java 路径。
+HTTP 地址应指向 Java 客户端使用的同一个集群。连接器读取的路径需要在连接器实际运行的节点配置。
+
 ## 验证作业配置 (Dry Run)
 
 ```shell

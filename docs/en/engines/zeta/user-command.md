@@ -77,6 +77,35 @@ The **-n** or **--name** parameter can specify the name of the job.
 sh bin/seatunnel.sh --config $SEATUNNEL_HOME/config/v2.batch.config.template --async -n myjob
 ```
 
+### Submitting to a running Zeta cluster over HTTP
+
+Set `SEATUNNEL_REST_URL` in the calling environment to enable lightweight submission from
+`bin/seatunnel.sh`. The endpoint may include the Zeta HTTP context path. Install Python 3.6 or
+later on the submission host and install the job's plugins on the cluster.
+
+```bash
+export SEATUNNEL_REST_URL=https://zeta.example.net:8080
+bash bin/seatunnel.sh -c job.conf
+bash bin/seatunnel.sh -c job.conf --async
+```
+
+For standalone HOCON configurations, the HTTP client prints the job ID to standard output
+after Zeta confirms submission. Synchronous submission waits for the terminal result without
+a job deadline. Failed jobs return a nonzero exit code. Interrupting a synchronous submission
+after confirmation requests cancellation. With `--async`, the client exits after printing
+the ID. If a submission response is lost, check the cluster before submitting again. Set
+`--set-job-id` when the caller needs to know the ID before submission.
+
+For Basic authentication over HTTPS, set `SEATUNNEL_REST_USERNAME` and
+`SEATUNNEL_REST_PASSWORD` in the calling environment. The client uses normal HTTPS certificate
+verification.
+
+With no endpoint or Python executable, the launcher uses the existing Java path. That path
+also handles local execution (`-m local` and its aliases), commands such as `--dry-run`,
+`--list` and restore, and configurations that use client-side variable substitution or
+includes. Select the HTTP endpoint for the same cluster you use with the Java client. Configure
+paths read by remote connectors on the nodes where the connectors run.
+
 ## Validating Configuration (Dry Run)
 
 ```shell
