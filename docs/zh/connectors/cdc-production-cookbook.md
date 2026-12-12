@@ -381,8 +381,13 @@ curl http://<master>:8080/job-info/<job-id>
 | `SourceReceivedCount` | 从数据源读取的总记录数（快照 + 增量）|
 | `SinkWriteCount` | 写入目标的总记录数 |
 
-SeaTunnel 的 REST API 没有专门的 binlog/WAL `lag` 指标。实践中可以结合上游数据库自身的复制位点，
-观察 `SourceReceivedCount` 在上游持续产生变更时是否还在增长，以此估算延迟。
+SeaTunnel 的 REST API 没有专门的 binlog/WAL `lag` 指标。`SourceReceivedCount` 和 `SinkWriteCount`
+是累计的进度计数器：作业健康时它们会持续增长，但它们无法说明读取端落后源库多远，因为繁忙的源库会
+同时持续产生新变更。不要用行数来估算复制延迟。
+
+若要测量延迟，应作为独立检查使用源库自己的位点或时间戳对比：例如将源库上报的 binlog 位点、
+`Seconds_Behind_Master` 或 `pg_replication_slots` 的延迟，与作业已消费到的位点进行比较。下面的脚本
+只是一个确认计数器仍在推进的进度检查。
 
 ### 进度监控脚本
 

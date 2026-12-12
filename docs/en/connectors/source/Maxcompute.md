@@ -108,13 +108,16 @@ Default: not set (uses the project default schema).
 
 ### read_columns [Array]
 
-`read_columns` The columns to be read, if not set, all columns will be read. e.g. ["col1", "col2"]
+`read_columns` The columns to be read, e.g. ["col1", "col2"]. For a table read through catalog
+discovery (no inline `schema` is declared), if `read_columns` is not set, all columns of the table
+are read. For a table whose entry declares its own inline `schema`, the schema's fields are the
+output field list, and `read_columns` is not applied to it.
 
 ### table_list [Array]
 
 The list of tables to be read, you can use this configuration instead of `table_name`.
 
-Each table item must contain `table_name`. It can also override `project`, `schema_name`, `partition_spec`, `split_row`, and `read_columns`. If an item does not set `project`, `schema_name`, `partition_spec`, or `split_row`, the connector uses the top-level value. The `split_row` fallback has one exception: an item that carries its own inline `schema` uses only its own `split_row` and does not inherit the top-level `split_row`; when such an item omits `split_row`, the option default (10000) applies. Note that `read_columns` is the exception to the fallback: a top-level `read_columns` is not applied to `table_list` entries. Each item may set its own `read_columns`; when an item omits it, all columns of that table are read.
+Each table item must contain `table_name`. It can also override `project`, `schema_name`, `partition_spec`, `split_row`, and `read_columns`. If an item does not set `project`, `schema_name`, `partition_spec`, or `split_row`, the connector uses the top-level value. The `split_row` fallback has one exception: an item that carries its own inline `schema` uses only its own `split_row` and does not inherit the top-level `split_row`; when such an item omits `split_row`, the option default (10000) applies. Note that `read_columns` is the exception to the fallback: a top-level `read_columns` is not applied to `table_list` entries. Each item may set its own `read_columns`, which only takes effect for an item without an inline `schema`; when an item that relies on catalog discovery omits `read_columns`, all columns of that table are read, while an item with its own inline `schema` outputs the schema's fields.
 
 This mode is useful when one job needs to read several MaxCompute tables with the same account, endpoint, and default project.
 

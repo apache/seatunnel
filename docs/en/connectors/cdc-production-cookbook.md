@@ -387,9 +387,15 @@ The `metrics` object of the response contains the engine counters:
 | `SourceReceivedCount` | Total records read from source (snapshot + incremental) |
 | `SinkWriteCount` | Total records written to sink |
 
-SeaTunnel does not publish a dedicated binlog/WAL `lag` metric over REST. A practical proxy for
-delay is how far `SourceReceivedCount` still grows while the upstream database keeps producing
-changes, together with the source database's own replication position.
+SeaTunnel does not publish a dedicated binlog/WAL `lag` metric over REST. `SourceReceivedCount` and
+`SinkWriteCount` are cumulative progress counters: they keep rising while a job stays healthy, but
+they say nothing about how far the reader is behind the source, because a busy source keeps
+producing changes at the same time. Do not use the row counts to estimate replication delay.
+
+To measure delay, use a source-specific position or timestamp comparison as a separate check: for
+example, compare the binlog position or `Seconds_Behind_Master`/`pg_replication_slots` lag reported
+by the source database with the position the job has consumed. The script below is only a progress
+check that the counters keep moving.
 
 ### Progress monitoring script
 
