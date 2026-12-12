@@ -25,6 +25,8 @@ LLM 转换插件利用大型语言模型（LLM）的能力处理数据，将输�
 | custom_request_headers | map    | no       |             |
 | custom_request_body    | map    | no       |             |
 
+> 注意：`process_batch_size` 仅为兼容保留并被 LLM 转换工厂接受，默认值为 `100`，但当前 LLM 转换并未使用该配置：每行数据都会以单条请求发送给模型，调整该值不会改变批处理行为。
+
 ### model_provider
 
 要使用的模型提供者。可用选项为:
