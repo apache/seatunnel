@@ -21,6 +21,7 @@ import org.apache.seatunnel.api.tracing.MDCTracer;
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
+import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.ExceptionUtil;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
@@ -57,7 +58,6 @@ import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.Arrays;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -217,6 +217,26 @@ public class CheckpointManager {
                                         CheckpointCoordinator::getPipelineId, Function.identity()));
     }
 
+    /**
+     * Selects the newest restore-eligible checkpoint of one source pipeline.
+     *
+     * <p>Mirrors the client-visible selection in {@code
+     * CheckpointService#getLatestCheckpointsForRestore}: a candidate whose payload cannot be
+     * deserialized is skipped with a WARN, and the newest remaining healthy candidate of the same
+     * pipeline is returned, which replays source data produced after it. When every candidate of
+     * the pipeline is unreadable the restore fails instead of returning {@code null}, because a
+     * {@code null} result would start the job from scratch and silently discard the recovery point
+     * the restore asked for.
+     *
+     * <p>That guarantee covers only the candidates that the checkpoint storage plugin returns.
+     * Selection never sees a candidate that the plugin dropped before returning it: the bundled
+     * local-file and HDFS plugins catch a per-file read or envelope-decode {@code IOException}, log
+     * it and omit that file from the returned list. When every matching file of this pipeline was
+     * omitted that way {@code pipelineStates} is empty and this method returns {@code null}, so the
+     * coordinator starts the pipeline from scratch; that case is outside the guarantee. A backend
+     * failure that reaches this method, for example a failure to list the checkpoint directory,
+     * still fails the restore.
+     */
     private PipelineState getLatestCheckpointStateByType(
             String sourceJobId, String pipelineId, RestoreMode restoreMode) throws Exception {
         if (restoreMode == null || !restoreMode.isRestore()) {
@@ -225,14 +245,59 @@ public class CheckpointManager {
         }
         List<PipelineState> pipelineStates =
                 checkpointStorage.getCheckpointsByJobIdAndPipelineId(sourceJobId, pipelineId);
-        return pipelineStates.stream()
-                .filter(
-                        state ->
-                                CheckpointRestoreUtils.matchesRestoreCheckpointType(
-                                        deserializeCheckpoint(state).getCheckpointType(),
-                                        restoreMode))
-                .max(Comparator.comparingLong(PipelineState::getCheckpointId))
-                .orElse(null);
+        PipelineState latestHealthyCheckpoint = null;
+        PipelineState latestCorruptedCheckpoint = null;
+        for (PipelineState pipelineState : pipelineStates) {
+            CompletedCheckpoint checkpoint;
+            try {
+                checkpoint = deserializeCheckpoint(pipelineState);
+            } catch (Exception e) {
+                // A checkpoint file that cannot be deserialized (a truncated or partially
+                // published write, a damaged disk block) must not abort the restore while older
+                // healthy checkpoints are still available. Skipping it replays the data produced
+                // after the selected older checkpoint, which is what any checkpoint restore
+                // already promises; the WARN below tells the operator why more data may be
+                // reprocessed.
+                latestCorruptedCheckpoint = newest(latestCorruptedCheckpoint, pipelineState);
+                log.warn(
+                        "Skip corrupted checkpoint {} of job {} pipeline {} while restoring with {}: "
+                                + "restoring from an older checkpoint when one is available, so data "
+                                + "after that checkpoint may be reprocessed.",
+                        pipelineState.getCheckpointId(),
+                        sourceJobId,
+                        pipelineId,
+                        restoreMode,
+                        e);
+                continue;
+            }
+            if (CheckpointRestoreUtils.matchesRestoreCheckpointType(
+                    checkpoint.getCheckpointType(), restoreMode)) {
+                latestHealthyCheckpoint = newest(latestHealthyCheckpoint, pipelineState);
+            }
+        }
+        if (latestHealthyCheckpoint == null && latestCorruptedCheckpoint != null) {
+            // Returning null here would make the job start from scratch with the source's initial
+            // state even though the source job did persist checkpoints. That silently loses the
+            // recovery point the operator asked for, so fail the restore instead.
+            throw new SeaTunnelEngineException(
+                    String.format(
+                            "Cannot restore job %s from the checkpoint data of job %s pipeline %s "
+                                    + "with %s: no healthy checkpoint is available (checkpoint %s "
+                                    + "is corrupted). The restore is failed instead of starting "
+                                    + "the job from scratch.",
+                            jobId,
+                            sourceJobId,
+                            pipelineId,
+                            restoreMode,
+                            latestCorruptedCheckpoint.getCheckpointId()));
+        }
+        return latestHealthyCheckpoint;
+    }
+
+    private static PipelineState newest(PipelineState current, PipelineState candidate) {
+        return current == null || candidate.getCheckpointId() > current.getCheckpointId()
+                ? candidate
+                : current;
     }
 
     private CompletedCheckpoint deserializeCheckpoint(PipelineState pipelineState) {
