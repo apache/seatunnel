@@ -700,6 +700,8 @@ sink {
 
 当 Avro 消息的 record 名称、namespace 或 union 结构与 SeaTunnel schema 不一致时，需要将 `format` 设置为 `avro` 并提供 `avro_schema`。如果不提供 `avro_schema`，连接器会从用户配置的 `schema` 块派生解码 schema，并同时将其作为 reader schema 和 writer schema 使用；如果生产端的 Avro 结构（record 名称、namespace、union 结构）与 SeaTunnel schema 不一致，请显式配置 `avro_schema`。当前实现中没有 Confluent Schema Registry 查询或按消息回退读取 schema 的机制。
 
+如果 SeaTunnel 字段类型为 `TIMESTAMP_TZ`，请通过 `avro_schema` 提供生产端 schema，并将对应的 Avro 逻辑类型声明为 `timestamp-millis` 或 `timestamp-micros`。SeaTunnel 将该时间点转换为 UTC 偏移时间，并保留编码精度。
+
 ```hocon
 source {
   Kafka {

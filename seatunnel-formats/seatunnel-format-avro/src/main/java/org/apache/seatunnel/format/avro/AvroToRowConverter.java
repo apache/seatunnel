@@ -26,8 +26,11 @@ import org.apache.seatunnel.format.avro.exception.AvroFormatErrorCode;
 import org.apache.seatunnel.format.avro.exception.SeaTunnelAvroFormatException;
 
 import org.apache.avro.Conversions;
+import org.apache.avro.LogicalType;
+import org.apache.avro.LogicalTypes;
 import org.apache.avro.Schema;
 import org.apache.avro.data.TimeConversions;
+import org.apache.avro.generic.GenericData;
 import org.apache.avro.generic.GenericDatumReader;
 import org.apache.avro.generic.GenericRecord;
 import org.apache.avro.io.DatumReader;
@@ -35,6 +38,10 @@ import org.apache.avro.io.DatumReader;
 import java.io.Serializable;
 import java.lang.reflect.Array;
 import java.nio.ByteBuffer;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -124,16 +131,20 @@ public class AvroToRowConverter implements Serializable {
 
         Object[] values = new Object[fieldNames.length];
         for (int i = 0; i < fieldNames.length; i++) {
-            if (record.getSchema().getField(fieldNames[i]) == null) {
-                values[i] = null;
-                continue;
+            Schema.Field writerField = record.getSchema().getField(fieldNames[i]);
+            if (writerField != null) {
+                SeaTunnelDataType<?> fieldType = rowType.getFieldType(i);
+                values[i] =
+                        convertField(
+                                fieldType,
+                                record.get(fieldNames[i]),
+                                needsWriterSchema(fieldType) ? writerField.schema() : null);
             }
-            values[i] = convertField(rowType.getFieldType(i), record.get(fieldNames[i]));
         }
         return new SeaTunnelRow(values);
     }
 
-    private Object convertField(SeaTunnelDataType<?> dataType, Object val) {
+    private Object convertField(SeaTunnelDataType<?> dataType, Object val, Schema writerSchema) {
         if (Objects.isNull(val)) {
             return null;
         }
@@ -150,6 +161,8 @@ public class AvroToRowConverter implements Serializable {
             case DECIMAL:
             case TIMESTAMP:
                 return val;
+            case TIMESTAMP_TZ:
+                return convertTimestampTz(val, resolveWriterSchema(writerSchema, val));
             case BYTES:
                 ByteBuffer buffer = (ByteBuffer) val;
                 // Always copy: a reader may reuse this buffer for the next value, which would
@@ -169,18 +182,27 @@ public class AvroToRowConverter implements Serializable {
                 return val;
             case MAP:
                 MapType<?, ?> mapType = (MapType<?, ?>) dataType;
+                Schema mapSchema = resolveWriterSchema(writerSchema, val);
+                Schema valueSchema = mapSchema == null ? null : mapSchema.getValueType();
                 Map<Object, Object> res = new HashMap<>();
                 Map map = (Map) val;
                 for (Object o : map.entrySet()) {
                     res.put(
-                            convertField(mapType.getKeyType(), ((Map.Entry) o).getKey()),
-                            convertField(mapType.getValueType(), ((Map.Entry) o).getValue()));
+                            convertField(mapType.getKeyType(), ((Map.Entry) o).getKey(), null),
+                            convertField(
+                                    mapType.getValueType(),
+                                    ((Map.Entry) o).getValue(),
+                                    valueSchema));
                 }
                 return res;
             case ARRAY:
                 SeaTunnelDataType<?> basicType = ((ArrayType<?, ?>) dataType).getElementType();
                 List<Object> list = (List<Object>) val;
-                return convertArray(list, basicType);
+                if (writerSchema == null) {
+                    return convertArray(list, basicType);
+                }
+                Schema arraySchema = resolveWriterSchema(writerSchema, val);
+                return convertArray(list, basicType, arraySchema.getElementType());
             case ROW:
                 SeaTunnelRowType subRow = (SeaTunnelRowType) dataType;
                 return converter((GenericRecord) val, subRow);
@@ -194,14 +216,67 @@ public class AvroToRowConverter implements Serializable {
         }
     }
 
+    /**
+     * Indicates whether a value needs its writer schema for instant conversion. Array elements and
+     * map values inherit the enclosing writer schema. Nested records supply their own field
+     * schemas. Other arrays still use the protected conversion hook.
+     */
+    private static boolean needsWriterSchema(SeaTunnelDataType<?> dataType) {
+        switch (dataType.getSqlType()) {
+            case TIMESTAMP_TZ:
+                return true;
+            case ARRAY:
+                return needsWriterSchema(((ArrayType<?, ?>) dataType).getElementType());
+            case MAP:
+                return needsWriterSchema(((MapType<?, ?>) dataType).getValueType());
+            default:
+                // Nested records provide their own field schemas.
+                return false;
+        }
+    }
+
+    /**
+     * Selects the actual writer union branch for a non-null value. Null values are handled before
+     * schema resolution.
+     */
+    private static Schema resolveWriterSchema(Schema writerSchema, Object val) {
+        if (writerSchema == null || writerSchema.getType() != Schema.Type.UNION) {
+            return writerSchema;
+        }
+        return writerSchema.getTypes().get(GenericData.get().resolveUnion(writerSchema, val));
+    }
+
+    /**
+     * Reads an Avro instant as a UTC offset timestamp. Plain longs and local-timestamp logical
+     * types do not identify an instant and are rejected.
+     */
+    private static OffsetDateTime convertTimestampTz(Object val, Schema writerSchema) {
+        // Keep the raw long in Avro's reader so that fields declared as BIGINT still get longs.
+        LogicalType logicalType = writerSchema == null ? null : writerSchema.getLogicalType();
+        if (val instanceof Long && logicalType instanceof LogicalTypes.TimestampMillis) {
+            return Instant.ofEpochMilli((Long) val).atOffset(ZoneOffset.UTC);
+        }
+        if (val instanceof Long && logicalType instanceof LogicalTypes.TimestampMicros) {
+            return Instant.EPOCH.plus((Long) val, ChronoUnit.MICROS).atOffset(ZoneOffset.UTC);
+        }
+        throw new SeaTunnelAvroFormatException(
+                AvroFormatErrorCode.UNSUPPORTED_DATA_TYPE,
+                "Avro TIMESTAMP_TZ requires a timestamp-millis or timestamp-micros writer field");
+    }
+
     protected Object convertArray(List<Object> val, SeaTunnelDataType<?> dataType) {
+        return convertArray(val, dataType, null);
+    }
+
+    private Object convertArray(
+            List<Object> val, SeaTunnelDataType<?> dataType, Schema elementSchema) {
         if (val == null) {
             return null;
         }
         int length = val.size();
         Object instance = Array.newInstance(dataType.getTypeClass(), length);
         for (int i = 0; i < val.size(); i++) {
-            Array.set(instance, i, convertField(dataType, val.get(i)));
+            Array.set(instance, i, convertField(dataType, val.get(i), elementSchema));
         }
         return instance;
     }

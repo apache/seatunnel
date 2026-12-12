@@ -713,6 +713,8 @@ The same pattern works with `format = debezium_json` when you need to consume De
 
 Use `format = avro` together with `avro_schema` when the Avro record layout (record name, namespace, or union structure) does not exactly match the SeaTunnel schema. When `avro_schema` is not provided, SeaTunnel derives the decode schema from the configured `schema` block and uses it as both reader and writer schema; set `avro_schema` explicitly whenever the producer's Avro layout (record name, namespace, union structure) differs from the SeaTunnel schema. There is no Confluent Schema Registry lookup or per-message schema fallback in the current implementation.
 
+For a SeaTunnel `TIMESTAMP_TZ` field, provide the producer schema in `avro_schema` with the Avro logical type `timestamp-millis` or `timestamp-micros`. SeaTunnel reads the instant with a UTC offset and preserves the encoded precision.
+
 ```hocon
 source {
   Kafka {
