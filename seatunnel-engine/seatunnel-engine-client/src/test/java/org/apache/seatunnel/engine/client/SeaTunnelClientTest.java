@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.client;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.core.JsonProcessingException;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
 import org.apache.seatunnel.common.config.Common;
@@ -716,11 +717,25 @@ public class SeaTunnelClientTest {
     }
 
     /** Asserts that the per-table values of a rate metric add up to its total within 2%. */
+    @Test
+    public void testFractionalTableRates() throws JsonProcessingException {
+        JsonNode metrics =
+                new ObjectMapper()
+                        .readTree(
+                                "{\"rate\":[{\"value\":19.9867},{\"value\":13.1234}],"
+                                        + "\"rate#first\":[{\"value\":20.0}],"
+                                        + "\"rate#second\":[{\"value\":13.1234}]}");
+        assertTableRatesAddUp(metrics, "rate");
+        // Omitting the second table must still fail the same 2% comparison.
+        ((ObjectNode) metrics).remove("rate#second");
+        Assertions.assertThrows(AssertionError.class, () -> assertTableRatesAddUp(metrics, "rate"));
+    }
+
     private static void assertTableRatesAddUp(JsonNode metrics, String rate) {
         double total = sumOfValues(metrics, name -> name.equals(rate));
         double tables = sumOfValues(metrics, name -> name.startsWith(rate + "#"));
         Assertions.assertTrue(
-                Math.abs(total - tables) < total * 0.02,
+                total == 0 ? tables == 0 : Math.abs(total - tables) < total * 0.02,
                 String.format("%s: total %s, sum of the tables %s", rate, total, tables));
     }
 
