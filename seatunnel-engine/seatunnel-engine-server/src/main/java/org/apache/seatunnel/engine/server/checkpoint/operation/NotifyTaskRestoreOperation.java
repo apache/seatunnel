@@ -27,7 +27,6 @@ import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.CheckpointDataSerializerHook;
-import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
 
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
@@ -40,7 +39,7 @@ import java.util.List;
 
 @NoArgsConstructor
 @Slf4j
-public class NotifyTaskRestoreOperation extends TaskOperation {
+public class NotifyTaskRestoreOperation extends DeploymentCheckpointOperation {
 
     private List<ActionSubtaskState> restoredState;
 
@@ -57,7 +56,9 @@ public class NotifyTaskRestoreOperation extends TaskOperation {
 
     @Override
     public int getClassId() {
-        return CheckpointDataSerializerHook.NOTIFY_TASK_RESTORE_OPERATOR;
+        return wireType(
+                CheckpointDataSerializerHook.NOTIFY_TASK_RESTORE_OPERATOR,
+                CheckpointDataSerializerHook.FENCED_NOTIFY_TASK_RESTORE_OPERATOR);
     }
 
     @Override
@@ -86,8 +87,10 @@ public class NotifyTaskRestoreOperation extends TaskOperation {
                 () -> {
                     log.debug("NotifyTaskRestoreOperation " + taskLocation);
                     TaskGroupContext groupContext =
-                            server.getTaskExecutionService()
-                                    .getExecutionContext(taskLocation.getTaskGroupLocation());
+                            checkExecution(
+                                    server.getTaskExecutionService()
+                                            .getExecutionContext(
+                                                    taskLocation.getTaskGroupLocation()));
                     Task task = groupContext.getTaskGroup().getTask(taskLocation.getTaskID());
                     try {
                         ClassLoader classLoader = Thread.currentThread().getContextClassLoader();

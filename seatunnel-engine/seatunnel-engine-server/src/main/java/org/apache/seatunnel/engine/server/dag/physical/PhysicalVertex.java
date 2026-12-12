@@ -323,6 +323,13 @@ public class PhysicalVertex {
             Function<TaskGroupImmutableInformation, TaskDeployState> taskGroupConsumer) {
         TaskGroupImmutableInformation taskGroupImmutableInformation =
                 getTaskGroupImmutableInformation();
+        if (jobMaster.getCheckpointManager() != null) {
+            jobMaster
+                    .getCheckpointManager()
+                    .getCheckpointCoordinator(getTaskGroupLocation().getPipelineId())
+                    .registerDeployment(
+                            getTaskGroupLocation(), taskGroupImmutableInformation.getExecutionId());
+        }
         TaskDeployState state = taskGroupConsumer.apply(taskGroupImmutableInformation);
         return finishDeployment(state);
     }

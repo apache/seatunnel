@@ -35,17 +35,21 @@ import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mockito;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.config.Config;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import com.hazelcast.internal.serialization.Data;
+import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 
+import java.nio.file.Path;
 import java.util.Collections;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.awaitility.Awaitility.await;
 
@@ -54,6 +58,7 @@ import static org.awaitility.Awaitility.await;
  * completion notification of a periodic checkpoint.
  */
 public class CheckpointNotifyDepartedWorkerTest {
+    @TempDir private Path checkpoints;
 
     /**
      * The retry budget of the engine tests: a notification sent to a member that already left is
@@ -110,12 +115,14 @@ public class CheckpointNotifyDepartedWorkerTest {
                             .getCheckpointManager()
                             .getCheckpointCoordinator(pipeline.getPipelineId());
             CountDownLatch notificationStarted = new CountDownLatch(1);
+            AtomicLong acknowledged = new AtomicLong(-1);
             pausingManager =
                     pauseNextCompletionNotification(
                             jobMaster.getCheckpointManager(),
                             coordinator,
                             notificationStarted,
-                            resumeNotification);
+                            resumeNotification,
+                            acknowledged);
             Assertions.assertTrue(
                     notificationStarted.await(60, TimeUnit.SECONDS),
                     "no periodic checkpoint reached its completion notification");
@@ -141,9 +148,8 @@ public class CheckpointNotifyDepartedWorkerTest {
                     .untilAsserted(
                             () ->
                                     Assertions.assertTrue(
-                                            latestCompletedCheckpointId(coordinator)
-                                                    > notifiedCheckpointId,
-                                            "no checkpoint completed after the restore"));
+                                            acknowledged.get() > notifiedCheckpointId,
+                                            "no worker acknowledged a newer checkpoint after restore"));
             Assertions.assertEquals(
                     JobStatus.RUNNING, server.getCoordinatorService().getJobStatus(jobId));
         } finally {
@@ -169,7 +175,8 @@ public class CheckpointNotifyDepartedWorkerTest {
             CheckpointManager checkpointManager,
             CheckpointCoordinator coordinator,
             CountDownLatch notificationStarted,
-            CountDownLatch resumeNotification) {
+            CountDownLatch resumeNotification,
+            AtomicLong acknowledged) {
         AtomicBoolean pauseOnce = new AtomicBoolean(true);
         CheckpointManager pausingManager = Mockito.spy(checkpointManager);
         Mockito.doAnswer(
@@ -179,7 +186,18 @@ public class CheckpointNotifyDepartedWorkerTest {
                                 notificationStarted.countDown();
                                 resumeNotification.await(5, TimeUnit.MINUTES);
                             }
-                            return invocation.callRealMethod();
+                            InvocationFuture<?> reply =
+                                    (InvocationFuture<?>) invocation.callRealMethod();
+                            TaskOperation operation = invocation.getArgument(0);
+                            if (operation instanceof CheckpointFinishedOperation) {
+                                long checkpointId =
+                                        ((CheckpointFinishedOperation) operation).getCheckpointId();
+                                reply.thenRun(
+                                        () ->
+                                                acknowledged.accumulateAndGet(
+                                                        checkpointId, Math::max));
+                            }
+                            return reply;
                         })
                 .when(pausingManager)
                 .sendOperationToMemberNode(Mockito.any(TaskOperation.class));
@@ -238,7 +256,7 @@ public class CheckpointNotifyDepartedWorkerTest {
         server.getCoordinatorService().submitJob(jobId, data, false).join();
     }
 
-    private static SeaTunnelConfig buildConfig(String clusterName, int port) {
+    private SeaTunnelConfig buildConfig(String clusterName, int port) {
         Config hazelcastConfig =
                 Config.loadFromString(
                         "hazelcast:\n"
@@ -268,6 +286,18 @@ public class CheckpointNotifyDepartedWorkerTest {
         hazelcastConfig.setClusterName(clusterName);
         SeaTunnelConfig seaTunnelConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
         seaTunnelConfig.setHazelcastConfig(hazelcastConfig);
+        // This in-process cluster needs a shared writable directory, including on Windows.
+        seaTunnelConfig
+                .getEngineConfig()
+                .getCheckpointConfig()
+                .getStorage()
+                .setStorage("localfile");
+        seaTunnelConfig
+                .getEngineConfig()
+                .getCheckpointConfig()
+                .getStorage()
+                .setStoragePluginConfig(
+                        Collections.singletonMap("namespace", checkpoints.toString()));
         seaTunnelConfig.getEngineConfig().setStateCleanupDelayMillis(0L);
         seaTunnelConfig.getEngineConfig().setMode(ExecutionMode.LOCAL);
         return seaTunnelConfig;

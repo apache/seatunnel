@@ -685,7 +685,11 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                                     task -> {
                                         TaskExecutionContext taskExecutionContext =
                                                 new TaskExecutionContext(
-                                                        task, nodeEngine, engineContext, this);
+                                                        task,
+                                                        nodeEngine,
+                                                        engineContext,
+                                                        this,
+                                                        executionId);
                                         task.setTaskExecutionContext(taskExecutionContext);
                                         taskExecutionContextMap.put(
                                                 task.getTaskID(), taskExecutionContext);

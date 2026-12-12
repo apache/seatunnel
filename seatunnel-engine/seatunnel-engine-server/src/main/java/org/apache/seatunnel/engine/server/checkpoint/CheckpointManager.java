@@ -33,6 +33,7 @@ import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.serializer.api.Serializer;
 import org.apache.seatunnel.engine.serializer.protobuf.ProtoStuffSerializer;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
+import org.apache.seatunnel.engine.server.checkpoint.operation.GetTaskExecutionIdOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskReportStatusOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TriggerSchemaChangeAfterCheckpointOperation;
@@ -430,6 +431,12 @@ public class CheckpointManager {
 
     public boolean isPipelineSavePointEnd(PipelineLocation pipelineLocation) {
         return coordinatorMap.get(pipelineLocation.getPipelineId()).isEndOfSavePoint();
+    }
+
+    CompletableFuture<Long> getRunningExecutionId(TaskLocation location) {
+        return new CompletableFuture<>(
+                sendOperationToMemberNode(new GetTaskExecutionIdOperation(location))
+                        .thenApply(Long.class::cast));
     }
 
     protected InvocationFuture<?> sendOperationToMemberNode(TaskOperation operation) {

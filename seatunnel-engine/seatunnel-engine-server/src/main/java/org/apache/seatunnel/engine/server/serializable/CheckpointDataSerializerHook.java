@@ -22,6 +22,7 @@ import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointBarrier
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointEndOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointFinishedOperation;
+import org.apache.seatunnel.engine.server.checkpoint.operation.GetTaskExecutionIdOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskRestoreOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskStartOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
@@ -50,6 +51,18 @@ public final class CheckpointDataSerializerHook implements DataSerializerHook {
 
     public static final int CHECKPOINT_END_OPERATOR = 10;
 
+    public static final int FENCED_CHECKPOINT_FINISHED_OPERATOR = 11;
+
+    public static final int FENCED_CHECKPOINT_END_OPERATOR = 12;
+
+    public static final int FENCED_NOTIFY_TASK_START_OPERATOR = 13;
+
+    public static final int FENCED_NOTIFY_TASK_RESTORE_OPERATOR = 14;
+
+    public static final int DEPLOYMENT_TASK_REPORT_OPERATOR = 15;
+
+    public static final int GET_TASK_EXECUTION_ID = 16;
+
     public static final int FACTORY_ID =
             FactoryIdHelper.getFactoryId(
                     SeaTunnelFactoryIdConstant.SEATUNNEL_CHECKPOINT_DATA_SERIALIZER_FACTORY,
@@ -72,14 +85,22 @@ public final class CheckpointDataSerializerHook implements DataSerializerHook {
             switch (typeId) {
                 case CHECKPOINT_BARRIER_TRIGGER_OPERATOR:
                     return new CheckpointBarrierTriggerOperation();
+                case FENCED_CHECKPOINT_FINISHED_OPERATOR:
+                    return new CheckpointFinishedOperation().forExecution(0L);
                 case CHECKPOINT_FINISHED_OPERATOR:
                     return new CheckpointFinishedOperation();
                 case TASK_ACK_OPERATOR:
                     return new TaskAcknowledgeOperation();
+                case DEPLOYMENT_TASK_REPORT_OPERATOR:
+                    return new TaskReportStatusOperation(null, null, 0L);
                 case TASK_REPORT_STATUS_OPERATOR:
                     return new TaskReportStatusOperation();
+                case FENCED_NOTIFY_TASK_RESTORE_OPERATOR:
+                    return new NotifyTaskRestoreOperation().forExecution(0L);
                 case NOTIFY_TASK_RESTORE_OPERATOR:
                     return new NotifyTaskRestoreOperation();
+                case FENCED_NOTIFY_TASK_START_OPERATOR:
+                    return new NotifyTaskStartOperation().forExecution(0L);
                 case NOTIFY_TASK_START_OPERATOR:
                     return new NotifyTaskStartOperation();
                 case CHECKPOINT_ERROR_REPORT_OPERATOR:
@@ -88,6 +109,10 @@ public final class CheckpointDataSerializerHook implements DataSerializerHook {
                     return new TriggerSchemaChangeBeforeCheckpointOperation();
                 case TRIGGER_SCHEMA_CHANGE_AFTER_CHECKPOINT_OPERATOR:
                     return new TriggerSchemaChangeAfterCheckpointOperation();
+                case FENCED_CHECKPOINT_END_OPERATOR:
+                    return new CheckpointEndOperation().forExecution(0L);
+                case GET_TASK_EXECUTION_ID:
+                    return new GetTaskExecutionIdOperation();
                 case CHECKPOINT_END_OPERATOR:
                     return new CheckpointEndOperation();
                 default:

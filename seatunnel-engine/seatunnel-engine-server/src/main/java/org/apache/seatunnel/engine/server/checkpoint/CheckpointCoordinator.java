@@ -117,10 +117,10 @@ public class CheckpointCoordinator {
     /**
      * Current parallelism of every action in this pipeline, keyed by {@link ActionStateKey}.
      *
-     * <p>Used exclusively by the checkpoint-state remap in {@link #restoreTaskState(TaskLocation)}.
-     * It is intentionally kept separate from {@link #pipelineTasks}: that map is keyed by {@link
-     * TaskLocation#getTaskVertexId()}, which encodes the subtask's own parallelism index and is
-     * therefore unique per subtask (see the {@link TaskLocation} constructor), so grouping by it
+     * <p>Used exclusively by the checkpoint-state remap in {@link #restoreTaskState(TaskLocation,
+     * long)}. It is intentionally kept separate from {@link #pipelineTasks}: that map is keyed by
+     * {@link TaskLocation#getTaskVertexId()}, which encodes the subtask's own parallelism index and
+     * is therefore unique per subtask (see the {@link TaskLocation} constructor), so grouping by it
      * can never recover how many subtasks currently run a given action. See {@link
      * #getActionParallelism(Map)} for how this is derived instead.
      */
@@ -191,6 +191,8 @@ public class CheckpointCoordinator {
      * departed worker only answers after the invocation retries are exhausted.
      */
     private volatile CompletableFuture<Void> notifyAbortFuture = new CompletableFuture<>();
+
+    private volatile Map<TaskGroupLocation, Long> executionIds = new ConcurrentHashMap<>();
 
     /**
      * Marks whether all pipeline subtasks have reached the READY state.
@@ -334,22 +336,45 @@ public class CheckpointCoordinator {
      * <p>Status mappings:
      *
      * <ul>
-     *   <li>{@code WAITING_RESTORE} → invokes {@link #restoreTaskState(TaskLocation)}
-     *   <li>{@code READY_START} → invokes {@link #allTaskReady()}
+     *   <li>{@code WAITING_RESTORE} → invokes {@link #restoreTaskState(TaskLocation, long)}
+     *   <li>{@code READY_START} → invokes {@link #allTaskReady(CompletableFuture)}
      * </ul>
      *
      * @param operation the task status report containing task location and status
      */
-    protected void reportedTask(TaskReportStatusOperation operation) {
+    protected synchronized void reportedTask(TaskReportStatusOperation operation) {
+        Long executionId = operation.getExecutionId();
+        if (executionId == null) {
+            throw new IllegalStateException(
+                    "Worker reported task status without a deployment ID: "
+                            + operation.getLocation());
+        }
+        CompletableFuture<Void> attempt = notifyAbortFuture;
+        if (!executionId.equals(executionIds.get(operation.getLocation().getTaskGroupLocation()))
+                || attempt.isDone()) {
+            return;
+        }
         pipelineTaskStatus.put(operation.getLocation().getTaskID(), operation.getStatus());
         CompletableFuture.runAsync(
                         () -> {
+                            if (attempt != notifyAbortFuture || attempt.isDone()) {
+                                return;
+                            }
                             switch (operation.getStatus()) {
                                 case WAITING_RESTORE:
-                                    restoreTaskState(operation.getLocation());
+                                    InvocationFuture<?> restore;
+                                    synchronized (this) {
+                                        if (attempt != notifyAbortFuture || attempt.isDone()) {
+                                            return;
+                                        }
+                                        restore =
+                                                restoreTaskState(
+                                                        operation.getLocation(), executionId);
+                                    }
+                                    restore.join();
                                     break;
                                 case READY_START:
-                                    allTaskReady();
+                                    allTaskReady(attempt);
                                     break;
                                 default:
                                     break;
@@ -358,10 +383,14 @@ public class CheckpointCoordinator {
                         executorService)
                 .exceptionally(
                         error -> {
-                            handleCoordinatorError(
-                                    "task running failed",
-                                    error,
-                                    CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR);
+                            synchronized (this) {
+                                if (attempt == notifyAbortFuture && !attempt.isDone()) {
+                                    handleCoordinatorError(
+                                            "task running failed",
+                                            error,
+                                            CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR);
+                                }
+                            }
                             return null;
                         });
     }
@@ -406,7 +435,7 @@ public class CheckpointCoordinator {
      *
      * @param taskLocation identifies the task whose state should be restored
      */
-    private void restoreTaskState(TaskLocation taskLocation) {
+    private InvocationFuture<?> restoreTaskState(TaskLocation taskLocation, long executionId) {
         List<ActionSubtaskState> states = new ArrayList<>();
         if (latestCompletedCheckpoint != null) {
             if (!latestCompletedCheckpoint.isRestored()) {
@@ -446,9 +475,8 @@ public class CheckpointCoordinator {
                                 }
                             });
         }
-        checkpointManager
-                .sendOperationToMemberNode(new NotifyTaskRestoreOperation(taskLocation, states))
-                .join();
+        return checkpointManager.sendOperationToMemberNode(
+                new NotifyTaskRestoreOperation(taskLocation, states).forExecution(executionId));
     }
 
     /**
@@ -474,30 +502,41 @@ public class CheckpointCoordinator {
      * <p>This method plays a central role in the checkpoint coordinator's state machine by
      * synchronizing the transition from task initialization to active execution.
      */
-    private void allTaskReady() {
-        if (pipelineTaskStatus.size() != plan.getPipelineSubtasks().size()) {
-            return;
-        }
-        for (SeaTunnelTaskState status : pipelineTaskStatus.values()) {
-            if (READY_START != status) {
+    private void allTaskReady(CompletableFuture<Void> attempt) {
+        InvocationFuture<?>[] futures;
+        synchronized (this) {
+            if (attempt != notifyAbortFuture || attempt.isDone()) {
                 return;
             }
+            if (pipelineTaskStatus.size() != plan.getPipelineSubtasks().size()) {
+                return;
+            }
+            for (SeaTunnelTaskState status : pipelineTaskStatus.values()) {
+                if (READY_START != status) {
+                    return;
+                }
+            }
+            if (!isAllTaskReady.compareAndSet(false, true)) {
+                LOG.info("all task already ready, skip notify task start");
+                return;
+            }
+            futures = notifyTaskStart();
         }
-        if (!isAllTaskReady.compareAndSet(false, true)) {
-            LOG.info("all task already ready, skip notify task start");
-            return;
-        }
-        InvocationFuture<?>[] futures = notifyTaskStart();
         CompletableFuture.allOf(futures).join();
-        if (!notifyCompleted(latestCompletedCheckpoint)) {
-            return;
-        }
-        if (coordinatorConfig.isCheckpointEnable()) {
-            LOG.info("checkpoint is enabled, start schedule trigger pending checkpoint.");
-            scheduleTriggerPendingCheckpoint(coordinatorConfig.getCheckpointInterval());
-        } else {
-            LOG.info(
-                    "checkpoint is disabled, because in batch mode and 'checkpoint.interval' of env is missing.");
+        synchronized (this) {
+            // Task-start replies can arrive after a cancellation and redeployment.
+            if (attempt.isDone()
+                    || attempt != notifyAbortFuture
+                    || !notifyCompleted(latestCompletedCheckpoint)) {
+                return;
+            }
+            if (coordinatorConfig.isCheckpointEnable()) {
+                LOG.info("checkpoint is enabled, start schedule trigger pending checkpoint.");
+                scheduleTriggerPendingCheckpoint(coordinatorConfig.getCheckpointInterval());
+            } else {
+                LOG.info(
+                        "checkpoint is disabled, because in batch mode and 'checkpoint.interval' of env is missing.");
+            }
         }
     }
 
@@ -593,7 +632,7 @@ public class CheckpointCoordinator {
      */
     public InvocationFuture<?>[] notifyTaskStart() {
         return plan.getPipelineSubtasks().stream()
-                .map(NotifyTaskStartOperation::new)
+                .map(task -> new NotifyTaskStartOperation(task).forExecution(executionId(task)))
                 .map(checkpointManager::sendOperationToMemberNode)
                 .toArray(InvocationFuture[]::new);
     }
@@ -775,10 +814,11 @@ public class CheckpointCoordinator {
         }
     }
 
-    protected void restoreCoordinator(boolean alreadyStarted) {
+    protected synchronized void restoreCoordinator(boolean alreadyStarted) {
         LOG.info("received restore CheckpointCoordinator with alreadyStarted: {}", alreadyStarted);
         errorByPhysicalVertex = new AtomicReference<>();
         checkpointCoordinatorFuture = new CompletableFuture<>();
+        executionIds = new ConcurrentHashMap<>();
         notifyAbortFuture = new CompletableFuture<>();
         updateStatus(CheckpointCoordinatorStatus.RUNNING);
 
@@ -799,6 +839,11 @@ public class CheckpointCoordinator {
         }
 
         if (alreadyStarted) {
+            // A new master adopts already-running tasks once, before it can send callbacks.
+            // A delayed sender must never discover a replacement's ID while sending.
+            if (!adoptRunningTasks(notifyAbortFuture)) {
+                return;
+            }
             // SubPlan accepts FINISHED physical groups only for unbounded readers while every
             // coordinator is RUNNING. Rebuild their idle-close bookkeeping before triggering a
             // checkpoint: those groups no longer run and cannot acknowledge another barrier.
@@ -834,6 +879,37 @@ public class CheckpointCoordinator {
             isAllTaskReady.set(false);
         }
     }
+
+    private boolean adoptRunningTasks(CompletableFuture<Void> abort) {
+        Map<TaskGroupLocation, Long> adopted = new HashMap<>();
+        try {
+            for (TaskLocation task : plan.getPipelineSubtasks()) {
+                if (abort.isDone()) {
+                    return false;
+                }
+                TaskGroupLocation group = task.getTaskGroupLocation();
+                if (!adopted.containsKey(group)) {
+                    CompletableFuture<Long> id = checkpointManager.getRunningExecutionId(task);
+                    CompletableFuture.anyOf(id, abort).join();
+                    if (abort.isDone()) {
+                        return false;
+                    }
+                    adopted.put(group, id.join());
+                }
+            }
+        } catch (RuntimeException e) {
+            if (!abort.isDone()) {
+                handleCoordinatorError(
+                        "Could not adopt running checkpoint tasks",
+                        e,
+                        CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR);
+            }
+            return false;
+        }
+        executionIds.putAll(adopted);
+        return true;
+    }
+
     /**
      * Attempts to trigger a pending checkpoint based on the given checkpoint type.
      *
@@ -1563,7 +1639,8 @@ public class CheckpointCoordinator {
                 .map(
                         taskLocation ->
                                 new CheckpointFinishedOperation(
-                                        taskLocation, checkpoint.getCheckpointId(), true))
+                                                taskLocation, checkpoint.getCheckpointId(), true)
+                                        .forExecution(executionId(taskLocation)))
                 .map(checkpointManager::sendOperationToMemberNode)
                 .toArray(InvocationFuture[]::new);
     }
@@ -1574,11 +1651,27 @@ public class CheckpointCoordinator {
                     .map(
                             taskLocation ->
                                     new CheckpointEndOperation(
-                                            taskLocation, checkpoint.getCheckpointId(), true))
+                                                    taskLocation,
+                                                    checkpoint.getCheckpointId(),
+                                                    true)
+                                            .forExecution(executionId(taskLocation)))
                     .map(checkpointManager::sendOperationToMemberNode)
                     .toArray(InvocationFuture[]::new);
         }
         return new InvocationFuture[0];
+    }
+
+    public void registerDeployment(TaskGroupLocation group, long executionId) {
+        executionIds.put(group, executionId);
+    }
+
+    private long executionId(TaskLocation task) {
+        Long id = executionIds.get(task.getTaskGroupLocation());
+        if (id == null) {
+            throw new IllegalStateException(
+                    "No deployment registered for " + task.getTaskGroupLocation());
+        }
+        return id;
     }
 
     public boolean isCompleted() {
