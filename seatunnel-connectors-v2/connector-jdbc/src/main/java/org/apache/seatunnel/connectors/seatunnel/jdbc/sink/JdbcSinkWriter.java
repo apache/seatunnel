@@ -132,6 +132,10 @@ public class JdbcSinkWriter extends AbstractJdbcSinkWriter<ConnectionPoolManager
         this.rowErrorCollector =
                 context == null ? Optional.empty() : context.getRowErrorCollector();
         this.batchSize = jdbcSinkConfig.getJdbcConnectionConfig().getBatchSize();
+        if (rowErrorCollector.isPresent() && jdbcSinkConfig.isDuckdbUseAppender()) {
+            throw new IllegalArgumentException(
+                    "duckdb_use_appender requires fail-fast JDBC batch writes");
+        }
         if (rowErrorCollector.isPresent()) {
             // Only maintain pending rows when collector is available.
             this.pendingRows = new ArrayList<>(Math.max(this.batchSize, 16));
@@ -157,6 +161,13 @@ public class JdbcSinkWriter extends AbstractJdbcSinkWriter<ConnectionPoolManager
     @Override
     public MultiTableResourceManager<ConnectionPoolManager> initMultiTableResourceManager(
             int tableSize, int queueSize) {
+        if (jdbcSinkConfig.isDuckdbUseAppender()) {
+            if (tableSize > 1) {
+                throw new IllegalArgumentException(
+                        "duckdb_use_appender supports single-table sinks");
+            }
+            return null;
+        }
         HikariDataSource ds = new HikariDataSource();
         try {
             Class.forName(jdbcSinkConfig.getJdbcConnectionConfig().getDriverName());
@@ -253,6 +264,10 @@ public class JdbcSinkWriter extends AbstractJdbcSinkWriter<ConnectionPoolManager
     public void setMultiTableResourceManager(
             MultiTableResourceManager<ConnectionPoolManager> multiTableResourceManager,
             int queueIndex) {
+        if (jdbcSinkConfig.isDuckdbUseAppender()) {
+            // A failed Appender flush must roll back only this writer's transaction.
+            return;
+        }
         connectionProvider.closeConnection();
         if (this.dialect.dialectName().equals(DatabaseIdentifier.DSQL)) {
             this.connectionProvider =

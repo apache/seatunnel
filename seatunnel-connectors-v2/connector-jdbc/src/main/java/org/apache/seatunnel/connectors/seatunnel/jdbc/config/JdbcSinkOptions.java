@@ -135,6 +135,12 @@ public class JdbcSinkOptions extends JdbcCommonOptions {
                     .defaultValue(false)
                     .withDescription("support copy in statement (postgresql)");
 
+    public static final Option<Boolean> DUCKDB_USE_APPENDER =
+            Options.key("duckdb_use_appender")
+                    .booleanType()
+                    .defaultValue(false)
+                    .withDescription("Use the native DuckDB Appender for batch inserts.");
+
     public static final Option<JdbcSinkConfig.OracleInsertMode> ORACLE_INSERT_MODE =
             Options.key("oracle_insert_mode")
                     .enumType(JdbcSinkConfig.OracleInsertMode.class)

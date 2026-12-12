@@ -30,8 +30,11 @@ import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.factory.TableSourceFactoryContext;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.LocalTimeType;
+import org.apache.seatunnel.api.table.type.PrimitiveByteArrayType;
 import org.apache.seatunnel.api.table.type.RowKind;
+import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.common.utils.JdbcUrlUtil;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.duckdb.DuckDBCatalog;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.duckdb.DuckDBURLParser;
@@ -43,6 +46,7 @@ import org.apache.seatunnel.connectors.seatunnel.source.SourceFlowTestUtils;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
@@ -99,6 +103,103 @@ public class DuckDBSourceAndSinkTest {
                 statement.execute(insertSql);
             }
         }
+    }
+
+    @Test
+    void rejectsAppenderWhenTargetColumnsAreReordered() throws Exception {
+        try (Connection connection = DriverManager.getConnection(jdbcUrl);
+                Statement statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE main.appender_order (value VARCHAR, id INTEGER)");
+            connection.setAutoCommit(false);
+            DuckDBAppenderBatchStatementExecutor appender = appender("appender_order");
+            SQLException error =
+                    Assertions.assertThrows(
+                            SQLException.class, () -> appender.prepareStatements(connection));
+            Assertions.assertTrue(error.getMessage().contains("match the target table in order"));
+        }
+    }
+
+    @Test
+    void rollsBackFailedAppenderBatchWithoutDiscardingEarlierCommit() throws Exception {
+        requireNativeAppender();
+        try (Connection connection = DriverManager.getConnection(jdbcUrl);
+                Statement statement = connection.createStatement()) {
+            statement.execute(
+                    "CREATE TABLE main.appender_transactions (id INTEGER PRIMARY KEY, value VARCHAR)");
+            connection.setAutoCommit(false);
+            DuckDBAppenderBatchStatementExecutor appender = appender("appender_transactions");
+            appender.prepareStatements(connection);
+            appender.addToBatch(new SeaTunnelRow(new Object[] {1, null}));
+            appender.executeBatch();
+            connection.commit();
+            appender.addToBatch(new SeaTunnelRow(new Object[] {2, "é中"}));
+            appender.addToBatch(new SeaTunnelRow(new Object[] {1, "duplicate"}));
+            Assertions.assertThrows(SQLException.class, appender::executeBatch);
+            appender.closeStatements();
+            connection.commit();
+            try (ResultSet rows =
+                    statement.executeQuery("SELECT id, value FROM main.appender_transactions")) {
+                Assertions.assertTrue(rows.next());
+                Assertions.assertEquals(1, rows.getInt(1));
+                Assertions.assertNull(rows.getString(2));
+                Assertions.assertFalse(rows.next());
+            }
+        }
+    }
+
+    @Test
+    void preservesNativeAppenderBinaryAndTemporalPrecision() throws Exception {
+        requireNativeAppender();
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"payload", "at_time", "at_timestamp"},
+                        new SeaTunnelDataType<?>[] {
+                            PrimitiveByteArrayType.INSTANCE,
+                            LocalTimeType.LOCAL_TIME_TYPE,
+                            LocalTimeType.LOCAL_DATE_TIME_TYPE
+                        });
+        byte[] payload = {0, 1, -1, 117};
+        LocalTime time = LocalTime.parse("23:59:59.123456");
+        LocalDateTime timestamp = LocalDateTime.parse("2023-03-12T02:30:20.123456789");
+        try (Connection connection = DriverManager.getConnection(jdbcUrl);
+                Statement statement = connection.createStatement()) {
+            statement.execute(
+                    "CREATE TABLE main.appender_types (payload BLOB, at_time TIME, at_timestamp TIMESTAMP_NS)");
+            connection.setAutoCommit(false);
+            DuckDBAppenderBatchStatementExecutor appender =
+                    new DuckDBAppenderBatchStatementExecutor(
+                            TablePath.of(DATABASE_NAME, SCHEMA_NAME, "appender_types"), rowType);
+            appender.prepareStatements(connection);
+            appender.addToBatch(new SeaTunnelRow(new Object[] {payload, time, timestamp}));
+            appender.executeBatch();
+            connection.commit();
+            try (ResultSet rows =
+                    statement.executeQuery(
+                            "SELECT hex(payload), at_time::VARCHAR, at_timestamp::VARCHAR FROM main.appender_types")) {
+                Assertions.assertTrue(rows.next());
+                Assertions.assertEquals("0001FF75", rows.getString(1));
+                Assertions.assertEquals(time, LocalTime.parse(rows.getString(2)));
+                Assertions.assertEquals(
+                        timestamp, LocalDateTime.parse(rows.getString(3).replace(' ', 'T')));
+                Assertions.assertFalse(rows.next());
+            }
+        }
+    }
+
+    private static void requireNativeAppender() throws ClassNotFoundException {
+        Class<?> driverAppender = Class.forName("org.duckdb.DuckDBAppender");
+        Assumptions.assumeTrue(
+                Arrays.stream(driverAppender.getMethods())
+                        .anyMatch(method -> "appendNull".equals(method.getName())),
+                "Requires the optional modern DuckDB Appender API");
+    }
+
+    private static DuckDBAppenderBatchStatementExecutor appender(String tableName) {
+        return new DuckDBAppenderBatchStatementExecutor(
+                TablePath.of(DATABASE_NAME, SCHEMA_NAME, tableName),
+                new SeaTunnelRowType(
+                        new String[] {"id", "value"},
+                        new SeaTunnelDataType<?>[] {BasicType.INT_TYPE, BasicType.STRING_TYPE}));
     }
 
     @Test
