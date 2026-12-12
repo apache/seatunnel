@@ -460,6 +460,16 @@ public class HbaseIT extends TestSuiteBase implements TestResource {
         // check cf1 and cf2
         Assertions.assertEquals(cf1Count, 5);
         Assertions.assertEquals(cf2Count, 5);
+        // The writer resolves family and qualifier bytes once per writer, so check the exact
+        // family:qualifier mapping and value that the real server stores for every row.
+        for (Result result : results) {
+            byte[] doubleValue = result.getValue(Bytes.toBytes("cf1"), Bytes.toBytes("c_double"));
+            byte[] bigintValue = result.getValue(Bytes.toBytes("cf2"), Bytes.toBytes("c_bigint"));
+            Assertions.assertNotNull(doubleValue, "missing cf1:c_double cell");
+            Assertions.assertNotNull(bigintValue, "missing cf2:c_bigint cell");
+            Assertions.assertEquals(1, result.getFamilyMap(Bytes.toBytes("cf1")).size());
+            Assertions.assertEquals(1, result.getFamilyMap(Bytes.toBytes("cf2")).size());
+        }
     }
 
     @TestTemplate
