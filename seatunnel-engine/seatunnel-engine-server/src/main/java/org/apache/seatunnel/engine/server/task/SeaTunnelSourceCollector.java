@@ -463,7 +463,7 @@ public class SeaTunnelSourceCollector<T> implements Collector<T> {
             payload = result.getPayload();
         }
         StainTraceUtils.setPayload(row, payload);
-        StainTraceCapture capture = sourceTask.getTraceCapture();
+        StainTraceCapture capture = sourceTask.activeTraceCapture();
         if (capture != null) {
             capture.record(
                     payload,

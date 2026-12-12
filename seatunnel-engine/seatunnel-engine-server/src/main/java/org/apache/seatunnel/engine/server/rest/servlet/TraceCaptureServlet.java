@@ -32,6 +32,11 @@ import javax.servlet.http.HttpServletResponse;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 /** Authenticated Jetty API. Limits are job policy, never overridable in the request. */
@@ -78,37 +83,62 @@ public class TraceCaptureServlet extends BaseServlet {
         int remaining = 8 * 1024 * 1024;
         boolean partial = false;
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        for (Member member : nodeEngine.getClusterService().getMembers()) {
-            JsonObject worker = new JsonObject().add("member", member.getAddress().toString());
-            long budget = deadline - System.nanoTime();
-            if (budget <= 0) {
+        List<Member> members = new ArrayList<>(nodeEngine.getClusterService().getMembers());
+        // Dispatch every control request before waiting. Bound concurrent sample responses on
+        // reads.
+        int batchSize = command == Command.READ ? 4 : Math.max(1, members.size());
+        batches:
+        for (int offset = 0; offset < members.size(); offset += batchSize) {
+            if (deadline - System.nanoTime() <= 0) {
                 partial = true;
                 break;
             }
-            try {
-                String result =
-                        NodeEngineUtil.<String>sendOperationToMemberNode(
-                                        nodeEngine,
-                                        new TraceCaptureOperation(jobId, command, start),
-                                        member.getAddress())
-                                .get(budget, TimeUnit.NANOSECONDS);
-                if (result == null) {
-                    continue;
-                }
-                remaining -= result.getBytes(StandardCharsets.UTF_8).length;
-                if (remaining < 0) {
+            Map<String, Future<String>> calls = new LinkedHashMap<>();
+            for (Member member :
+                    members.subList(offset, Math.min(members.size(), offset + batchSize))) {
+                String address = member.getAddress().toString();
+                try {
+                    calls.put(
+                            address,
+                            NodeEngineUtil.<String>sendOperationToMemberNode(
+                                    nodeEngine,
+                                    new TraceCaptureOperation(jobId, command, start),
+                                    member.getAddress()));
+                } catch (RuntimeException dispatchFailed) {
                     partial = true;
-                    workers.add(worker.add("error", "Response limit exceeded"));
-                    break;
+                    workers.add(
+                            new JsonObject()
+                                    .add("member", address)
+                                    .add("error", "Worker unavailable"));
                 }
-                workers.add(worker.add("capture", Json.parse(result)));
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                partial = true;
-                break;
-            } catch (Exception unavailable) {
-                partial = true;
-                workers.add(worker.add("error", "Worker unavailable"));
+            }
+            for (Map.Entry<String, Future<String>> call : calls.entrySet()) {
+                JsonObject worker = new JsonObject().add("member", call.getKey());
+                try {
+                    // A slow peer must not hide already completed responses after the deadline.
+                    String result =
+                            call.getValue()
+                                    .get(
+                                            Math.max(0L, deadline - System.nanoTime()),
+                                            TimeUnit.NANOSECONDS);
+                    if (result == null) {
+                        continue;
+                    }
+                    remaining -= result.getBytes(StandardCharsets.UTF_8).length;
+                    if (remaining < 0) {
+                        partial = true;
+                        workers.add(worker.add("error", "Response limit exceeded"));
+                        break batches;
+                    }
+                    workers.add(worker.add("capture", Json.parse(result)));
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    partial = true;
+                    break batches;
+                } catch (Exception unavailable) {
+                    partial = true;
+                    workers.add(worker.add("error", "Worker unavailable"));
+                }
             }
         }
         writeJson(

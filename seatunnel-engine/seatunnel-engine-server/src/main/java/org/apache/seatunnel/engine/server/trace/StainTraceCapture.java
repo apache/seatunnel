@@ -33,6 +33,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -88,7 +89,27 @@ public final class StainTraceCapture {
     private final long deadline;
     private final long expires;
     private final List<String> samples = new ArrayList<>();
-    private final Set<Long> ids = new HashSet<>();
+    // A sink's write catalog can rename or reorder fields. Match the exact upstream row instead.
+    private final Map<Long, Projection> projections = new LinkedHashMap<>();
+
+    private static final class Projection {
+        private final WeakReference<SeaTunnelRow> row;
+        private final Map<String, Integer> positions = new LinkedHashMap<>();
+
+        private Projection(SeaTunnelRow row, SeaTunnelRowType type, Set<String> include) {
+            this.row = new WeakReference<>(row);
+            if (type == null || type.getTotalFields() != row.getArity()) {
+                return;
+            }
+            String[] names = type.getFieldNames();
+            for (int i = 0; i < names.length; i++) {
+                if (include.contains(names[i]) && positions.put(names[i], i) != null) {
+                    throw new IllegalArgumentException("Ambiguous column");
+                }
+            }
+        }
+    }
+
     private int bytes;
     private int skipped;
     private volatile boolean stopped;
@@ -147,7 +168,7 @@ public final class StainTraceCapture {
     public synchronized void clear() {
         stopped = true;
         samples.clear();
-        ids.clear();
+        projections.clear();
         bytes = 0;
         if (eviction != null) {
             eviction.cancel(false);
@@ -161,6 +182,15 @@ public final class StainTraceCapture {
 
     public synchronized void stop() {
         stopped = true;
+        projections.clear();
+    }
+
+    /** After stop or timeout the hot path needs only a volatile read. */
+    public boolean recording() {
+        if (!stopped && System.currentTimeMillis() >= deadline) {
+            stop();
+        }
+        return !stopped;
     }
 
     /** Match multi-table records by identity. Never guess a column position on a mismatch. */
@@ -189,25 +219,37 @@ public final class StainTraceCapture {
             return;
         }
         long traceId = StainTracePayload.readTraceId(payload);
+        Projection projection;
         synchronized (this) {
-            if (bytes >= maxBytes || (ids.size() >= maxRows && !ids.contains(traceId))) {
+            if (bytes >= maxBytes
+                    || (projections.size() >= maxRows && !projections.containsKey(traceId))) {
                 skipped++;
                 return;
             }
+            // Rows already in a queue when capture starts have no trustworthy input positions.
+            // Do not let them consume the window's quota before a source has emitted a sample.
+            if (schema == null && !projections.containsKey(traceId)) {
+                skipped++;
+                return;
+            }
+            projection = projections.get(traceId);
+            // A failed transformation or an oversized new projection must never reuse old
+            // positions.
+            if (schema != null && projection != null) {
+                projections.put(traceId, null);
+            }
         }
         try {
-            SeaTunnelRowType type = schema.get();
+            if (schema != null) {
+                projection = new Projection(row, schema.get(), include);
+            }
             JsonObject fields = new JsonObject();
-            if (type != null && type.getTotalFields() == row.getArity()) {
-                String[] names = type.getFieldNames();
-                for (int i = 0; i < names.length; i++) {
-                    String name = names[i];
-                    if (include.contains(name)) {
-                        if (fields.get(name) != null) {
-                            throw new IllegalArgumentException("Ambiguous column");
-                        }
-                        fields.add(name, mask.contains(name) ? "***" : scalar(row.getField(i)));
-                    }
+            if (projection != null && projection.row.get() == row) {
+                for (Map.Entry<String, Integer> field : projection.positions.entrySet()) {
+                    String name = field.getKey();
+                    fields.add(
+                            name,
+                            mask.contains(name) ? "***" : scalar(row.getField(field.getValue())));
                 }
             }
             String value =
@@ -217,13 +259,22 @@ public final class StainTraceCapture {
                             .add("stage", stage)
                             .add("fields", fields)
                             .toString();
-            append(traceId, value, value.getBytes(StandardCharsets.UTF_8).length);
+            append(
+                    traceId,
+                    value,
+                    value.getBytes(StandardCharsets.UTF_8).length,
+                    schema == null ? null : projection);
         } catch (RuntimeException ignored) {
             // Count unsupported schemas without logging row contents or plugin exception text.
             synchronized (this) {
                 skipped++;
             }
         }
+    }
+
+    /** Read only previously verified positions for this row, across the local task queue. */
+    public void recordSink(byte[] payload, long taskId, long actionId, SeaTunnelRow row) {
+        record(payload, taskId, "SINK_IN:" + actionId, row, null);
     }
 
     private static String scalar(Object value) {
@@ -246,15 +297,18 @@ public final class StainTraceCapture {
         return "[unsupported]";
     }
 
-    private synchronized void append(long id, String sample, int size) {
+    private synchronized void append(long id, String sample, int size, Projection projection) {
         if (!active(System.currentTimeMillis())) {
             return;
         }
-        if (size > maxBytes - bytes || (ids.size() >= maxRows && !ids.contains(id))) {
+        if (size > maxBytes - bytes
+                || (projections.size() >= maxRows && !projections.containsKey(id))) {
             skipped++;
             return;
         }
-        ids.add(id);
+        if (projection != null) {
+            projections.put(id, projection);
+        }
         samples.add(sample);
         bytes += size;
     }

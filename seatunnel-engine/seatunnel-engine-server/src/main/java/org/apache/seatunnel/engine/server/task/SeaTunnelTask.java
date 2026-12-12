@@ -167,6 +167,12 @@ public abstract class SeaTunnelTask extends AbstractTask {
         return traceCapture;
     }
 
+    /** Skip row and schema work outside a live capture, including after expiry on idle jobs. */
+    public StainTraceCapture activeTraceCapture() {
+        StainTraceCapture current = getTraceCapture();
+        return current != null && current.recording() ? current : null;
+    }
+
     public void setTraceCapture(StainTraceCapture capture) {
         this.traceCapture = capture;
     }

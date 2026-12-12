@@ -115,6 +115,7 @@ public class StainTraceFlowTest {
         capture.record(StainTracePayload.init(2L, now), 1, "SOURCE", row, () -> type);
         capture.record(first, 2, "TRANSFORM:1:0", row, () -> type);
         capture.stop();
+        Assertions.assertFalse(capture.recording());
         capture.record(first, 2, "SINK_IN:2", row, () -> type);
         JsonArray samples = capture.snapshot(now, true).get("samples").asArray();
         Assertions.assertEquals(2, samples.size());
@@ -131,6 +132,45 @@ public class StainTraceFlowTest {
         small.record(first, 1, "SOURCE", row, () -> type);
         Assertions.assertEquals(0, small.snapshot(now, true).get("samples").asArray().size());
         Assertions.assertFalse(small.active(now + 30000L));
+        StainTraceCapture timedOut = StainTraceCapture.create(captureEnv(1, 1024), now - 31000L);
+        Assertions.assertFalse(timedOut.recording());
+        Assertions.assertEquals("STOPPED", timedOut.snapshot(now, true).getString("status", ""));
+    }
+
+    @Test
+    void sinkUsesOnlyTheExactRowsLastVerifiedColumnPositions() {
+        long now = System.currentTimeMillis();
+        StainTraceCapture capture = StainTraceCapture.create(captureEnv(1, 4096), now);
+        byte[] trace = StainTracePayload.init(15L, now);
+        capture.recordSink(
+                StainTracePayload.init(14L, now), 2, 3, new SeaTunnelRow(new Object[] {"queued"}));
+        Assertions.assertEquals(0, capture.snapshot(now, true).get("samples").asArray().size());
+        SeaTunnelRow source = new SeaTunnelRow(new Object[] {"public", "hidden"});
+        SeaTunnelRow output = new SeaTunnelRow(new Object[] {"secret", "shown"});
+        SeaTunnelDataType<?>[] types = {BasicType.STRING_TYPE, BasicType.STRING_TYPE};
+        capture.record(
+                trace,
+                1,
+                "SOURCE",
+                source,
+                () -> new SeaTunnelRowType(new String[] {"f1", "phone"}, types));
+        capture.record(
+                trace,
+                1,
+                "TRANSFORM:2:0",
+                output,
+                () -> new SeaTunnelRowType(new String[] {"phone", "f1"}, types));
+        capture.recordSink(trace, 2, 3, output);
+        capture.recordSink(trace, 2, 4, new SeaTunnelRow(new Object[] {"different", "private"}));
+        JsonArray rows = capture.snapshot(now, true).get("samples").asArray();
+        Assertions.assertEquals(4, rows.size());
+        Assertions.assertEquals(
+                "shown", rows.get(2).asObject().get("fields").asObject().getString("f1", ""));
+        Assertions.assertEquals(
+                "***", rows.get(2).asObject().get("fields").asObject().getString("phone", ""));
+        Assertions.assertEquals(0, rows.get(3).asObject().get("fields").asObject().size());
+        Assertions.assertFalse(rows.toString().contains("secret"));
+        Assertions.assertFalse(rows.toString().contains("hidden"));
     }
 
     @Test
@@ -138,7 +178,7 @@ public class StainTraceFlowTest {
         long now = System.currentTimeMillis();
         StainTraceCapture capture = StainTraceCapture.create(captureEnv(1, 4096), now);
         SeaTunnelTask task = Mockito.mock(SeaTunnelTask.class);
-        Mockito.when(task.getTraceCapture()).thenReturn(capture);
+        Mockito.when(task.activeTraceCapture()).thenReturn(capture);
         Mockito.when(task.getTaskID()).thenReturn(10L);
         CatalogTable table =
                 CatalogTable.of(
@@ -217,9 +257,9 @@ public class StainTraceFlowTest {
                 .thenReturn(new TaskLocation(new TaskGroupLocation(1L, 1, 1L), 1L, 0));
 
         StainTraceCapture capture = StainTraceCapture.create(captureEnv(1, 4096), nowMs);
-        Mockito.when(sourceTask.getTraceCapture()).thenReturn(capture);
-        Mockito.when(transformFlow.getRunningTask().getTraceCapture()).thenReturn(capture);
-        Mockito.when(sinkFlow.getRunningTask().getTraceCapture()).thenReturn(capture);
+        Mockito.when(sourceTask.activeTraceCapture()).thenReturn(capture);
+        Mockito.when(transformFlow.getRunningTask().activeTraceCapture()).thenReturn(capture);
+        Mockito.when(sinkFlow.getRunningTask().activeTraceCapture()).thenReturn(capture);
 
         SeaTunnelRowType rowType =
                 new SeaTunnelRowType(

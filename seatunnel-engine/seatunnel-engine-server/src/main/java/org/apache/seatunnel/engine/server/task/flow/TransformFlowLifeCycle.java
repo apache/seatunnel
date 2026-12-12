@@ -289,7 +289,7 @@ public class TransformFlowLifeCycle<T> extends ActionFlowLifeCycle
         }
 
         // Keep the incoming id even when a transform returns a fresh row without options.
-        StainTraceCapture capture = runningTask == null ? null : runningTask.getTraceCapture();
+        StainTraceCapture capture = runningTask == null ? null : runningTask.activeTraceCapture();
         byte[] trace =
                 capture != null && inputData instanceof SeaTunnelRow
                         ? StainTraceUtils.getPayloadOrNull((SeaTunnelRow) inputData)

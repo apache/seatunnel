@@ -183,37 +183,38 @@ public class StainTraceFileIT {
 
     private static final int SLOT_NUM = 8;
 
+    /** Force capture operations through the wire serializer to a separate worker. */
     @Test
-    public void testTraceFilesRequireEngineAndJobSwitches() throws Exception {
-        Path traceRoot = Files.createTempDirectory("seatunnel-stain-trace-both-on-");
-        // Sampling rate 1: a dropped job-level gate is visible on the very first rows instead of
-        // depending on the engine default of one sample per 100000 rows.
+    public void testOnDemandCaptureAcrossMembers() throws Exception {
+        Path traceRoot = Files.createTempDirectory("seatunnel-trace-capture-");
         String previousConfig = installSeaTunnelConfig(traceRoot, true, 1);
-        HazelcastInstanceImpl node = null;
+        HazelcastInstanceImpl master = null;
+        HazelcastInstanceImpl worker = null;
         SeaTunnelClient engineClient = null;
         ClientJobProxy traceJob = null;
         ClientJobProxy plainJob = null;
         try {
-            SeaTunnelConfig config = newSeaTunnelConfig("StainTraceFileIT_both_on");
+            SeaTunnelConfig config = newSeaTunnelConfig("StainTraceFileIT_capture");
             HttpConfig http = config.getEngineConfig().getHttpConfig();
             http.setEnabled(true);
             http.setEnableDynamicPort(true);
             http.setEnableBasicAuth(true);
             http.setBasicAuthUsername("capture");
             http.setBasicAuthPassword(UUID.randomUUID().toString());
-            node = SeaTunnelServerStarter.createHazelcastInstance(config);
+            SeaTunnelConfig workerConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
+            workerConfig
+                    .getHazelcastConfig()
+                    .setClusterName(config.getHazelcastConfig().getClusterName());
+            master = SeaTunnelServerStarter.createMasterHazelcastInstance(config);
+            worker = SeaTunnelServerStarter.createWorkerHazelcastInstance(workerConfig);
             engineClient = new SeaTunnelClient(newClientConfig(config));
             Common.setDeployMode(DeployMode.CLIENT);
-            JobClient jobClient = engineClient.createJobClient();
-
-            traceJob = submit(engineClient, config, TRACE_JOB_CONF, "stain-trace-opt-in-on");
+            traceJob = submit(engineClient, config, TRACE_JOB_CONF, "capture-enabled");
             long traceJobId = traceJob.getJobId();
-            awaitJobStatus(traceJob, JobStatus.RUNNING, "trace-enabled job");
-
-            List<String> lines = awaitTraceLines(traceRoot, traceJobId);
-            assertTraceContract(traceRoot, traceJobId, lines);
+            awaitJobStatus(traceJob, JobStatus.RUNNING, "capture job");
+            awaitSinkWrites(engineClient.createJobClient(), traceJobId, "capture job");
             SeaTunnelServer server =
-                    node.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+                    master.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
             String base =
                     "http://127.0.0.1:"
                             + server.getHttpPort()
@@ -222,8 +223,18 @@ public class StainTraceFileIT {
             String url = base + traceJobId;
             Assertions.assertEquals(
                     "IDLE", requestCapture(url, http, null).getString("status", ""));
+            HttpURLConnection anonymous = (HttpURLConnection) new URL(url).openConnection();
+            try {
+                anonymous.setConnectTimeout(5000);
+                anonymous.setReadTimeout(5000);
+                Assertions.assertEquals(401, anonymous.getResponseCode());
+            } finally {
+                anonymous.disconnect();
+            }
+            JsonObject started = requestCapture(url, http, "start");
+            Assertions.assertEquals("ACTIVE", started.getString("status", ""));
             Assertions.assertEquals(
-                    "ACTIVE", requestCapture(url, http, "start").getString("status", ""));
+                    started.get("startTime"), requestCapture(url, http, "start").get("startTime"));
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
                     .untilAsserted(
@@ -244,6 +255,9 @@ public class StainTraceFileIT {
                                         sources.add(trace);
                                     } else if (sample.getString("stage", "")
                                             .startsWith("SINK_IN:")) {
+                                        Assertions.assertEquals(
+                                                "***", fields.getString("name", ""));
+                                        Assertions.assertNotNull(fields.get("id"));
                                         sinks.add(trace);
                                     }
                                 }
@@ -254,6 +268,54 @@ public class StainTraceFileIT {
                     "STOPPED", requestCapture(url, http, "stop").getString("status", ""));
             Assertions.assertEquals(
                     "STOPPED", requestCapture(url, http, null).getString("status", ""));
+
+            JsonObject restarted = requestCapture(url, http, "start");
+            Assertions.assertEquals("ACTIVE", restarted.getString("status", ""));
+            Assertions.assertTrue(
+                    restarted.getLong("startTime", 0) > started.getLong("startTime", 0));
+            cancelWithDeadline(traceJob);
+            awaitJobStatus(traceJob, JobStatus.CANCELED, "capture job");
+            plainJob = submit(engineClient, config, PLAIN_JOB_CONF, "capture-disabled");
+            long plainJobId = plainJob.getJobId();
+            awaitJobStatus(plainJob, JobStatus.RUNNING, "plain job");
+            awaitSinkWrites(engineClient.createJobClient(), plainJobId, "plain job");
+            Assertions.assertEquals(
+                    "DISABLED",
+                    requestCapture(base + plainJobId, http, "start").getString("status", ""));
+        } finally {
+            restoreSeaTunnelConfig(previousConfig);
+            cancelQuietly(traceJob);
+            cancelQuietly(plainJob);
+            closeQuietly(engineClient);
+            shutdownQuietly(worker);
+            shutdownQuietly(master);
+            deleteRecursively(traceRoot);
+        }
+    }
+
+    @Test
+    public void testTraceFilesRequireEngineAndJobSwitches() throws Exception {
+        Path traceRoot = Files.createTempDirectory("seatunnel-stain-trace-both-on-");
+        // Sampling rate 1: a dropped job-level gate is visible on the very first rows instead of
+        // depending on the engine default of one sample per 100000 rows.
+        String previousConfig = installSeaTunnelConfig(traceRoot, true, 1);
+        HazelcastInstanceImpl node = null;
+        SeaTunnelClient engineClient = null;
+        ClientJobProxy traceJob = null;
+        ClientJobProxy plainJob = null;
+        try {
+            SeaTunnelConfig config = newSeaTunnelConfig("StainTraceFileIT_both_on");
+            node = SeaTunnelServerStarter.createHazelcastInstance(config);
+            engineClient = new SeaTunnelClient(newClientConfig(config));
+            Common.setDeployMode(DeployMode.CLIENT);
+            JobClient jobClient = engineClient.createJobClient();
+
+            traceJob = submit(engineClient, config, TRACE_JOB_CONF, "stain-trace-opt-in-on");
+            long traceJobId = traceJob.getJobId();
+            awaitJobStatus(traceJob, JobStatus.RUNNING, "trace-enabled job");
+
+            List<String> lines = awaitTraceLines(traceRoot, traceJobId);
+            assertTraceContract(traceRoot, traceJobId, lines);
 
             // Stop the traced job before the plain one starts, so its (sampled) rows cannot be
             // confused with a leak of the plain job's rows into the trace directory. Cancelling
@@ -274,9 +336,6 @@ public class StainTraceFileIT {
             // A completed checkpoint barrier alone does not prove that rows reached the sink, so
             // the absence assertion is gated on a positive sink write count.
             awaitSinkWrites(jobClient, plainJobId, "plain job");
-            Assertions.assertEquals(
-                    "DISABLED",
-                    requestCapture(base + plainJobId, http, "start").getString("status", ""));
             assertNoTraceDirectory(traceRoot, plainJobId);
         } finally {
             // The property is JVM-wide: restore it before the slow RPC cleanup, so a stalled

@@ -945,7 +945,6 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                     if (capture != null) {
                         capture.clear();
                     }
-                    tasks.forEach(task -> task.setTraceCapture(next));
                     capture = next;
                 } catch (IllegalArgumentException invalid) {
                     return new JsonObject().add("status", "INVALID_CONFIG").toString();
@@ -954,11 +953,19 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             if (capture == null) {
                 return new JsonObject().add("status", "IDLE").toString();
             }
-            if (command == Command.STOP) {
+            if (command == Command.START) {
+                // A repeated start also covers tasks deployed since the first request.
+                for (SeaTunnelTask task : tasks) {
+                    task.setTraceCapture(capture);
+                }
+            } else if (command == Command.STOP) {
                 capture.stop();
             }
+            if (command != Command.READ) {
+                return capture.snapshot(System.currentTimeMillis(), false).toString();
+            }
         }
-        return capture.snapshot(System.currentTimeMillis(), command == Command.READ).toString();
+        return capture.snapshot(System.currentTimeMillis(), true).toString();
     }
 
     @Override

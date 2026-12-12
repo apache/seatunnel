@@ -563,22 +563,12 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
     }
 
     private void processDataRecord(Record<?> record) throws IOException {
-        StainTraceCapture capture = runningTask == null ? null : runningTask.getTraceCapture();
+        StainTraceCapture capture = runningTask == null ? null : runningTask.activeTraceCapture();
         if (capture != null && record.getData() instanceof SeaTunnelRow) {
             SeaTunnelRow row = (SeaTunnelRow) record.getData();
             byte[] trace = StainTraceUtils.getPayloadOrNull(row);
             if (trace != null) {
-                capture.record(
-                        trace,
-                        runningTask.getTaskID(),
-                        "SINK_IN:" + sinkAction.getId(),
-                        row,
-                        () ->
-                                sinkAction
-                                        .getSink()
-                                        .getWriteCatalogTable()
-                                        .map(CatalogTable::getSeaTunnelRowType)
-                                        .orElse(null));
+                capture.recordSink(trace, runningTask.getTaskID(), sinkAction.getId(), row);
             }
         }
         boolean metricsEnabled = runningTask != null && runningTask.isObservabilityEnabled();

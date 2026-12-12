@@ -198,7 +198,7 @@ then data expires after `retention_minutes` (1–60), measured from the schedule
 The example uses the default limits. Specify 1–64 exact names in `include_fields`.
 `mask_fields` defaults to empty and takes precedence. Review aliases at every stage.
 Scalar values are displayed as strings. Nested values and strings longer than 1024 characters
-use placeholders. A missing or incompatible schema can yield empty fields.
+use placeholders. A sink uses only positions verified for the same upstream row on that worker. An unmatched row or missing schema can yield empty fields.
 
 Group `workers[].capture.samples` by `traceId` and compare `SOURCE`, each
 `TRANSFORM:<actionId>:<zero-based index>` and `SINK_IN:<actionId>` for the corresponding

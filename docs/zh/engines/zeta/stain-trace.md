@@ -191,7 +191,7 @@ curl -u "$ST_USER" -X POST "$BASE/trace/capture/$JOB_ID?action=stop"
 `max_bytes`（1–1048576）限制。采集时长为 `timeout_seconds`（1–300 秒），从计划结束时间起再保留
 `retention_minutes`（1–60 分钟）。示例使用默认限额。`include_fields` 必须指定 1–64 个准确的字段名。
 `mask_fields` 默认为空，优先于展示名单。请逐环节核对改名后的字段。标量按字符串展示，嵌套值和超过
-1024 个字符的字符串显示占位符。无法匹配表结构时，字段可能为空。
+1024 个字符的字符串显示占位符。Sink 只按当前 Worker 上同一行已确认的上游字段位置取值。无法匹配行或表结构时，字段可能为空。
 
 按 `traceId` 对 `workers[].capture.samples` 分组，结合 `taskId` 查看 `SOURCE`、
 各步 `TRANSFORM:<动作 ID>:<从 0 开始的序号>` 和 `SINK_IN:<动作 ID>`。在线性链路中，
