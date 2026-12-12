@@ -94,6 +94,15 @@ public class CheckpointableSequenceSourceFactory implements TableSourceFactory {
                     .withDescription(
                             "File whose creation releases a reader paused by pause_after_offsets_per_split");
 
+    /**
+     * Artificial delay applied to {@code snapshotState} once the reader has drained every split it
+     * will ever receive, i.e. to the barrier(s) that close a bounded run. It keeps the final
+     * checkpoint un-acknowledged for that long so failover tests can act deterministically inside
+     * the job shutdown phase instead of racing it. Zero (the default) disables the delay.
+     */
+    public static final Option<Long> EXHAUSTED_SNAPSHOT_DELAY_MS =
+            Options.key("exhausted_snapshot_delay_ms").longType().defaultValue(0L);
+
     @Override
     public String factoryIdentifier() {
         return "CheckpointableSequenceSource";
@@ -110,7 +119,8 @@ public class CheckpointableSequenceSourceFactory implements TableSourceFactory {
                         EMIT_INTERVAL_MS,
                         ONE_SPLIT_PER_READER,
                         PAUSE_AFTER_OFFSETS_PER_SPLIT,
-                        RESUME_FILE)
+                        RESUME_FILE,
+                        EXHAUSTED_SNAPSHOT_DELAY_MS)
                 .build();
     }
 

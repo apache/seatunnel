@@ -92,7 +92,8 @@ public class CheckpointableSequenceSource
                 config.get(CheckpointableSequenceSourceFactory.RECORDS_PER_POLL),
                 config.get(CheckpointableSequenceSourceFactory.EMIT_INTERVAL_MS),
                 config.get(CheckpointableSequenceSourceFactory.PAUSE_AFTER_OFFSETS_PER_SPLIT),
-                config.get(CheckpointableSequenceSourceFactory.RESUME_FILE));
+                config.get(CheckpointableSequenceSourceFactory.RESUME_FILE),
+                config.get(CheckpointableSequenceSourceFactory.EXHAUSTED_SNAPSHOT_DELAY_MS));
     }
 
     @Override
