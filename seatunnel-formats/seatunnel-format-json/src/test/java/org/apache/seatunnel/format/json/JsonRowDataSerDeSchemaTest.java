@@ -278,6 +278,32 @@ public class JsonRowDataSerDeSchemaTest {
         assertNull(roundTrip.getField(6));
     }
 
+    /** Both deserializer entry points and serialization must preserve nested JSON fractions. */
+    @Test
+    public void testJsonLogicalTypePreservesFractionalPrecision() throws Exception {
+        SeaTunnelRowType schema =
+                new SeaTunnelRowType(
+                        new String[] {"amount", "payload"},
+                        new SeaTunnelDataType[] {JSON_TYPE, JSON_TYPE});
+        String number = "1234567890.1234567890123456789";
+        String nested = "{\"values\":[" + number + "]}";
+        String input = "{\"amount\":" + number + ",\"payload\":" + nested + "}";
+        JsonSerializationSchema serializer = new JsonSerializationSchema(schema);
+        for (JsonDeserializationSchema reader :
+                new JsonDeserializationSchema[] {
+                    new JsonDeserializationSchema(false, false, schema),
+                    new JsonDeserializationSchema(
+                            CatalogTableUtil.getCatalogTable("", "", "", "test", schema),
+                            false,
+                            false)
+                }) {
+            SeaTunnelRow row = reader.deserialize(input.getBytes(StandardCharsets.UTF_8));
+            assertEquals(number, row.getField(0));
+            assertEquals(nested, row.getField(1));
+            assertEquals(input, new String(serializer.serialize(row), StandardCharsets.UTF_8));
+        }
+    }
+
     /**
      * Verifies invalid JSON logical values fail serialization.
      *
@@ -291,10 +317,12 @@ public class JsonRowDataSerDeSchemaTest {
         for (String invalidJson :
                 new String[] {"not-json", "", "   ", "true false", "{\"incomplete\":"}) {
             SeaTunnelRow row = new SeaTunnelRow(new Object[] {invalidJson});
-            assertThrows(
-                    SeaTunnelRuntimeException.class,
-                    () -> serializer.serialize(row),
-                    "Expected invalid JSON to be rejected: " + invalidJson);
+            SeaTunnelRuntimeException failure =
+                    assertThrows(
+                            SeaTunnelRuntimeException.class,
+                            () -> serializer.serialize(row),
+                            "Expected invalid JSON to be rejected: " + invalidJson);
+            assertTrue(failure.getMessage().contains("Invalid JSON field payload"));
         }
     }
 

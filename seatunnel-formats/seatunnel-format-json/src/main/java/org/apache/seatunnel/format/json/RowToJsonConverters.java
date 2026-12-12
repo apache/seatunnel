@@ -43,10 +43,7 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
-import java.util.Arrays;
 import java.util.Map;
-import java.util.function.Function;
-import java.util.function.IntFunction;
 
 import static java.time.format.DateTimeFormatter.ISO_LOCAL_DATE;
 import static java.time.format.DateTimeFormatter.ISO_LOCAL_DATE_TIME;
@@ -83,7 +80,7 @@ public class RowToJsonConverters implements Serializable {
     }
 
     public RowToJsonConverter createConverter(SeaTunnelDataType<?> type) {
-        return wrapIntoNullableConverter(createNotNullConverter(type));
+        return wrapIntoNullableConverter(createNotNullConverter(type, "$"));
     }
 
     public RowToJsonConverter createConverter(SeaTunnelDataType<?> type, String nullValue) {
@@ -106,7 +103,7 @@ public class RowToJsonConverters implements Serializable {
         };
     }
 
-    private RowToJsonConverter createNotNullConverter(SeaTunnelDataType<?> type) {
+    private RowToJsonConverter createNotNullConverter(SeaTunnelDataType<?> type, String fieldName) {
         SqlType sqlType = type.getSqlType();
         switch (sqlType) {
             case ROW:
@@ -197,6 +194,7 @@ public class RowToJsonConverters implements Serializable {
                         try {
                             JsonNode jsonNode =
                                     mapper.reader()
+                                            .with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
                                             .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
                                             .readTree((String) value);
                             if (jsonNode == null || jsonNode.isMissingNode()) {
@@ -204,7 +202,14 @@ public class RowToJsonConverters implements Serializable {
                             }
                             return jsonNode;
                         } catch (IOException e) {
-                            throw CommonError.jsonOperationError("Common", "invalid JSON value", e);
+                            throw CommonError.jsonOperationError(
+                                    "Common",
+                                    "Invalid JSON field "
+                                            + fieldName
+                                            + " (characters: "
+                                            + ((String) value).length()
+                                            + ")",
+                                    e);
                         }
                     }
                 };
@@ -273,25 +278,14 @@ public class RowToJsonConverters implements Serializable {
     }
 
     private RowToJsonConverter createRowConverter(SeaTunnelRowType rowType) {
-        final RowToJsonConverter[] fieldConverters =
-                Arrays.stream(rowType.getFieldTypes())
-                        .map(
-                                new Function<SeaTunnelDataType<?>, Object>() {
-                                    @Override
-                                    public Object apply(SeaTunnelDataType<?> seaTunnelDataType) {
-                                        return createConverter(seaTunnelDataType);
-                                    }
-                                })
-                        .toArray(
-                                new IntFunction<RowToJsonConverter[]>() {
-                                    @Override
-                                    public RowToJsonConverter[] apply(int value) {
-                                        return new RowToJsonConverter[value];
-                                    }
-                                });
         final String[] fieldNames = rowType.getFieldNames();
         final SeaTunnelDataType<?>[] fieldTypes = rowType.getFieldTypes();
         final int arity = fieldNames.length;
+        final RowToJsonConverter[] fieldConverters = new RowToJsonConverter[arity];
+        for (int i = 0; i < arity; i++) {
+            fieldConverters[i] =
+                    wrapIntoNullableConverter(createNotNullConverter(fieldTypes[i], fieldNames[i]));
+        }
 
         return new RowToJsonConverter() {
             @Override
