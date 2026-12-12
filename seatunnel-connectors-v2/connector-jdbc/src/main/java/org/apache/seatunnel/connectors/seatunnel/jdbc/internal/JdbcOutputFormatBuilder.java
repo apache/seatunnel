@@ -27,6 +27,8 @@ import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.connection.JdbcCo
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.converter.JdbcRowConverter;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.DatabaseIdentifier;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.JdbcDialect;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.sqlserver.SqlServerDialect;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.sqlserver.SqlserverDmlRowConverter;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.executor.BufferReducedBatchStatementExecutor;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.executor.BufferedBatchStatementExecutor;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.executor.CopyManagerBatchStatementExecutor;
@@ -120,7 +122,49 @@ public class JdbcOutputFormatBuilder {
                 connectionProvider,
                 jdbcSinkConfig.getJdbcConnectionConfig(),
                 statementExecutorFactory,
-                commitOnFlush);
+                commitOnFlush,
+                buildTableIdentifier(
+                        database,
+                        table,
+                        jdbcSinkConfig.isUseCopyStatement(),
+                        jdbcSinkConfig.getSimpleSql()));
+    }
+
+    /**
+     * Builds the {@code database.table} label used to identify the target table in sink failure
+     * messages for the executor selected by {@link #build()}.
+     *
+     * <p>COPY takes precedence over a custom query and writes into the bound table, so it keeps the
+     * table label even when {@code query} is also configured. Only the custom-query executor
+     * chooses its own destination; {@code JdbcSinkFactory} fills {@code database} and {@code table}
+     * from the upstream metadata when they are not configured, so labeling that executor would
+     * report the source table as the destination.
+     *
+     * <p>Returns {@code null} when no table is known, keeping the previous messages unchanged.
+     */
+    static String buildTableIdentifier(
+            String database, String table, boolean useCopyStatement, String simpleSql) {
+        if (!useCopyStatement && StringUtils.isNotBlank(simpleSql)) {
+            return null;
+        }
+        if (StringUtils.isBlank(table)) {
+            return StringUtils.isBlank(database) ? null : database;
+        }
+        if (StringUtils.isBlank(database)) {
+            return table;
+        }
+        return database + "." + table;
+    }
+
+    /**
+     * Selects scaled decimal null binding only for generated writes of the exact built-in SQL
+     * Server dialect. Custom SQL, DELETE and dialect subclasses retain their existing converters.
+     */
+    private static JdbcRowConverter getGeneratedDmlRowConverter(JdbcDialect dialect) {
+        // Custom SQL and dialect subclasses retain their existing conversion contract.
+        return dialect.getClass() == SqlServerDialect.class
+                ? new SqlserverDmlRowConverter()
+                : dialect.getRowConverter();
     }
 
     private static JdbcBatchStatementExecutor<SeaTunnelRow> createSimpleBufferedExecutor(
@@ -133,7 +177,7 @@ public class JdbcOutputFormatBuilder {
         String insertSQL = dialect.getInsertIntoStatement(database, table, tableSchema);
         insertSQL = applyOracleAppendValuesHintIfNeeded(jdbcSinkConfig, insertSQL);
         return createSimpleBufferedExecutor(
-                insertSQL, tableSchema, databaseTableSchema, dialect.getRowConverter());
+                insertSQL, tableSchema, databaseTableSchema, getGeneratedDmlRowConverter(dialect));
     }
 
     private static JdbcBatchStatementExecutor<SeaTunnelRow> createSimpleBufferedExecutor(
@@ -216,7 +260,7 @@ public class JdbcOutputFormatBuilder {
                         upsertSQL.get(),
                         tableSchema,
                         databaseTableSchema,
-                        dialect.getRowConverter());
+                        getGeneratedDmlRowConverter(dialect));
             }
             return createInsertOrUpdateByQueryExecutor(
                     dialect,
@@ -269,7 +313,7 @@ public class JdbcOutputFormatBuilder {
                                 tableSchema.getFieldNames()),
                 tableSchema,
                 databaseTableSchema,
-                dialect.getRowConverter());
+                getGeneratedDmlRowConverter(dialect));
     }
 
     private static JdbcBatchStatementExecutor<SeaTunnelRow> createInsertOrUpdateExecutor(
@@ -295,7 +339,7 @@ public class JdbcOutputFormatBuilder {
                                 tableSchema.getFieldNames()),
                 tableSchema,
                 databaseTableSchema,
-                dialect.getRowConverter());
+                getGeneratedDmlRowConverter(dialect));
     }
 
     private static JdbcBatchStatementExecutor<SeaTunnelRow> createInsertOrUpdateByQueryExecutor(
@@ -329,7 +373,7 @@ public class JdbcOutputFormatBuilder {
                 keyExtractor,
                 tableSchema,
                 databaseTableSchema,
-                dialect.getRowConverter());
+                getGeneratedDmlRowConverter(dialect));
     }
 
     private static JdbcBatchStatementExecutor<SeaTunnelRow> createDeleteExecutor(

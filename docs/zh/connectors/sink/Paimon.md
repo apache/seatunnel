@@ -579,7 +579,7 @@ sink {
 
 |               名称               |  类型  | 是否必须 |   默认值    |        描述        |
 |--------------------------------|------|------|----------|------------------|
-| dynamic-bucket.target-row-num  | long | 是    | 2000000L | 控制一个bucket的写入的行数 |
+| dynamic-bucket.target-row-num  | long | 否    | 2000000L | 控制一个bucket的写入的行数 |
 | dynamic-bucket.initial-buckets | int  | 否    |          | 控制初始化桶的数量        |
 
 ```hocon
