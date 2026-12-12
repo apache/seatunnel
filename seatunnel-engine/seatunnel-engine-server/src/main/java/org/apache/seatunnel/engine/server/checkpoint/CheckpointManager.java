@@ -343,6 +343,13 @@ public class CheckpointManager {
     /**
      * Called by the JobMaster. <br>
      * Listen to the {@link JobStatus} of the {@link Job}.
+     *
+     * <p>The checkpoint <em>storage</em> is deleted only for the terminal statuses whose recovery
+     * value is gone: a {@code FAILED} job keeps its checkpoints as the operator's recovery point,
+     * and a job stopped with a savepoint keeps the savepoint itself. The checkpoint <em>monitor
+     * entry</em> is pure observability state, so it is released for every terminal status; keeping
+     * it for jobs that end {@code FAILED} or {@code SAVEPOINT_DONE} would grow the monitor map
+     * without bound on a long-lived cluster (see issue #13992).
      */
     public void clearCheckpointIfNeed(JobStatus jobStatus) {
         if (checkpointConfig.isCheckpointEnable()
@@ -356,8 +363,7 @@ public class CheckpointManager {
                 checkpointStorage.deleteCheckpoint(jobId + "");
             }
         }
-        if (checkpointMonitorService != null
-                && (jobStatus == JobStatus.FINISHED || jobStatus == JobStatus.CANCELED)) {
+        if (checkpointMonitorService != null && jobStatus.isEndState()) {
             checkpointMonitorService.cleanupJob(jobId);
         }
     }
