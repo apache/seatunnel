@@ -41,12 +41,20 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -156,6 +164,78 @@ public class DorisStreamLoadTest {
         Header labelHeader = requestCaptor.getAllValues().get(0).getFirstHeader("label");
         Assertions.assertNotNull(labelHeader);
         Assertions.assertEquals("restored_prefix_1", labelHeader.getValue());
+    }
+
+    @Test
+    void testCsvPipelinePreparesTheNextBatchBeforeTheFirstResponse() throws Exception {
+        CountDownLatch firstArrived = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        List<String> payloads = Collections.synchronizedList(new ArrayList<>());
+        List<String> labels = Collections.synchronizedList(new ArrayList<>());
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext(
+                "/api/test_db/test_table/_stream_load",
+                exchange -> {
+                    String label = exchange.getRequestHeaders().getFirst("label");
+                    labels.add(label);
+                    try (InputStream input = exchange.getRequestBody()) {
+                        payloads.add(new String(input.readAllBytes(), StandardCharsets.UTF_8));
+                    }
+                    if ("batch_1".equals(label)) {
+                        firstArrived.countDown();
+                        try {
+                            if (!releaseFirst.await(10, TimeUnit.SECONDS)) {
+                                exchange.sendResponseHeaders(500, -1);
+                                exchange.close();
+                                return;
+                            }
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            exchange.close();
+                            return;
+                        }
+                    }
+                    byte[] response = "{\"Status\":\"Success\"}".getBytes(StandardCharsets.UTF_8);
+                    exchange.sendResponseHeaders(200, response.length);
+                    try (OutputStream out = exchange.getResponseBody()) {
+                        out.write(response);
+                    }
+                });
+        server.start();
+        DorisSinkConfig config = createSinkConfig(false, false);
+        config.setCsvAsyncBatch(true);
+        config.getStreamLoadProps().setProperty("format", "csv");
+        DorisStreamLoad streamLoad =
+                new DorisStreamLoad(
+                        "127.0.0.1:" + server.getAddress().getPort(),
+                        TablePath.of("test_db", "test_table"),
+                        config,
+                        new LabelGenerator("pipeline", false),
+                        new HttpUtil().getHttpClient());
+        try {
+            streamLoad.startLoad("batch_1");
+            streamLoad.writeRecord("first".getBytes(StandardCharsets.UTF_8));
+            streamLoad.writeRecord("next line".getBytes(StandardCharsets.UTF_8));
+            Assertions.assertTrue(streamLoad.enqueueFixedBatch());
+            Assertions.assertTrue(firstArrived.await(10, TimeUnit.SECONDS));
+            streamLoad.startLoad("batch_2");
+            streamLoad.writeRecord("second batch".getBytes(StandardCharsets.UTF_8));
+            Assertions.assertEquals(1, streamLoad.getRecordCount());
+            Assertions.assertEquals(Collections.singletonList("batch_1"), labels);
+            releaseFirst.countDown();
+            Assertions.assertTrue(streamLoad.enqueueFixedBatch());
+            streamLoad.startLoad("unused");
+            streamLoad.stopLoad();
+            Assertions.assertEquals(Arrays.asList("batch_1", "batch_2"), labels);
+            Assertions.assertEquals(Arrays.asList("first\nnext line", "second batch"), payloads);
+        } finally {
+            releaseFirst.countDown();
+            try {
+                streamLoad.close();
+            } finally {
+                server.stop(0);
+            }
+        }
     }
 
     private DorisSinkConfig createSinkConfig(boolean directToBe, boolean enable2PC) {

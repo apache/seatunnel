@@ -257,6 +257,50 @@ public class DorisIT extends AbstractDorisIT {
     }
 
     @TestTemplate
+    public void testDorisCsvAsyncBatch(TestContainer container) throws Exception {
+        initializeJdbcTable();
+        String table = "e2e_sink.doris_csv_async_batch";
+        try {
+            try (Statement statement = jdbcConnection.createStatement()) {
+                statement.execute(
+                        "CREATE TABLE "
+                                + table
+                                + " (F_ID INT NOT NULL, F_VALUE VARCHAR(64))"
+                                + " DUPLICATE KEY (F_ID) DISTRIBUTED BY HASH(F_ID) BUCKETS 1"
+                                + " PROPERTIES ('replication_num' = '1')");
+            }
+            Container.ExecResult result =
+                    container.executeJob("/fake_to_doris_csv_async_batch.conf");
+            Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
+            await().atMost(60, TimeUnit.SECONDS)
+                    .pollInterval(2, TimeUnit.SECONDS)
+                    .ignoreExceptions()
+                    .untilAsserted(
+                            () -> {
+                                List<String> rows = new ArrayList<>();
+                                try (Statement statement = jdbcConnection.createStatement();
+                                        ResultSet data =
+                                                statement.executeQuery(
+                                                        "SELECT F_ID, F_VALUE FROM "
+                                                                + table
+                                                                + " ORDER BY F_ID")) {
+                                    while (data.next()) {
+                                        rows.add(data.getInt(1) + ":" + data.getString(2));
+                                    }
+                                }
+                                Assertions.assertEquals(
+                                        Arrays.asList(
+                                                "1:alpha", "2:中文", "3:delta", "4:echo", "5:tail"),
+                                        rows);
+                            });
+        } finally {
+            try (Statement statement = jdbcConnection.createStatement()) {
+                statement.execute("DROP TABLE IF EXISTS " + table);
+            }
+        }
+    }
+
+    @TestTemplate
     public void testDorisCaseInsensitive(TestContainer container)
             throws IOException, InterruptedException {
         initializeJdbcTable();

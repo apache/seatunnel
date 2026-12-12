@@ -53,6 +53,7 @@ Doris Sink连接器的内部实现是通过stream load批量缓存和导入的�
 | table.identifier               | String  | No       | -                            | 已弃用的表标识，建议改用 `database` 和 `table`。                                                                                                                        |
 | sink.label-prefix              | String  | Yes      | -                            | stream load导入使用的标签前缀。 在2pc场景下，需要全局唯一性来保证SeaTunnel的EOS语义。                                                                                               |
 | sink.enable-2pc                | bool    | No       | false                        | 是否启用两阶段提交（2pc），默认为 false。 对于两阶段提交，请参考[此处](https://doris.apache.org/docs/data-operate/transaction?_highlight=two&_highlight=phase#stream-load-2pc)。 |
+| sink.csv.async-batch           | bool    | 否       | false                        | 上传当前批次时准备下一批 CSV 数据，仅适用于非两阶段提交。 |
 | sink.visibility-timeout-ms     | long    | No       | 300000                       | 2PC stream-load 提交成功后，等待该 load 在 Doris FE 上达到 VISIBLE 状态的最大毫秒数。ABORTED 和 CANCELLED 仍视为终态失败。必须大于 0。 |
 | sink.enable-delete             | bool    | No       | false                        | 是否启用删除。 该选项需要Doris表开启批量删除功能（0.15+版本默认开启），且仅支持Unique模型。 您可以在此[link](https://doris.apache.org/docs/dev/data-operate/delete/batch-delete-manual/)获得更多详细信息 |
 | sink.check-interval            | int     | No       | 10000                        | 加载过程中检查异常时间间隔。                                                                                                                                        |
@@ -194,6 +195,8 @@ CREATE TABLE IF NOT EXISTS `${database}`.`${table}`
 当从 SeaTunnel `STRING` 字段写入 Doris `VARIANT` 列时，字段值需要是合法的 JSON 文档。
 
 ## 调优指南
+非两阶段提交的 CSV 作业可通过 `sink.csv.async-batch` 在上传当前批次时准备下一批。每个 writer 最多保留两个批次缓冲，每个上限为 16 MiB。超出缓冲上限的批次继续使用原流式上传路径。启用前请按 writer 总数估算内存用量。
+
 适当增加`sink.buffer-size`和`doris.batch.size`的值可以提高写性能。
 
 在流模式下，如果`doris.batch.size`和`checkpoint.interval`都配置为较大的值，最后到达的数据可能会有较大的延迟(延迟的时间就是检查点间隔的时间)。
