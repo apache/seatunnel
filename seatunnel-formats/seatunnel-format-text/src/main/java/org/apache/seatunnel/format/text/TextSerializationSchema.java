@@ -210,6 +210,7 @@ public class TextSerializationSchema implements SerializationSchema {
             case DECIMAL:
                 BigDecimal bd = (BigDecimal) field;
                 return bd.stripTrailingZeros().toPlainString();
+            case JSON:
             case STRING:
                 // The joined line is encoded once by serialize(), so a well-formed string needs
                 // no per-field conversion here. An unpaired surrogate is different: the former
