@@ -57,7 +57,7 @@ import ChangeLog from '../changelog/connector-file-local.md';
 
 | 名称                         | 类型      | 是否必须 | 默认值                 |
 |----------------------------|---------|------|---------------------|
-| path                       | string  | 是    | -                   |
+| path                       | string  | 视情况而定 | -                |
 | file_format_type           | string  | 视情况而定 | -                |
 | read_columns               | list    | 否    | -                   |
 | read_partitions | list | 否 | - |
@@ -114,7 +114,7 @@ import ChangeLog from '../changelog/connector-file-local.md';
 
 ### path [string]
 
-源文件路径。
+源文件路径。读取单表时必须配置；在顶层与 `tables_configs` 互斥，使用 `tables_configs` 时可以不配置。
 
 ### file_format_type [string]
 
@@ -470,10 +470,10 @@ abc.*
 
 | archive_compress_codec | file_format        | archive_compress_suffix |
 |------------------------|--------------------|-------------------------|
-| ZIP                    | txt,json,excel,xml | .zip                    |
-| TAR                    | txt,json,excel,xml | .tar                    |
-| TAR_GZ                 | txt,json,excel,xml | .tar.gz                 |
-| GZ                     | txt,json,excel,xml | .gz                     |
+| ZIP                    | txt,json,csv,excel,xml | .zip                    |
+| TAR                    | txt,json,csv,excel,xml | .tar                    |
+| TAR_GZ                 | txt,json,csv,excel,xml | .tar.gz                 |
+| GZ                     | txt,json,csv,excel,xml | .gz                     |
 | NONE                   | all                | .*                      |
 
 注意：gz 压缩的 excel 文件需要压缩原始文件或指定文件后缀，例如 e2e.xls ->e2e_test.xls.gz
@@ -754,6 +754,7 @@ LocalFile {
       path = "/apps/hive/demo/teacher"
       file_format_type = "json"
     }
+  ]
 }
 
 ```

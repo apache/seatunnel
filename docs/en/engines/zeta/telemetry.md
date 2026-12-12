@@ -34,7 +34,10 @@ seatunnel:
 
 The metric text of prometheus can be obtained from `http://{instanceHost}:5801/hazelcast/rest/instance/metrics`.
 
-The metric text of openMetrics can be obtained from `http://{instanceHost}:5801/hazelcast/rest/instance/openmetrics`.
+The metric text of openMetrics can be obtained from `http://{instanceHost}:8080/openmetrics`.
+
+The Hazelcast REST API also serves OpenMetrics at `http://{instanceHost}:5801/hazelcast/rest/instance/openmetrics`.
+Set `hazelcast.network.rest-api.enabled: true` in `hazelcast.yaml` to use the Hazelcast endpoints.
 
 Available metrics include the following categories.
 
@@ -59,6 +62,65 @@ Note: All metrics both have the same labelName `cluster`, that's value is the co
 | hazelcast_partition_activePartition       | Gauge | -                                                                                                                                  | The activePartition of seatunnel cluster node                           |
 | hazelcast_partition_isClusterSafe         | Gauge | -                                                                                                                                  | Whether is cluster safe of partition                                    |
 | hazelcast_partition_isLocalMemberSafe     | Gauge | -                                                                                                                                  | Whether is local member safe of partition                               |
+
+### SeaTunnel Engine Cluster Health Metrics
+
+These metrics expose a SeaTunnel Engine view of cluster stability and recent topology changes. They are intended to
+help operators answer questions such as whether the cluster is safe now, whether a master change happened recently,
+or whether a member left shortly before a job failure.
+
+These metrics are exported by the active master only. A worker metrics scrape may not contain the
+`seatunnel_engine_cluster_*` metrics.
+
+The topology counters and timestamps are lightweight observability signals. Every member keeps its own tally in
+local memory, counting the membership events it has observed since its process started, and only the active master
+exports its tally. A tally also counts the members a node sees when it joins, including itself, so
+`seatunnel_engine_cluster_member_join_total` is `1` on a single-node cluster. After a master failover the series
+switches to the tally of the new master, which can be higher or lower than the previous value, so it is not a reset
+to zero. Only a process restart starts a tally from zero. Do not read these values as durable cluster-lifetime
+totals, and do not rely on `increase()` or `rate()` across a master change.
+
+| MetricName                                               | Type    | Labels | DESCRIPTION                                                                                     |
+|----------------------------------------------------------|---------|--------|-------------------------------------------------------------------------------------------------|
+| seatunnel_engine_cluster_safe                            | Gauge   | -      | Whether the SeaTunnel Engine cluster partition state is currently safe                          |
+| seatunnel_engine_cluster_member_count                    | Gauge   | -      | The current SeaTunnel Engine cluster member count                                               |
+| seatunnel_engine_cluster_partition_migration_in_progress | Gauge   | -      | Whether SeaTunnel Engine cluster partition migration is currently in progress                   |
+| seatunnel_engine_cluster_master_change_total             | Counter | -      | The number of master changes observed by the exporting master                                   |
+| seatunnel_engine_cluster_member_join_total               | Counter | -      | The number of member joins observed by the exporting master                                     |
+| seatunnel_engine_cluster_member_leave_total              | Counter | -      | The number of member leaves observed by the exporting master                                    |
+| seatunnel_engine_cluster_last_master_change_timestamp_ms | Gauge   | -      | The epoch milliseconds at which the exporting master last observed a master change, `0` if none |
+| seatunnel_engine_cluster_last_member_join_timestamp_ms   | Gauge   | -      | The epoch milliseconds at which the exporting master last observed a member join, `0` if none   |
+| seatunnel_engine_cluster_last_member_leave_timestamp_ms  | Gauge   | -      | The epoch milliseconds at which the exporting master last observed a member leave, `0` if none  |
+
+The `last_*_timestamp_ms` gauges stay `0` until the exporting master has observed the event. A master change is
+detected when a membership event arrives or when the master is scraped, so
+`seatunnel_engine_cluster_master_change_total` and `seatunnel_engine_cluster_last_master_change_timestamp_ms` record
+when the change was observed and can lag the change itself by up to one scrape interval.
+
+`seatunnel_engine_cluster_member_count` has the same value as `node_count`, and `seatunnel_engine_cluster_safe` is the
+same partition safety check as `hazelcast_partition_isClusterSafe`. They differ in where they are exported.
+`node_count` and `hazelcast_partition_isClusterSafe` come from every member, which makes members with inconsistent
+views visible. The `seatunnel_engine_cluster_*` gauges come from the active master only and give one series per
+cluster. Use the `seatunnel_engine_cluster_*` gauges for a single cluster-level alert and the per-member metrics to
+compare members.
+
+`seatunnel_engine_cluster_safe` reflects the underlying cluster partition safety state used by SeaTunnel Engine. It
+should not be interpreted as a full end-to-end SeaTunnel job or engine health signal. It is backed by a cluster-wide
+safety check that contacts every member on each master scrape, so it can add scrape latency while a partition
+migration is in progress; size the Prometheus scrape timeout for the master accordingly.
+
+Example PromQL:
+
+```promql
+# Is the cluster safe right now?
+seatunnel_engine_cluster_safe
+
+# How long ago did a member last leave? Returns no data while no leave has been observed.
+time() * 1000 - (seatunnel_engine_cluster_last_member_leave_timestamp_ms > 0)
+
+# Was partition migration in progress?
+seatunnel_engine_cluster_partition_migration_in_progress
+```
 
 ### Engine State Store Metrics
 
@@ -223,7 +285,7 @@ This metric is exported by the active master only. It reports only an aggregate 
 | jvm_classes_currently_loaded               | Gauge   | -                                                                                                                                                     | The number of classes that are currently loaded in the JVM                                             |
 | jvm_classes_loaded_total                   | Counter | -                                                                                                                                                     | The total number of classes that have been loaded since the JVM has started execution                  |
 | jvm_classes_unloaded_total                 | Counter | -                                                                                                                                                     | The total number of classes that have been unloaded since the JVM has started execution                |
-| jvm_memory_pool_allocated_bytes_total      | Counter | **pool**,including: "Code Cache" "PS Eden Space" "PS Old Ge" "PS Survivor Space" "Compressed Class Space" "Metaspace"                                 | Total bytes allocated in a given JVM memory pool. Only updated after GC, not continuously              |
+| jvm_memory_pool_allocated_bytes_total      | Counter | **pool**,including: "Code Cache" "PS Eden Space" "PS Old Gen" "PS Survivor Space" "Compressed Class Space" "Metaspace"                                 | Total bytes allocated in a given JVM memory pool. Only updated after GC, not continuously              |
 | jvm_gc_collection_seconds_count            | Summary | **gc**,including: "PS Scavenge" "PS MarkSweep"                                                                                                        | Time spent in a given JVM garbage collector in seconds                                                 |
 | jvm_gc_collection_seconds_sum              | Summary | **gc**,including: "PS Scavenge" "PS MarkSweep"                                                                                                        | Time spent in a given JVM garbage collector in seconds                                                 |
 | jvm_info                                   | Gauge   | **runtime**, for example: "Java(TM) SE Runtime Environment". **vendor**, for example: "Oracle Corporation". **version** ,for example: "11.0.22+7"    | VM version info                                                                                        |
@@ -236,15 +298,15 @@ This metric is exported by the active master only. It reports only an aggregate 
 | jvm_memory_bytes_committed                 | Gauge   | **area**, including: "heap" "noheap"                                                                                                                  | Committed (bytes) of a given JVM memory area                                                           |
 | jvm_memory_bytes_max                       | Gauge   | **area**, including:"heap" "noheap"                                                                                                                   | Max (bytes) of a given JVM memory area                                                                 |
 | jvm_memory_bytes_init                      | Gauge   | **area**, including:"heap" "noheap"                                                                                                                   | Initial bytes of a given JVM memory area                                                               |
-| jvm_memory_pool_bytes_used                 | Gauge   | **pool**, including: "Code Cache" "PS Eden Space" "PS Old Ge" "PS Survivor Space" "Compressed Class Space" "Metaspace"                                | Used bytes of a given JVM memory pool                                                                  |
-| jvm_memory_pool_bytes_committed            | Gauge   | **pool**, including: "Code Cache" "PS Eden Space" "PS Old Ge" "PS Survivor Space" "Compressed Class Space" "Metaspace"                                | Committed bytes of a given JVM memory pool                                                             |
-| jvm_memory_pool_bytes_max                  | Gauge   | **pool**, including: "Code Cache" "PS Eden Space" "PS Old Ge" "PS Survivor Space" "Compressed Class Space" "Metaspace"                                | Max bytes of a given JVM memory pool                                                                   |
-| jvm_memory_pool_bytes_init                 | Gauge   | **pool**, including: "Code Cache" "PS Eden Space" "PS Old Ge" "PS Survivor Space" "Compressed Class Space" "Metaspace"                                | Initial bytes of a given JVM memory pool                                                               |
-| jvm_memory_pool_allocated_bytes_created    | Gauge   | **pool**, including: "Code Cache" "PS Eden Space" "PS Old Ge" "PS Survivor Space" "Compressed Class Space" "Metaspace"                                | Total bytes allocated in a given JVM memory pool. Only updated after GC, not continuously              |
-| jvm_memory_pool_collection_used_bytes      | Gauge   | **pool**, including: "PS Eden Space" "PS Old Ge" "PS Survivor Space"                                                                                  | Used bytes after last collection of a given JVM memory pool                                            |
-| jvm_memory_pool_collection_committed_bytes | Gauge   | **pool**, including: "PS Eden Space" "PS Old Ge" "PS Survivor Space"                                                                                  | Committed after last collection bytes of a given JVM memory pool                                       |
-| jvm_memory_pool_collection_max_bytes       | Gauge   | **pool**, including: "PS Eden Space" "PS Old Ge" "PS Survivor Space"                                                                                  | Max bytes after last collection of a given JVM memory pool                                             |
-| jvm_memory_pool_collection_init_bytes      | Gauge   | **pool**, including: "PS Eden Space" "PS Old Ge" "PS Survivor Space"                                                                                  | Initial after last collection bytes of a given JVM memory pool                                         |
+| jvm_memory_pool_bytes_used                 | Gauge   | **pool**, including: "Code Cache" "PS Eden Space" "PS Old Gen" "PS Survivor Space" "Compressed Class Space" "Metaspace"                                | Used bytes of a given JVM memory pool                                                                  |
+| jvm_memory_pool_bytes_committed            | Gauge   | **pool**, including: "Code Cache" "PS Eden Space" "PS Old Gen" "PS Survivor Space" "Compressed Class Space" "Metaspace"                                | Committed bytes of a given JVM memory pool                                                             |
+| jvm_memory_pool_bytes_max                  | Gauge   | **pool**, including: "Code Cache" "PS Eden Space" "PS Old Gen" "PS Survivor Space" "Compressed Class Space" "Metaspace"                                | Max bytes of a given JVM memory pool                                                                   |
+| jvm_memory_pool_bytes_init                 | Gauge   | **pool**, including: "Code Cache" "PS Eden Space" "PS Old Gen" "PS Survivor Space" "Compressed Class Space" "Metaspace"                                | Initial bytes of a given JVM memory pool                                                               |
+| jvm_memory_pool_allocated_bytes_created    | Gauge   | **pool**, including: "Code Cache" "PS Eden Space" "PS Old Gen" "PS Survivor Space" "Compressed Class Space" "Metaspace"                                | Total bytes allocated in a given JVM memory pool. Only updated after GC, not continuously              |
+| jvm_memory_pool_collection_used_bytes      | Gauge   | **pool**, including: "PS Eden Space" "PS Old Gen" "PS Survivor Space"                                                                                  | Used bytes after last collection of a given JVM memory pool                                            |
+| jvm_memory_pool_collection_committed_bytes | Gauge   | **pool**, including: "PS Eden Space" "PS Old Gen" "PS Survivor Space"                                                                                  | Committed after last collection bytes of a given JVM memory pool                                       |
+| jvm_memory_pool_collection_max_bytes       | Gauge   | **pool**, including: "PS Eden Space" "PS Old Gen" "PS Survivor Space"                                                                                  | Max bytes after last collection of a given JVM memory pool                                             |
+| jvm_memory_pool_collection_init_bytes      | Gauge   | **pool**, including: "PS Eden Space" "PS Old Gen" "PS Survivor Space"                                                                                  | Initial after last collection bytes of a given JVM memory pool                                         |
 | jvm_buffer_pool_used_bytes                 | Gauge   | **pool**, including: "direct" "mapped"                                                                                                                | Used bytes of a given JVM buffer pool                                                                  |
 | jvm_buffer_pool_capacity_bytes             | Gauge   | **pool**, including: "direct" "mapped"                                                                                                                | Bytes capacity of a given JVM buffer pool                                                              |
 | jvm_buffer_pool_used_buffers               | Gauge   | **pool**, including: "direct" "mapped"                                                                                                                | Used buffers of a given JVM buffer pool                                                                |
@@ -268,12 +330,13 @@ scrape_configs:
   # The job name assigned to scraped metrics by default.
   - job_name: 'seatunnel'
     scrape_interval: 5s
-    # Metrics export path 
-    metrics_path: /hazelcast/rest/instance/metrics
+    # Metrics export path (served by the Jetty HTTP server; use /hazelcast/rest/instance/metrics
+    # on port 5801 only if Hazelcast rest-api is enabled)
+    metrics_path: /metrics
     # List of labeled statically configured targets for this job.
     static_configs:
       # The targets specified by the static config.
-      - targets: [ 'localhost:5801' ]
+      - targets: [ 'localhost:8080' ]
       # Labels assigned to all metrics scraped from the targets.
       # labels: [<labelName>:<labelValue>]
 ```

@@ -146,15 +146,22 @@ public class MetalakeIT extends SeaTunnelContainer {
         server.start();
 
         DependencyJar.ofClassName(DRIVER_CLASS).copyTo(server, "/tmp/seatunnel/plugins/Jdbc/lib");
-        server.execInContainer(
-                "bash",
-                "-c",
-                "mkdir -p /tmp/gravitino && cd /tmp/gravitino && curl -C - --retry 5 -L -k -o gravitino-0.9.1-bin.tar.gz https://dlcdn.apache.org/gravitino/0.9.1/gravitino-0.9.1-bin.tar.gz && tar -zxvf gravitino-0.9.1-bin.tar.gz && cd /tmp/gravitino/gravitino-0.9.1-bin && ./bin/gravitino.sh start");
+        Container.ExecResult gravitinoInstallResult =
+                server.execInContainer(
+                        "bash",
+                        "-c",
+                        "mkdir -p /tmp/gravitino && cd /tmp/gravitino && curl -C - --retry 5 -L -f -k -o gravitino-0.9.1-bin.tar.gz https://archive.apache.org/dist/gravitino/0.9.1/gravitino-0.9.1-bin.tar.gz && tar -zxvf gravitino-0.9.1-bin.tar.gz && cd /tmp/gravitino/gravitino-0.9.1-bin && ./bin/gravitino.sh start");
+        // Without this check a failed download or extraction only surfaces as the readiness
+        // timeout below, which hides the actual error.
+        Assertions.assertEquals(
+                0,
+                gravitinoInstallResult.getExitCode(),
+                "failed to install or start Gravitino: " + gravitinoInstallResult.getStderr());
 
         given().ignoreExceptions()
                 .await()
                 .pollInterval(2, TimeUnit.SECONDS)
-                .atMost(180, TimeUnit.SECONDS)
+                .atMost(300, TimeUnit.SECONDS)
                 .untilAsserted(
                         () -> {
                             Container.ExecResult result =

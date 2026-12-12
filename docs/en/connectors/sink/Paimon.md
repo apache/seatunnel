@@ -95,7 +95,7 @@ libfb303-xxx.jar
 | paimon.hadoop.conf-path      | String  | No       | -                            | The specified loading path for `core-site.xml`, `hdfs-site.xml`, and `hive-site.xml` files.                                                                      |
 | paimon.table.non-primary-key | Boolean | No       | false                        | Switch to create `table with PK` or `table without PK`. `true`: table without PK, `false`: table with PK.                                                       |
 | branch                       | String  | No       | -                            | The branch name of the Paimon table to write data to. If omitted, data is written to the main branch. For non-main branches, the main table and target branch must already exist, and `schema_save_mode=RECREATE_SCHEMA` or `data_save_mode=DROP_DATA` is not supported. |
-| multi_table_sink_replica | int | No | 1 | The replica number of multi table sink writer. Use this when one upstream job writes to multiple Paimon tables and each table needs more than one sink writer. |
+| multi_table_sink_replica | Int | No | 1 | The replica number of multi table sink writer. Use this when one upstream job writes to multiple Paimon tables and each table needs more than one sink writer. |
 
 ### table_options [Map]
 
@@ -595,7 +595,7 @@ Please [reference](https://paimon.apache.org/docs/master/primary-key-table/data-
 
 |              name              | type | required | default values |                  Description                   |
 |--------------------------------|------|----------|----------------|------------------------------------------------|
-| dynamic-bucket.target-row-num  | long | yes      | 2000000L       | controls the target row number for one bucket. |
+| dynamic-bucket.target-row-num  | long | no       | 2000000L       | controls the target row number for one bucket. |
 | dynamic-bucket.initial-buckets | int  | no       |                | controls the number of initialized bucket.     |
 
 ```hocon

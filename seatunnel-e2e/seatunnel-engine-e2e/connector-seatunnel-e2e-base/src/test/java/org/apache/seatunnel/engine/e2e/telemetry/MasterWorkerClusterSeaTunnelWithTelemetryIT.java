@@ -49,10 +49,13 @@ import static org.apache.seatunnel.engine.server.rest.RestConstant.CONTEXT_PATH;
 import static org.hamcrest.CoreMatchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.matchesRegex;
+import static org.hamcrest.Matchers.not;
 
 public class MasterWorkerClusterSeaTunnelWithTelemetryIT extends SeaTunnelContainer {
 
     private GenericContainer<?> secondServer;
+
+    private GenericContainer<?> standbyMaster;
 
     private final Network NETWORK = Network.newNetwork();
 
@@ -68,10 +71,68 @@ public class MasterWorkerClusterSeaTunnelWithTelemetryIT extends SeaTunnelContai
     private static final Path binPath = Paths.get(SEATUNNEL_HOME, "bin", SERVER_SHELL);
     private static final Path config = Paths.get(SEATUNNEL_HOME, "config");
 
+    private static final String CLUSTER_HEALTH_METRIC_PREFIX = "seatunnel_engine_cluster_";
+
+    private static final String[] CLUSTER_HEALTH_METRICS = {
+        "seatunnel_engine_cluster_safe",
+        "seatunnel_engine_cluster_member_count",
+        "seatunnel_engine_cluster_partition_migration_in_progress",
+        "seatunnel_engine_cluster_master_change_total",
+        "seatunnel_engine_cluster_member_join_total",
+        "seatunnel_engine_cluster_member_leave_total",
+        "seatunnel_engine_cluster_last_master_change_timestamp_ms",
+        "seatunnel_engine_cluster_last_member_join_timestamp_ms",
+        "seatunnel_engine_cluster_last_member_leave_timestamp_ms"
+    };
+
     @Test
     public void testSubmitJobs() throws InterruptedException {
         testGetMetrics(server, "seatunnel", true);
         testGetMetrics(secondServer, "seatunnel", false);
+    }
+
+    /**
+     * The cluster health metrics are exported by the active master only, from the tally that master
+     * keeps itself. A standby master must not export them, and once the active master stops it must
+     * export the master change and the member leave it observed.
+     */
+    @Test
+    public void testClusterHealthMetricsFollowActiveMaster() throws Exception {
+        standbyMaster = createServer("standbyMaster", "master");
+        Awaitility.await()
+                .atMost(2, TimeUnit.MINUTES)
+                .untilAsserted(
+                        () ->
+                                getMetrics(standbyMaster)
+                                        .then()
+                                        .statusCode(200)
+                                        .body(
+                                                containsString(
+                                                        "node_count{cluster=\"seatunnel\",} 3.0"))
+                                        .body(not(containsString(CLUSTER_HEALTH_METRIC_PREFIX))));
+
+        server.stop();
+
+        Awaitility.await()
+                .atMost(2, TimeUnit.MINUTES)
+                .untilAsserted(
+                        () ->
+                                getMetrics(standbyMaster)
+                                        .then()
+                                        .statusCode(200)
+                                        .body(
+                                                containsString(
+                                                        "seatunnel_engine_cluster_member_count{cluster=\"seatunnel\",} 2.0"))
+                                        .body(
+                                                containsString(
+                                                        "seatunnel_engine_cluster_master_change_total{cluster=\"seatunnel\",} 1.0"))
+                                        .body(
+                                                containsString(
+                                                        "seatunnel_engine_cluster_member_leave_total{cluster=\"seatunnel\",} 1.0")));
+        getMetrics(secondServer)
+                .then()
+                .statusCode(200)
+                .body(not(containsString(CLUSTER_HEALTH_METRIC_PREFIX)));
     }
 
     @Override
@@ -131,13 +192,7 @@ public class MasterWorkerClusterSeaTunnelWithTelemetryIT extends SeaTunnelContai
 
     public void testGetMetrics(GenericContainer<?> server, String testClusterName, boolean isMaster)
             throws InterruptedException {
-        Response response =
-                given().get(
-                                http
-                                        + server.getHost()
-                                        + colon
-                                        + server.getFirstMappedPort()
-                                        + "/hazelcast/rest/instance/metrics");
+        Response response = getMetrics(server);
         ValidatableResponse validatableResponse =
                 response.then()
                         .statusCode(200)
@@ -246,6 +301,15 @@ public class MasterWorkerClusterSeaTunnelWithTelemetryIT extends SeaTunnelContai
                                     "job_count{cluster=\""
                                             + testClusterName
                                             + "\",type=\"scheduled\",} 0.0"));
+        }
+        // Cluster health and topology metrics are exported by the active master only
+        if (isMaster) {
+            for (String metric : CLUSTER_HEALTH_METRICS) {
+                validatableResponse.body(
+                        containsString(metric + "{cluster=\"" + testClusterName + "\",}"));
+            }
+        } else {
+            validatableResponse.body(not(containsString(CLUSTER_HEALTH_METRIC_PREFIX)));
         }
         // Node
         validatableResponse
@@ -581,6 +645,18 @@ public class MasterWorkerClusterSeaTunnelWithTelemetryIT extends SeaTunnelContai
         if (secondServer != null) {
             secondServer.close();
         }
+        if (standbyMaster != null) {
+            standbyMaster.close();
+        }
+    }
+
+    private Response getMetrics(GenericContainer<?> container) {
+        return given().get(
+                        http
+                                + container.getHost()
+                                + colon
+                                + container.getFirstMappedPort()
+                                + "/hazelcast/rest/instance/metrics");
     }
 
     private Response submitJob(
