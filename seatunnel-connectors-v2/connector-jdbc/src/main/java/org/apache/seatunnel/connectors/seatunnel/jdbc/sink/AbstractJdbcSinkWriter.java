@@ -76,7 +76,9 @@ public abstract class AbstractJdbcSinkWriter<ResourceT>
                     SeaTunnelAPIErrorCode.CONFIG_VALIDATION_FAILED,
                     dialect.dialectName() + " JDBC dialect does not support schema changes");
         }
-        this.tableSchema = tableSchemaChanger.reset(tableSchema).apply(event);
+        TableSchema updated = tableSchemaChanger.reset(tableSchema).apply(event);
+        JdbcOutputFormatBuilder.resolvePrimaryKeys(jdbcSinkConfig, updated);
+        this.tableSchema = updated;
         reOpenOutputFormat(event);
     }
 

@@ -23,6 +23,7 @@ import org.apache.seatunnel.api.table.catalog.Column;
 import org.apache.seatunnel.api.table.catalog.PrimaryKey;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcSinkConfig;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.connection.JdbcConnectionProvider;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.converter.JdbcRowConverter;
@@ -77,7 +78,7 @@ public class JdbcOutputFormatBuilder {
 
         final String database = jdbcSinkConfig.getDatabase();
         final String table = jdbcSinkConfig.getTable();
-        final List<String> primaryKeys = resolvePrimaryKeys();
+        final List<String> primaryKeys = resolvePrimaryKeys(jdbcSinkConfig, tableSchema);
         validateOracleInsertMode(dialect, jdbcSinkConfig, primaryKeys);
         if (jdbcSinkConfig.isUseCopyStatement()) {
             statementExecutorFactory =
@@ -126,15 +127,34 @@ public class JdbcOutputFormatBuilder {
                 commitOnFlush);
     }
 
-    private List<String> resolvePrimaryKeys() {
-        PrimaryKey schemaKey = tableSchema.getPrimaryKey();
-        if (Boolean.TRUE.equals(jdbcSinkConfig.getPrimaryKeyFromSchema())
+    /**
+     * Resolves the generated SQL keys against the proposed schema before applying destination DDL.
+     */
+    public static List<String> resolvePrimaryKeys(JdbcSinkConfig config, TableSchema schema) {
+        PrimaryKey schemaKey = schema.getPrimaryKey();
+        List<String> keys = config.getPrimaryKeys();
+        if (Boolean.TRUE.equals(config.getPrimaryKeyFromSchema())
                 && schemaKey != null
                 && schemaKey.getColumnNames() != null
                 && !schemaKey.getColumnNames().isEmpty()) {
-            return schemaKey.getColumnNames();
+            keys = schemaKey.getColumnNames();
         }
-        return jdbcSinkConfig.getPrimaryKeys();
+        if (keys != null
+                && !keys.isEmpty()
+                && !config.isUseCopyStatement()
+                && StringUtils.isBlank(config.getSimpleSql())) {
+            SeaTunnelRowType rowType = schema.toPhysicalRowDataType();
+            for (String key : keys) {
+                if (rowType.indexOf(key, false) < 0) {
+                    throw new IllegalArgumentException(
+                            "Generated JDBC statements require primary key column '"
+                                    + key
+                                    + "' in table "
+                                    + config.getTable());
+                }
+            }
+        }
+        return keys;
     }
 
     /**

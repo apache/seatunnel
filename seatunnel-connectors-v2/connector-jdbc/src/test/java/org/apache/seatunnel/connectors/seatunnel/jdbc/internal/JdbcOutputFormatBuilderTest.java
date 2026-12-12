@@ -39,6 +39,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
@@ -137,6 +138,33 @@ public class JdbcOutputFormatBuilderTest {
 
         Assertions.assertEquals("databasewith.dot", database.getValue());
         Assertions.assertEquals("dbo.tableName", table.getValue());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void generatedDmlRejectsKeyMissingFromRestoredSchema(boolean inferred) {
+        TableSchema restored =
+                TableSchema.builder()
+                        .column(
+                                PhysicalColumn.of(
+                                        "payload", BasicType.INT_TYPE, 0L, true, null, null))
+                        .primaryKey(PrimaryKey.of("pk", Collections.singletonList("id")))
+                        .build();
+        JdbcSinkConfig config =
+                JdbcSinkConfig.builder()
+                        .database("db")
+                        .table("orders")
+                        .primaryKeys(Collections.singletonList("id"))
+                        .primaryKeyFromSchema(inferred)
+                        .build();
+        SimpleJdbcConnectionProvider provider = Mockito.mock(SimpleJdbcConnectionProvider.class);
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                        new JdbcOutputFormatBuilder(
+                                        new MysqlDialect(), provider, config, restored, null)
+                                .build());
+        Mockito.verifyNoInteractions(provider);
     }
 
     @ParameterizedTest

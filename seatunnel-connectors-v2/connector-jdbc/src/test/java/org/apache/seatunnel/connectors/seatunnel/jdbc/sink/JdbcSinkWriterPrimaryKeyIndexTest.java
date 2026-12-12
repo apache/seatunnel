@@ -37,13 +37,16 @@ import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.mysql.Mys
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 
 /**
  * The primary key index drives multi-table hash routing. It must follow the key column when a
@@ -97,8 +100,12 @@ class JdbcSinkWriterPrimaryKeyIndexTest {
                 AlterTableAddColumnEvent.addFirst(TABLE_IDENTIFIER, column("extra")));
         Assertions.assertEquals(Optional.of(1), writer.primaryKey());
 
-        writer.applySchemaChange(new AlterTableDropColumnEvent(TABLE_IDENTIFIER, "uid"));
-        Assertions.assertFalse(writer.primaryKey().isPresent());
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                        writer.applySchemaChange(
+                                new AlterTableDropColumnEvent(TABLE_IDENTIFIER, "uid")));
+        Assertions.assertEquals(Optional.of(1), writer.primaryKey());
     }
 
     @Test
@@ -211,16 +218,31 @@ class JdbcSinkWriterPrimaryKeyIndexTest {
     }
 
     @Test
-    void configuredRoutingKeyDoesNotSilentlySwitchToSourceKeyOnRestore() throws Exception {
-        JdbcSinkWriter writer =
-                writer(
-                        schemaWithKey("route", "id", "route", "name"),
-                        1,
-                        Collections.singletonList("route"));
+    void generatedDmlRejectsMissingExplicitKeyOnRestore() throws Exception {
+        TableSchema original = schemaWithKey("route", "id", "route", "name");
+        JdbcSinkWriter writer = writer(original, 1, Collections.singletonList("route"));
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () -> writer.applySchemaChange(restore(schemaWithKey("uid", "uid", "name"))));
+        Assertions.assertSame(original, writer.tableSchema);
+        verify(writer, never()).reOpenOutputFormat(any());
+    }
 
-        writer.applySchemaChange(restore(schemaWithKey("uid", "uid", "name")));
-
-        Assertions.assertEquals(Optional.empty(), writer.primaryKey());
+    @Test
+    void generatedDmlRejectsMissingKeyBeforeDestinationDdl() throws Exception {
+        for (List<String> configuredKeys : Arrays.asList(null, Collections.singletonList("id"))) {
+            TableSchema original = schemaWithKey("id", "id", "name");
+            JdbcSinkWriter writer = writer(original, 0, configuredKeys);
+            IllegalArgumentException failure =
+                    Assertions.assertThrows(
+                            IllegalArgumentException.class,
+                            () ->
+                                    writer.applySchemaChange(
+                                            new AlterTableDropColumnEvent(TABLE_IDENTIFIER, "id")));
+            Assertions.assertTrue(failure.getMessage().contains("id"));
+            Assertions.assertSame(original, writer.tableSchema);
+            verify(writer, never()).reOpenOutputFormat(any());
+        }
     }
 
     @Test
@@ -248,8 +270,9 @@ class JdbcSinkWriterPrimaryKeyIndexTest {
     }
 
     @Test
-    void dropKeyColumnClearsPrimaryKeyIndex() throws Exception {
+    void customSqlCanDropRoutingKeyWithoutGeneratedDml() throws Exception {
         JdbcSinkWriter writer = writer(schema("id", "name"), 0);
+        writer.jdbcSinkConfig.setSimpleSql("INSERT INTO target(name) VALUES (:name)");
 
         writer.applySchemaChange(new AlterTableDropColumnEvent(TABLE_IDENTIFIER, "id"));
 
