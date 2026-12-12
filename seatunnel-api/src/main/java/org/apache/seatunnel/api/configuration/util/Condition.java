@@ -18,7 +18,9 @@
 package org.apache.seatunnel.api.configuration.util;
 
 import org.apache.seatunnel.api.configuration.Option;
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 
+import lombok.AccessLevel;
 import lombok.Getter;
 
 import java.util.ArrayList;
@@ -33,6 +35,10 @@ public class Condition<T> {
     private final ConditionOperator operator;
     private final Option<?> compareOption;
     private final ConditionExtension<T> extension;
+
+    @Getter(AccessLevel.NONE)
+    private boolean includeValueInError;
+
     private Boolean and = null;
     private Condition<?> next = null;
 
@@ -88,6 +94,20 @@ public class Condition<T> {
 
     public static <T> Condition<T> of(Option<T> option, ConditionOperator op, T expectValue) {
         return new Condition<>(option, op, expectValue, null);
+    }
+
+    /** Include this option's value in validation errors. Only use for non-sensitive options. */
+    public Condition<T> withValueInError() {
+        includeValueInError = true;
+        return this;
+    }
+
+    String describeFailure(ReadonlyConfig config) {
+        String description = toString();
+        if (includeValueInError) {
+            return description + " (was " + config.get(option) + ")";
+        }
+        return description;
     }
 
     public <E> Condition<T> and(Option<E> option, E expectValue) {
