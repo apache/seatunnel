@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.e2e.connector.pulsar;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.seatunnel.shade.com.typesafe.config.Config;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
 
@@ -37,10 +38,14 @@ import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
 import org.apache.seatunnel.format.json.JsonSerializationSchema;
 
+import org.apache.pulsar.client.admin.PulsarAdmin;
+import org.apache.pulsar.client.api.Consumer;
+import org.apache.pulsar.client.api.Message;
 import org.apache.pulsar.client.api.Producer;
 import org.apache.pulsar.client.api.PulsarClient;
 import org.apache.pulsar.client.api.PulsarClientException;
 import org.apache.pulsar.client.api.Schema;
+import org.apache.pulsar.client.api.SubscriptionInitialPosition;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
@@ -54,10 +59,17 @@ import lombok.extern.slf4j.Slf4j;
 import java.io.File;
 import java.io.IOException;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Paths;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 @Slf4j
 public class PulsarBatchIT extends TestSuiteBase implements TestResource {
@@ -65,9 +77,15 @@ public class PulsarBatchIT extends TestSuiteBase implements TestResource {
     private static final String PULSAR_IMAGE_NAME = "apachepulsar/pulsar:2.3.1";
     public static final String PULSAR_HOST = "pulsar.batch.e2e";
     public static final String TOPIC = "topic-it";
+    private static final String PARTITIONED_TOPIC = "topic-it-partitioned";
+    private static final int PARTITIONS = 4;
+    private static final int ROWS_PER_PARTITION = 25;
+    private static final String PARTITIONED_SINK_TOPIC = "topic-it-partitioned-sink";
+    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
     private PulsarContainer pulsarContainer;
     private PulsarClient client;
     private Producer<byte[]> producer;
+    private final List<Producer<byte[]>> partitionProducers = new ArrayList<>();
 
     private static final SeaTunnelRowType SEATUNNEL_ROW_TYPE =
             new SeaTunnelRowType(
@@ -120,6 +138,7 @@ public class PulsarBatchIT extends TestSuiteBase implements TestResource {
                 .pollInterval(500, TimeUnit.MILLISECONDS)
                 .atMost(180, TimeUnit.SECONDS)
                 .untilAsserted(this::initTopic);
+        producePartitionedData();
     }
 
     @Override
@@ -127,12 +146,38 @@ public class PulsarBatchIT extends TestSuiteBase implements TestResource {
         pulsarContainer.close();
         client.close();
         producer.close();
+        for (Producer<byte[]> partitionProducer : partitionProducers) {
+            partitionProducer.close();
+        }
     }
 
     private void initTopic() throws PulsarClientException {
         client = PulsarClient.builder().serviceUrl(pulsarContainer.getPulsarBrokerUrl()).build();
         producer = client.newProducer(Schema.BYTES).topic(TOPIC).create();
         produceData();
+    }
+
+    /**
+     * Writes rows with the ids 0 to 99 to a topic with 4 partitions, 25 rows to each one. The
+     * producers stay open until tearDown: the broker deletes a topic that has no producer and no
+     * subscription for 60 seconds.
+     */
+    private void producePartitionedData() throws Exception {
+        try (PulsarAdmin admin =
+                PulsarAdmin.builder().serviceHttpUrl(pulsarContainer.getHttpServiceUrl()).build()) {
+            admin.topics().createPartitionedTopic(PARTITIONED_TOPIC, PARTITIONS);
+        }
+        for (int partition = 0; partition < PARTITIONS; partition++) {
+            Producer<byte[]> partitionProducer =
+                    client.newProducer(Schema.BYTES)
+                            .topic(PARTITIONED_TOPIC + "-partition-" + partition)
+                            .create();
+            partitionProducers.add(partitionProducer);
+            for (int i = 0; i < ROWS_PER_PARTITION; i++) {
+                int id = partition * ROWS_PER_PARTITION + i;
+                partitionProducer.send(("{\"id\":" + id + "}").getBytes(StandardCharsets.UTF_8));
+            }
+        }
     }
 
     private void produceData() {
@@ -159,5 +204,55 @@ public class PulsarBatchIT extends TestSuiteBase implements TestResource {
     void testPulsarBatch(TestContainer container) throws IOException, InterruptedException {
         Container.ExecResult execResult = container.executeJob("/batch_pulsar_to_console.conf");
         Assertions.assertEquals(execResult.getExitCode(), 0);
+    }
+
+    /**
+     * One reader reads 4 partitions at the same time. The batch job must end, and the sink topic
+     * must hold each id from 0 to 99 exactly once.
+     */
+    @TestTemplate
+    void testPulsarBatchWithPartitionedTopic(TestContainer container) throws Exception {
+        // Subscribe before the job starts, so the consumer gets only the rows of this run.
+        try (Consumer<byte[]> consumer =
+                client.newConsumer()
+                        .topic(PARTITIONED_SINK_TOPIC)
+                        .subscriptionName("e2e-partitioned-check-" + UUID.randomUUID())
+                        .subscriptionInitialPosition(SubscriptionInitialPosition.Latest)
+                        .subscribe()) {
+            Container.ExecResult execResult =
+                    container.executeJob("/batch_pulsar_partitioned_to_pulsar.conf");
+            Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
+
+            Map<Integer, Long> expected =
+                    IntStream.range(0, PARTITIONS * ROWS_PER_PARTITION)
+                            .boxed()
+                            .collect(Collectors.toMap(id -> id, id -> 1L));
+            Assertions.assertEquals(expected, readIdCounts(consumer, expected.size()));
+        }
+    }
+
+    /**
+     * Counts how often each id arrives. After the expected number of rows, it waits 5 more seconds,
+     * so a duplicate row also shows up in the counts.
+     */
+    private Map<Integer, Long> readIdCounts(Consumer<byte[]> consumer, int expectedRows)
+            throws Exception {
+        Map<Integer, Long> counts = new HashMap<>();
+        int received = 0;
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        while (System.nanoTime() - deadline < 0) {
+            Message<byte[]> message = consumer.receive(5, TimeUnit.SECONDS);
+            if (message == null) {
+                if (received >= expectedRows) {
+                    break;
+                }
+                continue;
+            }
+            received++;
+            int id = OBJECT_MAPPER.readTree(message.getData()).get("id").asInt();
+            counts.merge(id, 1L, Long::sum);
+            consumer.acknowledge(message);
+        }
+        return counts;
     }
 }
