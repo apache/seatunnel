@@ -83,7 +83,8 @@ class IncrementalPhaseStateTest {
                         stopOffset,
                         true,
                         Collections.singletonList(remainingSplit),
-                        new LinkedHashSet<>(remainingSplit.getTableIds()));
+                        new LinkedHashSet<>(remainingSplit.getTableIds()),
+                        2);
 
         IncrementalPhaseState restored = roundTrip(state);
 
@@ -96,6 +97,7 @@ class IncrementalPhaseStateTest {
         Assertions.assertTrue(restored.isAssignedTablesCheckpointed());
         Assertions.assertEquals(
                 new LinkedHashSet<>(remainingSplit.getTableIds()), restored.getAssignedTables());
+        Assertions.assertEquals(2, restored.getNextSplitIndex());
     }
 
     private static IncrementalPhaseState roundTrip(IncrementalPhaseState state) throws Exception {
