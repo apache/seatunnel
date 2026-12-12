@@ -125,6 +125,29 @@ class FlinkGlobalCommitterTest {
     }
 
     @Test
+    void testPendingRecoveryPreventsLiveCommit() throws Exception {
+        SinkAggregatedCommitter<String, String> delegate = mock(SinkAggregatedCommitter.class);
+        FlinkGlobalCommitter<String, String> committer = new FlinkGlobalCommitter<>(delegate);
+        CommitWrapper<String> replay = new CommitWrapper<>("prepared");
+        replay.markRecovered();
+        when(delegate.combine(Collections.singletonList("prepared"))).thenReturn("restored");
+        String restored = committer.combine(Collections.singletonList(replay));
+        when(delegate.restoreCommit(Collections.singletonList(restored)))
+                .thenReturn(Collections.singletonList("retry"));
+
+        IOException failure =
+                Assertions.assertThrows(
+                        IOException.class, () -> committer.commit(Arrays.asList(restored, "live")));
+        Assertions.assertTrue(failure.getMessage().contains("restoreCommit=1, commit=0"));
+        verify(delegate, Mockito.never()).commit(ArgumentMatchers.anyList());
+
+        committer.commit(Arrays.asList("retry", "live"));
+        verify(delegate).restoreCommit(Collections.singletonList("retry"));
+        verify(delegate).commit(Collections.singletonList("live"));
+        committer.close();
+    }
+
+    @Test
     void testRecoveryRemainsMarkedWhenLaterLiveCommitThrows() throws Exception {
         SinkAggregatedCommitter<String, String> delegate = mock(SinkAggregatedCommitter.class);
         FlinkGlobalCommitter<String, String> committer = new FlinkGlobalCommitter<>(delegate);

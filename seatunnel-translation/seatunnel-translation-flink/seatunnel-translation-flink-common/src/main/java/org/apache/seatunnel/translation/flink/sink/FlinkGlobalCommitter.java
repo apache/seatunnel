@@ -161,29 +161,19 @@ public class FlinkGlobalCommitter<CommT, GlobalCommT>
         for (GlobalCommT committable : globalCommittables) {
             (isRecovered(committable) ? replay : live).add(committable);
         }
-        List<GlobalCommT> pending = new ArrayList<>();
-        List<GlobalCommT> replayRetry = Collections.emptyList();
         if (!replay.isEmpty()) {
             List<GlobalCommT> retry = aggregatedCommitter.restoreCommit(replay);
-            if (retry != null) {
-                replayRetry = retry;
-                pending.addAll(retry);
+            if (retry != null && !retry.isEmpty()) {
+                retry.forEach(this::markRecovered);
+                failIfPending(retry, "restoreCommit=" + retry.size() + ", commit=0");
             }
         }
-        if (!live.isEmpty()) {
-            List<GlobalCommT> retry = aggregatedCommitter.commit(live);
-            if (retry != null) {
-                pending.addAll(retry);
-            }
-        }
+        List<GlobalCommT> pending =
+                live.isEmpty() ? Collections.emptyList() : aggregatedCommitter.commit(live);
         replay.forEach(value -> recovered.remove(new IdentityReference<>(value, null)));
-        replayRetry.forEach(this::markRecovered);
-        failIfPending(
-                pending,
-                "restoreCommit="
-                        + replayRetry.size()
-                        + ", commit="
-                        + (pending.size() - replayRetry.size()));
+        if (pending != null) {
+            failIfPending(pending, "restoreCommit=0, commit=" + pending.size());
+        }
         return Collections.emptyList();
     }
 
