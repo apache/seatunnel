@@ -266,8 +266,15 @@ public class IncrementalSourceStreamFetcher implements Fetcher<SourceRecords, So
     /** Returns the record should emit or not. */
     boolean shouldEmit(SourceRecord sourceRecord) {
         if (taskContext.isDataChangeRecord(sourceRecord)) {
-            Offset position = taskContext.getStreamOffset(sourceRecord);
             TableId tableId = getTableId(sourceRecord);
+            // A table that already reached its pure binlog phase accepts every change record, so
+            // the binlog offset is not needed for it. Checking the cached table set before
+            // materializing the offset keeps the steady state of an incremental read from
+            // building one offset map (plus its string values) per record just to discard it.
+            if (isInPureBinlogPhase(tableId)) {
+                return true;
+            }
+            Offset position = taskContext.getStreamOffset(sourceRecord);
             if (!taskContext.isExactlyOnce()) {
                 log.trace(
                         "The table {} is not support exactly-once, so ignore the watermark check",
@@ -302,6 +309,20 @@ public class IncrementalSourceStreamFetcher implements Fetcher<SourceRecords, So
             return false;
         }
         return true;
+    }
+
+    /**
+     * Returns whether the record's table already emits every change record in the current split, so
+     * its offset does not have to be materialized for the split-start watermark comparison.
+     *
+     * <p>The phase set belongs to the submitted split, not to the reader across splits: {@code
+     * configureFilter} clears it on every submission, including a restored split. A restored split
+     * establishes its phase again from the restored offsets, which is why a record that is not yet
+     * pure must still go through the offset comparison. Exactly-once is required; in at-least-once
+     * mode every record is compared with the split start watermark.
+     */
+    private boolean isInPureBinlogPhase(TableId tableId) {
+        return taskContext.isExactlyOnce() && pureBinlogPhaseTables.contains(tableId);
     }
 
     private boolean hasEnterPureBinlogPhase(TableId tableId, Offset position) {
