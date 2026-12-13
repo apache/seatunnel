@@ -278,11 +278,15 @@ public class NumericFunction {
     private static Number round(Number v1, Number v2, RoundingMode roundingMode, String function) {
         int scale = v2 != null ? v2.intValue() : 0;
         String t = v1.getClass().getSimpleName();
-        c:
         // Locale.ROOT: under a Turkish default locale the lowercase 'i's in
         // "BigDecimal" uppercase to '\u0130', so the label would miss its case and
-        // DECIMAL rounding would fall into the default branch below.
-        switch (t.toUpperCase(Locale.ROOT)) {
+        // DECIMAL rounding would fall into the default branch below. Compare
+        // against this uppercased label everywhere below: t itself is e.g.
+        // "Float", so t.equals("FLOAT") is always false and FLOAT results
+        // leaked out as Double under a FLOAT schema.
+        String type = t.toUpperCase(Locale.ROOT);
+        c:
+        switch (type) {
             case "BYTE":
             case "INTEGER":
             case "SHORT":
@@ -326,12 +330,22 @@ public class NumericFunction {
                             default:
                                 break l;
                         }
-                        v1 = t.equals("FLOAT") ? (float) d : d;
+                        // Not a ternary: (float) d : d promotes to double and
+                        // boxes as Double, leaking the wrong type again.
+                        if (type.equals("FLOAT")) {
+                            v1 = (float) d;
+                        } else {
+                            v1 = d;
+                        }
                         break c;
                     }
                     BigDecimal bd =
                             BigDecimal.valueOf(v1.doubleValue()).setScale(scale, roundingMode);
-                    v1 = t.equals("FLOAT") ? bd.floatValue() : bd.doubleValue();
+                    if (type.equals("FLOAT")) {
+                        v1 = bd.floatValue();
+                    } else {
+                        v1 = bd.doubleValue();
+                    }
                     break;
                 }
             default:
