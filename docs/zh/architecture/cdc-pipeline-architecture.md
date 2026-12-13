@@ -195,7 +195,7 @@ CDC sink 的关键不只是“能写”，而是要先把 update / delete 语义
 相关文档：
 
 - [Sink 架构](./api-design/sink-architecture.md)
-- [Sink Connectors](../connectors/sink)
+- [Sink Connectors](../connectors/sink-overview.md)
 
 ## 运维侧关注点
 
