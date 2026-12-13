@@ -15,7 +15,7 @@ import ChangeLog from '../changelog/connector-databend.md';
 
 - [x] [batch](../../introduction/concepts/connector-v2-features.md)
 - [ ] [stream](../../introduction/concepts/connector-v2-features.md)
-- [x] [parallelism](../../introduction/concepts/connector-v2-features.md)
+- [ ] [parallelism](../../introduction/concepts/connector-v2-features.md)
 - [ ] [support user-defined split](../../introduction/concepts/connector-v2-features.md)
 - [ ] [support multiple table read](../../introduction/concepts/connector-v2-features.md)
 
@@ -66,8 +66,19 @@ They can be downloaded via install-plugin.sh or from the Maven central repositor
 | CHAR | STRING |
 | TIMESTAMP | TIMESTAMP |
 | DATE | DATE |
-| TIME | TIME |
 | BINARY | BYTES |
+| VARBINARY | BYTES |
+
+### BINARY and VARBINARY Values
+
+databend-jdbc returns a `BINARY` or `VARBINARY` value as text in the format of the server setting
+`binary_output_format`, and the source decodes that text as hex, the default format. When a query
+reads such a column, the source first checks the setting. If it is not `hex`, for example `base64`
+or `utf-8`, the job stops with an error before reading any row, because some base64 and utf-8 text
+is also valid hex and would decode to other bytes. If your server or user has another default, add
+`session_settings=binary_output_format=hex` to the `url`, for example
+`jdbc:databend://localhost:8000/default?ssl=false&session_settings=binary_output_format=hex`.
+Servers released before this setting existed are not checked.
 
 ## Source Options
 
@@ -78,7 +89,7 @@ Basic Configuration:
 | url | String | Yes | - | Databend JDBC connection URL. It must start with `jdbc:databend://` |
 | username | String | Yes | - | Databend database username |
 | password | String | Yes | - | Databend database password |
-| database | String | No | - | Databend database name, defaults to the database name specified in the connection URL |
+| database | String | No | `default` | Databend database name. If not set, the source falls back to the `default` database |
 | table | String | No | - | Databend table name |
 | query | String | No | - | Databend query statement. If set, it overrides database and table settings |
 | sql | String | No | - | Alias-style custom SQL statement. If both `sql` and `query` are set, `sql` takes precedence |

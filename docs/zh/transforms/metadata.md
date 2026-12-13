@@ -31,7 +31,32 @@ Metadata 转换插件用于将数据行中的元数据信息提取为普通字�
 | BinlogPos  | long   | Binlog 字节偏移量。快照行返回 `null`。 | 仅 MySQL-CDC |
 | BinlogRow  | int    | Binlog 事件中的行索引（从 0 开始）。快照行返回 `null`。 | 仅 MySQL-CDC |
 | Gtid       | string | 全局事务 ID（格式：`server_uuid:transaction_id`）。GTID 未启用或快照行时返回 `null`。 | 仅 MySQL-CDC |
-| Partition |  string  |  数据所属的分区信息，多个分区字段使用逗号分隔  | 支持分区的连接器 |
+| Partition | 由输入表的 `MetadataSchema` 声明  |  数据所属的分区信息。值按连接器写入的分区 option 原样返回，transform 不会自动用逗号拼接。该 Key 仅在输入表的 `MetadataSchema` 中显式声明时可用  | 写入分区元数据的连接器 |
+
+## 连接器声明的元数据字段
+
+连接器可以通过 `CatalogTable.MetadataSchema` 暴露各自的元数据，而不必把每个 Key 都注册到全局元数据表中。`Metadata` 转换会接受满足以下任一条件的逻辑 Key：
+
+1. 本文档表格中已列出的全局元数据 Key
+2. 输入表 `MetadataSchema` 中显式声明的 Key
+
+对于连接器声明的 Key，输出物理列会保留声明的数据类型、可空性、长度、默认值和注释。运行时的值从 `SeaTunnelRow.options` 读取。
+
+这**不会**放开任意 row option。一个 Key 如果只出现在 `SeaTunnelRow.options` 中，但既不在全局注册表、也不在 `MetadataSchema` 中，仍然会被拒绝。匹配区分大小写。该转换不会读取碰巧同名的物理列。
+
+```hocon
+transform {
+  Metadata {
+    plugin_input = "source_rows"
+    plugin_output = "rows_with_source_metadata"
+    metadata_fields {
+      KafkaOffset = kafka_offset
+    }
+  }
+}
+```
+
+上游 Source 或 Transform 必须先在 `CatalogTable.metadataSchema` 中声明 `KafkaOffset`，并把对应值写入 `SeaTunnelRow.options`。`Metadata` 转换本身不会生成连接器特有的元数据。
 
 ## Knowledge Sync 元数据字段
 
@@ -54,7 +79,7 @@ Knowledge Sync 流程可以使用下面的逻辑元数据 Key 携带文档和 ch
 
 ### 重要说明
 
-1. **元数据字段区分大小写**：配置时必须严格按照上表中的 Key 名称（如 `Database`、`Table`、`RowKind` 等）。
+1. **元数据字段区分大小写**：配置时必须严格按照上表中的 Key 名称（如 `Database`、`Table`、`RowKind`），或输入表 `MetadataSchema` 中声明的精确名称。
 2. **时间相关字段**：`Delay` 和 `SourceTimestamp` 仅在 CDC 连接器有效。`EventTime` 也会在 Kafka 源中使用 `ConsumerRecord.timestamp`（毫秒，非负时）写入。
 3. **Kafka 事件时间**：Kafka 源会在 `ConsumerRecord.timestamp` 非负时写入 `EventTime`，可通过 Metadata 转换将其暴露为普通字段。
 4. **Binlog/GTID 字段**：`BinlogFile`、`BinlogPos`、`BinlogRow`、`Gtid` 仅适用于 MySQL-CDC。使用 `startup.mode = initial` 时，快照行的这四个字段均为 `null`。
@@ -109,11 +134,14 @@ transform {
 
 |      参数名       | 类型 | 是否必填 | 默认值 | 说明       |
 |:---------------:|------|:--------:|:-------------:|-------------------|
-| metadata_fields | map  |    否     |   空映射   | 元数据字段与输出字段的映射关系，格式为 `元数据Key = 输出字段名` |
+| metadata_fields | map  | 按条件必填 |   -   | 元数据Key到输出字段名的映射，格式为 `元数据Key = 输出字段名`。没有单表规则时必填，每个单表条目需要非空映射。 |
+| table_match_regex | string |    否    |     `.*`      | 转换级别规则所适用的表路径的正则表达式。 |
+| table_transform | array |    否    | `[]` | 针对单表的规则，参见 [多表转换](transform-multi-table.md)。 |
+| rule_match_mode | string |    否    | `FIRST_MATCH` | 当多个 `table_transform` 条目的 `table_path` 相同时，决定它们的匹配方式。 |
 
 ### metadata_fields [map]
 
-定义元数据字段到输出字段的映射关系。
+定义元数据字段到输出字段的映射关系。`table_transform` 缺省或为空时，以及每个单表条目中，都需要非空映射。配置单表规则时，省略转换级别的映射可使未匹配的表保持不变。
 
 **配置格式：**
 ```hocon
@@ -137,9 +165,21 @@ metadata_fields {
 ```
 
 **注意事项：**
-- 左侧必须是支持的元数据 Key（见上表），且严格区分大小写
+- 左侧必须是全局支持的元数据 Key（见上表），或输入表 `MetadataSchema` 中声明的 Key，且严格区分大小写
 - 右侧是自定义的输出字段名，不能与原有字段重名
 - 可以只选择需要的元数据字段，不必全部配置
+
+### table_match_regex [string]
+
+转换级别规则所适用的表路径的正则表达式。默认 `.*` 匹配所有表。
+
+### table_transform [array]
+
+针对单表的规则，参见 [多表转换](transform-multi-table.md)。每个条目必须包含 `table_path` 和非空的 `metadata_fields` 映射。对于 `table_path` 精确匹配的表，条目优先级高于转换级别的 `metadata_fields`。
+
+### rule_match_mode [string]
+
+控制重复的 `table_path` 条目。省略时默认值为 `FIRST_MATCH`，但会拒绝重复路径。显式设置 `FIRST_MATCH` 只使用第一个匹配条目；`ALL_MATCH` 按配置顺序应用全部匹配条目，后一个条目接收前一个条目的输出。
 
 ### Knowledge Sync 投影示例
 
@@ -162,6 +202,102 @@ transform {
 ```
 
 完成该转换后，下游组件可以把 `document_id`、`chunk_id`、`chunk_hash` 当作输入 schema 中的普通物理字段读取。
+
+## 多表配置
+
+Metadata 通过 [多表转换](transform-multi-table.md) 中描述的通用选项支持多表转换。
+
+在多表模式下，`table_transform` 条目的优先级高于转换级别规则。匹配 `table_transform` 条目的表使用该条目的 `metadata_fields`。未匹配任何条目的表，如果 `table_match_regex` 匹配且配置了转换级别的 `metadata_fields`，则回退到转换级别规则。如果没有规则适用，则表原样传递。
+
+如果只配置了 `table_transform` 条目（没有转换级别的 `metadata_fields`），配置同样有效，所有未匹配的表将原样传递。这是仅为部分表投影元数据的推荐方式。
+
+下面的示例使用 FakeSource 两张表和控制台接收器，演示默认配置和单表覆盖配置。
+
+### 默认规则与单表覆盖
+
+此示例对所有表应用默认的 `RowKind` 映射，但对 `fake.table2` 覆盖为不同的输出字段名。
+
+```hocon
+env {
+  job.mode = "BATCH"
+  parallelism = 1
+}
+
+source {
+  FakeSource {
+    tables_configs = [
+      {
+        row.num = 1
+        schema = {
+          table = "fake.table1"
+          fields {
+            id = int
+          }
+        }
+      },
+      {
+        row.num = 1
+        schema = {
+          table = "fake.table2"
+          fields {
+            id = int
+          }
+        }
+      }
+    ]
+    plugin_output = "fake"
+  }
+}
+
+transform {
+  Metadata {
+    plugin_input = "fake"
+    plugin_output = "metadata"
+    metadata_fields = {
+      RowKind = "default_op"
+    }
+    table_transform = [
+      {
+        table_path = "fake.table2"
+        metadata_fields = {
+          RowKind = "special_op"
+        }
+      }
+    ]
+  }
+}
+
+sink {
+  Console {
+    plugin_input = "metadata"
+  }
+}
+```
+
+预期输出列：`fake.table1` -> `id`、`default_op`；`fake.table2` -> `id`、`special_op`。对于 FakeSource 的 INSERT 行，两者都得到 `+I` 作为 RowKind 值。
+
+### 仅配置单表规则
+
+若只为一张表投影元数据，将上方作业的 `transform` 部分替换为以下配置。没有转换级别的 `metadata_fields` 时，未匹配的表保持不变：
+
+```hocon
+transform {
+  Metadata {
+    plugin_input = "fake"
+    plugin_output = "metadata"
+    table_transform = [
+      {
+        table_path = "fake.table1"
+        metadata_fields = {
+          RowKind = "op"
+        }
+      }
+    ]
+  }
+}
+```
+
+预期输出：`fake.table1` 增加一个 `op` 列；`fake.table2` 保持不变，只有 `id` 列。
 
 ## 完整示例
 
@@ -272,7 +408,7 @@ sink {
 
 ```hocon
 env {
-  execution.parallelism = 4
+  parallelism = 4
   job.mode = "STREAMING"
   checkpoint.interval = 60000
 }

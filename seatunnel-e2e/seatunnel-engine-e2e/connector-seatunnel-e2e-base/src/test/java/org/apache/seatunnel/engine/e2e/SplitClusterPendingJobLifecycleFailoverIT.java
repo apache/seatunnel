@@ -24,6 +24,7 @@ import org.apache.seatunnel.common.utils.FileUtils;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobExecutionEnvironment;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
+import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
@@ -37,9 +38,12 @@ import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
+import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 
 import org.awaitility.Awaitility;
 import org.jetbrains.annotations.NotNull;
@@ -48,27 +52,109 @@ import org.junit.jupiter.api.Test;
 import org.testcontainers.shaded.org.apache.commons.lang3.tuple.ImmutablePair;
 
 import com.hazelcast.client.config.ClientConfig;
+import com.hazelcast.cluster.Address;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
+import com.hazelcast.map.IMap;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
+import java.util.stream.Collectors;
 
+/**
+ * Multi-node failover coverage for the lifecycle of jobs that cannot be dispatched immediately.
+ *
+ * <p>Every scenario here builds a real split cluster (separate master and worker Hazelcast
+ * instances) and changes master ownership while a {@code ScheduleStrategy.WAIT} job is held back by
+ * occupied worker slots. That exercises the coordinator's pending-job bookkeeping against real
+ * membership changes and real resource contention, rather than against mocked coordinator state as
+ * the single-JVM unit tests do.
+ *
+ * <p>Scenarios covered:
+ *
+ * <ul>
+ *   <li>{@code testPendingJobLifecycleInMasterFailover} - a pending job survives a single master
+ *       handoff and is dispatched once the cluster grows enough capacity for it.
+ *   <li>{@code testPendingJobScheduledAfterRunningJobCanceled} - a pending job is dispatched after
+ *       the running job occupying its slots is canceled.
+ *   <li>{@code testHolderFailureOnWorkerLossReleasesFixedSlotsSoQueuedJobRuns} - a pending job is
+ *       dispatched after the running job that occupied its slots loses one member, cannot restore,
+ *       and therefore has to release the slot it still owns on the surviving member.
+ *   <li>{@code testPendingJobNotDuplicatedAcrossRepeatedMasterFailover} - repeated master handoffs
+ *       never revive a stale schedule generation, so the job is dispatched exactly once.
+ *   <li>{@code testTerminalJobCleanupSkipsWorkerWaitAfterMasterSwitch} - cleanup of a terminal job
+ *       is not blocked behind the worker-wait gate that live jobs go through after a master switch.
+ * </ul>
+ */
 @Slf4j
 public class SplitClusterPendingJobLifecycleFailoverIT {
     private static final String JOB_CONFIG_FILE = "pending_jobs_streaming_lifecycle.conf";
     private static final String UNSCHEDULABLE_JOB_CONFIG_FILE =
             "pending_jobs_streaming_unschedulable.conf";
+
+    /**
+     * Minimal STREAMING job that needs exactly two fixed slots (one split-enumerator task plus one
+     * fused reader/writer task, no committer) and checkpoints every 5s, so a savepoint can be taken
+     * for it. Used to fill a two-slot worker exactly.
+     */
+    private static final String TWO_SLOT_STREAMING_JOB_CONFIG_FILE =
+            "stream_fakesource_to_console_minimal.conf";
+
+    /**
+     * STREAMING holder with {@code job.retry.times = 0} and an unbounded fake source. {@code
+     * FakeSource} is unbounded in STREAMING mode, so it reads its splits once and then idles
+     * forever: the holder can never reach FINISHED on its own and the member loss is always
+     * injected while the job is still RUNNING and still owns its fixed slots. {@code
+     * job.retry.times = 0} makes the member loss terminal instead of triggering a restore, which is
+     * the path that has to hand back the slots the holder still owns on the surviving worker.
+     */
+    private static final String STREAMING_NO_RETRY_HOLDER_JOB_CONFIG_FILE =
+            "cluster_streaming_fake_to_localfile_no_retry_holder_template.conf";
+
+    /**
+     * Short bounded batch job used by {@link
+     * #testHolderFailureOnWorkerLossReleasesFixedSlotsSoQueuedJobRuns()} as the job that is queued
+     * behind the holder and must be dispatched once the failed holder releases the surviving
+     * worker's fixed slot.
+     */
+    private static final String QUEUED_AFTER_FAILED_HOLDER_JOB_CONFIG_FILE =
+            "cluster_batch_fake_to_localfile_queued_after_failed_holder_template.conf";
+
+    /**
+     * Tiny holder input. The holder is held open by its streaming source's unboundedness, not by
+     * input volume or read pacing, so the fixture stays cheap and the failure-injection point does
+     * not depend on how fast the runner is.
+     */
+    private static final long STREAMING_NO_RETRY_HOLDER_ROW_NUM_PER_PARALLELISM = 10L;
+
+    /** Two reader/writer task groups, on top of the enumerator and committer groups. */
+    private static final int STREAMING_NO_RETRY_HOLDER_PARALLELISM = 2;
+
+    /**
+     * Fixed slots per worker. Every job owns one slot per task group, and both fixtures are a
+     * FakeSource-&gt;LocalFile pipeline: a split-enumerator group, one reader/writer group per
+     * parallelism, and one aggregated-committer group for the transactional file sink. With three
+     * slots per worker and two workers (six slots), the parallelism-2 holder takes four slots and
+     * leaves two, which is not enough for the three-slot queued job; after the holder's member is
+     * lost, the surviving worker's three slots are exactly enough for the queued job, so the queued
+     * job can run only after the failed holder releases them.
+     */
+    private static final int WORKER_SLOT_NUM = 3;
+
+    /** Exact number of rows the queued job must commit once it is finally dispatched. */
+    private static final long QUEUED_AFTER_FAILED_HOLDER_ROW_NUM = 200L;
 
     /**
      * Number of rapid kill-and-replace rounds used by {@link
@@ -284,6 +370,189 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
     }
 
     /**
+     * End-to-end coverage for the resource side of the member-loss failure path: a job that loses
+     * one cluster member, cannot restore, and therefore ends {@code FAILED} must release the fixed
+     * slots it still owns on the <i>surviving</i> member, and the WAIT queue must then dispatch the
+     * next job.
+     *
+     * <p>Contract under test:
+     *
+     * <ol>
+     *   <li>The holder is a STREAMING no-retry FakeSource job whose source stays open forever, so
+     *       it cannot finish on its own and is guaranteed to be RUNNING when the worker is killed.
+     *       It takes four of the six fixed slots (one per task group, spread over both workers),
+     *       which leaves fewer free slots than the three the second batch job needs, so that job is
+     *       queued as {@code PENDING} in the master's pending queue and owns no slot.
+     *   <li>One worker is shut down while the holder is still RUNNING and still owns slots on both
+     *       workers. Only the holder's task group on that worker fails on the spot; the task groups
+     *       on the surviving worker are still deployed and still own their slots. With {@code
+     *       job.retry.times = 0} the holder must reach {@code FAILED}, which requires the master to
+     *       stop those surviving task groups and release their slots.
+     *   <li>The queued job must be scheduled afterwards without any further trigger and finish with
+     *       exactly its configured row count, and the failed holder must not come back.
+     * </ol>
+     *
+     * <p>Why this boundary has real regression risk: the failed member's own slot bookkeeping
+     * disappears together with the member, so the slots the pipeline still owns on the surviving
+     * worker can only be returned by the master's failure handling for task groups it did not stop
+     * itself. Fixed slots are inelastic, so a missed release strands every queued job forever, and
+     * the leak is silent: the holder is already {@code FAILED}, so nothing looks broken until a
+     * second job waits for that exact slot.
+     *
+     * <p>Existing coverage does not reach it: {@code
+     * ClusterFailureNoRestoreIT#testBatchJobWithoutCheckpointAndRetryConvergesAfterWorkerShutdown}
+     * tears a worker down under the same no-retry batch job but never submits a second job, so it
+     * cannot observe whether the surviving worker's slot was returned; {@link
+     * #testPendingJobScheduledAfterRunningJobCanceled()} frees capacity by cancelling the holder,
+     * which closes every task group through the normal local stop flow; {@link
+     * #testSavepointStopReleasesFixedSlotsSoQueuedJobRuns()} frees it through the savepoint stop
+     * path; and {@code SeaTunnelSlotIT#testSlotReleasedAfterNotEnoughResourceFailure} releases
+     * before any task group was deployed.
+     */
+    @Test
+    public void testHolderFailureOnWorkerLossReleasesFixedSlotsSoQueuedJobRuns() throws Exception {
+        String testCaseName = "testHolderFailureOnWorkerLossReleasesFixedSlotsSoQueuedJobRuns";
+        String testClusterName = "SplitClusterPendingJobLifecycleFailoverIT_" + testCaseName;
+        HazelcastInstanceImpl masterNode = null;
+        HazelcastInstanceImpl survivingWorker = null;
+        HazelcastInstanceImpl doomedWorker = null;
+        SeaTunnelClient engineClient = null;
+        ClientJobProxy holderJob = null;
+        ClientJobProxy queuedJob = null;
+
+        SeaTunnelConfig masterNodeConfig = getSeaTunnelConfig(testClusterName);
+        SeaTunnelConfig survivingWorkerConfig = getSeaTunnelConfig(testClusterName);
+        SeaTunnelConfig doomedWorkerConfig = getSeaTunnelConfig(testClusterName);
+        configurePendingLifecycleTest(masterNodeConfig);
+        configurePendingLifecycleTest(survivingWorkerConfig);
+        configurePendingLifecycleTest(doomedWorkerConfig);
+        // Three fixed slots per worker: the parallelism-2 holder (four task groups) leaves only two
+        // free slots, so the three-slot queued job is genuinely capacity-blocked until the holder
+        // fails and releases the slots it still owns on the surviving worker.
+        for (SeaTunnelConfig seaTunnelConfig :
+                new SeaTunnelConfig[] {
+                    masterNodeConfig, survivingWorkerConfig, doomedWorkerConfig
+                }) {
+            seaTunnelConfig.getEngineConfig().getSlotServiceConfig().setSlotNum(WORKER_SLOT_NUM);
+        }
+
+        ImmutablePair<String, String> holderResources =
+                createTemplatedTestResources(
+                        STREAMING_NO_RETRY_HOLDER_JOB_CONFIG_FILE,
+                        "holder_failure_slot_holder",
+                        JobMode.STREAMING,
+                        STREAMING_NO_RETRY_HOLDER_ROW_NUM_PER_PARALLELISM,
+                        STREAMING_NO_RETRY_HOLDER_PARALLELISM);
+        ImmutablePair<String, String> queuedResources =
+                createTemplatedBatchTestResources(
+                        QUEUED_AFTER_FAILED_HOLDER_JOB_CONFIG_FILE,
+                        "holder_failure_slot_queued",
+                        QUEUED_AFTER_FAILED_HOLDER_ROW_NUM,
+                        1);
+
+        try {
+            masterNode = SeaTunnelServerStarter.createMasterHazelcastInstance(masterNodeConfig);
+            survivingWorker =
+                    SeaTunnelServerStarter.createWorkerHazelcastInstance(survivingWorkerConfig);
+            doomedWorker = SeaTunnelServerStarter.createWorkerHazelcastInstance(doomedWorkerConfig);
+
+            HazelcastInstanceImpl finalMasterNode = masterNode;
+            Awaitility.await()
+                    .atMost(30, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            3, finalMasterNode.getCluster().getMembers().size()));
+
+            Common.setDeployMode(DeployMode.CLUSTER);
+            ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+            clientConfig.setClusterName(TestUtils.getClusterName(testClusterName));
+            engineClient = new SeaTunnelClient(clientConfig);
+
+            HazelcastInstanceImpl activeMaster = waitAndFindActiveMaster(masterNode, null);
+            assertPendingQueueState(activeMaster, null, 0);
+
+            holderJob =
+                    submitJob(
+                            engineClient,
+                            masterNodeConfig,
+                            "holder_failure_slot_holder",
+                            holderResources.getRight());
+            long holderJobId = holderJob.getJobId();
+            assertJobStatusWithTimeout(holderJob, JobStatus.RUNNING, 120);
+            assertFixedSlotOwnership(activeMaster, holderJobId, true);
+
+            // The queued job needs three slots on a single worker, but the holder owns four of the
+            // six fixed slots, so neither worker has three free: the queued job must be parked in
+            // the pending queue and must not hold a slot while it waits.
+            queuedJob =
+                    submitJob(
+                            engineClient,
+                            masterNodeConfig,
+                            "holder_failure_slot_queued",
+                            queuedResources.getRight());
+            long queuedJobId = queuedJob.getJobId();
+            assertJobStatusWithTimeout(queuedJob, JobStatus.PENDING, 120);
+            assertPendingQueueContainsJob(activeMaster, queuedJobId, 1);
+            assertFixedSlotOwnership(activeMaster, queuedJobId, false);
+
+            // Inject the member loss only while the holder is demonstrably still live and still
+            // owns slots on both workers. The holder's source is unbounded (STREAMING), so it can
+            // never finish by itself here; these bounded checks make the precondition explicit
+            // instead of relying on row volume or read pacing.
+            assertJobStatusWithTimeout(holderJob, JobStatus.RUNNING, 30);
+            assertFixedSlotOwnershipOnEveryWorker(
+                    activeMaster, holderJobId, survivingWorker, doomedWorker);
+
+            // Kill one worker. The holder's task groups there fail immediately, but the task groups
+            // on the surviving worker keep running and keep their slots until the master fails and
+            // releases the whole pipeline.
+            log.info(
+                    "Shutting down one worker while holder job {} still owns fixed slots on the"
+                            + " surviving worker",
+                    holderJobId);
+            doomedWorker.shutdown();
+            doomedWorker = null;
+
+            assertJobStatusWithTimeout(holderJob, JobStatus.FAILED, 120);
+            // Core regression assertion: the slot the failed holder still owned on the surviving
+            // worker must be gone from the master's fixed-slot ownership map.
+            assertFixedSlotOwnership(activeMaster, holderJobId, false);
+
+            // Nothing else can free a slot from here on: the dead worker's slots are gone with the
+            // member and the survivor's three slots were owned by the failed holder. The queued job
+            // therefore runs only if that release actually happened.
+            assertJobStatusWithTimeout(queuedJob, JobStatus.FINISHED, 180);
+            assertPendingQueueNotContainsJob(activeMaster, queuedJobId);
+            Assertions.assertEquals(
+                    Long.valueOf(QUEUED_AFTER_FAILED_HOLDER_ROW_NUM),
+                    FileUtils.getFileLineNumberFromDir(queuedResources.getLeft()),
+                    "The dispatched queued job must commit exactly its configured row count; a"
+                            + " partial run means it was started on a slot the failed holder still"
+                            + " considered its own");
+            assertFixedSlotOwnership(activeMaster, queuedJobId, false);
+
+            // A released slot must not resurrect the failed job.
+            assertJobStatusWithTimeout(holderJob, JobStatus.FAILED, 30);
+        } finally {
+            if (engineClient != null) {
+                engineClient.close();
+            }
+            if (doomedWorker != null) {
+                doomedWorker.shutdown();
+            }
+            if (survivingWorker != null) {
+                survivingWorker.shutdown();
+            }
+            if (masterNode != null) {
+                masterNode.shutdown();
+            }
+            FileUtils.deleteFile(holderResources.getLeft());
+            FileUtils.deleteFile(queuedResources.getLeft());
+        }
+    }
+
+    /**
      * Verifies the current (as of this writing) head-of-line blocking behavior of {@code
      * CoordinatorService#pendingJobSchedule} under {@link ScheduleStrategy#WAIT}: a job whose
      * resource request can never be satisfied is retried at the queue head forever, and every job
@@ -423,6 +692,179 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
             }
             if (workerNode != null) {
                 workerNode.shutdown();
+            }
+        }
+    }
+
+    /**
+     * Regression test for the duplicate pending-job dispatch bug fixed by <a
+     * href="https://github.com/apache/seatunnel/pull/11653">#11653</a> ("[Fix][Zeta] Avoid
+     * duplicate pending job scheduling after failover"). That fix introduced a monotonic scheduling
+     * epoch so a scheduler thread from a stale master generation cannot dispatch a pending job that
+     * a newer generation has already claimed, and made {@code clearCoordinatorService}
+     * unconditionally drop interrupted pending jobs from the local queue so a later flap-back
+     * cannot re-dispatch a poisoned {@code JobMaster}. The fix already ships with unit-level
+     * coverage of the epoch/lock mechanism in isolation ({@code CoordinatorServiceTest}); this test
+     * proves the same invariant holds through the real multi-node integration path: a real client
+     * submission, real Hazelcast membership changes, and real resource contention.
+     *
+     * <p>{@code ScheduleStrategy.WAIT} (set by {@link #configurePendingLifecycleTest}) sleeps a
+     * fixed 3 seconds between resource re-checks in {@code CoordinatorService#pendingJobSchedule},
+     * which gives this test a wide, deterministic window to land repeated master failovers while
+     * the pending job is actively being re-evaluated, instead of chasing a microsecond-scale race.
+     *
+     * <p>The contested job is a small bounded batch job rather than the streaming holder template,
+     * so it reaches FINISHED with an exactly countable output: if it were ever dispatched twice as
+     * two independent {@code JobMaster} instances, the sink would end up with double the expected
+     * rows instead of exactly {@code testRowNumber * testParallelism}.
+     */
+    @Test
+    public void testPendingJobNotDuplicatedAcrossRepeatedMasterFailover() throws Exception {
+        String testCaseName = "pendingJobNotDuplicatedAcrossRepeatedMasterFailover";
+        String testClusterName =
+                "SplitClusterPendingJobLifecycleFailoverIT_"
+                        + "testPendingJobNotDuplicatedAcrossRepeatedMasterFailover";
+        long testRowNumber = 20;
+        int testParallelism = 1;
+        int flapRounds = 4;
+
+        HazelcastInstanceImpl workerNode = null;
+        HazelcastInstanceImpl extraWorkerNode = null;
+        SeaTunnelClient engineClient = null;
+        List<HazelcastInstanceImpl> masterNodes = new ArrayList<>();
+
+        try {
+            SeaTunnelConfig masterNode1Config = getSeaTunnelConfig(testClusterName);
+            SeaTunnelConfig masterNode2Config = getSeaTunnelConfig(testClusterName);
+            SeaTunnelConfig workerNodeConfig = getSeaTunnelConfig(testClusterName);
+            configurePendingLifecycleTest(masterNode1Config);
+            configurePendingLifecycleTest(masterNode2Config);
+            configurePendingLifecycleTest(workerNodeConfig);
+
+            masterNodes.add(
+                    SeaTunnelServerStarter.createMasterHazelcastInstance(masterNode1Config));
+            masterNodes.add(
+                    SeaTunnelServerStarter.createMasterHazelcastInstance(masterNode2Config));
+            workerNode = SeaTunnelServerStarter.createWorkerHazelcastInstance(workerNodeConfig);
+
+            HazelcastInstanceImpl finalWorkerNode = workerNode;
+            Awaitility.await()
+                    .atMost(10, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            3, finalWorkerNode.getCluster().getMembers().size()));
+
+            Common.setDeployMode(DeployMode.CLUSTER);
+            ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+            clientConfig.setClusterName(TestUtils.getClusterName(testClusterName));
+            engineClient = new SeaTunnelClient(clientConfig);
+
+            ClientJobProxy holderJob =
+                    submitJob(
+                            engineClient,
+                            masterNode1Config,
+                            "pending_job_duplicate_dispatch_holder",
+                            TestUtils.getResource(JOB_CONFIG_FILE));
+            assertJobStatusWithTimeout(holderJob, JobStatus.RUNNING, 120);
+
+            ImmutablePair<String, String> contestedJobResources =
+                    createBatchTestResources(testCaseName, testRowNumber, testParallelism);
+            ClientJobProxy pendingJob =
+                    submitJob(
+                            engineClient,
+                            masterNode1Config,
+                            "pending_job_duplicate_dispatch_contested",
+                            contestedJobResources.getRight());
+            long pendingJobId = pendingJob.getJobId();
+            assertJobStatusWithTimeout(pendingJob, JobStatus.PENDING, 120);
+
+            HazelcastInstanceImpl currentActive =
+                    waitAndFindActiveMaster(masterNodes.get(0), masterNodes.get(1));
+            HazelcastInstanceImpl currentStandby =
+                    currentActive == masterNodes.get(0) ? masterNodes.get(1) : masterNodes.get(0);
+
+            for (int round = 0; round < flapRounds; round++) {
+                currentActive.shutdown();
+                HazelcastInstanceImpl newActive = currentStandby;
+                awaitCoordinatorActive(newActive, 30);
+
+                SeaTunnelConfig replacementConfig = getSeaTunnelConfig(testClusterName);
+                configurePendingLifecycleTest(replacementConfig);
+                HazelcastInstanceImpl replacement =
+                        SeaTunnelServerStarter.createMasterHazelcastInstance(replacementConfig);
+                masterNodes.add(replacement);
+
+                HazelcastInstanceImpl finalNewActive = newActive;
+                Awaitility.await()
+                        .atMost(30, TimeUnit.SECONDS)
+                        .untilAsserted(
+                                () ->
+                                        Assertions.assertEquals(
+                                                3,
+                                                finalNewActive.getCluster().getMembers().size()));
+
+                currentActive = newActive;
+                currentStandby = replacement;
+            }
+
+            // The job must have survived every epoch transition above as a single, still-pending
+            // entry before resources are freed, ruling out both the "silently lost" and the
+            // "already running under a stale generation" pre-fix failure modes.
+            ClientJobProxy pendingJobAfterFlapping =
+                    engineClient.createJobClient().getJobProxy(pendingJobId);
+            assertJobStatusWithTimeout(pendingJobAfterFlapping, JobStatus.PENDING, 60);
+
+            // Hand off one final time while every worker slot is still occupied by the holder, so
+            // a coordinator that never saw the original submission has to rebuild the pending entry
+            // purely from distributed state. It must still be a single pending copy afterwards; a
+            // stale generation revived here would show up as a second dispatch below.
+            currentActive.shutdown();
+            awaitCoordinatorActive(currentStandby, 30);
+            assertJobStatusWithTimeout(pendingJobAfterFlapping, JobStatus.PENDING, 60);
+
+            // Free capacity by growing the cluster rather than by cancelling the holder. Cancelling
+            // the holder and immediately shutting its master down would additionally require the
+            // terminal job's worker slots to be reclaimed by the next coordinator, which is a
+            // separate resource-lifecycle concern from the duplicate-dispatch invariant under test.
+            // Adding a worker keeps the assertions below attributable to scheduling alone, and
+            // matches how testPendingJobLifecycleInMasterFailover releases a pending job.
+            SeaTunnelConfig extraWorkerConfig = getSeaTunnelConfig(testClusterName);
+            configurePendingLifecycleTest(extraWorkerConfig);
+            extraWorkerNode =
+                    SeaTunnelServerStarter.createWorkerHazelcastInstance(extraWorkerConfig);
+
+            HazelcastInstanceImpl finalCoordinator = currentStandby;
+            Awaitility.await()
+                    .atMost(60, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            3, finalCoordinator.getCluster().getMembers().size()));
+
+            assertJobStatusWithTimeout(pendingJobAfterFlapping, JobStatus.FINISHED, 180);
+
+            Long finalLineCount =
+                    FileUtils.getFileLineNumberFromDir(contestedJobResources.getLeft());
+            Assertions.assertEquals(
+                    testRowNumber * testParallelism,
+                    finalLineCount,
+                    "Contested job output must equal exactly one dispatch's worth of rows; a "
+                            + "duplicate dispatch across the master flaps above would double it");
+        } finally {
+            if (engineClient != null) {
+                engineClient.close();
+            }
+            if (workerNode != null) {
+                workerNode.shutdown();
+            }
+            if (extraWorkerNode != null) {
+                extraWorkerNode.shutdown();
+            }
+            for (HazelcastInstanceImpl masterNode : masterNodes) {
+                if (masterNode.getLifecycleService().isRunning()) {
+                    masterNode.shutdown();
+                }
             }
         }
     }
@@ -839,6 +1281,132 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
         }
     }
 
+    /**
+     * End-to-end coverage for the resource side of the stop-with-savepoint terminal path: a job
+     * that ends in {@code SAVEPOINT_DONE} must release the fixed slots it owns and the WAIT queue
+     * must then dispatch the next job.
+     *
+     * <p>Contract under test:
+     *
+     * <ol>
+     *   <li>While the holder runs, the victim needs the entire worker and is queued as {@code
+     *       PENDING} in the master's pending queue without owning any slot.
+     *   <li>A real client stop-with-savepoint request completes, the holder reaches {@code
+     *       SAVEPOINT_DONE}, and the coordinator releases its {@code JobMaster}.
+     *   <li>The victim is scheduled afterwards without any further trigger: it reaches {@code
+     *       RUNNING}, leaves the queue and owns the two fixed slots. Fixed slots are inelastic, so
+     *       a slot the savepoint-ended job failed to release strands the victim forever.
+     * </ol>
+     *
+     * <p>Why this boundary has real regression risk: {@code SAVEPOINT_DONE} is the one terminal
+     * state that keeps its checkpoint data ({@code CheckpointManager#clearCheckpointIfNeed} skips
+     * deletion while {@code isSavePointEnd()} is true), and its pipelines end through {@code
+     * stopPipelineWithCheckpointFallback} rather than the cancel or force-stop paths. A change that
+     * ties slot release to checkpoint cleanup, or that keeps the finished job registered because
+     * its savepoint must remain usable, silently starves every queued job on a fixed-slot cluster.
+     *
+     * <p>Existing coverage does not reach it: {@code SavepointBusySourceBarrierIT} runs on dynamic
+     * slots and never queues a second job, {@code
+     * SplitClusterFaultToleranceIT#testFixedSlotStreamJobReusesSlotsAfterMasterDown} covers a
+     * master switch instead of a savepoint, and this class's queue-dispatch tests free capacity by
+     * cancelling the holder rather than by stopping it with a savepoint.
+     */
+    @Test
+    public void testSavepointStopReleasesFixedSlotsSoQueuedJobRuns() throws Exception {
+        String testCaseName = "testSavepointStopReleasesFixedSlotsSoQueuedJobRuns";
+        String testClusterName = "SplitClusterPendingJobLifecycleFailoverIT_" + testCaseName;
+        HazelcastInstanceImpl masterNode = null;
+        HazelcastInstanceImpl workerNode = null;
+        SeaTunnelClient engineClient = null;
+        ClientJobProxy holderJob = null;
+        ClientJobProxy pendingJob = null;
+
+        SeaTunnelConfig masterNodeConfig = getSeaTunnelConfig(testClusterName);
+        SeaTunnelConfig workerNodeConfig = getSeaTunnelConfig(testClusterName);
+        configurePendingLifecycleTest(masterNodeConfig);
+        configurePendingLifecycleTest(workerNodeConfig);
+        // The minimal streaming job needs exactly two slots (split enumerator + fused
+        // reader/writer), so a two-slot worker can host exactly one job at a time.
+        masterNodeConfig.getEngineConfig().getSlotServiceConfig().setSlotNum(2);
+        workerNodeConfig.getEngineConfig().getSlotServiceConfig().setSlotNum(2);
+
+        try {
+            masterNode = SeaTunnelServerStarter.createMasterHazelcastInstance(masterNodeConfig);
+            workerNode = SeaTunnelServerStarter.createWorkerHazelcastInstance(workerNodeConfig);
+
+            HazelcastInstanceImpl finalMasterNode = masterNode;
+            Awaitility.await()
+                    .atMost(10, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            2, finalMasterNode.getCluster().getMembers().size()));
+
+            Common.setDeployMode(DeployMode.CLUSTER);
+            ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+            clientConfig.setClusterName(TestUtils.getClusterName(testClusterName));
+            engineClient = new SeaTunnelClient(clientConfig);
+
+            HazelcastInstanceImpl activeMaster = waitAndFindActiveMaster(masterNode, null);
+            assertPendingQueueState(activeMaster, null, 0);
+
+            holderJob =
+                    submitJob(
+                            engineClient,
+                            masterNodeConfig,
+                            "savepoint_slot_holder",
+                            TestUtils.getResource(TWO_SLOT_STREAMING_JOB_CONFIG_FILE));
+            long holderJobId = holderJob.getJobId();
+            assertJobStatusWithTimeout(holderJob, JobStatus.RUNNING, 120);
+            assertFixedSlotOwnership(activeMaster, holderJobId, true);
+
+            // The victim needs the whole worker, which the holder occupies: it must be queued
+            // rather than scheduled, and it must not hold any slot while queued.
+            pendingJob =
+                    submitJob(
+                            engineClient,
+                            masterNodeConfig,
+                            "savepoint_slot_victim",
+                            TestUtils.getResource(TWO_SLOT_STREAMING_JOB_CONFIG_FILE));
+            long pendingJobId = pendingJob.getJobId();
+            assertJobStatusWithTimeout(pendingJob, JobStatus.PENDING, 120);
+            assertPendingQueueContainsJob(activeMaster, pendingJobId, 1);
+            assertFixedSlotOwnership(activeMaster, pendingJobId, false);
+
+            // Stop the holder with a real client savepoint request. It ends SAVEPOINT_DONE, the
+            // one terminal state that deliberately keeps its checkpoint data.
+            SeaTunnelClient finalEngineClient = engineClient;
+            CompletableFuture<Void> savepointRequest =
+                    CompletableFuture.runAsync(() -> finalEngineClient.savePointJob(holderJobId));
+            savepointRequest.get(120, TimeUnit.SECONDS);
+            assertJobStatusWithTimeout(holderJob, JobStatus.SAVEPOINT_DONE, 120);
+
+            // The coordinator must release the savepoint-ended job (a retained savepoint is not a
+            // reason to keep it registered as running) and every slot it owned.
+            assertJobReleasedByCoordinator(activeMaster, holderJobId);
+            assertFixedSlotOwnership(activeMaster, holderJobId, false);
+
+            // The queued job must now be dispatched by the normal scheduler, with no extra trigger.
+            assertJobStatusWithTimeout(pendingJob, JobStatus.RUNNING, 120);
+            assertPendingQueueNotContainsJob(activeMaster, pendingJobId);
+            assertFixedSlotOwnership(activeMaster, pendingJobId, true);
+
+            pendingJob.cancelJob();
+            assertEventuallyCanceled(pendingJob);
+            assertFixedSlotOwnership(activeMaster, pendingJobId, false);
+        } finally {
+            if (engineClient != null) {
+                engineClient.close();
+            }
+            if (masterNode != null) {
+                masterNode.shutdown();
+            }
+            if (workerNode != null) {
+                workerNode.shutdown();
+            }
+        }
+    }
+
     @NotNull private static SeaTunnelConfig getSeaTunnelConfig(String testClusterName) {
         SeaTunnelConfig seaTunnelConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
         seaTunnelConfig
@@ -1008,6 +1576,84 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
                         });
     }
 
+    /** Waits until a standby master has taken over coordinator activity after a failover. */
+    private static void awaitCoordinatorActive(
+            HazelcastInstanceImpl masterNode, long timeoutSeconds) {
+        Awaitility.await()
+                .atMost(timeoutSeconds, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            Assertions.assertTrue(masterNode.getLifecycleService().isRunning());
+                            Assertions.assertTrue(
+                                    isCoordinatorActive(masterNode),
+                                    "Standby master should become active after failover");
+                        });
+    }
+
+    /**
+     * Renders a small bounded batch job from {@code cluster_batch_fake_to_localfile_template.conf}
+     * so the resulting output is exactly countable once the job reaches FINISHED. Mirrors {@code
+     * ClusterFaultToleranceIT#createTestResources}; kept local since it is only needed by the
+     * duplicate-dispatch regression test in this class.
+     *
+     * @return pair of (sink output directory, generated job config file path)
+     */
+    private static ImmutablePair<String, String> createBatchTestResources(
+            String testCaseName, long rowNumber, int parallelism) throws IOException {
+        return createTemplatedBatchTestResources(
+                "cluster_batch_fake_to_localfile_template.conf",
+                testCaseName,
+                rowNumber,
+                parallelism);
+    }
+
+    /**
+     * Renders a bounded batch job from an arbitrary template that exposes the dynamic test
+     * parameters ({@code dynamic_test_case_name}, {@code dynamic_job_mode}, {@code
+     * dynamic_test_row_num_per_parallelism}, {@code dynamic_test_parallelism}) and returns the pair
+     * of (sink output directory, generated job config file path).
+     */
+    private static ImmutablePair<String, String> createTemplatedBatchTestResources(
+            String template, String testCaseName, long rowNumber, int parallelism)
+            throws IOException {
+        return createTemplatedTestResources(
+                template, testCaseName, JobMode.BATCH, rowNumber, parallelism);
+    }
+
+    /**
+     * Renders a job in the requested {@link JobMode} from an arbitrary template that exposes the
+     * dynamic test parameters ({@code dynamic_test_case_name}, {@code dynamic_job_mode}, {@code
+     * dynamic_test_row_num_per_parallelism}, {@code dynamic_test_parallelism}) and returns the pair
+     * of (sink output directory, generated job config file path).
+     *
+     * <p>Unlike {@link #createTemplatedBatchTestResources(String, String, long, int)} this lets the
+     * caller choose the job mode, which the streaming holder of {@link
+     * #testHolderFailureOnWorkerLossReleasesFixedSlotsSoQueuedJobRuns()} needs.
+     */
+    private static ImmutablePair<String, String> createTemplatedTestResources(
+            String template, String testCaseName, JobMode jobMode, long rowNumber, int parallelism)
+            throws IOException {
+        Map<String, String> valueMap = new HashMap<>();
+        valueMap.put("dynamic_test_case_name", testCaseName);
+        valueMap.put("dynamic_job_mode", jobMode.toString());
+        valueMap.put("dynamic_test_row_num_per_parallelism", String.valueOf(rowNumber));
+        valueMap.put("dynamic_test_parallelism", String.valueOf(parallelism));
+
+        String targetDir = ("/tmp/hive/warehouse/" + testCaseName).replace("/", File.separator);
+        FileUtils.createNewDir(targetDir);
+
+        String targetConfigFilePath =
+                File.separator
+                        + "tmp"
+                        + File.separator
+                        + "test_conf"
+                        + File.separator
+                        + testCaseName
+                        + ".conf";
+        TestUtils.createTestConfigFileFromTemplate(template, valueMap, targetConfigFilePath);
+        return new ImmutablePair<>(targetDir, targetConfigFilePath);
+    }
+
     private static boolean isCoordinatorActive(HazelcastInstanceImpl masterNode) {
         if (masterNode == null || !masterNode.getLifecycleService().isRunning()) {
             return false;
@@ -1119,5 +1765,104 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
         TestUtils.createTestConfigFileFromTemplate(
                 "cluster_batch_fake_to_localfile_template.conf", valueMap, targetConfigFilePath);
         return new ImmutablePair<>(targetDir, targetConfigFilePath);
+    }
+
+    /**
+     * Waits until the coordinator no longer holds a {@code JobMaster} for the job.
+     *
+     * <p>{@code CoordinatorService#getJobMaster} is the same lookup {@code submitJob} uses to
+     * detect a duplicate submission and the pending scheduler uses to decide whether a job is still
+     * owned, so a finished job that is still resolvable here is still holding coordinator-side
+     * state even though its status is terminal.
+     */
+    private static void assertJobReleasedByCoordinator(
+            HazelcastInstanceImpl masterNode, long jobId) {
+        SeaTunnelServer server =
+                masterNode.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+        Awaitility.await()
+                .atMost(60, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertNull(
+                                        server.getCoordinatorService().getJobMaster(jobId),
+                                        "Coordinator still holds the finished job " + jobId));
+    }
+
+    /**
+     * Asserts whether the master's fixed-slot ownership map contains any pipeline entry for the
+     * given job.
+     *
+     * <p>The map is written by {@code ResourceUtils#applyResourceForPipeline} only when a pipeline
+     * is actually deployed, so this distinguishes "the job was scheduled and owns its slots" from
+     * "the job is still queued (or already released everything)". Asserted with {@link Awaitility}
+     * because slot release happens asynchronously after the terminal status is published.
+     */
+    private static void assertFixedSlotOwnership(
+            HazelcastInstanceImpl masterNode, long jobId, boolean expected) {
+        IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfilesIMap =
+                masterNode
+                        .node
+                        .getNodeEngine()
+                        .getHazelcastInstance()
+                        .getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
+        Awaitility.await()
+                .atMost(30, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertEquals(
+                                        expected,
+                                        ownedSlotProfilesIMap.keySet().stream()
+                                                .anyMatch(location -> location.getJobId() == jobId),
+                                        "Job " + jobId + " slot ownership should be " + expected));
+    }
+
+    /**
+     * Asserts that the master's fixed-slot ownership map records owned slots for the given job on
+     * every one of the given workers.
+     *
+     * <p>This is the liveness precondition of the member-loss regression: the holder must really
+     * span the member that is about to be shut down <i>and</i> the member that survives, otherwise
+     * the failure would not leave a slot to release on a live worker and the test would pass
+     * without exercising the path under test. Asserted with {@link Awaitility} because deployment
+     * of the last task groups and the ownership map write are not atomic with the job turning
+     * {@code RUNNING}.
+     */
+    private static void assertFixedSlotOwnershipOnEveryWorker(
+            HazelcastInstanceImpl masterNode, long jobId, HazelcastInstanceImpl... workers) {
+        IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfilesIMap =
+                masterNode
+                        .node
+                        .getNodeEngine()
+                        .getHazelcastInstance()
+                        .getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
+        Set<Address> expectedWorkers =
+                Arrays.stream(workers)
+                        .map(worker -> worker.getCluster().getLocalMember().getAddress())
+                        .collect(Collectors.toSet());
+        Assertions.assertEquals(
+                workers.length,
+                expectedWorkers.size(),
+                "The expected workers must be distinct cluster members");
+        Awaitility.await()
+                .atMost(30, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            Set<Address> owningWorkers =
+                                    ownedSlotProfilesIMap.entrySet().stream()
+                                            .filter(entry -> entry.getKey().getJobId() == jobId)
+                                            .flatMap(
+                                                    entry ->
+                                                            entry.getValue().values().stream()
+                                                                    .map(SlotProfile::getWorker))
+                                            .collect(Collectors.toSet());
+                            Assertions.assertTrue(
+                                    owningWorkers.containsAll(expectedWorkers),
+                                    "Job "
+                                            + jobId
+                                            + " must own fixed slots on workers "
+                                            + expectedWorkers
+                                            + " before a failure is injected, but owns slots on "
+                                            + owningWorkers);
+                        });
     }
 }

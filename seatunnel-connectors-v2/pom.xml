@@ -41,6 +41,8 @@
         <module>connector-kafka</module>
         <module>connector-pulsar</module>
         <module>connector-socket</module>
+        <module>connector-udp</module>
+        <module>connector-syslog</module>
         <module>connector-hive</module>
         <module>connector-file</module>
         <module>connector-hudi</module>
@@ -73,6 +75,12 @@
         <module>connector-google-sheets</module>
         <module>connector-google-firestore</module>
         <module>connector-google-pubsub</module>
+        <module>connector-azure-event-hubs</module>
+        <module>connector-google-ads</module>
+        <module>connector-google-analytics4</module>
+        <module>connector-google-search-console</module>
+        <module>connector-facebook-ads</module>
+        <module>connector-tiktok-ads</module>
         <module>connector-azure-queue-storage</module>
         <module>connector-slack</module>
         <module>connector-rabbitmq</module>
@@ -91,6 +99,7 @@
         <module>connector-web3j</module>
         <module>connector-milvus</module>
         <module>connector-activemq</module>
+        <module>connector-jms</module>
         <module>connector-prometheus</module>
         <module>connector-deeplake</module>
         <module>connector-qdrant</module>
@@ -107,6 +116,7 @@
         <module>connector-azurecosmosdb</module>
         <module>connector-nats-jetstream</module>
         <module>connector-firebase</module>
+        <module>connector-websocket</module>
     </modules>
 
     <dependencyManagement>
