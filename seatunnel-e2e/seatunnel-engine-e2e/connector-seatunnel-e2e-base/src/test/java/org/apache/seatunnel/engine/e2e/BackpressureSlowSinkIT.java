@@ -26,6 +26,7 @@ import org.apache.seatunnel.engine.client.job.ClientJobProxy;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
@@ -296,6 +297,43 @@ public class BackpressureSlowSinkIT {
 
         // 4. Final health check after sustaining backpressure for the whole window.
         Assertions.assertEquals(JobStatus.RUNNING, jobProxy.getJobStatus());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testCancelJobWithBackpressuredProducer(boolean shared) throws Exception {
+        SeaTunnelServer server = node.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+        server.getTaskExecutionService()
+                .getSeaTunnelConfig()
+                .getEngineConfig()
+                .setTaskExecutionThreadShareMode(
+                        shared ? ThreadShareMode.ALL : ThreadShareMode.OFF);
+        startJob(0L);
+        String metricsBaseUrl = HOST + config.getEngineConfig().getHttpConfig().getPort();
+        Awaitility.await()
+                .atMost(2, TimeUnit.MINUTES)
+                .untilAsserted(
+                        () -> {
+                            Assertions.assertEquals(JobStatus.RUNNING, jobProxy.getJobStatus());
+                            List<Map<String, Object>> edges =
+                                    castList(
+                                            getEdgesMetrics(jobProxy.getJobId(), metricsBaseUrl)
+                                                    .get("edges"));
+                            boolean backpressured = false;
+                            for (Map<String, Object> edge : edges) {
+                                List<Map<String, Object>> points = castList(edge.get("points"));
+                                for (Map<String, Object> point : points) {
+                                    long capacity = getLong(point, "queueCapacity");
+                                    backpressured |=
+                                            capacity > 0
+                                                    && getLong(point, "queueSize") == capacity
+                                                    && getLong(point, "emitBlockedNs") > 0;
+                                }
+                            }
+                            Assertions.assertTrue(
+                                    backpressured,
+                                    "the source must experience backpressure from a full queue");
+                        });
 
         // Cancellation must also release a producer that is backpressured by this slow sink.
         Assertions.assertTimeoutPreemptively(
