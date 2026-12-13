@@ -1167,6 +1167,15 @@ public class CheckpointCoordinatorTest
 
     @Test
     void testLateCheckpointCompletionDoesNotPersistAfterCancellation() throws Exception {
+        verifyCheckpointCompletionOrder(true);
+    }
+
+    @Test
+    void testCheckpointCompletedBeforeCancellationIsPersisted() throws Exception {
+        verifyCheckpointCompletionOrder(false);
+    }
+
+    private void verifyCheckpointCompletionOrder(boolean cancelFirst) throws Exception {
         ExecutorService executorService = Executors.newCachedThreadPool();
         try {
             CheckpointCoordinator coordinator =
@@ -1204,7 +1213,7 @@ public class CheckpointCoordinatorTest
                             ReflectionUtils.getField(coordinator, "pendingCounter").orElseThrow();
             pendingCounter.set(1);
 
-            // Hold the completion callback until cancellation has cleared the pending checkpoint.
+            // Capture the callback to control its ordering relative to cancellation.
             CompletableFuture<Runnable> callback = new CompletableFuture<>();
             pendingCheckpoint
                     .getCompletableFuture()
@@ -1217,11 +1226,28 @@ public class CheckpointCoordinatorTest
                             Collections.emptyList()));
             Runnable completion = callback.get(10, TimeUnit.SECONDS);
 
-            coordinator.cancelCheckpoint().join();
-            Assertions.assertFalse(pendingCheckpoints.containsKey(checkpointId));
-            completion.run();
+            if (cancelFirst) {
+                CompletedCheckpoint previous = Mockito.mock(CompletedCheckpoint.class);
+                ReflectionUtils.setField(coordinator, "latestCompletedCheckpoint", previous);
+                coordinator.cancelCheckpoint().join();
+                Assertions.assertFalse(pendingCheckpoints.containsKey(checkpointId));
+                completion.run();
 
-            Mockito.verify(storage, Mockito.never()).storeCheckPoint(Mockito.any());
+                Mockito.verify(storage, Mockito.never()).storeCheckPoint(Mockito.any());
+                Mockito.verify(coordinator, Mockito.never()).notifyCompleted(Mockito.any());
+                Assertions.assertSame(
+                        previous,
+                        ReflectionUtils.getField(coordinator, "latestCompletedCheckpoint")
+                                .orElseThrow());
+            } else {
+                completion.run();
+                Assertions.assertFalse(pendingCheckpoints.containsKey(checkpointId));
+                Assertions.assertEquals(0, pendingCounter.get());
+                coordinator.cancelCheckpoint().join();
+
+                Mockito.verify(storage).storeCheckPoint(Mockito.any());
+                Mockito.verify(coordinator).notifyCompleted(Mockito.any());
+            }
             Assertions.assertEquals(0, pendingCounter.get());
         } finally {
             executorService.shutdownNow();
