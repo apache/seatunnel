@@ -1408,7 +1408,13 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                                 : taskQueue.takeFirst();
                 TaskGroupExecutionTracker taskGroupExecutionTracker =
                         taskTracker.taskGroupExecutionTracker;
+                // Publish before checking cancellation so a concurrent cancel either observes
+                // this future or is observed by the check below before the task can block.
+                taskGroupExecutionTracker.currRunningTaskFuture.put(
+                        taskTracker.task.getTaskID(), thisTaskFuture);
                 if (taskGroupExecutionTracker.executionCompletedExceptionally()) {
+                    taskGroupExecutionTracker.currRunningTaskFuture.remove(
+                            taskTracker.task.getTaskID());
                     taskGroupExecutionTracker.taskDone(taskTracker.task);
                     if (null != exclusiveTaskTracker.get()) {
                         // If it's exclusive need to end the work
@@ -1418,8 +1424,6 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                         continue;
                     }
                 }
-                taskGroupExecutionTracker.currRunningTaskFuture.put(
-                        taskTracker.task.getTaskID(), thisTaskFuture);
                 // start timer, if it's exclusive, don't need to start
                 if (null == exclusiveTaskTracker.get()) {
                     timer.timerStart(taskTracker);

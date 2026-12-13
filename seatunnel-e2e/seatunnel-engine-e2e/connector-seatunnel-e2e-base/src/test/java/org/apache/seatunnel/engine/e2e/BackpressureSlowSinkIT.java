@@ -49,6 +49,7 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.net.ServerSocket;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -295,6 +296,19 @@ public class BackpressureSlowSinkIT {
 
         // 4. Final health check after sustaining backpressure for the whole window.
         Assertions.assertEquals(JobStatus.RUNNING, jobProxy.getJobStatus());
+
+        // Cancellation must also release a producer that is backpressured by this slow sink.
+        Assertions.assertTimeoutPreemptively(
+                Duration.ofSeconds(30),
+                () -> {
+                    jobProxy.cancelJob();
+                    Awaitility.await()
+                            .atMost(30, TimeUnit.SECONDS)
+                            .untilAsserted(
+                                    () ->
+                                            Assertions.assertEquals(
+                                                    JobStatus.CANCELED, jobProxy.getJobStatus()));
+                });
     }
 
     /**

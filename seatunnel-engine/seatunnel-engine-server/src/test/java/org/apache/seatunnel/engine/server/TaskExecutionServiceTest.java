@@ -19,7 +19,11 @@ package org.apache.seatunnel.engine.server;
 
 import org.apache.seatunnel.shade.com.google.common.collect.Lists;
 
+import org.apache.seatunnel.api.common.metrics.ThreadSafeCounter;
+import org.apache.seatunnel.api.table.type.Record;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.common.utils.ReflectionUtils;
+import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.classloader.DefaultClassLoaderService;
@@ -39,14 +43,18 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupDefaultImpl;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.execution.TaskTracker;
 import org.apache.seatunnel.engine.server.execution.TestTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
+import org.apache.seatunnel.engine.server.task.flow.IntermediateQueueFlowLifeCycle;
+import org.apache.seatunnel.engine.server.task.group.queue.IntermediateBlockingQueue;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
@@ -65,6 +73,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -72,6 +82,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingDeque;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -268,6 +280,171 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         await().atMost(sleepTime + 10000, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () -> assertEquals(CANCELED, completableFuture.get().getExecutionState()));
+    }
+
+    @Test
+    public void testCancelBeforeCooperativeWorkerRegistersItsFuture() throws Exception {
+        TaskExecutionService service = server.getTaskExecutionService();
+        BlockingQueue<Integer> output = new ArrayBlockingQueue<>(1);
+        output.add(1);
+        AtomicBoolean producerCalled = new AtomicBoolean();
+        Task producer =
+                new Task() {
+                    @Override
+                    public ProgressState call() throws Exception {
+                        producerCalled.set(true);
+                        output.put(2);
+                        return ProgressState.DONE;
+                    }
+
+                    @Override
+                    public Long getTaskID() {
+                        return 1L;
+                    }
+                };
+        TaskGroupLocation location = newTaskGroupLocation();
+        TaskGroup group =
+                new TaskGroupDefaultImpl(
+                        location,
+                        "cancel-before-registration",
+                        Collections.singletonList(producer));
+        TaskGroupContext context = newTaskGroupContext(FLAKE_ID_GENERATOR.newId(), group);
+        CompletableFuture<Void> cancellation = new CompletableFuture<>();
+        CompletableFuture<TaskExecutionState> result = new CompletableFuture<>();
+        TaskExecutionService.TaskGroupExecutionTracker tracker =
+                service.new TaskGroupExecutionTracker(cancellation, context, result);
+        CountDownLatch registrationStarted = new CountDownLatch(1);
+        CountDownLatch allowRegistration = new CountDownLatch(1);
+        Map<Long, Future<?>> runningFutures =
+                new ConcurrentHashMap<Long, Future<?>>() {
+                    @Override
+                    public Future<?> put(Long key, Future<?> value) {
+                        registrationStarted.countDown();
+                        try {
+                            assertTrue(allowRegistration.await(10, TimeUnit.SECONDS));
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            throw new AssertionError(e);
+                        }
+                        return super.put(key, value);
+                    }
+                };
+        ReflectionUtils.setField(tracker, "currRunningTaskFuture", runningFutures);
+        ConcurrentMap<TaskGroupLocation, TaskGroupContext> contexts =
+                getField(service, "executionContexts");
+        ConcurrentMap<TaskGroupContext, CompletableFuture<Void>> cancellations =
+                getField(service, "cancellationFutures");
+        contexts.put(location, context);
+        cancellations.put(context, cancellation);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        BlockingQueue<Future<?>> workerFutures = new LinkedBlockingQueue<>();
+        LinkedBlockingDeque<TaskTracker> tasks = new LinkedBlockingDeque<>();
+        TaskExecutionService.CooperativeTaskWorker worker =
+                service
+                .new CooperativeTaskWorker(
+                        tasks, service.new RunBusWorkSupplier(executor, tasks), workerFutures);
+        // A promoted worker is dedicated to this producer, just as when a source blocks on output.
+        worker.exclusiveTaskTracker.set(new TaskTracker(producer, tracker));
+        Future<?> workerFuture = executor.submit(worker);
+        workerFutures.add(workerFuture);
+        try {
+            assertTrue(registrationStarted.await(10, TimeUnit.SECONDS));
+            service.cancelTaskGroup(location);
+            allowRegistration.countDown();
+
+            assertEquals(CANCELED, result.get(5, TimeUnit.SECONDS).getExecutionState());
+            workerFuture.get(5, TimeUnit.SECONDS);
+            Assertions.assertFalse(producerCalled.get(), "a cancelled producer must not start");
+            assertTrue(runningFutures.isEmpty());
+        } finally {
+            allowRegistration.countDown();
+            workerFuture.cancel(true);
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+            contexts.remove(location, context);
+            cancellations.remove(context);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false, false", "false, true", "true, false", "true, true"})
+    public void testQueueBlockedProducerTerminates(boolean shared, boolean cancel)
+            throws Exception {
+        TaskExecutionService service = server.getTaskExecutionService();
+        CountDownLatch producerBlocked = new CountDownLatch(1);
+        CountDownLatch producerExited = new CountDownLatch(1);
+        BlockingQueue<Record<?>> backing =
+                new ArrayBlockingQueue<Record<?>>(1) {
+                    @Override
+                    public void put(Record<?> record) throws InterruptedException {
+                        if (remainingCapacity() == 0) {
+                            producerBlocked.countDown();
+                        }
+                        super.put(record);
+                    }
+                };
+        ThreadSafeCounter size = new ThreadSafeCounter("queue-size");
+        IntermediateBlockingQueue output =
+                new IntermediateBlockingQueue(backing, size, size, size, size, size);
+        output.setIntermediateQueueFlowLifeCycle(
+                Mockito.mock(IntermediateQueueFlowLifeCycle.class));
+        Record<SeaTunnelRow> first = new Record<>(new SeaTunnelRow(new Object[] {1}));
+        Record<SeaTunnelRow> second = new Record<>(new SeaTunnelRow(new Object[] {2}));
+        output.received(first);
+        Task producer =
+                new Task() {
+                    @Override
+                    public ProgressState call() {
+                        try {
+                            output.received(second);
+                            return ProgressState.DONE;
+                        } finally {
+                            producerExited.countDown();
+                        }
+                    }
+
+                    @Override
+                    public Long getTaskID() {
+                        return 1L;
+                    }
+
+                    @Override
+                    public boolean isThreadsShare() {
+                        return shared;
+                    }
+                };
+        TaskGroupLocation location = newTaskGroupLocation();
+        TaskGroup group =
+                new TaskGroupDefaultImpl(
+                        location, "backpressured-producer", Collections.singletonList(producer));
+        ThreadShareMode originalMode =
+                service.getSeaTunnelConfig().getEngineConfig().getTaskExecutionThreadShareMode();
+        service.getSeaTunnelConfig()
+                .getEngineConfig()
+                .setTaskExecutionThreadShareMode(
+                        shared ? ThreadShareMode.ALL : ThreadShareMode.OFF);
+        PassiveCompletableFuture<TaskExecutionState> result = deployLocalTask(service, group);
+        try {
+            assertTrue(producerBlocked.await(10, TimeUnit.SECONDS));
+            Assertions.assertFalse(result.isDone(), "the full queue must apply backpressure");
+            if (cancel) {
+                service.cancelTaskGroup(location);
+            } else {
+                Assertions.assertSame(first, backing.take());
+            }
+            assertEquals(
+                    cancel ? CANCELED : FINISHED,
+                    result.get(10, TimeUnit.SECONDS).getExecutionState());
+            assertTrue(producerExited.await(10, TimeUnit.SECONDS));
+            Assertions.assertSame(cancel ? first : second, backing.poll());
+        } finally {
+            service.cancelTaskGroup(location);
+            backing.clear();
+            service.getSeaTunnelConfig()
+                    .getEngineConfig()
+                    .setTaskExecutionThreadShareMode(originalMode);
+            assertTrue(producerExited.await(10, TimeUnit.SECONDS));
+        }
     }
 
     @Test
