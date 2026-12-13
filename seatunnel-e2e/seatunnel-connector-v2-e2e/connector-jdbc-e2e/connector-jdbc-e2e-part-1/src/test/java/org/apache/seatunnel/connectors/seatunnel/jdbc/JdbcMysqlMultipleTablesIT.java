@@ -469,7 +469,10 @@ public class JdbcMysqlMultipleTablesIT extends TestSuiteBase implements TestReso
     }
 
     private void assertUnicodeTableProjection() {
-        String projection = "c_id, c_varchar, `straße`, c_int";
+        // The filter column is appended to the inner SELECT only so the outer WHERE can
+        // reference it. The sink schema still comes from the query projection, so compare
+        // the projected columns and assert the filter column is not carried into the sink.
+        String projection = "c_id, c_varchar, `straße`";
         List<List<Object>> expected =
                 query(
                         String.format(
@@ -484,6 +487,14 @@ public class JdbcMysqlMultipleTablesIT extends TestSuiteBase implements TestReso
                 2, expected.size(), "fixture should keep exactly the two non-negative rows");
         Assertions.assertEquals(expected.size(), actual.size());
         Assertions.assertIterableEquals(expected, actual);
+        List<List<Object>> sinkRowsWithFilterColumn =
+                query(
+                        String.format(
+                                "SELECT c_id FROM %s WHERE c_int IS NOT NULL",
+                                SINK_DATABASE + "." + UNICODE_TABLE));
+        Assertions.assertTrue(
+                sinkRowsWithFilterColumn.isEmpty(),
+                "the where_condition column must not be projected into the sink");
     }
 
     @TestTemplate
