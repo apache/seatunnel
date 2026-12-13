@@ -143,12 +143,12 @@ public class PulsarBatchIT extends TestSuiteBase implements TestResource {
 
     @Override
     public void tearDown() throws Exception {
-        pulsarContainer.close();
-        client.close();
-        producer.close();
         for (Producer<byte[]> partitionProducer : partitionProducers) {
             partitionProducer.close();
         }
+        producer.close();
+        client.close();
+        pulsarContainer.close();
     }
 
     private void initTopic() throws PulsarClientException {
