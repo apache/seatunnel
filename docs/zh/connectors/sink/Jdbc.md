@@ -315,6 +315,7 @@ Postgres 9.5及以下版本，请设置为 `postgresLow` 来支持 CDC
 | DSQL      |            |          |
 | YashanDB  | CockroachDB |          |
 | DuckDB    |              |          |
+| GoldenDB  | Generic      |          |
 
 ### database [string]
 
@@ -658,7 +659,7 @@ Oracle 插入模式。默认值为 `CONVENTIONAL`，保持现有 JDBC insert 行
 INSERT /*+ APPEND_VALUES */ INTO ...
 ```
 
-该选项仅支持 Oracle JDBC Sink 的 insert-only 写入。使用时必须配置 `generate_sink_sql = true`、`auto_commit = true`，不能配置自定义 `query`，不能配置 `primary_keys`，并且 `is_exactly_once = false`、`support_upsert_by_insert_only = false`。Oracle Sink 实际写入时仍会在内部使用手动提交。
+该选项仅支持 Oracle JDBC Sink 的 insert-only 写入。使用时必须配置 `generate_sink_sql = true`、`auto_commit = true`，不能配置自定义 `query`，不能配置 `primary_keys`，并且 `is_exactly_once = false`、`support_upsert_by_insert_only = false`、`use_copy_statement = false`（copy statement 与 `APPEND_VALUES` 互斥）。Oracle Sink 实际写入时仍会在内部使用手动提交。
 
 ### create_index [boolean]
 
