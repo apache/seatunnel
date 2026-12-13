@@ -62,6 +62,10 @@ but each source table is assigned to one Flink sink subtask. See
 [Flink routing and recovery](../configuration/schema-evolution.md#flink-routing-and-recovery)
 for connector requirements and the restrictions on shared physical destinations.
 
+Streaming jobs that do not enable schema evolution are not affected. They keep an operator before a
+sink that supports schema evolution, where 3.1.0 placed its schema handler, so their operator ids
+and 3.1.0 savepoints still match.
+
 ### Http sink: `array_mode = true` sends each row as a JSON object
 
 - **Behavior change: the elements of the request body are JSON objects instead of strings**
