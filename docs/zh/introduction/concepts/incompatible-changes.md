@@ -4,6 +4,12 @@
 
 ## dev
 
+### HTTP Source 空响应与多行响应的分页
+
+- 成功的空响应（包括无响应体的 HTTP 200 和 HTTP 204）现在也会更新分页状态，即使 `enable_multi_lines = false`。此前空响应体会跳过分页状态更新，可能导致请求循环持续运行。现在，空响应会结束总页数未知（`pageing.total_page_size = 0`）的 `PageNumber` 分页，也会因缺少下一页游标而结束 `Cursor` 分页。配置正数 `pageing.total_page_size` 时，`PageNumber` 仍会越过中间空页，读取至配置的最后一页。
+- 当 `enable_multi_lines = true` 时，分页现在会在完整响应处理后推进一次。总页数未知的 `PageNumber` 分页会将 `pageing.batch_size` 与整份响应经过字段提取后实际输出的行数比较，满页继续，短页或空页结束。游标分页使用最后一个非空白行中的游标，当其缺失、为空或等于请求游标时结束。此前逐行更新进度可能导致分页提前终止。非多行的非空响应仍使用原有的 JSON 大小计算方式。
+- 如果 API 会返回中间空页，请在 `PageNumber` 模式下将 `pageing.total_page_size` 配置为已知的正数总页数。对于总页数未知或游标分页的接口，请调整 API，使其在仍有数据时返回非空页，并在 `Cursor` 模式下提供可用的下一页游标。对于多行响应，请将 `pageing.batch_size` 设置为每个完整响应预期输出的行数，包括字段提取展开的行，并在使用 `Cursor` 模式时确保最后一个非空白行包含下一页游标。
+
 ### 文件连接器：ORC ZSTD 输出需要兼容的读取器
 
 - **影响组件**：`connector-file-base` 及使用其 ORC 读写实现的文件连接器。
@@ -83,6 +89,13 @@
   - **描述**：Lance Sink 创建数据集时，会把 `BIGINT` 列声明为 Arrow `int32`，并用 `Number.intValue()` 写入每个值，因此超出有符号 32 位范围的值会被静默回绕。例如 `3000000000` 被存为 `-1294967296`，毫秒时间戳 `1739586083123` 被存为 `124328243`。现在 Sink 以及 Catalog 的 `createTable` 都把 `BIGINT` 声明为 `int64`，值按原样存储。
   - **影响**：本版本创建的数据集中该列为 `int64`，而早期版本创建的是 `int32`。已经存在的数据集保留原有的列类型，因为 Sink 会按已有的 schema 写入，所以其中的 `int32` 列仍会回绕较大的值。
   - **迁移指南**：无需修改配置。如果下游按 `int32` 读取这些列，请改为读取 `int64`。若要在早期版本创建的数据集中存储较大的值，请重新创建数据集，并从数据源重新写入数据。
+
+### Databend：BINARY 和 VARBINARY 列按字节读取和写入
+
+- **行为变更：Databend 的 `BINARY` 或 `VARBINARY` 列在作业中的类型为 `BYTES`，Sink 按字节写入 `BYTES` 值**
+  - **描述**：`DatabendCatalog` 此前把 `BINARY` 和 `VARBINARY` 列映射为 `TINYINT`，而 Source 传递的是 databend-jdbc 0.3.7 为这些列返回的十六进制文本，例如 `00FF10`。现在该列为 `BYTES`，Source 会把该文本解码为字节。Sink 此前用 `setObject` 绑定 `BYTES` 值，驱动会按原始字节发送，`BINARY` 列再把它当作十六进制解析：除非这些字节恰好是偶数个十六进制字符，否则写入会以 `Illegal hex string` 失败；而在那种情况下会被存为其他字节（文本 `CAFE` 的四个字节变成两个字节 `CA FE`）。现在 Sink 写入该值的十六进制文本。
+  - **影响**：读取 Databend `BINARY` 或 `VARBINARY` 列的作业现在输出 `byte[]` 值，而不是 `TINYINT` 字段中的十六进制字符串。SeaTunnel 通过 `schema_save_mode` 从这类数据源创建的 Sink 表会得到字节类型的列（在 Databend 中为 `VARBINARY`），而不是 `TINYINT` 列。Sink 会把空字节数组写为 `NULL`，因为驱动的批量写入会把空值加载为 `NULL`。CDC 模式不受影响。当服务端设置 `binary_output_format` 不是 `hex` 时，读取这类列的作业现在会在读取任何数据行之前报错停止。在非 CDC 模式下，如果 Sink 的 `url` 中 `binary_format` 不是 `hex`，写入 `BYTES` 值的作业现在会在启动时停止。
+  - **迁移指南**：服务端设置 `binary_output_format` 为默认值 `hex` 时无需修改配置。如果作业因该设置为其他值而停止，请在 `url` 中加入 `session_settings=binary_output_format=hex`。如果 Sink 作业因 `binary_format` 而停止，请从 `url` 中移除它或将其设置为 `hex`。如果下游步骤需要十六进制文本，请显式转换这些字节。早期运行中已创建为 `TINYINT` 列的 Sink 表会保留原有类型。早期版本从恰好是十六进制字符的字节写入的数据行存储的是其他字节，请从数据源重新写入。
 
 ### Databend Source：DECIMAL 列按 DECIMAL 读取，而不再是 STRING
 
@@ -408,6 +421,22 @@ Zeta SQL ARRAY 函数现在将 TINYINT 元素声明为 `ARRAY<TINYINT>`，与实
     例如 `COALESCE(decimal_col, bigint_col)`。但重排并非等价替换：当两个参数都非空时，
     返回哪一个也会随之改变。
 
+### DuckDB 时间戳 Source 值
+
+DuckDB 的 `TIMESTAMP_S`、`TIMESTAMP_MS` 和 `TIMESTAMP_NS` Source 值现在映射为 SeaTunnel `TIMESTAMP`，不再回退为 `STRING`。四种时间戳类型均上报其原生小数秒精度（`TIMESTAMP` 6、`TIMESTAMP_S` 0、`TIMESTAMP_MS` 3、`TIMESTAMP_NS` 9）。MySQL 自动建表会使用该精度，最多保留 6 位小数，因此 `TIMESTAMP_NS` 源列会生成 `DATETIME(6)`，无法保留源值的全部 9 位小数。升级时请检查下游 schema，并移除此前为这些值额外应用的时区补偿。
+
+DuckDB Sink 自动建表时，精度为 0、3、6、9 的 SeaTunnel `TIMESTAMP` 列分别生成 `TIMESTAMP_S`、`TIMESTAMP_MS`、`TIMESTAMP`、`TIMESTAMP_NS`。中间的正数精度使用下一个更宽的原生精度；未指定精度时保留默认的 `TIMESTAMP` 映射。显式精度 0 表示整秒：这类列此前自动生成为微秒精度的 `TIMESTAMP`，现在改为 `TIMESTAMP_S`。已有目标表不会自动迁移；依赖小数秒之前，请检查源列声明的精度和目标列类型。
+
+写入器将本地 `TIMESTAMP` 值按时间戳文本绑定，保留 `LocalDateTime` 的原始时刻及目标列支持的小数位数。这避免了测试所用 DuckDB JDBC 驱动（1.3.1.0）的类型化时间戳绑定对夏令时缺失区间、公历切换日期产生偏移，以及丢失微秒以下小数位的问题。SQL `NULL` 仍写为 `NULL`，其他数据类型保留原有 JDBC 绑定方式。
+
+标准 DuckDB `TIMESTAMP` Source 现在上报精度 6，因此自动建表语句可显式声明小数秒精度，例如 MySQL `DATETIME(6)`、PostgreSQL `timestamp(6)`、SQL Server `DATETIME2(6)` 和 Oracle `TIMESTAMP(6)`，而不再依赖目标数据库的默认精度。对于精度 0，当前 MySQL、PostgreSQL、SQL Server 和 Oracle 转换器会省略精度参数；这是连接器的映射策略，并非这些数据库不支持精度 0。已有目标表不会自动调整，升级时请检查生成的 DDL 和现有列定义。
+
+标准 `TIMESTAMP` 以 `LocalDateTime` 读取，避免 JVM 时区和公历切换日期的规范化。对于 SeaTunnel 测试使用的 DuckDB JDBC 版本（1.3.1.0），三种时间戳别名会协调 UTC Calendar 与普通时间戳接口的读取结果，以保留夏令时切换前后的原始时刻；仅当 UTC 结果落在 JVM 默认时区春季跳时产生的缺失时刻内时，才优先采用该结果。1970-01-01 之前的别名值保留原有时间戳接口的行为：落在 JVM 默认时区春季跳时缺失区间内的 1970 年之前时刻仍会被顺移，公历切换之前的日期仍会偏移。这部分 1970 年之前的别名值属于延后处理项，不在上面的写入器改动范围内，该改动只影响写入。`table_path`、`table_list` 和 `query` 三种读取方式均适用。标准 `TIMESTAMP` 的读取错误会被报出，不再静默降级为有损的读取。
+
+历史别名日期、1970 年之前带小数秒的值和 `infinity` 仍受驱动限制，类型化读取也不能保证这些边界值无损。在测试使用的驱动中，`getString` 返回的是 `java.sql.Timestamp` 渲染的文本，因此读取文本再解析也无法恢复原始值。
+
+如果在 Source 查询中将时间戳投影为字符串，并在下游保持 `STRING` 类型，请先验证该转换在所用 DuckDB 版本上的结果。测试使用的引擎 v1.3.1 对 `TIMESTAMP_NS` 执行 `CAST(... AS VARCHAR)` 时，可能将小数部分的前导零输出为 NUL 字节；例如 `2024-06-15 12:34:56.000000001` 会在 `001` 前输出 6 个 NUL 字节。不能假定该转换无损。
+
 ### DuckDB BIT 和 ENUM 自动建表
 
 - Catalog 未提供长度时，标量 `BIT` 和 `ENUM` 列现在保留未指定的 STRING 长度，不再使用原来的 1/255 回退值。
@@ -672,6 +701,14 @@ Zeta SQL ARRAY 函数现在将 TINYINT 元素声明为 `ARRAY<TINYINT>`，与实
   - **迁移指南**：改为匹配新文案，或按前后生命周期事件判断，而不要匹配具体字符串。
 
 ### 依赖升级
+
+### HTTP 二进制分片大小校验
+
+`format = binary` 的 `Http` Source 要求 `binary_chunk_size` 在 `1` 到
+`2147483647` 字节之间。此前非正数或溢出值可能被接收，随后读取失败或静默输出零字节；
+现在会在初始化时明确报错。请改为适合 Worker 堆内存的正数，或删除该配置以使用保持不变的
+10 MiB 默认值。此校验不影响 text/JSON Source 或缓冲式二进制收集器 API。
+
 
 ## 3.0.0
 

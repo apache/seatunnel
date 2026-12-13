@@ -131,7 +131,7 @@ sink {
 }
 ```
 
-如果你需要更多 transform 能力，继续查看 [Transforms 目录](../transforms) 和 [Transform 通用参数](../transforms/common-options/common-options.md)。
+如果你需要更多 transform 能力，继续查看 [Transforms 目录](../transforms/overview.md) 和 [Transform 通用参数](../transforms/common-options/common-options.md)。
 
 ## Cluster 提交的插件压缩包目录
 
@@ -170,5 +170,5 @@ starter JVM 在实际提交前就已退出，不会自动删除压缩包。
 
 - [Spark 引擎快速开始](../getting-started/locally/quick-start-spark.md)
 - [Spark 转换层](../architecture/api-design/spark-translation-layer.md)
-- [Transforms 目录](../transforms)
+- [Transforms 目录](../transforms/overview.md)
 - 如果你还想和默认引擎对比，可回看 [SeaTunnel Engine](./zeta/about.md)
