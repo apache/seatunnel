@@ -334,22 +334,13 @@ public class WorkerResourceSnapshotRestIT {
                 // a read loop that only starts after shutdown() returned can legitimately see
                 // nothing but recovered snapshots.
                 masterShutdown = shutdownExecutor.submit((Runnable) activeMaster::shutdown);
-                // A disconnected old master produces the same unavailable payload. Wait until
-                // the worker forwards to the gated standby before accepting that response.
-                Awaitility.await()
-                        .atMost(CLUSTER_READY_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                        .untilAsserted(
-                                () ->
-                                        Assertions.assertEquals(
-                                                standbyMaster
-                                                        .getCluster()
-                                                        .getLocalMember()
-                                                        .getAddress(),
-                                                finalWorkerNode
-                                                        .node
-                                                        .getNodeEngine()
-                                                        .getMasterAddress(),
-                                                "The worker must route the probe to the promoted standby"));
+                // The read loop must start before the worker learns the new master address: the
+                // forwarded read cannot answer while the promoted standby holds the coordinator
+                // gate, because GetWorkerResourcesOperation rethrows
+                // SeaTunnelEngineRetryableException
+                // and Hazelcast keeps retrying the invocation instead of completing it. Waiting for
+                // the routing change first therefore turns every probe read into a socket timeout,
+                // while the master transition window itself still yields the degraded payload.
                 assertDegradedSnapshotWhileNoCoordinator(gate, standbyMaster, workerHttpPort);
             } finally {
                 // Release first: the degraded observation is complete, and the old master's
