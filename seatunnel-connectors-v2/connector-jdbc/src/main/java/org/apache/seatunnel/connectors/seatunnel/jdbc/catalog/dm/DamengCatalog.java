@@ -151,6 +151,12 @@ public class DamengCatalog extends AbstractJdbcCatalog {
             }
         } catch (SQLException e) {
             instanceProbeFailure = e;
+            log.warn(
+                    "Catalog {} could not query v$database to check whether {} exists; "
+                            + "falling back to the ALL_USERS schema lookup",
+                    catalogName,
+                    databaseName,
+                    e);
         }
         try {
             return nameExists(SCHEMA_EXISTS_SQL, databaseName);

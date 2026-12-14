@@ -346,13 +346,15 @@ public class JdbcDmIT extends AbstractJdbcIT {
             statement.execute("CREATE USER " + owner + " IDENTIFIED BY \"" + ownerPassword + "\"");
             statement.execute("GRANT RESOURCE TO " + owner);
             try {
+                // A null defaultSchema matches the production catalog, which never sets one;
+                // the table lands in the owner's current schema, not via defaultSchema fill.
                 DamengCatalog ownerCatalog =
                         new DamengCatalog(
                                 "dameng",
                                 owner,
                                 ownerPassword,
                                 JdbcUrlUtil.getUrlInfo(jdbcUrl),
-                                owner,
+                                null,
                                 DRIVER_CLASS);
                 ownerCatalog.open();
                 try {
