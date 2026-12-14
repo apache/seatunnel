@@ -1286,13 +1286,21 @@ public class CoordinatorService {
                 seaTunnelServer.stopRealtimeMetricsService();
                 clearCoordinatorService();
             }
-        } catch (Exception e) {
+        } catch (Throwable e) {
+            // This method runs as a fixed-rate task on masterActiveListener, and an uncaught
+            // Throwable - including an Error such as the NoClassDefFoundError of a missing
+            // optional dependency of the coordinator's own initialization - permanently cancels
+            // the schedule: the node would never check master ownership again and would never
+            // log a single line about why. Errors must therefore be reported here and the poll
+            // must keep retrying, exactly like the Exception path already promises. This is also
+            // the defensive pattern this class already applies to its other periodic task
+            // (cleanupPendingPipelines).
             isActive = false;
             logger.severe("check new active master error, will retry later.", e);
             seaTunnelServer.stopRealtimeMetricsService();
             try {
                 clearCoordinatorService();
-            } catch (Exception ex) {
+            } catch (Throwable ex) {
                 logger.warning("clear coordinator service failed.", ex);
             }
         }
