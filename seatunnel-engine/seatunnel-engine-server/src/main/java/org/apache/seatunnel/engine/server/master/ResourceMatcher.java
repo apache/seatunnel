@@ -24,6 +24,8 @@ import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import com.hazelcast.logging.ILogger;
 import com.hazelcast.logging.Logger;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -49,6 +51,15 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * gated on the remaining demand of its entire job, so one pipeline of such a job is never started
  * while a sibling could still not be granted.
  *
+ * <p>First-fit alone can starve a large waiter across jobs: a steady stream of smaller waiters
+ * consumes every freed slot, so the slots the large waiter needs never accumulate while it is
+ * looking — it is only ever skipped in rounds where other waiters were granted. Those rounds are
+ * counted, and once the count reaches a threshold the waiter <b>reserves</b> the queue: for a
+ * bounded window later waiters are not granted, so released slots accumulate for the reserved
+ * waiter instead of being consumed one release at a time. The window expires on its own and the
+ * count restarts, so a waiter that can never fit degrades back to plain first-fit after a bounded
+ * pause — the queue is never blocked permanently.
+ *
  * <p>The registry is a derived cache, never the source of truth: the durable fact "pipeline is in
  * SCHEDULED without pre-applied slots" lives in the Hazelcast IMaps and is re-registered through
  * the regular pipeline state process after a master failover. Rounds run on a single thread, so at
@@ -60,15 +71,40 @@ public class ResourceMatcher {
 
     private static final ILogger LOGGER = Logger.getLogger(ResourceMatcher.class);
 
+    /**
+     * How many rounds a waiter may be skipped in — each while other waiters were granted — before
+     * it reserves the queue. Rounds without any grant do not count: nothing was consumed that could
+     * have accumulated for the waiter.
+     */
+    // Package-visible so the fairness test drives exactly these round counts.
+    static final int STARVATION_ROUNDS_BEFORE_RESERVATION = 10;
+
+    /**
+     * How long a queue reservation lasts once entered: for this many rounds later waiters are not
+     * granted, so released slots accumulate for the reserved waiter. Bounded, so a waiter that can
+     * never fit only delays the queue periodically instead of blocking it forever.
+     */
+    // Package-visible so the fairness test drives exactly these round counts.
+    static final int RESERVATION_ROUNDS = 20;
+
     /** One pipeline waiting in SCHEDULED for slots, with its owning job master. */
     private static final class WaitingPipeline {
         private final JobMaster jobMaster;
         private final SubPlan subPlan;
         private final AtomicBoolean allocating = new AtomicBoolean(false);
+        // Matcher-thread state: rounds run on the single matcher executor, so plain fields are
+        // safe. Kept on the entry (not a side map) so reset() drops it with the registry.
+        private int starvingRounds;
+        private long reservedThroughRound;
 
         private WaitingPipeline(JobMaster jobMaster, SubPlan subPlan) {
             this.jobMaster = jobMaster;
             this.subPlan = subPlan;
+        }
+
+        /** Whether this entry currently holds a queue reservation that reaches {@code round}. */
+        private boolean isReservedThrough(long round) {
+            return reservedThroughRound >= round;
         }
     }
 
@@ -76,6 +112,9 @@ public class ResourceMatcher {
             new ConcurrentLinkedQueue<>();
 
     private final AtomicBoolean scheduled = new AtomicBoolean(false);
+
+    // Matcher-thread only: the round number the reservation bookkeeping counts in.
+    private long roundCounter;
 
     private volatile ExecutorService matcherExecutor;
 
@@ -164,16 +203,26 @@ public class ResourceMatcher {
     private void runMatchRound() {
         long roundBudgetNanos =
                 TimeUnit.SECONDS.toNanos(JobMaster.GRANT_COMPLETION_TIMEOUT_SECONDS);
+        long round = ++roundCounter;
         // Diagnostics for the production starvation stall: rounds were completing silently and
         // invisibly, so every round with waiters summarizes its outcome at INFO.
         int waiters = 0;
         int skippedEnding = 0;
         int skippedNotScheduled = 0;
         int skippedViewGate = 0;
+        int skippedReservation = 0;
         int skippedAllocating = 0;
         int allocFailed = 0;
         int grantedCount = 0;
         String firstFailReason = null;
+        // Waiters skipped at the view gate this round; if the round granted anything, each of
+        // them watched capacity it could not use alone get consumed by others — the starvation
+        // signal counted below.
+        List<WaitingPipeline> unfitted = new ArrayList<>();
+        // Set as soon as the round passes a waiter that holds an active reservation: every later
+        // waiter of this round pauses (except other reserved waiters), so releases accumulate for
+        // the reserved waiter instead of being consumed one grant at a time.
+        boolean reservationSeen = false;
         for (WaitingPipeline entry : waitingPipelines) {
             waiters++;
             SubPlan subPlan = entry.subPlan;
@@ -199,11 +248,21 @@ public class ResourceMatcher {
                 waitingPipelines.remove(entry);
                 continue;
             }
+            boolean reserved = entry.isReservedThrough(round);
+            if (reservationSeen && !reserved) {
+                skippedReservation++;
+                continue;
+            }
+            // Set before the grant attempt: if the reserved waiter is granted this round, later
+            // waiters still pause for this one round — the reservation is gone from the queue by
+            // the next round, so the over-pause is bounded to a single round.
+            reservationSeen |= reserved;
             if (!entry.jobMaster.canFitInMasterView(subPlan)) {
                 // The trigger that started this round just refreshed the same view, so a request
                 // now could not fit either: it would only walk the request handler's retry levels
                 // and log for nothing. The next truth update re-evaluates the waiter.
                 skippedViewGate++;
+                unfitted.add(entry);
                 continue;
             }
             if (!entry.allocating.compareAndSet(false, true)) {
@@ -258,16 +317,41 @@ public class ResourceMatcher {
                 }
             }
         }
+        if (grantedCount > 0) {
+            for (WaitingPipeline entry : unfitted) {
+                if (entry.isReservedThrough(round)) {
+                    // The reserved waiter is the beneficiary of this round's pause, not a
+                    // victim: its clock stays reset so an expired reservation is followed by a
+                    // full cool-down before the queue can be reserved for it again.
+                    continue;
+                }
+                entry.starvingRounds++;
+                if (entry.starvingRounds >= STARVATION_ROUNDS_BEFORE_RESERVATION) {
+                    entry.reservedThroughRound = round + RESERVATION_ROUNDS;
+                    entry.starvingRounds = 0;
+                    LOGGER.info(
+                            String.format(
+                                    "resource matcher reserved the queue for %s: skipped in %d"
+                                            + " rounds while other waiters were granted; later"
+                                            + " waiters pause for up to %d rounds so released"
+                                            + " slots can accumulate for it",
+                                    entry.subPlan.getPipelineFullName(),
+                                    STARVATION_ROUNDS_BEFORE_RESERVATION,
+                                    RESERVATION_ROUNDS));
+                }
+            }
+        }
         if (waiters > 0 && grantedCount == 0) {
             LOGGER.info(
                     String.format(
                             "resource match round granted nothing: waiters=%d ending=%d"
-                                    + " notScheduled=%d viewGate=%d allocating=%d allocFailed=%d"
-                                    + " firstFail=[%s]",
+                                    + " notScheduled=%d viewGate=%d reservation=%d allocating=%d"
+                                    + " allocFailed=%d firstFail=[%s]",
                             waiters,
                             skippedEnding,
                             skippedNotScheduled,
                             skippedViewGate,
+                            skippedReservation,
                             skippedAllocating,
                             allocFailed,
                             String.valueOf(firstFailReason)));
