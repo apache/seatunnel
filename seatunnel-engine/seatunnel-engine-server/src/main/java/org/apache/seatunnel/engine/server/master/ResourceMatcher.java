@@ -164,17 +164,38 @@ public class ResourceMatcher {
     private void runMatchRound() {
         long roundBudgetNanos =
                 TimeUnit.SECONDS.toNanos(JobMaster.GRANT_COMPLETION_TIMEOUT_SECONDS);
+        // Diagnostics for the production starvation stall: rounds were completing silently and
+        // invisibly, so every round with waiters summarizes its outcome at INFO.
+        int waiters = 0;
+        int skippedEnding = 0;
+        int skippedNotScheduled = 0;
+        int skippedViewGate = 0;
+        int skippedAllocating = 0;
+        int allocFailed = 0;
+        int grantedCount = 0;
+        String firstFailReason = null;
         for (WaitingPipeline entry : waitingPipelines) {
+            waiters++;
             SubPlan subPlan = entry.subPlan;
             JobStatus jobStatus = entry.jobMaster.getPhysicalPlan().getJobStatus();
             if (jobStatus.isEndState()
                     || jobStatus.equals(JobStatus.FAILING)
                     || jobStatus.equals(JobStatus.CANCELING)) {
                 waitingPipelines.remove(entry);
+                skippedEnding++;
                 continue;
             }
             if (!PipelineStatus.SCHEDULED.equals(subPlan.getCurrPipelineStatus())) {
                 // granted via reusable failover slots, deployed, or canceled elsewhere
+                skippedNotScheduled++;
+                if (firstFailReason == null) {
+                    firstFailReason =
+                            String.format(
+                                    "%s status=%s stateProcessRunning=%s",
+                                    subPlan.getPipelineFullName(),
+                                    subPlan.getCurrPipelineStatus(),
+                                    subPlan.isRunning);
+                }
                 waitingPipelines.remove(entry);
                 continue;
             }
@@ -182,19 +203,29 @@ public class ResourceMatcher {
                 // The trigger that started this round just refreshed the same view, so a request
                 // now could not fit either: it would only walk the request handler's retry levels
                 // and log for nothing. The next truth update re-evaluates the waiter.
+                skippedViewGate++;
                 continue;
             }
             if (!entry.allocating.compareAndSet(false, true)) {
+                skippedAllocating++;
                 continue;
             }
             boolean granted;
             long attemptStart = System.nanoTime();
             try {
                 granted = entry.jobMaster.tryAllocateWaitingPipeline(subPlan, true);
+            } catch (Throwable e) {
+                LOGGER.warning(
+                        "tryAllocateWaitingPipeline threw for "
+                                + subPlan.getPipelineFullName()
+                                + ": "
+                                + e);
+                granted = false;
             } finally {
                 entry.allocating.set(false);
             }
             if (granted) {
+                grantedCount++;
                 waitingPipelines.remove(entry);
                 // Deployment is not allocation: run the SCHEDULED -> DEPLOYING state process on
                 // the job's executor so a slow transition cannot stall the coordinator-wide
@@ -204,14 +235,42 @@ public class ResourceMatcher {
                 } catch (RejectedExecutionException e) {
                     // the job is tearing down; no deployment is needed any more
                 }
-            } else if (System.nanoTime() - attemptStart >= roundBudgetNanos) {
-                // One stalled worker consumed the whole attempt budget. Stop the round instead of
-                // paying the timeout once per waiter; the next heartbeat starts a fresh round.
-                LOGGER.warning(
-                        "resource match round stopped after a slot grant attempt timed out;"
-                                + " the remaining waiters are re-evaluated on the next truth update");
-                break;
+            } else {
+                allocFailed++;
+                if (firstFailReason == null) {
+                    firstFailReason =
+                            String.format(
+                                    "%s needSlots=%d freeEntries=%d",
+                                    subPlan.getPipelineFullName(),
+                                    subPlan.getCoordinatorVertexList().size()
+                                            + subPlan.getPhysicalVertexList().size(),
+                                    entry.jobMaster.freeSlotEntryCount(subPlan.getTags()));
+                }
+                if (System.nanoTime() - attemptStart >= roundBudgetNanos) {
+                    // One stalled worker consumed the whole attempt budget. Stop the round instead
+                    // of paying the timeout once per waiter; the next heartbeat starts a fresh
+                    // round.
+                    LOGGER.warning(
+                            "resource match round stopped after a slot grant attempt timed out;"
+                                    + " the remaining waiters are re-evaluated on the next truth"
+                                    + " update");
+                    break;
+                }
             }
+        }
+        if (waiters > 0 && grantedCount == 0) {
+            LOGGER.info(
+                    String.format(
+                            "resource match round granted nothing: waiters=%d ending=%d"
+                                    + " notScheduled=%d viewGate=%d allocating=%d allocFailed=%d"
+                                    + " firstFail=[%s]",
+                            waiters,
+                            skippedEnding,
+                            skippedNotScheduled,
+                            skippedViewGate,
+                            skippedAllocating,
+                            allocFailed,
+                            String.valueOf(firstFailReason)));
         }
     }
 

@@ -221,7 +221,7 @@ public abstract class AbstractResourceManager implements ResourceManager {
         ConcurrentMap<Address, WorkerProfile> matchedWorker = filterWorkerByTag(tagFilter);
         if (matchedWorker.isEmpty()) {
             if (quietFailures) {
-                log.debug("No matched worker with tag filter {}.", tagFilter);
+                log.info("No matched worker with tag filter {}.", tagFilter);
             } else {
                 log.error("No matched worker with tag filter {}.", tagFilter);
             }

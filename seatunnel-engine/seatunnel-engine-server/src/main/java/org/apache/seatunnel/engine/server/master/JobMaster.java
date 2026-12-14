@@ -978,6 +978,15 @@ public class JobMaster {
                             subPlan.getTags(),
                             quietFailures);
             if (aggregateFuture == null) {
+                if (quietFailures) {
+                    LOGGER.info(
+                            String.format(
+                                    "Slot allocation for pipeline %s rejected synchronously:"
+                                            + " needApply=%d freeSlotEntries=%d",
+                                    subPlan.getPipelineFullName(),
+                                    needApplyLocations.size(),
+                                    freeSlotEntryCount(subPlan.getTags())));
+                }
                 return false;
             }
             List<SlotProfile> slots;
@@ -1005,7 +1014,7 @@ public class JobMaster {
                 Thread.currentThread().interrupt();
                 return false;
             } catch (ExecutionException e) {
-                LOGGER.fine(
+                LOGGER.info(
                         String.format(
                                 "Resource matcher allocation for pipeline %s failed, stays"
                                         + " waiting: %s",
@@ -1148,6 +1157,19 @@ public class JobMaster {
             return resourceManager.getUnassignedSlots(subPlan.getTags()).size() >= need;
         } catch (RuntimeException e) {
             return true;
+        }
+    }
+
+    /**
+     * Diagnostics counterpart of {@link #canFitInMasterView}: the number of slot entries the
+     * master's worker view currently reports as unassigned and matching the given tag filter.
+     * Logs-only; not used for allocation decisions.
+     */
+    public int freeSlotEntryCount(Map<String, String> tags) {
+        try {
+            return resourceManager.getUnassignedSlots(tags).size();
+        } catch (RuntimeException e) {
+            return -1;
         }
     }
 
