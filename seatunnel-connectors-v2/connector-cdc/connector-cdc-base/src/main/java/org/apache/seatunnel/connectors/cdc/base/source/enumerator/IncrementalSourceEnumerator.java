@@ -161,7 +161,10 @@ public class IncrementalSourceEnumerator
                     subtaskId);
             CompletedSnapshotPhaseEvent event = (CompletedSnapshotPhaseEvent) sourceEvent;
             if (splitAssigner instanceof HybridSplitAssigner) {
-                ((HybridSplitAssigner) splitAssigner).completedSnapshotPhase(event.getTableIds());
+                synchronized (context) {
+                    ((HybridSplitAssigner) splitAssigner)
+                            .completedSnapshotPhase(event.getTableIds());
+                }
                 LOG.info(
                         "Clean the SnapshotSplitAssigner#assignedSplits/splitCompletedOffsets to empty.");
             }

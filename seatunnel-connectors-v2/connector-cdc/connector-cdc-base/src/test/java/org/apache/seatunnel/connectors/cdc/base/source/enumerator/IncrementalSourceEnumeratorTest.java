@@ -36,6 +36,7 @@ import org.apache.seatunnel.connectors.cdc.base.source.enumerator.state.HybridPe
 import org.apache.seatunnel.connectors.cdc.base.source.enumerator.state.IncrementalPhaseState;
 import org.apache.seatunnel.connectors.cdc.base.source.enumerator.state.PendingSplitsState;
 import org.apache.seatunnel.connectors.cdc.base.source.enumerator.state.SnapshotPhaseState;
+import org.apache.seatunnel.connectors.cdc.base.source.event.CompletedSnapshotPhaseEvent;
 import org.apache.seatunnel.connectors.cdc.base.source.event.CompletedSnapshotSplitsReportEvent;
 import org.apache.seatunnel.connectors.cdc.base.source.event.SnapshotSplitWatermark;
 import org.apache.seatunnel.connectors.cdc.base.source.offset.Offset;
@@ -70,6 +71,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -377,6 +379,82 @@ public class IncrementalSourceEnumeratorTest {
             Assertions.assertFalse(restored.getNext().isPresent());
         } finally {
             allowReturnToFinish.countDown();
+            executor.shutdownNow();
+            Assertions.assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void shouldSynchronizeCompletedSnapshotPhaseWithSnapshotState() throws Exception {
+        SourceSplitEnumerator.Context<SourceSplitBase> context =
+                mock(SourceSplitEnumerator.Context.class, CALLS_REAL_METHODS);
+        HybridSplitAssigner<?> assigner = mock(HybridSplitAssigner.class);
+        IncrementalSourceEnumerator enumerator = new IncrementalSourceEnumerator(context, assigner);
+
+        CountDownLatch phaseCompletionInProgress = new CountDownLatch(1);
+        CountDownLatch allowPhaseCompletionToFinish = new CountDownLatch(1);
+        AtomicBoolean heldContextLock = new AtomicBoolean(false);
+        AtomicBoolean phaseCompleted = new AtomicBoolean(false);
+        AtomicBoolean observedCompletedInSnapshot = new AtomicBoolean(false);
+        PendingSplitsState expectedState = mock(PendingSplitsState.class);
+
+        doAnswer(
+                        invocation -> {
+                            heldContextLock.set(Thread.holdsLock(context));
+                            phaseCompletionInProgress.countDown();
+                            Assertions.assertTrue(
+                                    allowPhaseCompletionToFinish.await(10, TimeUnit.SECONDS));
+                            phaseCompleted.set(true);
+                            return true;
+                        })
+                .when(assigner)
+                .completedSnapshotPhase(Collections.singletonList(TABLE_ID));
+        when(assigner.snapshotState(1L))
+                .thenAnswer(
+                        invocation -> {
+                            observedCompletedInSnapshot.set(phaseCompleted.get());
+                            return expectedState;
+                        });
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        AtomicReference<Thread> checkpointThread = new AtomicReference<>();
+        try {
+            Future<?> completedPhaseFuture =
+                    executor.submit(
+                            () ->
+                                    enumerator.handleSourceEvent(
+                                            0,
+                                            new CompletedSnapshotPhaseEvent(
+                                                    Collections.singletonList(TABLE_ID))));
+            Assertions.assertTrue(phaseCompletionInProgress.await(10, TimeUnit.SECONDS));
+            Assertions.assertTrue(heldContextLock.get());
+
+            Future<PendingSplitsState> checkpoint =
+                    executor.submit(
+                            () -> {
+                                checkpointThread.set(Thread.currentThread());
+                                synchronized (context) {
+                                    return enumerator.snapshotState(1L);
+                                }
+                            });
+            Assertions.assertTimeoutPreemptively(
+                    Duration.ofSeconds(10),
+                    () -> {
+                        while (!checkpoint.isDone()
+                                && (checkpointThread.get() == null
+                                        || checkpointThread.get().getState()
+                                                != Thread.State.BLOCKED)) {
+                            Thread.sleep(10);
+                        }
+                    });
+            Assertions.assertFalse(checkpoint.isDone());
+
+            allowPhaseCompletionToFinish.countDown();
+            completedPhaseFuture.get(10, TimeUnit.SECONDS);
+            Assertions.assertSame(expectedState, checkpoint.get(10, TimeUnit.SECONDS));
+            Assertions.assertTrue(observedCompletedInSnapshot.get());
+        } finally {
+            allowPhaseCompletionToFinish.countDown();
             executor.shutdownNow();
             Assertions.assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
         }
