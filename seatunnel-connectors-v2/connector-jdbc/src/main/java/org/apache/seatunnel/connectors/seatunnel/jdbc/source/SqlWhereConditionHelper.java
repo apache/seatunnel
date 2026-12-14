@@ -535,8 +535,11 @@ public class SqlWhereConditionHelper {
 
                         if (upperSql.startsWith("FROM", i)) {
                             int nextCharIdx = i + 4;
+                            // "FROM(" (derived table with no space) is legal SQL and
+                            // common in generated/minified statements.
                             if (nextCharIdx >= length
-                                    || Character.isWhitespace(sql.charAt(nextCharIdx))) {
+                                    || Character.isWhitespace(sql.charAt(nextCharIdx))
+                                    || sql.charAt(nextCharIdx) == '(') {
                                 return i;
                             }
                         }
