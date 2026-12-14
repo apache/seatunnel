@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.checkpoint;
 
 import org.apache.seatunnel.common.utils.ReflectionUtils;
+import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
@@ -251,7 +252,8 @@ public class SavePointBusySourceTest extends AbstractSeaTunnelServerTest<SavePoi
                                 Assertions.assertEquals(
                                         JobStatus.RUNNING,
                                         server.getCoordinatorService().getJobStatus(jobId)));
-        awaitCheckpointCoordinatorsReady(server.getCoordinatorService().getJobMaster(jobId));
+        JobMaster jobMaster = server.getCoordinatorService().getJobMaster(jobId);
+        awaitCheckpointCoordinatorsReady(jobMaster);
 
         PassiveCompletableFuture<Void> savepointFuture =
                 server.getCoordinatorService().savePoint(jobId);
@@ -261,6 +263,36 @@ public class SavePointBusySourceTest extends AbstractSeaTunnelServerTest<SavePoi
 
         await().atMost(120, TimeUnit.SECONDS)
                 .untilAsserted(() -> assertFailedSavepointTerminalStatus(jobId));
+        // The timed-out savepoint must not publish a completed savepoint, and periodic
+        // checkpointing must stay disabled for this BATCH job.
+        jobMaster
+                .getPhysicalPlan()
+                .getPipelineList()
+                .forEach(
+                        subPlan -> {
+                            CheckpointCoordinator coordinator =
+                                    jobMaster
+                                            .getCheckpointManager()
+                                            .getCheckpointCoordinator(subPlan.getPipelineId());
+                            Assertions.assertEquals(
+                                    CheckpointCoordinatorStatus.FAILED,
+                                    jobMaster
+                                            .getCheckpointManager()
+                                            .waitCheckpointCoordinatorComplete(
+                                                    subPlan.getPipelineId())
+                                            .join()
+                                            .getCheckpointCoordinatorStatus());
+                            Assertions.assertFalse(coordinator.isEndOfSavePoint());
+                            CheckpointConfig coordinatorConfig =
+                                    (CheckpointConfig)
+                                            ReflectionUtils.getField(
+                                                            coordinator, "coordinatorConfig")
+                                                    .orElseThrow(
+                                                            () ->
+                                                                    new AssertionError(
+                                                                            "coordinatorConfig field not found"));
+                            Assertions.assertFalse(coordinatorConfig.isCheckpointEnable());
+                        });
         Assertions.assertNotEquals(
                 JobStatus.SAVEPOINT_DONE, server.getCoordinatorService().getJobStatus(jobId));
         Assertions.assertNotEquals(
