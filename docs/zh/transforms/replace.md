@@ -4,103 +4,78 @@
 
 ## 描述
 
-检查给定字段中的字符串值，并用给定的替换项替换与给定字符串字面量或正则表达式匹配的字符串值的子字符串。
+Replace 用于替换指定字段中的匹配文本。默认 `is_regex = false`，此时 `pattern` 按字面量匹配；设置为 `true` 时，`pattern` 按 Java 正则表达式处理。字段值会先转换为字符串再进行替换。对于非字符串字段，替换结果是字符串，但输出模式仍保留原字段类型；建议对字符串字段使用 Replace，或先在上游转换字段类型，并确认下游能够接受该值。转换不会改变输入模式或表路径；null 值保持不变。
 
 ## 属性
 
-|      名称       | 类型      | 是否必须 |  默认值  |
-|---------------|---------|------|-------|
-| replace_fields | array   | yes  |       |
-| pattern       | string  | yes  | -     |
-| replacement   | string  | yes  | -     |
-| is_regex      | boolean | no   | false |
-| replace_first | boolean | no   | false |
-| table_match_regex | string  | no   | `.*`  |
-| table_transform | array   | no   | -     |
-| rule_match_mode | string  | no   | `FIRST_MATCH` |
+| 名称 | 类型 | 是否必须 | 默认值 | 描述 |
+|------|------|----------|---------|-------------|
+| replace_fields | Array&lt;String&gt; | 是 | - | 要修改的非空字段列表。为兼容旧配置，也接受 `replace_field`。 |
+| pattern | String | 是 | - | 要查找的字面量或正则表达式，具体取决于 `is_regex`。 |
+| replacement | String | 是 | - | 用于替换每个匹配项的文本。 |
+| is_regex | Boolean | 否 | `false` | 为 true 时，将 `pattern` 作为 Java 正则表达式处理。 |
+| replace_first | Boolean | 否 | `false` | 正则模式下，true 只替换第一个匹配项；false 替换所有匹配项。字面量模式下忽略此项。 |
+| table_match_regex | String | 否 | `.*` | 用于匹配表路径的正则表达式，决定转换级别规则适用的表。 |
+| table_transform | Array&lt;Map&gt; | 否 | `[]` | 按精确 `table_path` 选择的完整单表规则。 |
+| rule_match_mode | Enum | 否 | `FIRST_MATCH` | 控制重复 `table_path` 条目的行为。省略该项时拒绝重复路径，详见下文。 |
+| common options | - | 否 | - | 转换插件的通用参数，例如 `plugin_input` 和 `plugin_output`，详见 [Transform Plugin](common-options/common-options.md)。 |
 
-### replace_fields [array]
+### replace_fields [Array&lt;String&gt;]
 
-需要替换的字段
+要修改的字段名非空列表，例如 `replace_fields = ["name", "title"]`。每个字段都必须存在于输入模式中。转换前，字段值会被转为字符串；null 值保持不变。
 
-`replace_fields` 支持列表形式，例如：`["name"]` 或 `["name", "title"]`。
+为了向后兼容，仍接受旧配置 `replace_field = "name"`。新配置请使用 `replace_fields`。
 
-为了向后兼容，旧配置 `replace_field = "name"` 仍然支持，但新配置建议统一使用 `replace_fields`。
+输入模式刷新时，Replace 会重新解析配置的字段名。重排其他列不会改变选中的字段。如果模式刷新后缺少某个配置字段，转换会在处理后续数据行之前失败；重启作业前请更新 `replace_fields`。
 
-输入模式刷新时（包括从检查点恢复模式），会重新解析配置的字段名。因此，添加、删除或重排其他列不会改变需要执行替换的字段。如果配置的字段在刷新后的模式中不存在（例如已被删除或重命名），刷新会在处理后续数据行之前报出字段不存在错误。重新启动作业之前，请更新 `replace_fields`，使其与源表模式一致。
+### pattern [String]
 
-此字段绑定行为不会改变引擎对模式演变的支持，也不会改变 Replace 现有的值转换和输出模式行为。
+要查找的文本。默认 `is_regex = false` 时按字面量匹配；`is_regex = true` 时按 Java 正则表达式编译。正则表达式无效时，转换初始化会失败。
 
-### pattern [string]
+### replacement [String]
 
-将被替换的旧字符串
+用于替换匹配项的文本。正则模式下可使用 `$1` 等 Java 替换分组语法。
 
-### replacement [string]
+### is_regex [Boolean]
 
-用于替换的新字符串
+默认值为 `false`，此时 `pattern` 中的字符不具有正则表达式含义。设为 `true` 后，使用 Java 正则表达式匹配。
 
-### is_regex [boolean]
+### replace_first [Boolean]
 
-使用正则表达式进行字符串匹配
+默认值为 `false`。在正则模式下，`false` 替换每个字段值中的所有匹配项，`true` 只替换第一个匹配项。字面量模式始终替换字面量内容的所有出现位置，此选项不影响字面量模式。
 
-### replace_first [boolean]
+### table_match_regex [String]
 
-是否替换第一个匹配字符串。仅在 `is_regex = true` 时使用。
+用于匹配上游表路径的 Java 正则表达式，例如 `test.users`。默认 `.*` 匹配所有表路径。此选项决定转换级别规则适用的表，不限制显式配置的 `table_transform` 条目。
 
-### table_match_regex [string]
+### table_transform [Array&lt;Map&gt;]
 
-与上游表路径进行匹配的正则表达式。转换级别规则（位于 `table_transform` 之外的上述选项）只会应用于路径匹配该正则表达式的表。默认值 `.*` 匹配所有表。
+单表完整规则列表。每个条目都必须包含非空的 `table_path`（格式为 `databaseName[.schemaName].tableName`），以及必需的 `replace_fields`、`pattern` 和 `replacement`。可选项 `is_regex` 和 `replace_first` 在条目中省略时使用各自默认值，不会继承转换级别的配置。
 
-### table_transform [array]
+条目通过精确表路径匹配，并优先于该表的转换级别规则。所有表都由条目覆盖时，可以省略转换级别规则；如果同时配置了转换级别规则，该规则必须完整。
 
-针对单表的规则列表。每个条目必须包含 `table_path`（格式为 `databaseName[.schemaName].tableName`，精确匹配），以及该表的一条完整的 Replace 规则（`replace_fields`、`pattern`、`replacement`）。有对应条目的表不会再受转换级别规则影响。
+### rule_match_mode [Enum]
 
-### rule_match_mode [string]
+控制多个 `table_transform` 条目使用相同精确 `table_path` 时的行为：
 
-控制当多个 `table_transform` 条目的 `table_path` 相同时的处理方式：`FIRST_MATCH` 只应用第一个匹配的条目，`ALL_MATCH` 按顺序应用所有匹配的条目。如果未设置，重复的 `table_path` 条目会被拒绝。
+- 显式设置 `FIRST_MATCH`：按列表顺序只应用第一个匹配条目。
+- 显式设置 `ALL_MATCH`：按列表顺序应用所有匹配条目；后一个条目会接收前一个条目的输出。
 
-### common options [string]
+虽然该选项默认值为 `FIRST_MATCH`，但省略 `rule_match_mode` 时会拒绝重复路径。只有确实要使用重复路径时才需要显式设置。
 
-转换插件的常见参数, 请参考  [Transform Plugin](common-options/common-options.md) 了解详情
+### common options
+
+使用 `plugin_input` 和 `plugin_output` 连接上游与下游插件。通用参数详见 [Transform Plugin](common-options/common-options.md)。
+
+## 多表配置
+
+对每张输入表，Replace 会先应用匹配的 `table_transform` 条目。如果没有条目，则仅当表路径匹配 `table_match_regex` 时应用转换级别规则。没有适用规则的表会原样通过。没有单表条目时必须配置转换级别规则；配置了条目后，转换级别规则可以省略，也可以配置成完整规则。
 
 ## 示例
 
-源端数据读取的表格如下：
+以下是一个完整的批处理作业配置：将 `name` 中所有字面量空格替换为 `_`（`is_regex` 默认是 `false`）：
 
-|   name   | age | card |
-|----------|-----|------|
-| Joy Ding | 20  | 123  |
-| May Ding | 20  | 123  |
-| Kin Dom  | 20  | 123  |
-| Joy Dom  | 20  | 123  |
-
-我们想要将 `name` 字段中的字符 ` `(空格)替换为 `_`。然后我们可以添加一个 `Replace` 转换，像这样：
-
-```
-transform {
-  Replace {
-    plugin_input = "fake"
-    plugin_output = "fake1"
-    replace_fields = ["name"]
-    pattern = " "
-    replacement = "_"
-    is_regex = true
-  }
-}
-```
-
-那么结果表 `fake1` 中的数据将会更新为：
-
-|   name   | age | card |
-|----------|-----|------|
-| Joy_Ding | 20  | 123  |
-| May_Ding | 20  | 123  |
-| Kin_Dom  | 20  | 123  |
-| Joy_Dom  | 20  | 123  |
-
-## 作业配置示例
-
-```
+```hocon
 env {
   job.mode = "BATCH"
 }
@@ -108,33 +83,124 @@ env {
 source {
   FakeSource {
     plugin_output = "fake"
-    row.num = 100
-    schema = {
+    schema {
       fields {
         id = "int"
         name = "string"
       }
     }
+    rows = [
+      { kind = INSERT, fields = [1, "Joy Ding"] },
+      { kind = INSERT, fields = [2, "Plain"] }
+    ]
   }
 }
 
 transform {
   Replace {
     plugin_input = "fake"
-    plugin_output = "fake1"
+    plugin_output = "replaced"
     replace_fields = ["name"]
-    pattern = ".+"
-    replacement = "b"
-    is_regex = true
+    pattern = " "
+    replacement = "_"
   }
 }
 
 sink {
   Console {
-    plugin_input = "fake1"
+    plugin_input = "replaced"
   }
 }
 ```
+
+`FakeSource.rows` 提供固定输入，因此输出可复现：`Joy Ding` 会变成 `Joy_Ding`，`Plain` 则保持不变。
+
+下面的完整作业为匹配 `test.a.*` 的表使用转换级别字面量规则，为 `test.xyz` 使用精确的正则规则，其他表原样通过。固定输入可以清楚展示这三种结果。正则规则会将每个 `name` 中第一段数字替换为 `#`：
+
+```hocon
+env {
+  job.mode = "BATCH"
+}
+
+source {
+  FakeSource {
+    plugin_output = "fake"
+    tables_configs = [
+      {
+        schema = {
+          table = "test.abc"
+          columns = [
+            { name = "id", type = "int" },
+            { name = "name", type = "string" }
+          ]
+        }
+        rows = [
+          { kind = INSERT, fields = [1, "Joy Ding"] }
+        ]
+      },
+      {
+        schema = {
+          table = "test.xyz"
+          columns = [
+            { name = "id", type = "int" },
+            { name = "name", type = "string" }
+          ]
+        }
+        rows = [
+          { kind = INSERT, fields = [2, "A12B34"] }
+        ]
+      },
+      {
+        schema = {
+          table = "test.www"
+          columns = [
+            { name = "id", type = "int" },
+            { name = "name", type = "string" }
+          ]
+        }
+        rows = [
+          { kind = INSERT, fields = [3, "Plain"] }
+        ]
+      }
+    ]
+  }
+}
+
+transform {
+  Replace {
+    plugin_input = "fake"
+    plugin_output = "replaced"
+    table_match_regex = "test.a.*"
+    replace_fields = ["name"]
+    pattern = " "
+    replacement = "_"
+    table_transform = [{
+      table_path = "test.xyz"
+      replace_fields = ["name"]
+      pattern = "[0-9]+"
+      replacement = "#"
+      is_regex = true
+      replace_first = true
+    }]
+  }
+}
+
+sink {
+  Console {
+    plugin_input = "replaced"
+  }
+}
+```
+
+预期的 `name` 值如下：
+
+| 表路径 | 输入值 | 输出值 |
+|--------|--------|--------|
+| `test.abc` | `Joy Ding` | `Joy_Ding` |
+| `test.xyz` | `A12B34` | `A#B34` |
+| `test.www` | `Plain` | `Plain`（原样通过） |
+
+示例使用 FakeSource 的 `rows` 选项提供固定输入。配置已与 Replace 选项定义、工厂校验逻辑及现有 E2E 配置进行核对，但本次文档修改没有实际运行这些配置。
 
 ## 更新日志
 

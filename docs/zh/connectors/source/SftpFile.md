@@ -86,7 +86,7 @@ import ChangeLog from '../changelog/connector-file-sftp.md';
 | user                       | String  | 是    | -                   | 目标sftp用户名是必需的                                                                                                                                                                                                                                      |
 | password                   | String  | 否    | -                   | 目标sftp密码。未配置 `keyfile` 时需要配置。                                                                                                                                                                                                                         |
 | keyfile                    | String  | 否    | -                   | 用于 SFTP 公钥认证的私钥文件路径。                                                                                                                                                                                                                              |
-| path                       | String  | 是    | -                   | 源文件路径。                                                                                                                                                                                                                                             |
+| path                       | String  | 是    | -                   | 源文件或目录路径。请查看下面的 #path。                                                                                                                                                                                                                                             |
 | file_format_type           | String  | 是    | -                   | 请查看下面的#file_format_type                                                                                                                                                                                                                            |
 | file_filter_pattern        | String  | 否    | -                   | 过滤模式，用于过滤文件。                                                                                                                                                                                                                                       |
 | filename_extension         | string  | 否    | -                   | 过滤文件名扩展名，用于过滤具有特定扩展名的文件。例如：`csv` `.txt` `json` `.xml`。                                                                                                                                                                                             |
@@ -100,6 +100,7 @@ import ChangeLog from '../changelog/connector-file-sftp.md';
 | read_columns               | list    | 否    | -                   | 数据源的读取列列表，用户可以使用它来实现字段投影。                                                                                                                                                                                                                          |
 | read_partitions | list | 否 | - | 用户希望读取的分区列表，例如 `["year=2024"]`。设置后仅读取这些分区。 |
 | sheet_name                 | String  | 否    | -                   | 读取工作簿的工作表，仅在file_format为excel时使用。                                                                                                                                                                                                                  |
+| excel_use_header_line | boolean | 否 | false | 使用 Excel 第一行作为表头按列名映射字段，仅在 file_format_type 为 excel 时使用。 |
 | excel_engine               | string  | 否    | POI                | 仅在 `file_format` 为 excel 时使用。支持的引擎包括 `POI` 和 `EasyExcel`。                                                                                                                                                                                                |
 | poi_excel_max_file_size    | long    | 否    | 52428800           | 仅在 `file_format` 为 excel 且 `excel_engine` 为 POI 时使用。POI 引擎允许读取的最大 Excel 文件大小（默认 50 MB）。                                                                                                                                                                                                |
 | xml_row_tag                | string  | 否    | -                   | 指定XML文件中数据行的标签名称，仅在file_format为xml时使用。                                                                                                                                                                                                             |
@@ -126,6 +127,7 @@ import ChangeLog from '../changelog/connector-file-sftp.md';
 | backup_path                | string  | 否    | -                   | `post_sync_action=backup` 时的备份目标基础路径，不能与 `path` 重叠。                                                                                                                                                                                   |
 | retention_max_age          | string  | 否    | -                   | `backup_path` 中 SeaTunnel 备份文件的可选保留时长，仅在 `post_sync_action=backup` 时有效。                                                                                                                                                            |
 | retention_check_interval   | string  | 否    | 1H                  | 保留清理扫描间隔，仅在 `post_sync_action=backup` 且配置 `retention_max_age` 时生效。                                                                                                                                                                    |
+| tables_configs | list | 否 | - | 用于定义多表任务，与 `path` 互斥。 |
 | common-options             |         | 否    | -                   | 数据源插件通用参数，请参考[数据源通用选项](../common-options/source-common-options.md)了解详情。                                                                                                                                                                                           |
 | file_filter_modified_start | string  | 否    | -                   | 按照最后修改时间过滤文件。 要过滤的开始时间(包括改时间),时间格式是：`yyyy-MM-dd HH:mm:ss`                                                                                                                                                                                          |
 | file_filter_modified_end   | string  | 否    | -                   | 按照最后修改时间过滤文件。 要过滤的结束时间(不包括改时间),时间格式是：`yyyy-MM-dd HH:mm:ss`                                                                                                                                                                                         |
@@ -134,6 +136,14 @@ import ChangeLog from '../changelog/connector-file-sftp.md';
 | metalake_type              | string  | 否    | gravitino          | Metalake 服务类型，目前支持 `gravitino`。                                                                                                                                                                                                                              |
 | recursive_file_scan        | boolean | 否    | true                | 是否递归扫描子目录。 如果设置为 `false`，将忽略子目录，仅扫描指定路径下的文件。                                                                                                                                                                                                       |
 | sort_files_by_modification_time | boolean | 否 | false               | 是否按修改时间降序排序文件。启用此选项后，在读取不断演化的 schema 时可确保 schema 推断使用最新的文件。                                                                                                                      |
+
+### path [string]
+
+源文件或目录路径。
+
+- 如果 `path` 是目录，连接器通过列出该目录来发现文件，因此 SFTP 账号需要对该目录拥有读权限（用于列出目录）和执行权限（用于访问其中的文件）。
+- 如果 `path` 是文件，连接器直接按完整路径打开该文件。账号需要对其上级目录拥有执行权限，并对文件拥有读权限；不需要上级目录的读权限。
+- 如果该文件是符号链接，连接器还会通过列出链接目标所在的上级目录来查找链接目标，因此账号也需要对该目录拥有读权限。
 
 ### file_filter_pattern [string]
 
@@ -332,10 +342,10 @@ PDF 特有的解析行为如下：
 
 | archive_compress_codec | file_format        | archive_compress_suffix |
 |--------------------|--------------------|---------------------|
-| ZIP                | txt,json,excel,xml | .zip                |
-| TAR                | txt,json,excel,xml | .tar                |
-| TAR_GZ             | txt,json,excel,xml | .tar.gz             |
-| GZ                     | txt,json,excel,xml | .gz                     |
+| ZIP                | txt,json,csv,excel,xml | .zip                |
+| TAR                | txt,json,csv,excel,xml | .tar                |
+| TAR_GZ             | txt,json,csv,excel,xml | .tar.gz             |
+| GZ                     | txt,json,csv,excel,xml | .gz                     |
 | NONE                   | all                | .*                      |
 
 注意：gz压缩的excel文件需要压缩原始文件或指定文件后缀，例如e2e.xls ->e2e_test.xls.gz
