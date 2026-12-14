@@ -363,15 +363,6 @@ public class JobInfoService extends BaseService {
         // Fast path: only read jobName/createTime from the beginning of JobImmutableInformation.
         // Avoid deserializing the whole JobImmutableInformation which includes LogicalDag and
         // JobConfig (can be very large).
-        //
-        // The content stream starts with the serializer header of DataSerializableSerializer:
-        // a boolean "identified" flag, then factoryId and classId ints, followed by
-        // JobImmutableInformation#writeData's fields (jobId, jobName, isStartWithSavePoint,
-        // createTime, then the large payload). Missing or extra bytes here shift every field:
-        // readString's length prefix then lands on mid-stream bytes — for large payloads that
-        // length is frequently positive and in-bounds, and megabytes of raw serialized content
-        // come back as the job name (#13273). The fallback only rescues small payloads where the
-        // misaligned read hits EOF, so this path must stay byte-aligned with the stream.
         try {
             InternalSerializationService serializationService =
                     (InternalSerializationService) nodeEngine.getSerializationService();
@@ -379,9 +370,9 @@ public class JobInfoService extends BaseService {
             com.hazelcast.internal.nio.BufferObjectDataInput in =
                     serializationService.createObjectDataInput(data);
 
-            in.readByte(); // DataSerializableSerializer: "identified" flag
-            in.readInt(); // factoryId
-            in.readInt(); // classId
+            // IdentifiedDataSerializable header: factoryId + classId.
+            in.readInt();
+            in.readInt();
             in.readLong(); // jobId
             String jobName = in.readString();
             in.readBoolean(); // isStartWithSavePoint
