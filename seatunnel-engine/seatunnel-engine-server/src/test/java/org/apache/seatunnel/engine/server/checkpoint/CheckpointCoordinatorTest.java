@@ -635,6 +635,57 @@ public class CheckpointCoordinatorTest
     }
 
     /**
+     * The completion body is a second hand-off, made when the last task ACKs. If the executor
+     * rejects it after the barrier went out, the watchdog skips the fully acknowledged checkpoint,
+     * so unless its generation fails, the pending slot stays taken and every later trigger skips.
+     */
+    @Test
+    void testRejectedCompletionHandOffFailsTheOwningGeneration() throws Exception {
+        ExecutorService executor = Executors.newCachedThreadPool();
+        try {
+            CheckpointManager checkpointManager = mockCheckpointManager();
+            CheckpointCoordinator coordinator =
+                    buildExpiryTestCoordinator(checkpointManager, executor);
+            CompletableFuture<CheckpointCoordinatorState> generation =
+                    coordinatorFuture(coordinator);
+
+            CompletableFuture<CompletedCheckpoint> acked = new CompletableFuture<>();
+            PendingCheckpoint pendingCheckpoint = Mockito.mock(PendingCheckpoint.class);
+            Mockito.when(pendingCheckpoint.getCheckpointType())
+                    .thenReturn(CheckpointType.CHECKPOINT_TYPE);
+            Mockito.when(pendingCheckpoint.getCompletableFuture())
+                    .thenReturn(new PassiveCompletableFuture<>(acked));
+            CompletableFuture<PendingCheckpoint> pending = new CompletableFuture<>();
+            pending.complete(pendingCheckpoint);
+
+            ReflectionUtils.invoke(
+                    coordinator,
+                    "startTriggerPendingCheckpoint",
+                    new Class[] {CompletableFuture.class},
+                    new Object[] {pending});
+
+            // The watchdog is armed only after the barrier round-trip, so the trigger is done.
+            Mockito.verify(pendingCheckpoint, Mockito.timeout(10_000))
+                    .setCheckpointTimeOutFuture(Mockito.any());
+            executor.shutdown();
+            Assertions.assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+
+            acked.complete(Mockito.mock(CompletedCheckpoint.class));
+
+            CheckpointCoordinatorState state = generation.get(10, TimeUnit.SECONDS);
+            Assertions.assertEquals(
+                    CheckpointCoordinatorStatus.FAILED, state.getCheckpointCoordinatorStatus());
+            Mockito.verify(checkpointManager, Mockito.timeout(10_000))
+                    .handleCheckpointError(1, false);
+            AtomicInteger pendingCounter =
+                    (AtomicInteger) ReflectionUtils.getField(coordinator, "pendingCounter").get();
+            Assertions.assertEquals(0, pendingCounter.get());
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    /**
      * The timeout watchdog fires on a shared checkpoint dispatch thread, so only the cheap "is this
      * checkpoint still pending" lookup may run there. Expiry handling itself drives IMap reads and
      * writes with retries and takes the coordinator lock, which a savepoint can hold for seconds,

@@ -1082,6 +1082,10 @@ public class CheckpointCoordinator {
      * and no timeout watchdog armed, so every later trigger would re-arm and skip forever. The
      * dependent stage is therefore observed, and its failure fails the owning generation through
      * {@link #failTriggerGeneration}.
+     *
+     * <p>The completion body is a second hand-off to the same executor, registered once the barrier
+     * is on its way. If it is rejected when the last task ACKs, the watchdog skips the fully
+     * acknowledged checkpoint and nothing completes it, so its stage is observed the same way.
      */
     private void startTriggerPendingCheckpoint(
             CompletableFuture<PendingCheckpoint> pendingCompletableFuture) {
@@ -1099,29 +1103,40 @@ public class CheckpointCoordinator {
                                     pendingCheckpoint.getCheckpointId());
                             PassiveCompletableFuture<CompletedCheckpoint> completableFuture =
                                     pendingCheckpoint.getCompletableFuture();
-                            completableFuture.whenCompleteAsync(
-                                    (completedCheckpoint, error) -> {
-                                        if (error != null) {
-                                            handleCoordinatorError(
-                                                    "trigger checkpoint failed",
-                                                    error,
-                                                    CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR);
-                                        } else if (completedCheckpoint != null) {
-                                            try {
-                                                completePendingCheckpoint(completedCheckpoint);
-                                            } catch (Throwable e) {
-                                                handleCoordinatorError(
-                                                        "complete checkpoint failed",
-                                                        e,
-                                                        CheckpointCloseReason
-                                                                .CHECKPOINT_INSIDE_ERROR);
-                                            }
-                                        } else {
-                                            LOG.info(
-                                                    "skip this checkpoint cause by completedCheckpoint is null");
-                                        }
-                                    },
-                                    executorService);
+                            // handleAsync, not whenCompleteAsync: its stage fails only when the
+                            // hand-off itself fails, not when the checkpoint does.
+                            completableFuture
+                                    .handleAsync(
+                                            (completedCheckpoint, error) -> {
+                                                if (error != null) {
+                                                    handleCoordinatorError(
+                                                            "trigger checkpoint failed",
+                                                            error,
+                                                            CheckpointCloseReason
+                                                                    .CHECKPOINT_INSIDE_ERROR);
+                                                } else if (completedCheckpoint != null) {
+                                                    try {
+                                                        completePendingCheckpoint(
+                                                                completedCheckpoint);
+                                                    } catch (Throwable e) {
+                                                        handleCoordinatorError(
+                                                                "complete checkpoint failed",
+                                                                e,
+                                                                CheckpointCloseReason
+                                                                        .CHECKPOINT_INSIDE_ERROR);
+                                                    }
+                                                } else {
+                                                    LOG.info(
+                                                            "skip this checkpoint cause by completedCheckpoint is null");
+                                                }
+                                                return null;
+                                            },
+                                            executorService)
+                                    .exceptionally(
+                                            error -> {
+                                                failGenerationLater(owner, "completion", error);
+                                                return null;
+                                            });
 
                             // Trigger the barrier and wait for all tasks to ACK
                             LOG.debug("trigger checkpoint barrier {}", pendingCheckpoint.getInfo());
@@ -1192,17 +1207,28 @@ public class CheckpointCoordinator {
                         executorService);
         trigger.exceptionally(
                 error -> {
-                    // A rejection on this thread arrives while the caller holds lock,
-                    // and the generation fence takes generationLock before lock, so the
-                    // failure is handled on the timer lease instead of inline.
-                    scheduler.schedule(
-                            () -> failTriggerGeneration(owner, error), 0, TimeUnit.MILLISECONDS);
+                    failGenerationLater(owner, "trigger", error);
                     return null;
                 });
     }
 
     /**
-     * Fails the coordinator generation that started a checkpoint whose trigger never ran.
+     * Hands a failed checkpoint hand-off to {@link #failTriggerGeneration} on the timer lease.
+     *
+     * <p>A rejection is reported on the thread that registered or completed the dependent stage.
+     * That thread can hold {@link #lock}, such as a trigger caller or a cleanup aborting pending
+     * checkpoints, and the generation fence takes {@link #generationLock} before {@link #lock}, so
+     * the failure cannot be handled inline.
+     */
+    private void failGenerationLater(
+            CompletableFuture<CheckpointCoordinatorState> owner, String handOff, Throwable error) {
+        scheduler.schedule(
+                () -> failTriggerGeneration(owner, handOff, error), 0, TimeUnit.MILLISECONDS);
+    }
+
+    /**
+     * Fails the coordinator generation that started a checkpoint whose trigger or completion
+     * hand-off never ran.
      *
      * <p>Like {@link #failExpiredCheckpoint}, the ownership check and the FAILED transition hold
      * {@link #generationLock}, so a failure decided for one generation cannot fail the generation a
@@ -1210,23 +1236,22 @@ public class CheckpointCoordinator {
      * checkpoint id lookup, finds the generation done and is dropped.
      *
      * @param owner the coordinator future that was current when the checkpoint was started
-     * @param error why the trigger did not run
+     * @param handOff which hand-off failed, for the log
+     * @param error why the hand-off did not run
      */
     private void failTriggerGeneration(
-            CompletableFuture<CheckpointCoordinatorState> owner, Throwable error) {
+            CompletableFuture<CheckpointCoordinatorState> owner, String handOff, Throwable error) {
         CheckpointCloseReason reason = CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR;
         synchronized (generationLock) {
             if (owner != checkpointCoordinatorFuture || owner.isDone()) {
                 LOG.info(
-                        "Dropping a failed checkpoint trigger of pipeline {}, the coordinator generation that started it has already ended",
+                        "Dropping a failed checkpoint {} hand-off of pipeline {}, the coordinator generation that started it has already ended",
+                        handOff,
                         pipelineId,
                         error);
                 return;
             }
-            LOG.error(
-                    "Checkpoint trigger of pipeline {} failed before its barrier was sent",
-                    pipelineId,
-                    error);
+            LOG.error("Checkpoint {} hand-off of pipeline {} failed", handOff, pipelineId, error);
             errorByPhysicalVertex.compareAndSet(
                     null, ExceptionUtils.getMessage(new CheckpointException(reason, error)));
             updateStatus(CheckpointCoordinatorStatus.FAILED);
