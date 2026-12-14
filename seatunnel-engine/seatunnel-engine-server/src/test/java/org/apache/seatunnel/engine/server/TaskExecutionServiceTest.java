@@ -83,7 +83,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingDeque;
-import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -283,7 +282,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
     }
 
     @Test
-    public void testCancelBeforeCooperativeWorkerRegistersItsFuture() throws Exception {
+    public void testCancelBeforeCooperativeWorkerRegisters() throws Exception {
         TaskExecutionService service = server.getTaskExecutionService();
         BlockingQueue<Integer> output = new ArrayBlockingQueue<>(1);
         output.add(1);
@@ -315,10 +314,10 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                 service.new TaskGroupExecutionTracker(cancellation, context, result);
         CountDownLatch registrationStarted = new CountDownLatch(1);
         CountDownLatch allowRegistration = new CountDownLatch(1);
-        Map<Long, Future<?>> runningFutures =
-                new ConcurrentHashMap<Long, Future<?>>() {
+        Map<Long, Runnable> runningInterrupts =
+                new ConcurrentHashMap<Long, Runnable>() {
                     @Override
-                    public Future<?> put(Long key, Future<?> value) {
+                    public Runnable put(Long key, Runnable value) {
                         registrationStarted.countDown();
                         try {
                             assertTrue(allowRegistration.await(10, TimeUnit.SECONDS));
@@ -329,7 +328,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                         return super.put(key, value);
                     }
                 };
-        ReflectionUtils.setField(tracker, "currRunningTaskFuture", runningFutures);
+        ReflectionUtils.setField(tracker, "runningTaskInterrupts", runningInterrupts);
         ConcurrentMap<TaskGroupLocation, TaskGroupContext> contexts =
                 getField(service, "executionContexts");
         ConcurrentMap<TaskGroupContext, CompletableFuture<Void>> cancellations =
@@ -337,16 +336,13 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         contexts.put(location, context);
         cancellations.put(context, cancellation);
         ExecutorService executor = Executors.newSingleThreadExecutor();
-        BlockingQueue<Future<?>> workerFutures = new LinkedBlockingQueue<>();
         LinkedBlockingDeque<TaskTracker> tasks = new LinkedBlockingDeque<>();
         TaskExecutionService.CooperativeTaskWorker worker =
                 service
-                .new CooperativeTaskWorker(
-                        tasks, service.new RunBusWorkSupplier(executor, tasks), workerFutures);
+                .new CooperativeTaskWorker(tasks, service.new RunBusWorkSupplier(executor, tasks));
         // A promoted worker is dedicated to this producer, just as when a source blocks on output.
         worker.exclusiveTaskTracker.set(new TaskTracker(producer, tracker));
         Future<?> workerFuture = executor.submit(worker);
-        workerFutures.add(workerFuture);
         try {
             assertTrue(registrationStarted.await(10, TimeUnit.SECONDS));
             service.cancelTaskGroup(location);
@@ -355,7 +351,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             assertEquals(CANCELED, result.get(5, TimeUnit.SECONDS).getExecutionState());
             workerFuture.get(5, TimeUnit.SECONDS);
             Assertions.assertFalse(producerCalled.get(), "a cancelled producer must not start");
-            assertTrue(runningFutures.isEmpty());
+            assertTrue(runningInterrupts.isEmpty());
         } finally {
             allowRegistration.countDown();
             workerFuture.cancel(true);
@@ -363,6 +359,132 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
             contexts.remove(location, context);
             cancellations.remove(context);
+            service.notifyCleanTaskGroupContext(location);
+        }
+    }
+
+    @Test
+    public void testCooperativeWorkerSurvivesCancellationDuringRegistration() throws Exception {
+        TaskExecutionService service = server.getTaskExecutionService();
+        Task firstTask = Mockito.mock(Task.class);
+        Mockito.when(firstTask.getTaskID()).thenReturn(1L);
+        TaskGroupLocation firstLocation = newTaskGroupLocation();
+        TaskGroupContext firstContext =
+                newTaskGroupContext(
+                        FLAKE_ID_GENERATOR.newId(),
+                        new TaskGroupDefaultImpl(
+                                firstLocation, "first", Collections.singletonList(firstTask)));
+        CompletableFuture<Void> firstCancellation = new CompletableFuture<>();
+        CompletableFuture<TaskExecutionState> firstResult = new CompletableFuture<>();
+        TaskExecutionService.TaskGroupExecutionTracker firstTracker =
+                service.new TaskGroupExecutionTracker(firstCancellation, firstContext, firstResult);
+        CountDownLatch registered = new CountDownLatch(1);
+        java.util.concurrent.CompletableFuture<Void> resumeRegistration =
+                new java.util.concurrent.CompletableFuture<>();
+        AtomicReference<Runnable> firstInterrupt = new AtomicReference<>();
+        AtomicReference<Thread> firstWorker = new AtomicReference<>();
+        Map<Long, Runnable> runningInterrupts =
+                new ConcurrentHashMap<Long, Runnable>() {
+                    @Override
+                    public Runnable put(Long key, Runnable value) {
+                        firstInterrupt.set(value);
+                        firstWorker.set(Thread.currentThread());
+                        Runnable previous = super.put(key, value);
+                        registered.countDown();
+                        resumeRegistration.orTimeout(10, TimeUnit.SECONDS).join();
+                        assertTrue(Thread.currentThread().isInterrupted());
+                        return previous;
+                    }
+                };
+        ReflectionUtils.setField(firstTracker, "runningTaskInterrupts", runningInterrupts);
+
+        CountDownLatch secondStarted = new CountDownLatch(1);
+        CountDownLatch stopSecond = new CountDownLatch(1);
+        Task secondTask = Mockito.mock(Task.class);
+        Mockito.when(secondTask.getTaskID()).thenReturn(2L);
+        Mockito.when(secondTask.call())
+                .thenAnswer(
+                        invocation -> {
+                            Assertions.assertSame(firstWorker.get(), Thread.currentThread());
+                            // A cancellation scan may have retained the first task's old handle.
+                            firstInterrupt.get().run();
+                            Assertions.assertFalse(Thread.currentThread().isInterrupted());
+                            secondStarted.countDown();
+                            assertTrue(stopSecond.await(10, TimeUnit.SECONDS));
+                            return ProgressState.DONE;
+                        });
+        TaskGroupLocation secondLocation = newTaskGroupLocation();
+        TaskGroupContext secondContext =
+                newTaskGroupContext(
+                        FLAKE_ID_GENERATOR.newId(),
+                        new TaskGroupDefaultImpl(
+                                secondLocation, "second", Collections.singletonList(secondTask)));
+        CompletableFuture<Void> secondCancellation = new CompletableFuture<>();
+        CompletableFuture<TaskExecutionState> secondResult = new CompletableFuture<>();
+        TaskExecutionService.TaskGroupExecutionTracker secondTracker =
+                service
+                .new TaskGroupExecutionTracker(secondCancellation, secondContext, secondResult);
+        ConcurrentMap<TaskGroupLocation, TaskGroupContext> contexts =
+                getField(service, "executionContexts");
+        ConcurrentMap<TaskGroupContext, CompletableFuture<Void>> cancellations =
+                getField(service, "cancellationFutures");
+        contexts.put(firstLocation, firstContext);
+        contexts.put(secondLocation, secondContext);
+        cancellations.put(firstContext, firstCancellation);
+        cancellations.put(secondContext, secondCancellation);
+
+        CountDownLatch readyForSecond = new CountDownLatch(1);
+        LinkedBlockingDeque<TaskTracker> tasks =
+                new LinkedBlockingDeque<TaskTracker>() {
+                    @Override
+                    public TaskTracker takeFirst() throws InterruptedException {
+                        if (Thread.currentThread().isInterrupted()) {
+                            // Keep the queue empty until the real dequeue observes the interrupt.
+                            try {
+                                return super.takeFirst();
+                            } finally {
+                                readyForSecond.countDown();
+                            }
+                        }
+                        if (isEmpty()) {
+                            readyForSecond.countDown();
+                        }
+                        return super.takeFirst();
+                    }
+                };
+        tasks.add(new TaskTracker(firstTask, firstTracker));
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        TaskExecutionService.CooperativeTaskWorker worker =
+                service
+                .new CooperativeTaskWorker(tasks, service.new RunBusWorkSupplier(executor, tasks));
+        executor.submit(worker);
+        try {
+            assertTrue(registered.await(10, TimeUnit.SECONDS));
+            service.cancelTaskGroup(firstLocation);
+            resumeRegistration.complete(null);
+
+            assertEquals(CANCELED, firstResult.get(5, TimeUnit.SECONDS).getExecutionState());
+            Mockito.verify(firstTask, Mockito.never()).call();
+            assertTrue(runningInterrupts.isEmpty());
+            assertTrue(readyForSecond.await(5, TimeUnit.SECONDS));
+            tasks.add(new TaskTracker(secondTask, secondTracker));
+            assertTrue(
+                    secondStarted.await(5, TimeUnit.SECONDS),
+                    "the same worker must be able to start an unrelated task");
+            service.cancelTaskGroup(secondLocation);
+            assertEquals(CANCELED, secondResult.get(5, TimeUnit.SECONDS).getExecutionState());
+        } finally {
+            resumeRegistration.complete(null);
+            worker.keep.set(false);
+            executor.shutdownNow();
+            stopSecond.countDown();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+            for (TaskGroupContext context : Arrays.asList(firstContext, secondContext)) {
+                TaskGroupLocation location = context.getTaskGroup().getTaskGroupLocation();
+                contexts.remove(location, context);
+                cancellations.remove(context);
+                service.notifyCleanTaskGroupContext(location);
+            }
         }
     }
 
