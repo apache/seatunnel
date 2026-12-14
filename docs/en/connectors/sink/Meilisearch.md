@@ -39,6 +39,8 @@ Tested with Meilisearch 1.59.0 on the Zeta engine in batch mode.
 
 The sink starts a new batch if adding the next document would exceed `max_batch_bytes`. If one document and its enclosing brackets exceed the limit, the job fails without sending that document or including its contents in the error.
 
+The sink accepts up to 64 KiB per HTTP response when submitting documents or polling a task. A larger response fails the batch before the checkpoint can advance.
+
 ## Example
 
 ```hocon

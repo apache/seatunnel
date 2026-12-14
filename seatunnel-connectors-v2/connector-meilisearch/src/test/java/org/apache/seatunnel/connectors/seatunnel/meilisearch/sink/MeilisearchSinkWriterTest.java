@@ -32,6 +32,7 @@ import org.apache.seatunnel.format.json.JsonSerializationSchema;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import com.sun.net.httpserver.HttpServer;
@@ -120,6 +121,82 @@ class MeilisearchSinkWriterTest {
         } finally {
             release.countDown();
             server.stop(0);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"POST,202,false", "GET,200,true", "POST,503,true"})
+    void rejectsOversizedResponsesBeforeTheBodyEnds(String method, int status, boolean chunked)
+            throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        CountDownLatch release = new CountDownLatch(1);
+        server.createContext(
+                "/",
+                exchange -> {
+                    try {
+                        exchange.getRequestBody().readAllBytes();
+                        if (!method.equals(exchange.getRequestMethod())) {
+                            byte[] reply = "{\"taskUid\":42}".getBytes(StandardCharsets.UTF_8);
+                            exchange.sendResponseHeaders(202, reply.length);
+                            exchange.getResponseBody().write(reply);
+                            return;
+                        }
+                        exchange.sendResponseHeaders(status, chunked ? 0 : 65537);
+                        if (chunked) {
+                            exchange.getResponseBody().write(new byte[65537]);
+                            exchange.getResponseBody().flush();
+                        }
+                        // A bounded consumer must fail before the peer finishes the response.
+                        release.await(10, TimeUnit.SECONDS);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    } finally {
+                        exchange.close();
+                    }
+                });
+        server.start();
+        MeilisearchSinkWriter writer = writer(server.getAddress().getPort(), 64);
+        try {
+            writer.write(row("a"));
+            IOException error = assertThrows(IOException.class, writer::prepareCommit);
+            assertEquals("Meilisearch response exceeds 65536 bytes", error.getMessage());
+            assertEquals(
+                    "A previous Meilisearch batch failed",
+                    assertThrows(IOException.class, writer::prepareCommit).getMessage());
+        } finally {
+            release.countDown();
+            server.stop(0);
+            writer.close();
+        }
+    }
+
+    @Test
+    void acceptsExactlyTheResponseLimit() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext(
+                "/",
+                exchange -> {
+                    try {
+                        exchange.getRequestBody().readAllBytes();
+                        boolean post = "POST".equals(exchange.getRequestMethod());
+                        String json = post ? "{\"taskUid\":42}" : "{\"status\":\"succeeded\"}";
+                        byte[] body =
+                                (json + " ".repeat(65536 - json.length()))
+                                        .getBytes(StandardCharsets.UTF_8);
+                        exchange.sendResponseHeaders(post ? 202 : 200, post ? body.length : 0);
+                        exchange.getResponseBody().write(body);
+                    } finally {
+                        exchange.close();
+                    }
+                });
+        server.start();
+        MeilisearchSinkWriter writer = writer(server.getAddress().getPort(), 64);
+        try {
+            writer.write(row("a"));
+            writer.prepareCommit();
+        } finally {
+            server.stop(0);
+            writer.close();
         }
     }
 

@@ -39,6 +39,8 @@ import ChangeLog from '../changelog/connector-meilisearch.md';
 
 若加入下一条文档会超出 `max_batch_bytes`，Sink 会先提交当前批次。若单条文档加上方括号就已超出限制，作业将失败。Sink 不会发送该文档，错误信息也不会包含文档内容。
 
+提交文档或轮询任务时，Sink 接收的每个 HTTP 响应体最大为 64 KiB。若超过此限制，当前批次会失败，检查点无法推进。
+
 ## 示例
 
 ```hocon

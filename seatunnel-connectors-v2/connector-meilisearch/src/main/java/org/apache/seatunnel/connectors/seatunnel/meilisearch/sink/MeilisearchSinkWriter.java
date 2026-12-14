@@ -27,6 +27,7 @@ import org.apache.seatunnel.api.table.type.RowKind;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 
+import org.apache.http.ContentTooLongException;
 import org.apache.http.HttpResponse;
 import org.apache.http.client.config.RequestConfig;
 import org.apache.http.client.methods.HttpGet;
@@ -35,6 +36,7 @@ import org.apache.http.client.methods.HttpRequestBase;
 import org.apache.http.impl.nio.client.CloseableHttpAsyncClient;
 import org.apache.http.impl.nio.client.HttpAsyncClients;
 import org.apache.http.impl.nio.reactor.IOReactorConfig;
+import org.apache.http.nio.client.methods.HttpAsyncMethods;
 
 import java.io.IOException;
 import java.net.URI;
@@ -237,7 +239,9 @@ final class MeilisearchSinkWriter implements SinkWriter<SeaTunnelRow, Void, Void
         if (apiKey != null) {
             request.setHeader("Authorization", "Bearer " + apiKey);
         }
-        Future<HttpResponse> call = client.execute(request, null);
+        Future<HttpResponse> call =
+                client.execute(
+                        HttpAsyncMethods.create(request), new BoundedResponseConsumer(), null);
         try {
             HttpResponse response = call.get(remaining(deadline), TimeUnit.NANOSECONDS);
             int status = response.getStatusLine().getStatusCode();
@@ -264,6 +268,12 @@ final class MeilisearchSinkWriter implements SinkWriter<SeaTunnelRow, Void, Void
             call.cancel(true);
             throw new HttpTimeoutException("Meilisearch batch timed out");
         } catch (ExecutionException ex) {
+            if (ex.getCause() instanceof ContentTooLongException) {
+                throw new IOException(
+                        "Meilisearch response exceeds "
+                                + BoundedResponseConsumer.MAX_BYTES
+                                + " bytes");
+            }
             throw new IOException("Meilisearch request failed");
         }
     }
