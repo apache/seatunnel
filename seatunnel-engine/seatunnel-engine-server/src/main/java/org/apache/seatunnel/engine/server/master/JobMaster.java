@@ -870,6 +870,7 @@ public class JobMaster {
                 Stream.concat(
                                 pipeline.getCoordinatorVertexList().stream(),
                                 pipeline.getPhysicalVertexList().stream())
+                        .filter(vertex -> taskGroupNeedsSlot(pipeline, vertex))
                         .collect(Collectors.toList())) {
             TaskGroupLocation location = vertex.getTaskGroupLocation();
             CompletableFuture<SlotProfile> existing = futures.get(location);
@@ -1061,6 +1062,7 @@ public class JobMaster {
         return Stream.concat(
                         subPlan.getCoordinatorVertexList().stream(),
                         subPlan.getPhysicalVertexList().stream())
+                .filter(vertex -> taskGroupNeedsSlot(subPlan, vertex))
                 .map(PhysicalVertex::getTaskGroupLocation)
                 .filter(
                         location -> {
@@ -1068,6 +1070,23 @@ public class JobMaster {
                             return existing == null || existing.isCompletedExceptionally();
                         })
                 .collect(Collectors.toList());
+    }
+
+    /**
+     * Whether this task group of the pipeline still needs a slot. A finished task group of a
+     * RUNNING pipeline is resuming its completed attempt after a master failover: it deploys no
+     * task, so it needs no slot and no future entry — the #13634 rule, mirrored into the
+     * declarative fixed-slot path.
+     *
+     * <p>The gate is the pipeline state rather than the {@code masterFailoverRestore} flag on
+     * purpose: the flag is cleared by the first successful grant of the restore attempt, but the
+     * finished groups keep needing no slot for the whole lifetime of the resumed attempt — later
+     * grant attempts and matcher rounds included. The gate reopens for a restarted pipeline because
+     * its state process resets finished vertices to CREATED before slots are requested again.
+     */
+    private boolean taskGroupNeedsSlot(SubPlan subPlan, PhysicalVertex vertex) {
+        return !PipelineStatus.RUNNING.equals(subPlan.getPipelineState())
+                || vertex.getExecutionState() != ExecutionState.FINISHED;
     }
 
     /**
