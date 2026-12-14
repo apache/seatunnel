@@ -5,6 +5,12 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Zeta SQL: preserve FLOAT results when rounding
+
+`ROUND`, `CEIL`/`CEILING`, `FLOOR`, and `TRUNC`/`TRUNCATE` now return FLOAT values for FLOAT inputs, matching their declared output schema. Previously they returned DOUBLE values while declaring FLOAT, which could cause a `ClassCastException` when a JDBC sink bound the result to a FLOAT column.
+
+No configuration, schema, or checkpoint format changes are required. DOUBLE, integral, and DECIMAL inputs and each function's intermediate floating-point calculations are unchanged. Jobs writing the rounded result to a FLOAT column no longer need an extra cast. Nested expressions now consume the corrected FLOAT result, so their values can differ from those computed with the previous DOUBLE intermediate result. To request a DOUBLE result explicitly, cast the argument before rounding, for example `ROUND(CAST(value AS DOUBLE), 1)`.
+
 ### HTTP Source pagination with empty and multiline responses
 
 - Successful empty responses, including HTTP 200 with no body and HTTP 204, now update pagination even when `enable_multi_lines = false`. Previously, an empty body skipped the pagination state update and could keep the request loop running. An empty response now ends `PageNumber` pagination with an unknown total (`pageing.total_page_size = 0`) and ends `Cursor` pagination because it has no next cursor. A positive `pageing.total_page_size` still makes `PageNumber` continue through empty intermediate pages to the configured final page.

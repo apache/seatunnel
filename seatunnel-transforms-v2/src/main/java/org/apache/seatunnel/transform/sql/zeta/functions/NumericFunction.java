@@ -326,12 +326,21 @@ public class NumericFunction {
                             default:
                                 break l;
                         }
-                        v1 = t.equals("FLOAT") ? (float) d : d;
+                        // Separate assignments prevent float/double conditional promotion.
+                        if (v1 instanceof Float) {
+                            v1 = (float) d;
+                        } else {
+                            v1 = d;
+                        }
                         break c;
                     }
                     BigDecimal bd =
                             BigDecimal.valueOf(v1.doubleValue()).setScale(scale, roundingMode);
-                    v1 = t.equals("FLOAT") ? bd.floatValue() : bd.doubleValue();
+                    if (v1 instanceof Float) {
+                        v1 = bd.floatValue();
+                    } else {
+                        v1 = bd.doubleValue();
+                    }
                     break;
                 }
             default:

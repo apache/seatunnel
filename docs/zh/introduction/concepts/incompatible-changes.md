@@ -4,6 +4,12 @@
 
 ## dev
 
+### Zeta SQL：舍入时保留 FLOAT 结果类型
+
+`ROUND`、`CEIL`/`CEILING`、`FLOOR` 和 `TRUNC`/`TRUNCATE` 现在对 FLOAT 输入返回 FLOAT 值，与其声明的输出 schema 一致。此前它们在声明 FLOAT 的同时返回 DOUBLE 值，可能导致 JDBC Sink 将结果绑定到 FLOAT 列时抛出 `ClassCastException`。
+
+无需修改配置、schema 或 checkpoint 格式。DOUBLE、整数、DECIMAL 输入以及各函数内部的浮点中间计算保持不变。将舍入结果写入 FLOAT 列的作业不再需要额外转换。嵌套表达式现在使用修正后的 FLOAT 结果，数值可能与此前使用 DOUBLE 中间结果时不同。如需显式获得 DOUBLE 结果，请在舍入前转换参数，例如 `ROUND(CAST(value AS DOUBLE), 1)`。
+
 ### HTTP Source 空响应与多行响应的分页
 
 - 成功的空响应（包括无响应体的 HTTP 200 和 HTTP 204）现在也会更新分页状态，即使 `enable_multi_lines = false`。此前空响应体会跳过分页状态更新，可能导致请求循环持续运行。现在，空响应会结束总页数未知（`pageing.total_page_size = 0`）的 `PageNumber` 分页，也会因缺少下一页游标而结束 `Cursor` 分页。配置正数 `pageing.total_page_size` 时，`PageNumber` 仍会越过中间空页，读取至配置的最后一页。
