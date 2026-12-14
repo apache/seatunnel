@@ -118,6 +118,8 @@ curl -X POST http://<master>:8080/stop-job \
 $SEATUNNEL_HOME/bin/seatunnel.sh --config job.conf --restore <job-id>
 ```
 
+For a savepoint-based upgrade of an entire Zeta cluster from one version to another, see [Upgrade SeaTunnel (Zeta)](upgrade.md).
+
 ### Restoring from the latest completed checkpoint
 
 ```bash

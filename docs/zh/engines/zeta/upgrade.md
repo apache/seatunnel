@@ -18,7 +18,7 @@ sidebar_position: 9
 
 ## 升级前准备
 
-1. **阅读不兼容变更。** 阅读当前版本与目标版本之间所有版本的[不兼容变更](../../introduction/concepts/incompatible-changes.md)。对于 3.0.0 升级到 3.1.0，请特别关注运行环境要求、恢复后的运行时指标计数器、`-i` 变量语法、原生 CLI 帮助命令的退出码、REST API 分页参数校验，以及 Helm Chart 中 REST API 的默认值。
+1. **阅读不兼容变更。** 阅读[不兼容变更](../../introduction/concepts/incompatible-changes.md)文档中当前版本与目标版本之间的相关条目。对于 3.0.0 升级到 3.1.0，相关条目列在 `dev` 章节下（该章节汇总了自 3.0.0 以来的变更；文档没有单独的 `3.1.0` 章节）。请特别关注运行环境要求、恢复后的运行时指标计数器、`-i` 变量语法、原生 CLI 帮助命令的退出码、REST API 分页参数校验，以及 Helm Chart 中 REST API 的默认值。
 
 2. **检查每个节点上的 Java 版本。** 3.0.0 基于 Java 8 构建，3.1.0 要求 Java 11 或更高版本。在 Java 8 上运行时，3.1.0 的启动脚本会终止并提示 `Error: SeaTunnel requires Java 11 or newer, but Java 8 was detected.` 请检查自定义的 `jvm_options` 文件，移除 Java 11 已删除的参数，因为 JVM 遇到无法识别的参数会拒绝启动。
 
@@ -78,7 +78,7 @@ sidebar_position: 9
 2. 恢复备份的 Checkpoint 存储目录，使保存点回到升级前的状态。
 3. 使用原来的配置、连接器和 Java 版本启动旧版本。
 4. 使用 `-r <jobId>` 和原来的配置文件恢复作业。
-5. 如果配置了基于文件的 IMap 持久化，也请恢复其备份目录。[不兼容变更](../../introduction/concepts/incompatible-changes.md)中关于基于文件的 IMap 存储的条目指出：新版本写入的持久化 WAL 数据可能无法被旧版本读取。该条目涉及的作业状态类在 3.0.0 中已位于相同的包内，因此预计不会影响此版本组合，但尚未验证。
+5. 如果配置了基于文件的 IMap 持久化，也请恢复其备份目录。当前 `dev` 分支的[不兼容变更](../../introduction/concepts/incompatible-changes.md)文档中包含关于基于文件的 IMap 存储的说明：较新版本写入的持久化 WAL 数据可能无法被旧版本读取。该说明描述的是 3.1.0 之后的变更，不属于本文 3.0.0 → 3.1.0 的升级范围。本文所述回滚路径尚未验证，因此不能据此保证新版本产生的 IMap/WAL 状态可以直接由旧版本恢复。
 
 恢复后的作业已经写入目标端的数据会保留。如果作业曾在新版本上运行过，请考虑重复数据，或对目标端进行核对。
 

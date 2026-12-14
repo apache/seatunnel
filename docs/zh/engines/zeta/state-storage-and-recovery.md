@@ -112,6 +112,8 @@ curl -X POST http://<master>:8080/stop-job \
 $SEATUNNEL_HOME/bin/seatunnel.sh --config job.conf --restore <job-id>
 ```
 
+如需通过 Savepoint 将整个 Zeta 集群从一个版本升级到另一个版本，请参阅[升级 SeaTunnel（Zeta）](upgrade.md)。
+
 ### 从最新成功完成的 Checkpoint 恢复
 
 ```bash
