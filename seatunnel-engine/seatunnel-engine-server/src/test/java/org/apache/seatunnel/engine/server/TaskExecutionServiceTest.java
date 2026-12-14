@@ -34,6 +34,7 @@ import org.apache.seatunnel.engine.server.execution.FixedCallTestTimeTask;
 import org.apache.seatunnel.engine.server.execution.ProgressState;
 import org.apache.seatunnel.engine.server.execution.StopTimeTestTask;
 import org.apache.seatunnel.engine.server.execution.Task;
+import org.apache.seatunnel.engine.server.execution.TaskCallTimer;
 import org.apache.seatunnel.engine.server.execution.TaskDeployState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
@@ -457,6 +458,9 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         TaskExecutionService.CooperativeTaskWorker worker =
                 service
                 .new CooperativeTaskWorker(tasks, service.new RunBusWorkSupplier(executor, tasks));
+        // Stub the timer before starting the worker so the test isolates cancellation.
+        TaskCallTimer timer = Mockito.mock(TaskCallTimer.class);
+        ReflectionUtils.setField(worker, "timer", timer);
         executor.submit(worker);
         try {
             assertTrue(registered.await(10, TimeUnit.SECONDS));
@@ -467,12 +471,14 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             Mockito.verify(firstTask, Mockito.never()).call();
             assertTrue(runningInterrupts.isEmpty());
             assertTrue(readyForSecond.await(5, TimeUnit.SECONDS));
-            tasks.add(new TaskTracker(secondTask, secondTracker));
+            TaskTracker secondTaskTracker = new TaskTracker(secondTask, secondTracker);
+            tasks.add(secondTaskTracker);
             assertTrue(
                     secondStarted.await(5, TimeUnit.SECONDS),
                     "the same worker must be able to start an unrelated task");
             service.cancelTaskGroup(secondLocation);
             assertEquals(CANCELED, secondResult.get(5, TimeUnit.SECONDS).getExecutionState());
+            Mockito.verify(timer).timerStart(secondTaskTracker);
         } finally {
             resumeRegistration.complete(null);
             worker.keep.set(false);

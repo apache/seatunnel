@@ -1403,7 +1403,6 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                         taskTracker.taskGroupExecutionTracker;
                 Long taskId = taskTracker.task.getTaskID();
                 TaskInterrupt taskInterrupt = new TaskInterrupt(workerThread);
-                // Publish the interrupt handle before checking whether the group was cancelled.
                 taskGroupExecutionTracker.runningTaskInterrupts.put(taskId, taskInterrupt);
                 if (taskGroupExecutionTracker.executionCompletedExceptionally()) {
                     taskInterrupt.finish();
@@ -1553,6 +1552,10 @@ public class TaskExecutionService implements DynamicMetricsProvider {
 
         private final AtomicBoolean isCancel = new AtomicBoolean(false);
 
+        /**
+         * Interrupt handles for cooperative invocations. Publish before checking for cancellation
+         * so a concurrent cancellation can find the handle, and retire it when the invocation ends.
+         */
         private final Map<Long, Runnable> runningTaskInterrupts = new ConcurrentHashMap<>();
 
         /** The concrete deployment whose tasks and resources are tracked by this instance. */
