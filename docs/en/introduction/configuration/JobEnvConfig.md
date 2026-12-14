@@ -29,6 +29,26 @@ In `STREAMING` mode, checkpoints is required, if you do not set it, it will be o
 
 The timeout (in milliseconds) for a checkpoint. If the checkpoint is not completed before the timeout, the job will fail. In Zeta, the default value is 30000 milliseconds.
 
+### min-pause
+
+The minimum pause (in milliseconds) between two consecutive checkpoints. When the previous checkpoint completes, the next one is not triggered before this pause has elapsed, even if `checkpoint.interval` is shorter. Set to `-1` (default) to disable the minimum pause. Only works in the Zeta engine. This is the job-level counterpart of `min-pause` under `seatunnel.engine.checkpoint` in `seatunnel.yaml`.
+
+### checkpoint.retain-after-job-cancelled
+
+Whether to retain completed checkpoint data after this job is cancelled, so the job can be restored from it later. If configured, this job-level option overrides the cluster default `retain-after-job-cancelled` (in `seatunnel.yaml` under `seatunnel.engine.checkpoint`). Only works in the Zeta engine. See [State Storage and Recovery](../../engines/zeta/state-storage-and-recovery.md) for the cluster-level default and restore behavior.
+
+### metalake_enabled
+
+Turn on metadata lake, default `false`. When enabled, the engine fetches data source credentials stored in the metadata lake and replaces `${}` placeholders in the job config at runtime. See [METALAKE](./metalake.md).
+
+### metalake_type
+
+The metadata lake type, for example `gravitino` (default). Only takes effect when `metalake_enabled` is `true`.
+
+### metalake_url
+
+The HTTP path of the metadata lake, for example `http://localhost:8090/api/metalakes/laowang_test/catalogs/`. Required when `metalake_enabled` is `true`.
+
 ### parallelism
 
 This parameter configures the parallelism of source and sink.
@@ -62,6 +82,10 @@ you can set it to `CLIENT`. Please use `CLUSTER` mode as much as possible, becau
 Interval (ms) at which the engine injects a `FlushSignal` into the pipeline to drive a flush at the Sink. `0` or unset (default) means disabled. Only works in the Zeta engine.
 
 Values below 100ms are not recommended — excessive signals consume pipeline queue capacity, crowding out normal data records, and trigger empty flushes when no data has been buffered yet, increasing Sink I/O overhead.
+
+### tag_filter
+
+A map of worker tags that restricts which Zeta workers the job's tasks can be scheduled on, for example `tag_filter = { region = "us-west", env = "prod" }`. A worker matches only when, for every configured key, its registered tag attribute exists and has exactly the same value. When no worker matches, resource application fails with `NoEnoughResourceException`. Unset (default) means every registered worker is eligible. Only works in the Zeta engine. See [Resource Isolation](../../engines/zeta/resource-isolation.md) for how to tag workers and combine this option with the cluster tag strategy.
 
 ## Flink Engine Parameter
 
