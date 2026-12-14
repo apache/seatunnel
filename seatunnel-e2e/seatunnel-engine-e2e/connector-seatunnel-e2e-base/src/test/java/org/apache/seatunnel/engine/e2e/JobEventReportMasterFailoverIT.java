@@ -230,9 +230,12 @@ public class JobEventReportMasterFailoverIT {
 
         // Phase 1: the first generation reports the lifecycle of the running job. No restore has
         // happened yet, so the initial deployment of the two readers and one enumerator is the
-        // whole event set of the streaming job so far.
-        awaitEventCount(streamJobId, "LIFECYCLE_READER_OPEN", READER_PARALLELISM);
-        awaitEventCount(streamJobId, "LIFECYCLE_ENUMERATOR_OPEN", 1);
+        // minimum event set of the streaming job so far. The streaming fixture allows task
+        // retries, so a spontaneous failure-and-restore inside this healthy window can re-open
+        // the readers before the failover and push the counts past the deployment totals; the
+        // exact-duplicate detection stays pinned by the batch totals of phase 3.
+        awaitEventCount(streamJobId, "LIFECYCLE_READER_OPEN", READER_PARALLELISM, true);
+        awaitEventCount(streamJobId, "LIFECYCLE_ENUMERATOR_OPEN", 1, true);
 
         // Phase 2: the master that owns the reporting pipeline is shut down. The surviving member
         // must elect itself, restore the job from its checkpoint, and rebuild the event processor
@@ -344,23 +347,46 @@ public class JobEventReportMasterFailoverIT {
      * job, so a regression that duplicates or drops events fails instead of hanging silently.
      */
     private void awaitEventCount(String jobId, String eventType, int expected) {
+        awaitEventCount(jobId, eventType, expected, false);
+    }
+
+    /**
+     * Awaits the exact or at-least count of one event type for one job. The at-least form is for a
+     * running streaming job whose task restore can legitimately re-open readers beyond the initial
+     * deployment; the exact form stays for the deterministic totals of a finished batch job, where
+     * it also guards against duplicated events.
+     */
+    private void awaitEventCount(String jobId, String eventType, int expected, boolean atLeast) {
         Awaitility.await()
                 .atMost(EVENT_DELIVERY_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .pollInterval(1, TimeUnit.SECONDS)
                 .untilAsserted(
                         () -> {
                             long count = eventCollector.count(eventType, jobId);
-                            Assertions.assertEquals(
-                                    expected,
-                                    count,
-                                    "Expected "
-                                            + expected
-                                            + " "
-                                            + eventType
-                                            + " events for job "
-                                            + jobId
-                                            + ", received: "
-                                            + eventCollector.describe());
+                            if (atLeast) {
+                                Assertions.assertTrue(
+                                        count >= expected,
+                                        "Expected at least "
+                                                + expected
+                                                + " "
+                                                + eventType
+                                                + " events for job "
+                                                + jobId
+                                                + ", received: "
+                                                + eventCollector.describe());
+                            } else {
+                                Assertions.assertEquals(
+                                        expected,
+                                        count,
+                                        "Expected "
+                                                + expected
+                                                + " "
+                                                + eventType
+                                                + " events for job "
+                                                + jobId
+                                                + ", received: "
+                                                + eventCollector.describe());
+                            }
                         });
     }
 
