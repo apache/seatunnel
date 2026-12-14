@@ -5,6 +5,19 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### HTTP Source pagination with empty and multiline responses
+
+- Successful empty responses, including HTTP 200 with no body and HTTP 204, now update pagination even when `enable_multi_lines = false`. Previously, an empty body skipped the pagination state update and could keep the request loop running. An empty response now ends `PageNumber` pagination with an unknown total (`pageing.total_page_size = 0`) and ends `Cursor` pagination because it has no next cursor. A positive `pageing.total_page_size` still makes `PageNumber` continue through empty intermediate pages to the configured final page.
+- With `enable_multi_lines = true`, pagination now advances once per complete response. Unknown-total `PageNumber` pagination compares `pageing.batch_size` with the number of rows emitted from the whole response after field extraction, so a full page continues and a short or empty page stops. Cursor pagination uses the last nonblank line's cursor and stops when it is missing, empty or equal to the request cursor. Previously, updating progress per line could stop pagination prematurely. Non-multiline, non-empty responses retain the existing JSON-size calculation.
+- For APIs that return empty intermediate pages, configure a known positive `pageing.total_page_size` in `PageNumber` mode. For unknown-total or cursor pagination, adjust the API to return a non-empty page while more data is available, including a usable next cursor for `Cursor` mode. For multiline responses, set `pageing.batch_size` to the expected number of emitted rows per full response, including rows expanded by field extraction, and ensure the final nonblank line carries the next cursor when using `Cursor` mode.
+
+### File connectors: ORC ZSTD output requires compatible readers
+
+- **Affected component**: `connector-file-base` and file connectors using its ORC reader/writer.
+- **Description**: Upgrade `orc-core:nohive` from 1.5.6 to 1.8.7, accept ZSTD in the shared ORC sink configuration rule, and map ZSTD to ORC `CompressionKind.ZSTD`. ZSTD-compressed ORC files can be read, and ORC output configured with `compress_codec = "zstd"` is actually ZSTD-compressed instead of mapping to NONE. Previously, file factories rejected ORC/ZSTD during validation, while paths bypassing that rule could silently write uncompressed output.
+- **Impact**: Newly generated ZSTD files require readers supporting ORC ZSTD. Retaining ORC file version 0.12 does not provide codec support to older readers. Existing files are not rewritten, and the default compression remains NONE.
+- **Migration Guide**: Verify or upgrade downstream readers before enabling ORC ZSTD. During a staged upgrade, explicitly retain a mutually supported codec such as SNAPPY or ZLIB. (#13084)
+
 ### HBase sink: DELETE rows remove mapped data
 
 `DELETE` rows now remove all cell versions up to the mutation timestamp in the column families
@@ -56,6 +69,37 @@ for connector requirements and the restrictions on shared physical destinations.
   - **Impact**: An endpoint that rejected the old body with an error now accepts it. A receiver written for the old body, which decodes each element as a JSON string, now receives objects and has to be changed.
   - **Migration Guide**: No configuration change is needed. If a receiver decodes each array element from a string, change it to use the element directly.
 
+### Cassandra: a NULL cell stays NULL
+
+- **Affected jobs**: jobs that read NULL cells with the Cassandra source or write NULL values with
+  the Cassandra sink.
+- **Behavior change**: the source used to read a NULL `tinyint`, `smallint`, `int`, `bigint`,
+  `float`, `double` or `boolean` as `0` or `false`, and a NULL `list`, `set` or `map` as empty. A
+  NULL `decimal`, `varint`, `uuid`, `timeuuid`, `inet` or `blob` failed the job. The source now emits
+  NULL for all of them. The sink now writes a NULL value as NULL, which replaces any value the target
+  row already has in that column. It used to fail the job for most types and to write a NULL `inet` as
+  `127.0.0.1`. A NULL in a primary key column now fails the job with the table and column name. For a
+  `text`, `ascii`, `time` or `date` key this replaces a job that succeeded while losing rows. To do
+  this, the sink reads the primary key of the target table from the driver schema metadata when it
+  starts, and fails if it cannot read it.
+- **Migration**: no configuration change is required. Transforms, sinks and queries that relied on
+  `0`, `false` or an empty collection for a NULL cell must handle NULL, and a target column declared
+  `NOT NULL` will now reject these rows. Filter out rows with a NULL key before the Cassandra sink.
+
+### Cassandra sink: a row that cannot be written fails the job
+
+- **Affected jobs**: jobs with the Cassandra sink, with either value of `async_write`.
+- **Behavior change**: with `async_write = true`, the default, a write that Cassandra rejected or
+  that timed out was only logged, and the job finished without the row. With `async_write = false`,
+  the rows buffered for the next batch were sent only after the next checkpoint had completed, so a
+  failure there made the job restore from that checkpoint and skip those rows. Now the sink writes
+  the buffered rows and waits for the writes in flight at every checkpoint, after `batch_size` rows
+  and when it closes, and a row that cannot be written fails the job with error `CASSANDRA-07`,
+  the table name and the error of Cassandra.
+- **Migration**: no configuration change is required. A job that finished while losing rows now
+  fails; fix the rows or the table that Cassandra rejects, for example values above its mutation
+  size limit. A restored job may write the rows since the last checkpoint again.
+
 ### Doris source: `case_sensitive = false` now lowercases a single-table `database`/`table`
 
 - **Behavior change: a single-table Doris source configured with `case_sensitive = false` resolves the `database` and `table` names in lowercase**
@@ -70,12 +114,36 @@ for connector requirements and the restrictions on shared physical destinations.
   - **Impact**: A dataset created by this version has an `int64` column where an earlier version created `int32`. A dataset that already exists keeps its column types, because the sink writes to the schema it finds, so its `int32` column still wraps large values.
   - **Migration Guide**: No configuration change is needed. If a consumer expects `int32` for these columns, update it to read `int64`. To store large values in a dataset created by an earlier version, recreate the dataset and write the rows again from the source.
 
+### Databend: BINARY and VARBINARY columns are read and written as bytes
+
+- **Behavior change: a Databend `BINARY` or `VARBINARY` column is `BYTES` in the job, and the sink writes a `BYTES` value as its bytes**
+  - **Description**: `DatabendCatalog` mapped `BINARY` and `VARBINARY` columns to `TINYINT`, while the source passed on the hex text that databend-jdbc 0.3.7 returns for them, such as `00FF10`. The column is now `BYTES`, and the source decodes that text into the bytes. The sink bound a `BYTES` value with `setObject`, which the driver sends as the raw bytes and a `BINARY` column then parses as hex: the insert failed with `Illegal hex string` unless the bytes happened to be an even number of hex digits, and then they were stored as other bytes (the four bytes of the text `CAFE` became the two bytes `CA FE`). The sink now writes the hex text of the value.
+  - **Impact**: A job that reads a Databend `BINARY` or `VARBINARY` column now emits `byte[]` values instead of hex strings in a `TINYINT` field. A sink table that SeaTunnel creates from such a source through `schema_save_mode` gets a bytes column, such as `VARBINARY` in Databend, instead of a `TINYINT` column. The sink writes an empty byte array as `NULL`, because the driver's batch insert loads an empty value as `NULL`. CDC mode is not changed. When the server setting `binary_output_format` is not `hex`, a job that reads such a column now stops with an error before reading any row. Outside CDC mode, a sink job that writes `BYTES` values with a `binary_format` other than `hex` in its `url` now stops when it starts.
+  - **Migration Guide**: No configuration change is needed while the server setting `binary_output_format` is `hex`, the default. If the job stops because it is another value, add `session_settings=binary_output_format=hex` to the `url`. If a sink job stops because of `binary_format`, remove it from the `url` or set it to `hex`. If a downstream step expected the hex text, convert the bytes explicitly. A sink table that an earlier run already created with a `TINYINT` column keeps that type. Rows that an earlier version wrote from bytes that were hex digits hold other bytes; write them again from the source.
+
 ### Databend source: a DECIMAL column is read as DECIMAL instead of STRING
 
 - **Behavior change: a Databend `DECIMAL(p, s)` column reaches the job as `DECIMAL(p, s)`**
   - **Description**: The Databend source takes every column type from `DatabendCatalog`. The catalog compared the type name the driver reports, such as `decimal(10, 2)`, with the bare name `DECIMAL`, so every decimal column fell back to `STRING` and its values were read as text. It now maps the column to `DECIMAL` with the column's own precision and scale. On a worker whose default locale is Turkish or Azerbaijani, `TINYINT`, `SMALLINT`, `INT`, `BIGINT`, `TIMESTAMP` and `BINARY` columns also fell back to `STRING`; they now get their mapped types there too.
   - **Impact**: A job that reads a Databend `DECIMAL` column now emits decimal values. A sink table that SeaTunnel creates through `schema_save_mode` gets a decimal column instead of a string column, and a transform or sink that expected a string now receives a decimal.
   - **Migration Guide**: No configuration change is needed. If a downstream step needs text, convert the column explicitly, for example `CAST(price AS STRING)` in the SQL transform. A sink table that an earlier run already created with a string column keeps that type.
+
+### Databend Sink: the latest CDC event of a key is applied
+
+- **Affected jobs**: Databend sinks in CDC mode (`conflict_key` set).
+- **Behavior change**: an INSERT event for a key that already exists in the target table was ignored,
+  so the row kept its old values. It now overwrites the row, the same as an update event. This
+  includes a re-insert after a DELETE that `enable_delete = false` dropped, and a snapshot that runs
+  again over an existing table. When events of one key from one writer reach the same merge, the latest
+  now wins. Before, events within the same millisecond could leave an older value in the row, or
+  remove a row that had been inserted again. The merge orders the events by `add_time`, which the
+  writer takes from its clock in the local time zone of the JVM. When daylight saving time ends, the
+  local times of one hour repeat, so in that hour an event can still lose to an older event of the
+  same key in the same merge. This limit is not new; a JVM time zone without daylight saving time,
+  such as UTC, does not have it. Events of one key from different writers are ordered only by the
+  clocks of their workers.
+- **Migration**: no configuration change is required. Jobs that relied on an INSERT leaving an
+  existing row unchanged need to filter those events before the sink.
 
 ### JDBC source: a nullable key column is no longer chosen as the split key
 
@@ -99,6 +167,25 @@ for connector requirements and the restrictions on shared physical destinations.
 - **Migration**: no configuration or checkpoint-format migration is required. Affected jobs may
   restart instead of retrying a batch locally or continuing after a row error. Auto-commit connections,
   jobs without checkpointing, and XA writers retain their existing behavior.
+
+### JDBC Sink: row-level errors route only the failing rows of a batch
+
+- **Affected jobs**: non-XA JDBC sinks with `sink_error_handler` (or the global `error_handler`) and a
+  manual-commit connection (`auto_commit = false`, or Oracle, which always uses manual commit), when
+  the JDBC driver supports savepoints or checkpointing is disabled.
+- **Behavior change**: when a batch fails with a row-level error (SQLState class `22` or `23`), the
+  sink rolls the batch back and writes its rows again one by one. Only the rows that fail on their own
+  reach the error handler; the other rows of the batch are written to the target table. Previously
+  every row of the failed batch was handed to the error handler and none of them was written. With
+  checkpointing, a rollback to the latest savepoint now succeeds after two or more flushed batches;
+  previously it could fail with "no such savepoint" (for example in SQLite and PostgreSQL), and the
+  row error failed the job. In a multi-table sink, the tables that share a connection now also share
+  this savepoint, so a row error is still handled after another table moved the savepoint or
+  committed the transaction, and the rollback no longer discards a batch that another table flushed.
+- **Migration**: no configuration change is required. Error tables and logs now hold only the failing
+  rows, so a process that backfilled the valid rows of a failed batch from the error table no longer
+  needs to. Auto-commit connections, drivers without savepoint support while checkpointing is enabled,
+  single-row batches, and jobs without an error handler keep their existing behavior.
 
 ### GraphQL connector: a response with GraphQL errors fails the job
 
@@ -247,6 +334,12 @@ protocol still uses `234`; its wrapper scripts continue to translate help to exi
 - **Impact**: On the next job start or restore, snapshots and auto-created sink tables no longer include unpublished non-key columns. Existing sinks and downstream consumers that expect them may need schema or mapping changes; previously, streamed updates could write NULL into those columns or fail on a schema mismatch. If a required primary key column is unpublished, including in an INSERT-only publication, startup now fails instead of retaining the column and streaming NULL keys.
 - **Migration Guide**: Check the publication and downstream schema before upgrading. On PostgreSQL 18, a publication with `publish_generated_columns = stored` can retain stored generated columns; virtual generated columns remain unpublished. For a column-list publication, include every required primary key column (including configured `table-names-config.primaryKeys`) and all other required columns. PostgreSQL also requires replica identity columns when publishing UPDATE/DELETE. Update sink schemas and downstream mappings to omit other unpublished columns; publications without an explicit column list still follow the generated-column rules.
 
+### PostgreSQL CDC: ADD COLUMN of user-defined enum and range types
+
+- **Behavior change**: With `decoding.plugin.name = "pgoutput"` and schema changes enabled, an added column of a user-defined enum, range or multirange type carries the type name from `format_type(oid, NULL)`: quoted when needed and schema-qualified when the type's schema is not on the source connection's `search_path`. Previously the bare `pg_type.typname` was sent downstream.
+- **Impact**: A PostgreSQL JDBC sink now runs, for example, `ALTER TABLE ... ADD c inv.mood` instead of `ADD c mood`. A job whose sink resolved the bare name to a same-named type in another schema now fails in the sink. If the column type names cannot be read from the source `pg_type`, the job fails with `POSTGRES-05`.
+- **Migration Guide**: Before upgrading, create each user-defined type used by added columns in the sink database under the same schema as on the source.
+
 ### Markdown file source `child_ids` array
 
 The Markdown file source now declares `child_ids` as `ARRAY<STRING>` and emits a `String[]` for every row. Previously, it declared `STRING`, emitted comma-separated IDs for parents, and used `null` for leaves. Update downstream schemas and consumers to read an array; leaves now contain an empty array. The element IDs, types, page numbers, and position indexes retain their existing formats.
@@ -393,6 +486,22 @@ The Zeta SQL ARRAY function now declares TINYINT elements as `ARRAY<TINYINT>`, m
     put it first instead, as in `COALESCE(decimal_col, bigint_col)`. Reordering is not a drop-in
     change though: it also changes which argument wins when both are non-null.
 
+### DuckDB timestamp source values
+
+DuckDB `TIMESTAMP_S`, `TIMESTAMP_MS` and `TIMESTAMP_NS` source values now map to SeaTunnel `TIMESTAMP` instead of falling back to `STRING`. All four DuckDB timestamp types report their native fractional-second precision (`TIMESTAMP` 6, `TIMESTAMP_S` 0, `TIMESTAMP_MS` 3, `TIMESTAMP_NS` 9). MySQL automatic DDL uses this precision up to its 6-digit limit, so a `TIMESTAMP_NS` source column becomes `DATETIME(6)` and cannot retain all 9 source digits. Review downstream schemas and remove any time-zone compensation previously applied to these values.
+
+When the DuckDB sink creates a table, SeaTunnel `TIMESTAMP` columns with scales 0, 3, 6 and 9 become `TIMESTAMP_S`, `TIMESTAMP_MS`, `TIMESTAMP` and `TIMESTAMP_NS`, respectively. Intermediate positive scales use the next wider native precision; an unspecified scale retains the default `TIMESTAMP` mapping. An explicit scale 0 means whole seconds: automatic DDL now creates `TIMESTAMP_S` where it previously created a microsecond `TIMESTAMP`. Existing target tables are not migrated; check the declared source scale and target type before relying on fractional seconds.
+
+The writer binds local `TIMESTAMP` values as timestamp text, preserving the wall clock of `LocalDateTime` and every fractional digit the target column supports. This avoids the tested DuckDB JDBC driver (1.3.1.0) shifting DST-gap values and Gregorian-cutover dates through its typed timestamp binding, or dropping sub-microsecond digits. SQL `NULL` remains `NULL`; other data types retain their existing JDBC binding.
+
+A standard DuckDB `TIMESTAMP` source now reports scale 6. Generated DDL can therefore explicitly declare fractional precision, such as MySQL `DATETIME(6)`, PostgreSQL `timestamp(6)`, SQL Server `DATETIME2(6)` and Oracle `TIMESTAMP(6)`, where it previously relied on the target default. For scale 0, the current MySQL, PostgreSQL, SQL Server and Oracle converters omit the precision; this is their mapping policy, not a restriction of those databases. Existing target tables are not resized automatically; review generated DDL and existing column definitions during upgrade.
+
+Standard `TIMESTAMP` values are read as `LocalDateTime`, avoiding JVM time-zone and Gregorian-cutover normalization. With SeaTunnel's tested DuckDB JDBC version (1.3.1.0), the three aliases reconcile UTC-calendar and plain timestamp reads across DST boundaries, preferring the UTC value only when it falls in a spring-forward gap in the JVM default zone. Earlier alias values before 1970-01-01 retain the previous timestamp-getter behavior: a pre-epoch wall clock inside a spring-forward gap of the JVM default zone is still moved forward by the transition and pre-cutover dates still come back shifted. Reconciling those pre-epoch values is deferred and is not covered by the writer change above, which affects writes only. This applies to `table_path`, `table_list` and `query` reads. Errors reading a standard `TIMESTAMP` are reported instead of silently switching to a lossy fallback.
+
+Historical alias dates, pre-1970 fractional-second values and `infinity` remain subject to driver limitations. The typed path does not make these edge cases lossless. In the tested driver, `getString` renders a `java.sql.Timestamp`, so reading text and parsing it does not recover the original value.
+
+If you project a timestamp as a string in the source query and keep it a `STRING` downstream, validate that conversion on your DuckDB version first. With the tested engine v1.3.1, `CAST(TIMESTAMP_NS AS VARCHAR)` can emit NUL bytes in place of leading fractional zeros; for example, `2024-06-15 12:34:56.000000001` produces six NUL bytes before `001`. Do not assume this cast is lossless.
+
 ### DuckDB BIT and ENUM automatic DDL
 
 - Scalar `BIT` and `ENUM` columns with no catalog length now retain an unspecified STRING length
@@ -428,6 +537,26 @@ The Zeta SQL ARRAY function now declares TINYINT elements as `ARRAY<TINYINT>`, m
     API v1 is genuinely required, set `rest-api.enabled: true` in a custom ConfigMap
     (`existingConfigMap`) and restrict the member port (5801) with a `NetworkPolicy`. Restart the pods
     after upgrading so the new configuration is applied.
+
+### Job Event HTTP Reporting
+
+- **Behavior change: HTTP redirects are not followed**
+  - **Affected component**: Zeta job event HTTP reporting (`JobEventHttpReportHandler`).
+  - **Description**: Redirect responses are treated as unsuccessful deliveries instead of forwarding
+    the request to another endpoint. This prevents configured headers from being forwarded and
+    prevents redirects from changing the event POST into a GET.
+  - **Migration Guide**: Configure the final event-report URL directly, using an endpoint that
+    accepts the POST and returns a successful 2xx response. Configuration keys are unchanged.
+
+- **Behavior change: HTTPS event reporting requires TLS 1.2 or newer**
+  - **Affected component**: Zeta job event HTTP reporting (`JobEventHttpReportHandler`).
+  - **Description**: The upgraded HTTP client keeps its stronger default TLS policy, offering
+    TLS 1.2 and TLS 1.3 instead of the previous client's TLS 1.0/1.1 compatibility. Endpoints
+    that only support TLS 1.0 or TLS 1.1 can no longer receive HTTPS event reports. Plain HTTP
+    endpoints are unaffected by this TLS change.
+  - **Migration Guide**: Upgrade the HTTPS collector or gateway to support TLS 1.2 or TLS 1.3
+    with a protocol and cipher suite supported by the SeaTunnel JVM. Do not rely on legacy
+    TLS fallback; configuration keys are unchanged.
 
 ### JsonPath Transform
 
@@ -716,6 +845,16 @@ or state format migration is required.
     of the exact text.
 
 ### Dependency Upgrades
+
+### HTTP binary chunk size validation
+
+For `Http` sources with `format = binary`, `binary_chunk_size` must be between
+`1` and `2147483647` bytes. Previously, nonpositive or overflowing values could
+be accepted and fail during reading or silently emit no data. They now fail
+initialization. Replace such values with a positive size that fits the worker
+heap, or remove the option to use the unchanged 10 MiB default. This does not
+change text/JSON sources or the buffered binary collector API.
+
 
 ## 3.0.0
 
