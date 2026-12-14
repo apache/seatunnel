@@ -84,10 +84,13 @@ class Relay(BaseHTTPRequestHandler):
             uid = task["taskUid"]
             tasks[uid] = index
             state["posts"].append([uid, json.loads(payload)[0]["rev"]])
+            if len(state["posts"]) == 1 and index == "ordered":
+                # Slow first submission must not move the failure into the first checkpoint.
+                time.sleep(2)
             if len(state["posts"]) == 4 and index in ("ordered", "competing", "lost"):
                 state["fault"] = uid
                 if index == "lost":
-                    time.sleep(5)
+                    time.sleep(15)
         self.reply(status, task)
 
     def do_GET(self):
@@ -109,7 +112,7 @@ class Relay(BaseHTTPRequestHandler):
         if task.get("status") == "succeeded" and index in ("ordered", "competing", "lost"):
             state["seen"].append([uid, revision(index, key)])
         if index in ("ordered", "competing") and uid == state.get("fault"):
-            time.sleep(5)
+            time.sleep(15)
         self.reply(status, task)
 
 

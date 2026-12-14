@@ -20,29 +20,42 @@ package org.apache.seatunnel.e2e.connector.meilisearch;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
 
+import org.apache.seatunnel.api.table.factory.Factory;
+import org.apache.seatunnel.connectors.seatunnel.fake.source.FakeSource;
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
+import org.apache.seatunnel.e2e.common.container.AbstractTestContainer;
 import org.apache.seatunnel.e2e.common.container.EngineType;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
 import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
+import org.apache.seatunnel.e2e.common.util.ContainerUtil;
+import org.apache.seatunnel.e2e.common.util.DependencyJar;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.TestTemplate;
+import org.junit.jupiter.api.io.TempDir;
 import org.testcontainers.containers.Container;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.utility.MountableFile;
 
+import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.FileSystem;
+import java.nio.file.FileSystems;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -61,6 +74,8 @@ class MeilisearchIT extends TestSuiteBase implements TestResource {
     private final HttpClient client = HttpClient.newHttpClient();
     private GenericContainer<?> meili;
     private GenericContainer<?> relay;
+
+    @TempDir Path tempDir;
 
     @BeforeAll
     @Override
@@ -148,9 +163,7 @@ class MeilisearchIT extends TestSuiteBase implements TestResource {
     private void checkRecovery(TestContainer engine, String index) throws Exception {
         createIndex(index);
         String previousLogs = engine.getServerLogs();
-        Container.ExecResult result =
-                engine.executeJob(
-                        "/meilisearch/replay.conf", Collections.singletonList("index=" + index));
+        Container.ExecResult result = runReplay(engine, index);
         assertEquals(0, result.getExitCode());
         String serverLogs = engine.getServerLogs();
         String logs =
@@ -192,6 +205,48 @@ class MeilisearchIT extends TestSuiteBase implements TestResource {
                                 : "Timed out waiting for Meilisearch task "
                                         + observed.get("fault")));
         assertRedacted(logs);
+    }
+
+    private Container.ExecResult runReplay(TestContainer engine, String index) throws Exception {
+        // Keep the checkpoint gate in the fixture, using the same generator and split state
+        // as FakeSource. Register it only for this job and restore the shared engine's mapping.
+        Path jobDir = Files.createDirectory(tempDir.resolve(index));
+        Path jar = jobDir.resolve("meili-replay.jar");
+        Files.copy(DependencyJar.of(FakeSource.class).path(), jar);
+        try (FileSystem fs = FileSystems.newFileSystem(jar, (ClassLoader) null)) {
+            for (Class<?> type :
+                    List.of(
+                            ReplaySource.class,
+                            ReplaySource.Factory.class,
+                            ReplaySource.Reader.class)) {
+                String resource = "/" + type.getName().replace('.', '/') + ".class";
+                Path entry = fs.getPath(resource);
+                Files.createDirectories(entry.getParent());
+                try (InputStream input = type.getResourceAsStream(resource)) {
+                    Files.copy(input, entry);
+                }
+            }
+            Files.writeString(
+                    fs.getPath("/META-INF/services/" + Factory.class.getName()),
+                    ReplaySource.Factory.class.getName() + "\n");
+        }
+        String connectors = AbstractTestContainer.SEATUNNEL_HOME + "connectors/";
+        engine.copyAbsolutePathToContainer(jar.toString(), connectors + jar.getFileName());
+        Path original = Path.of(ContainerUtil.PROJECT_ROOT_PATH, ContainerUtil.PLUGIN_MAPPING_FILE);
+        Path mapping = jobDir.resolve(ContainerUtil.PLUGIN_MAPPING_FILE);
+        Files.copy(original, mapping);
+        Files.writeString(
+                mapping,
+                "\nseatunnel.source.MeiliReplay = meili-replay\n",
+                StandardOpenOption.APPEND);
+        String target = connectors + ContainerUtil.PLUGIN_MAPPING_FILE;
+        try {
+            engine.copyAbsolutePathToContainer(mapping.toString(), target);
+            return engine.executeJob(
+                    "/meilisearch/replay.conf", Collections.singletonList("index=" + index));
+        } finally {
+            engine.copyAbsolutePathToContainer(original.toString(), target);
+        }
     }
 
     private String output(TestContainer engine, Container.ExecResult result) {
