@@ -18,14 +18,14 @@ Whether a savepoint can be restored depends on the connectors a job uses. Read t
 
 ## Before You Upgrade
 
-1. **Read the incompatible changes** for every version between your current version and the target, in [Incompatible Changes](../../introduction/concepts/incompatible-changes.md). For 3.0.0 to 3.1.0, pay particular attention to the entries on runtime requirements, runtime metric counters after a restore, the `-i` variable syntax, the native CLI help exit code, REST API pagination validation, and the Helm chart REST API default.
+1. **Read the incompatible changes** for every version between your current version and the target, in [Incompatible Changes](../../introduction/concepts/incompatible-changes.md). For 3.0.0 to 3.1.0, pay particular attention to the entries on runtime requirements, runtime metric counters after a restore, the `-i` variab
+le syntax, the native CLI help exit code, REST API pagination validation, and the Helm chart REST API default.
 
 2. **Check the Java version on every node.** 3.0.0 is built for Java 8, and 3.1.0 requires Java 11 or newer. On Java 8, the 3.1.0 start scripts stop with `Error: SeaTunnel requires Java 11 or newer, but Java 8 was detected.` Review any custom `jvm_options` files for flags that Java 11 removed, because the JVM refuses to start on an unknown flag.
 
 3. **Record the running jobs**: their job IDs and the configuration files used to submit them. Restoring a job needs the same job ID and its configuration file. See [User Command](user-command.md) for listing jobs.
 
-4. **Back up** the `config` directory, the connector jars you installed, and the checkpoint storage directory. See [Checkpoint Storage](checkpoint-storage.md) and [State Storage and Recovery](state-storage-and-recovery.md) for where each kind of state is stored.
-If you persist the IMap with a file-based MapStore (configured in `hazelcast.yaml`), back up that directory as well.
+4. **Back up** the `config` directory, the connector jars you installed, and the checkpoint storage directory. See [Checkpoint Storage](checkpoint-storage.md) and [State Storage and Recovery](state-storage-and-recovery.md) for where each kind of state is stored. If you persist the IMap with a file-based MapStore (configured in `hazelcast.yaml`), back up that directory as well.
 
 5. **Prepare the new package in a separate directory.** Do not overwrite the running installation, so that you can roll back.
 
@@ -70,7 +70,7 @@ Batch jobs are not covered by this procedure. Let them finish before you stop th
 ## Roll Back
 
 :::caution Warning
-The steps in this section were not tested. They follow from how savepoints and installations work. Try them in a test environment before you rely on them.
+The steps in this section are unverified. They follow from how savepoints and installations work. Try them in a test environment before you rely on them.
 :::
 
 Keep the old installation directory and the backup of the checkpoint storage until you are sure the upgrade succeeded.
@@ -79,11 +79,22 @@ Keep the old installation directory and the backup of the checkpoint storage unt
 2. Restore the backed-up checkpoint storage directory, so that the savepoints are in the state they had before the upgrade.
 3. Start the old installation with its original configuration and connectors, on its original Java version.
 4. Restore the jobs with `-r <jobId>` and the original configuration files.
-5. If you configured file-based IMap persistence, restore its backed-up directory too. The [Incompatible Changes](../../introduction/concepts/incompatible-changes.md) entry on file-based IMap storage says that persisted WAL data written by a newer version may not be readable by older releases, so a downgrade can require deleting or rewriting that data. Whether this affects your version pair was not tested.
+5. If you configured file-based IMap persistence, restore its backed-up directory too. The [Incompatible Changes](../../introduction/concepts/incompatible-changes.md) entry on file-based IMap storage notes that persisted WAL data written by a newer version may not be readable by older releases. The job status classes that entry is about already live in the same package in 3.0.0, so it is not expected to affect this version pair, but this is unverified.
 
 Data that a restored job already wrote to the target stays there. Plan for duplicates or reconcile the target if jobs ran on the new version.
 
 ## Evidence and Limitations
+
+The tests behind this guide used the following environment:
+
+- **Packages:** `apache-seatunnel-3.0.0-bin.tar.gz` (SHA-512 `2825b9ef0708dcbb3c2cab238b8ed39b41fce0eb4d01582c026c57cec8cef9b047875c38ea5a03b6483737213cd49f8c6130f59c2ad6b689669ccb10cd5356e6`) and `apache-seatunnel-3.1.0-bin.tar.gz` (SHA-512 `ca855b7934c375146cdaec9ff0f86e030350210b1391c4fbebea10d472008046b4ca7d05bc4decd5fd2e5f8e57bcde22de79f26ad21bf2d00efbc018c5b613d8`), from the Apache download site.
+- **Connectors:** `connector-fake`, `connector-file-local` and `connector-assert`, version 3.0.0 on the old node and version 3.1.0 on the new node. The 3.1.0 package ships `connector-fake`, `connector-console` and `connector-cdc-base`, but not `connector-file-local` or `connector-assert`. The test harness installed any missing connectors of the scenario from Maven Central into the 3.0.0 package, and the two missing ones were copied by hand into the 3.1.0 package.
+- **Java:** Temurin 11.0.33.1 on both nodes. The Java 8 check used OpenJDK 1.8.0_514.
+- **System:** Ubuntu 24.04, x86_64.
+- **Scenario:** `generic-fake-localfile` from `tools/upgrade_compatibility/scenarios`: a streaming `FakeSource` to transactional `LocalFile` job, parallelism 1, checkpoint interval 3000 ms, local file checkpoint storage, one node running master and worker. The output was checked with a batch `Assert` job.
+- **Command:** `OLD_SEATUNNEL_VERSION=3.0.0 CURRENT_DIST_ARCHIVE=<3.1.0 package with the two connectors added> bash tools/upgrade_compatibility/run_upgrade_compatibility.sh`
+
+Verification status of each step:
 
 | Step | Evidence |
 |---|---|
@@ -92,7 +103,7 @@ Data that a restored job already wrote to the target stays there. Plan for dupli
 | Connectors must be installed in the new package | Tested: the restore failed without them |
 | Restore with the same configuration file and job ID | Tested 3.0.0 to 3.1.0 with a `FakeSource` to `LocalFile` job; the repository's upgrade compatibility scenarios in `tools/upgrade_compatibility` cover a similar flow |
 | Output check after the restore | Tested with an `Assert` job |
-| Roll back | Not tested |
-| File-based IMap persistence when rolling back | From Incompatible Changes, not tested |
+| Roll back | Unverified |
+| File-based IMap persistence when rolling back | From Incompatible Changes and the 3.0.0 source layout; unverified |
 
 Not covered by any test here: a multi-node cluster, checkpoint storage on HDFS or S3, Kubernetes and YARN, CDC connectors, and running the old node on Java 8 and the new node on Java 11 (both ran on Java 11).

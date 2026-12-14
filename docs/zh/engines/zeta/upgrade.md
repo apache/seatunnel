@@ -69,7 +69,7 @@ sidebar_position: 9
 ## 回滚
 
 :::caution 警告
-本节的步骤未经测试，仅根据保存点和安装目录的工作方式推导而来。依赖这些步骤之前，请先在测试环境中验证。
+本节的步骤尚未验证，仅根据保存点和安装目录的工作方式推导而来。依赖这些步骤之前，请先在测试环境中验证。
 :::
 
 在确认升级成功之前，请保留旧的安装目录和 Checkpoint 存储的备份。
@@ -78,11 +78,21 @@ sidebar_position: 9
 2. 恢复备份的 Checkpoint 存储目录，使保存点回到升级前的状态。
 3. 使用原来的配置、连接器和 Java 版本启动旧版本。
 4. 使用 `-r <jobId>` 和原来的配置文件恢复作业。
-5. 如果配置了基于文件的 IMap 持久化，也请恢复其备份目录。[不兼容变更](../../introduction/concepts/incompatible-changes.md)中关于基于文件的 IMap 存储的条目指出：新版本写入的持久化 WAL 数据可能无法被旧版本读取。该条目涉及的作业状态类在 3.0.0 中已位于相同的包内，因此预计不会影响此版本组合，但尚未测试。
+5. 如果配置了基于文件的 IMap 持久化，也请恢复其备份目录。[不兼容变更](../../introduction/concepts/incompatible-changes.md)中关于基于文件的 IMap 存储的条目指出：新版本写入的持久化 WAL 数据可能无法被旧版本读取。该条目涉及的作业状态类在 3.0.0 中已位于相同的包内，因此预计不会影响此版本组合，但尚未验证。
 
 恢复后的作业已经写入目标端的数据会保留。如果作业曾在新版本上运行过，请考虑重复数据，或对目标端进行核对。
 
 ## 验证依据与限制
+本文所依据的测试环境如下：
+
+- **安装包：** `apache-seatunnel-3.0.0-bin.tar.gz`（SHA-512 `2825b9ef0708dcbb3c2cab238b8ed39b41fce0eb4d01582c026c57cec8cef9b047875c38ea5a03b6483737213cd49f8c6130f59c2ad6b689669ccb10cd5356e6`）和 `apache-seatunnel-3.1.0-bin.tar.gz`（SHA-512 `ca855b7934c375146cdaec9ff0f86e030350210b1391c4fbebea10d472008046b4ca7d05bc4decd5fd2e5f8e57bcde22de79f26ad21bf2d00efbc018c5b613d8`），均来自 Apache 下载站点。
+- **连接器：** 旧节点使用 3.0.0 版本、新节点使用 3.1.0 版本的 `connector-fake`、`connector-file-local` 和 `connector-assert`。3.1.0 安装包自带 `connector-fake`、`connector-console` 和 `connector-cdc-base`，但不包含 `connector-file-local` 和 `connector-assert`。测试脚本会把场景所需但缺少的连接器从 Maven Central 安装到 3.0.0 安装包中，3.1.0 安装包中缺少的两个连接器则是手动复制的。
+- **Java：** 两个节点均使用 Temurin 11.0.33.1。Java 8 检查使用的是 OpenJDK 1.8.0_514。
+- **系统：** Ubuntu 24.04，x86_64。
+- **测试场景：** `tools/upgrade_compatibility/scenarios` 中的 `generic-fake-localfile`：流式 `FakeSource` 到事务型 `LocalFile` 的作业，并行度为 1，Checkpoint 间隔 3000 毫秒，使用本地文件 Checkpoint 存储，单节点同时作为 master 和 worker。输出通过批处理 `Assert` 作业检查。
+- **命令：** `OLD_SEATUNNEL_VERSION=3.0.0 CURRENT_DIST_ARCHIVE=<已添加两个连接器的 3.1.0 安装包> bash tools/upgrade_compatibility/run_upgrade_compatibility.sh`
+
+各步骤的验证状态：
 
 | 步骤 | 依据 |
 |---|---|
@@ -91,7 +101,7 @@ sidebar_position: 9
 | 新版本安装包中必须安装连接器 | 已测试：缺少连接器时恢复失败 |
 | 使用相同的配置文件和作业 ID 恢复 | 已使用 `FakeSource` 到 `LocalFile` 的作业测试 3.0.0 到 3.1.0；仓库 `tools/upgrade_compatibility` 中的升级兼容性场景覆盖类似流程 |
 | 恢复后的输出检查 | 已使用 `Assert` 作业测试 |
-| 回滚 | 未测试 |
-| 回滚时的基于文件的 IMap 持久化 | 来自不兼容变更说明和 3.0.0 源码结构，未测试 |
+| 回滚 | 尚未验证 |
+| 回滚时的基于文件的 IMap 持久化 | 来自不兼容变更说明和 3.0.0 源码结构，尚未验证 |
 
 以下情况未做任何测试：多节点集群、使用 HDFS 或 S3 的 Checkpoint 存储、Kubernetes 和 YARN、CDC 连接器，以及旧节点使用 Java 8、新节点使用 Java 11 的运行方式（测试中两个版本均运行在 Java 11 上）。
