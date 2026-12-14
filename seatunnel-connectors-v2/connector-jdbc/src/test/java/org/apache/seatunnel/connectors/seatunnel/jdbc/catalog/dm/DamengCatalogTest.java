@@ -157,8 +157,9 @@ class DamengCatalogTest {
         Assertions.assertTrue(catalog.databaseExists("DAMENG"));
 
         Assertions.assertEquals(
-                Collections.singletonList("SELECT name FROM v$database where name = 'DAMENG'"),
+                Collections.singletonList("SELECT name FROM v$database WHERE name = ?"),
                 catalog.executedSql);
+        Assertions.assertEquals(Collections.singletonList("DAMENG"), catalog.boundNames);
     }
 
     @Test
@@ -169,9 +170,12 @@ class DamengCatalogTest {
 
         Assertions.assertEquals(
                 Arrays.asList(
-                        "SELECT name FROM v$database where name = 'MYDB'",
-                        "SELECT USERNAME FROM ALL_USERS WHERE USERNAME = 'MYDB'"),
+                        "SELECT name FROM v$database WHERE name = ?",
+                        "SELECT USERNAME FROM ALL_USERS WHERE USERNAME = ?"),
                 catalog.executedSql);
+        // The name is bound, never concatenated into the statement.
+        Assertions.assertEquals(Arrays.asList("MYDB", "MYDB"), catalog.boundNames);
+        catalog.executedSql.forEach(sql -> Assertions.assertFalse(sql.contains("MYDB")));
     }
 
     @Test
@@ -190,9 +194,10 @@ class DamengCatalogTest {
 
         Assertions.assertEquals(
                 Arrays.asList(
-                        "SELECT name FROM v$database where name = 'MYDB'",
-                        "SELECT USERNAME FROM ALL_USERS WHERE USERNAME = 'MYDB'"),
+                        "SELECT name FROM v$database WHERE name = ?",
+                        "SELECT USERNAME FROM ALL_USERS WHERE USERNAME = ?"),
                 catalog.executedSql);
+        Assertions.assertEquals(Arrays.asList("MYDB", "MYDB"), catalog.boundNames);
     }
 
     @Test
@@ -252,12 +257,13 @@ class DamengCatalogTest {
     }
 
     /**
-     * Records the probes {@code databaseExists} issues, so the database-then-schema order and the
-     * short-circuit are asserted without a Dameng instance.
+     * Records the probes {@code databaseExists} issues, so the database-then-schema order, the
+     * short-circuit and the bound name are asserted without a Dameng instance.
      */
     private static class TestableDamengCatalog extends DamengCatalog {
 
         private final List<String> executedSql = new ArrayList<>();
+        private final List<String> boundNames = new ArrayList<>();
 
         private TestableDamengCatalog(Connection connection) {
             super(
@@ -271,9 +277,10 @@ class DamengCatalogTest {
         }
 
         @Override
-        protected boolean querySQLResultExists(String dbUrl, String sql) throws SQLException {
+        boolean nameExists(String sql, String name) throws SQLException {
             executedSql.add(sql);
-            return super.querySQLResultExists(dbUrl, sql);
+            boundNames.add(name);
+            return super.nameExists(sql, name);
         }
     }
 

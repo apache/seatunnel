@@ -54,6 +54,12 @@ public class DamengCatalog extends AbstractJdbcCatalog {
      */
     public static final String TABLE_OPTION_FILLFACTOR = "fillfactor";
 
+    private static final String INSTANCE_DATABASE_EXISTS_SQL =
+            "SELECT name FROM v$database WHERE name = ?";
+
+    private static final String SCHEMA_EXISTS_SQL =
+            "SELECT USERNAME FROM ALL_USERS WHERE USERNAME = ?";
+
     private static final String SELECT_COLUMNS_SQL =
             "SELECT COLUMNS.COLUMN_NAME, COLUMNS.DATA_TYPE, COLUMNS.DATA_LENGTH, COLUMNS.DATA_PRECISION, COLUMNS.DATA_SCALE "
                     + ", COLUMNS.NULLABLE, COLUMNS.DATA_DEFAULT, COMMENTS.COMMENTS ,"
@@ -108,11 +114,6 @@ public class DamengCatalog extends AbstractJdbcCatalog {
                 tablePath.getSchemaName(), tablePath.getTableName());
     }
 
-    @Override
-    protected String getDatabaseWithConditionSql(String databaseName) {
-        return String.format(getListDatabaseSql() + " where name = '%s'", databaseName);
-    }
-
     /**
      * Existence check behind the save-mode pre-check, which calls {@link #createDatabase} for a
      * name this method reports as missing.
@@ -134,6 +135,9 @@ public class DamengCatalog extends AbstractJdbcCatalog {
      * target table can still be restricted from the dynamic view, so a failure of {@code
      * v$database} falls through to {@code ALL_USERS}. If both probes fail, the exception is
      * reported with the instance probe failure attached.
+     *
+     * <p>Both probes bind the name as a statement parameter, so the configured value is never
+     * concatenated into SQL.
      */
     @Override
     public boolean databaseExists(String databaseName) throws CatalogException {
@@ -142,14 +146,14 @@ public class DamengCatalog extends AbstractJdbcCatalog {
         }
         SQLException instanceProbeFailure = null;
         try {
-            if (querySQLResultExists(defaultUrl, getDatabaseWithConditionSql(databaseName))) {
+            if (nameExists(INSTANCE_DATABASE_EXISTS_SQL, databaseName)) {
                 return true;
             }
         } catch (SQLException e) {
             instanceProbeFailure = e;
         }
         try {
-            return querySQLResultExists(defaultUrl, getSchemaWithConditionSql(databaseName));
+            return nameExists(SCHEMA_EXISTS_SQL, databaseName);
         } catch (SQLException e) {
             if (instanceProbeFailure != null) {
                 e.addSuppressed(instanceProbeFailure);
@@ -162,8 +166,14 @@ public class DamengCatalog extends AbstractJdbcCatalog {
         }
     }
 
-    private static String getSchemaWithConditionSql(String schemaName) {
-        return String.format("SELECT USERNAME FROM ALL_USERS WHERE USERNAME = '%s'", schemaName);
+    /** Runs a single-column existence probe with the inspected name bound as a parameter. */
+    boolean nameExists(String sql, String name) throws SQLException {
+        try (PreparedStatement statement = getConnection(defaultUrl).prepareStatement(sql)) {
+            statement.setString(1, name);
+            try (ResultSet resultSet = statement.executeQuery()) {
+                return resultSet.next();
+            }
+        }
     }
 
     /**
