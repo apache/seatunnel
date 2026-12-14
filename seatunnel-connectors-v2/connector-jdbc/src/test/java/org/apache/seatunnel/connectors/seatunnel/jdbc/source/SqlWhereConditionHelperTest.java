@@ -1615,4 +1615,17 @@ public class SqlWhereConditionHelperTest {
                         + " WHERE b = 1",
                 result);
     }
+
+    @Test
+    public void testFromParenWildcardDoesNotInjectColumnAbsentFromStatement() {
+        // Discriminating case for the wildcard path: "age" appears nowhere in the
+        // statement, so without recognizing "FROM(" the missing-column scan injects
+        // it in front of t.*; with the fix the wildcard is kept and nothing injected.
+        String result =
+                SqlWhereConditionHelper.applyWhereConditionWithWrap(
+                        "select t.* from(select id, name from t) t", "age = 1", true);
+        Assertions.assertEquals(
+                "SELECT * FROM (select t.* from(select id, name from t) t) tmp WHERE age = 1",
+                result);
+    }
 }
