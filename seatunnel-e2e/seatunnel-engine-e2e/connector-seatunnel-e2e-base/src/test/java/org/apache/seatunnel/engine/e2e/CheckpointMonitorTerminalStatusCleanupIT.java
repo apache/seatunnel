@@ -215,7 +215,7 @@ public class CheckpointMonitorTerminalStatusCleanupIT {
         // Arm only now, so the failure is strictly after the checkpoints observed above.
         FailOnceSinkWriter.armAfter(WRITES_BEFORE_FAILURE);
         JobStatus failedTerminal =
-                CompletableFuture.supplyAsync(failedJob::waitForJobComplete)
+                CompletableFuture.supplyAsync(() -> failedJob.waitForJobCompleteV2().getStatus())
                         .get(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
         Assertions.assertEquals(
                 JobStatus.FAILED,

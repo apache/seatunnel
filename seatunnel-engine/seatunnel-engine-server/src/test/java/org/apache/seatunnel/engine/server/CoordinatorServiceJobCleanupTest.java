@@ -542,6 +542,94 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
                 "job-level env override should retain checkpoint data even when cluster default is false");
     }
 
+    /**
+     * A {@code FAILED} or {@code SAVEPOINT_DONE} terminal zombie found after a master switch must
+     * release its checkpoint monitor entry, while keeping the checkpoint storage - the recovery
+     * point of a failed job and the restore source of a savepoint. This pins the zombie-path half
+     * of the every-terminal-status monitor release, mirroring the split asserted for {@code
+     * CheckpointManager#clearCheckpointIfNeed} (issue #13992).
+     */
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void testTerminalZombieFailedAndSavepointDoneReleaseMonitorButKeepCheckpointStorage()
+            throws Exception {
+        CoordinatorService coordinatorService = server.getCoordinatorService();
+        JobStatus[] terminalStatuses = {JobStatus.FAILED, JobStatus.SAVEPOINT_DONE};
+        for (int round = 0; round < terminalStatuses.length; round++) {
+            JobStatus terminalStatus = terminalStatuses[round];
+            long jobId = System.currentTimeMillis() + round;
+            PipelineLocation pipelineLocation = new PipelineLocation(jobId, 1);
+            TaskGroupLocation taskGroupLocation = new TaskGroupLocation(jobId, 1, 1L);
+            String checkpointStateKey = "checkpoint_state_" + jobId + "_keep_" + round;
+
+            IMap<Long, JobInfo> runningJobInfoIMap =
+                    nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
+            IMap<Object, Object> runningJobStateIMap =
+                    nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_STATE);
+            IMap<Object, Long[]> runningJobStateTimestampsIMap =
+                    nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_STATE_TIMESTAMPS);
+
+            Data jobData = createJobData(jobId, false, "stream_fake_to_console.conf");
+            runningJobInfoIMap.put(jobId, new JobInfo(100L, jobData));
+            runningJobStateIMap.put(jobId, terminalStatus);
+            runningJobStateIMap.put(pipelineLocation, "pipeline");
+            runningJobStateIMap.put(taskGroupLocation, "task");
+            runningJobStateIMap.put(checkpointStateKey, "checkpoint");
+
+            Long[] jobStateTimestamps = new Long[JobStatus.values().length];
+            jobStateTimestamps[JobStatus.SCHEDULED.ordinal()] = 10L;
+            jobStateTimestamps[terminalStatus.ordinal()] = 20L;
+            runningJobStateTimestampsIMap.put(jobId, jobStateTimestamps);
+            runningJobStateTimestampsIMap.put(pipelineLocation, new Long[1]);
+            runningJobStateTimestampsIMap.put(taskGroupLocation, new Long[1]);
+            storeCheckpoint(jobId);
+            server.getCheckpointMonitorService()
+                    .onCheckpointTriggered(
+                            jobId,
+                            1,
+                            1,
+                            CheckpointType.COMPLETED_POINT_TYPE,
+                            System.currentTimeMillis(),
+                            1);
+            Assertions.assertFalse(
+                    server.getCheckpointService()
+                            .getCheckpointStorage()
+                            .getAllCheckpoints(String.valueOf(jobId))
+                            .isEmpty(),
+                    "The checkpoint storage of job " + jobId + " must exist before the switch");
+            Assertions.assertTrue(
+                    server.getCheckpointMonitorService().getOverview(jobId).isPresent(),
+                    "The monitor entry of job " + jobId + " must exist before the switch");
+
+            Method method =
+                    CoordinatorService.class.getDeclaredMethod(
+                            "restoreJobFromMasterActiveSwitch", Long.class, JobInfo.class);
+            method.setAccessible(true);
+
+            method.invoke(coordinatorService, jobId, runningJobInfoIMap.get(jobId));
+
+            Assertions.assertFalse(runningJobInfoIMap.containsKey(jobId));
+            Assertions.assertFalse(runningJobStateIMap.containsKey(jobId));
+            Assertions.assertFalse(runningJobStateIMap.containsKey(pipelineLocation));
+            Assertions.assertFalse(runningJobStateIMap.containsKey(taskGroupLocation));
+            Assertions.assertFalse(runningJobStateIMap.containsKey(checkpointStateKey));
+            Assertions.assertFalse(runningJobStateTimestampsIMap.containsKey(jobId));
+            Assertions.assertFalse(runningJobStateTimestampsIMap.containsKey(pipelineLocation));
+            Assertions.assertFalse(runningJobStateTimestampsIMap.containsKey(taskGroupLocation));
+            Assertions.assertFalse(
+                    server.getCheckpointMonitorService().getOverview(jobId).isPresent(),
+                    "A terminal " + terminalStatus + " zombie must release its monitor entry");
+            Assertions.assertFalse(
+                    server.getCheckpointService()
+                            .getCheckpointStorage()
+                            .getAllCheckpoints(String.valueOf(jobId))
+                            .isEmpty(),
+                    "A terminal "
+                            + terminalStatus
+                            + " zombie must keep its checkpoint storage as the recovery point");
+        }
+    }
+
     @Test
     void testRestoreUsesProvidedJobInfoInitializationTimestamp() throws Exception {
         CoordinatorService coordinatorService = server.getCoordinatorService();
