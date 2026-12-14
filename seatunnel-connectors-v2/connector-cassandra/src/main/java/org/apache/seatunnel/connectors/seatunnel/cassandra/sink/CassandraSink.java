@@ -97,8 +97,7 @@ public class CassandraSink implements SeaTunnelSink<SeaTunnelRow, Void, Void, Vo
     @Override
     public SinkWriter<SeaTunnelRow, Void, Void> createWriter(SinkWriter.Context context)
             throws IOException {
-        return new CassandraSinkWriter(
-                cassandraParameters, catalogTable.getSeaTunnelRowType(), tableSchema);
+        return new CassandraSinkWriter(cassandraParameters, catalogTable.getSeaTunnelRowType());
     }
 
     @Override

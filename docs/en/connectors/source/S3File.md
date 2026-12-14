@@ -145,7 +145,7 @@ connector will generate data as the following:
 
 ### Text Or CSV File Type
 
-If you set the `file_format_type` to `text`,`excel`,`csv`,`xml`. Then it's required to set the `schema` field to tell connector how to parse data to the row.
+If you set the `file_format_type` to `json`, `excel`, or `xml`, it is required to set the `schema` field to tell the connector how to parse data into rows. For `text`, the `schema` field is optional: when it is omitted, the connector reads each input line into a single `content` string column. For `csv`, the `schema` field is also optional, but the reader still parses the CSV record and maps its fields to the output columns, so the whole raw line is never written to `content`: without a schema only the first field of each row reaches `content` (a header line is matched against `content` by name). Configure an explicit `schema` for every CSV field you need.
 
 If you set the `schema` field, you should also set the option `field_delimiter`, except the `file_format_type` is `csv`, `xml`, `excel`
 
@@ -457,10 +457,10 @@ The compress codec of archive files and the details that supported as the follow
 
 | archive_compress_codec | file_format | archive_compress_suffix |
 |------------------------|------------|-------------------------|
-| ZIP                    | txt,json,excel,xml | .zip                    |
-| TAR                    | txt,json,excel,xml | .tar                    |
-| TAR_GZ                 | txt,json,excel,xml | .tar.gz                 |
-| GZ                     | txt,json,excel,xml | .gz                     |
+| ZIP                    | txt,json,csv,excel,xml | .zip                    |
+| TAR                    | txt,json,csv,excel,xml | .tar                    |
+| TAR_GZ                 | txt,json,csv,excel,xml | .tar.gz                 |
+| GZ                     | txt,json,csv,excel,xml | .gz                     |
 | NONE                   | all                | .*                      |
 
 Note: gz compressed excel file needs to compress the original file or specify the file suffix, such as e2e.xls ->e2e_test.xls.gz
