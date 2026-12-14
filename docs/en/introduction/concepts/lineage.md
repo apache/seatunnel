@@ -59,7 +59,9 @@ reporting is disabled. The option rule alone does not enforce this validation.
 When a token is configured and reporting is enabled, the receiver URL and transport are resolved
 from process environment, cluster configuration, then defaults. A job-level URL or transport must
 match these trusted values; otherwise configuration resolution fails. The transport comparison is
-case-insensitive. The URL comparison lower-cases the scheme and host and ignores a trailing slash.
+case-insensitive. The URL comparison lower-cases the scheme and host, ignores a trailing slash,
+and treats an explicit default port (`:80` for http, `:443` for https) as the same receiver as the
+port-less URL.
 The comparison is skipped when reporting is disabled. Put the receiver URL beside the token in
 trusted configuration instead of only in the job. This check also applies when Flink re-resolves
 credentials on the JobManager. Tokens remain outside the serialized JobGraph. Without a token,

@@ -55,7 +55,8 @@ Token 是例外：`openlineage_auth_token` 按 `OPENLINEAGE_AUTH_TOKEN` > 集群
 
 配置 token 且上报启用时，接收端 URL 和 transport 按进程环境变量、集群配置、默认值解析。
 作业中的 URL 或 transport 必须与这些可信值一致，否则配置解析失败。transport 比较忽略大小写。
-URL 比较会把 scheme 和 host 转为小写，并忽略末尾的斜杠。上报关闭时不做这次比较。请将接收端 URL
+URL 比较会把 scheme 和 host 转为小写，忽略末尾的斜杠，并把显式默认端口（http 的 `:80`、https 的 `:443`）
+视为与不写端口的同一接收端。上报关闭时不做这次比较。请将接收端 URL
 与 token 一起放入可信配置，不要仅在作业中配置 URL。Flink 在 JobManager 重新解析凭据时
 也执行此校验，token 仍不会进入序列化的 JobGraph。未配置 token 时保留作业覆盖接收端的能力；
 这项保护不等于对所有出站网络地址的通用限制。

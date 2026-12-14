@@ -21,18 +21,22 @@ import org.apache.seatunnel.lineage.extractor.DorisLineageDatasetExtractor;
 import org.apache.seatunnel.lineage.extractor.JdbcLineageDatasetExtractor;
 import org.apache.seatunnel.lineage.extractor.PaimonLineageDatasetExtractor;
 
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.Logger;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.layout.PatternLayout;
+
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.ServiceLoader;
-import java.util.logging.Handler;
-import java.util.logging.Level;
-import java.util.logging.LogRecord;
-import java.util.logging.Logger;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
 
@@ -299,9 +303,14 @@ class LineageDatasetFactoryTest {
                         throw new IllegalStateException("extract failed");
                     }
                 };
-        Logger logger = Logger.getLogger(LineageDatasetFactory.class.getName());
-        RecordingHandler handler = new RecordingHandler();
-        logger.addHandler(handler);
+        Logger logger = (Logger) LogManager.getLogger(LineageDatasetFactory.class);
+        CapturingAppender appender = new CapturingAppender();
+        Level originalLevel = logger.getLevel();
+        boolean originalAdditive = logger.isAdditive();
+        logger.addAppender(appender);
+        logger.setLevel(Level.WARN);
+        logger.setAdditive(false);
+        appender.start();
         try {
             assertTrue(
                     LineageDatasetFactory.fromExtractors(
@@ -314,20 +323,32 @@ class LineageDatasetFactoryTest {
                                     "ThrowingExtract", options, Collections.singletonList(throwing))
                             .isEmpty());
         } finally {
-            logger.removeHandler(handler);
+            logger.removeAppender(appender);
+            logger.setLevel(originalLevel);
+            logger.setAdditive(originalAdditive);
+            appender.stop();
         }
 
-        assertEquals(2, handler.records.size());
-        for (LogRecord record : handler.records) {
-            assertEquals(Level.WARNING, record.getLevel());
-            assertTrue(
-                    record.getMessage().contains(throwing.getClass().getName()),
-                    record.getMessage());
-            assertFalse(record.getMessage().contains("secret-value"), record.getMessage());
-            assertFalse(record.getMessage().contains("jdbc:mysql"), record.getMessage());
+        assertEquals(2, appender.events.size());
+        for (LogEvent record : appender.events) {
+            String message = record.getMessage().getFormattedMessage();
+            assertEquals(Level.WARN, record.getLevel());
+            assertTrue(message.contains(throwing.getClass().getName()), message);
+            assertFalse(message.contains("secret-value"), message);
+            assertFalse(message.contains("jdbc:mysql"), message);
         }
-        assertTrue(handler.records.get(0).getMessage().contains("ThrowingSupports"));
-        assertTrue(handler.records.get(1).getMessage().contains("ThrowingExtract"));
+        assertTrue(
+                appender.events
+                        .get(0)
+                        .getMessage()
+                        .getFormattedMessage()
+                        .contains("ThrowingSupports"));
+        assertTrue(
+                appender.events
+                        .get(1)
+                        .getMessage()
+                        .getFormattedMessage()
+                        .contains("ThrowingExtract"));
     }
 
     @Test
@@ -460,18 +481,16 @@ class LineageDatasetFactoryTest {
         return options;
     }
 
-    private static final class RecordingHandler extends Handler {
-        private final List<LogRecord> records = new java.util.ArrayList<>();
+    private static final class CapturingAppender extends AbstractAppender {
+        private final List<LogEvent> events = new ArrayList<>();
 
-        @Override
-        public void publish(LogRecord record) {
-            records.add(record);
+        private CapturingAppender() {
+            super("LineageDatasetFactoryTest", null, PatternLayout.createDefaultLayout());
         }
 
         @Override
-        public void flush() {}
-
-        @Override
-        public void close() {}
+        public void append(LogEvent event) {
+            events.add(event.toImmutable());
+        }
     }
 }

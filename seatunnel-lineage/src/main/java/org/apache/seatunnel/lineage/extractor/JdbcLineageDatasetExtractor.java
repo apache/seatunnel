@@ -21,19 +21,19 @@ import org.apache.seatunnel.lineage.LineageDataset;
 import org.apache.seatunnel.lineage.LineageDatasetExtractor;
 import org.apache.seatunnel.lineage.LineageDatasetNaming;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.net.URI;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.logging.Level;
-import java.util.logging.Logger;
 
 /** Extracts JDBC dataset identities from connector options. */
 public final class JdbcLineageDatasetExtractor implements LineageDatasetExtractor {
 
-    private static final Logger LOGGER =
-            Logger.getLogger(JdbcLineageDatasetExtractor.class.getName());
+    private static final Logger LOGGER = LoggerFactory.getLogger(JdbcLineageDatasetExtractor.class);
 
     private static final int MYSQL_PORT = 3306;
     private static final int POSTGRESQL_PORT = 5432;
@@ -70,9 +70,8 @@ public final class JdbcLineageDatasetExtractor implements LineageDatasetExtracto
         JdbcEndpoint endpoint = parse(url);
         if (endpoint == null) {
             // The raw URL is intentionally absent: userinfo and query can carry a password.
-            LOGGER.log(
-                    Level.WARNING,
-                    "Skipping JDBC lineage dataset; JDBC URL scheme {0} did not yield a host and"
+            LOGGER.warn(
+                    "Skipping JDBC lineage dataset; JDBC URL scheme {} did not yield a host and"
                             + " port",
                     jdbcScheme(url));
             return Collections.emptyList();

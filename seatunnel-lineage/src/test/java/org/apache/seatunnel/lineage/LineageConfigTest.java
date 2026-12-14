@@ -17,6 +17,13 @@
 
 package org.apache.seatunnel.lineage;
 
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.Logger;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.layout.PatternLayout;
+
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
@@ -24,13 +31,11 @@ import java.io.ByteArrayOutputStream;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
-import java.util.logging.Handler;
-import java.util.logging.Level;
-import java.util.logging.LogRecord;
-import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -393,6 +398,59 @@ class LineageConfigTest {
     }
 
     @Test
+    void treatsAnExplicitDefaultPortAsTheSameTrustedReceiver() {
+        Map<String, Object> environment = new HashMap<>();
+        environment.put("OPENLINEAGE_AUTH_TOKEN", "fixture-token");
+        environment.put("OPENLINEAGE_URL", "http://marquez.example/api/lineage");
+        Map<String, Object> job = new HashMap<>();
+        job.put(LineageConfig.ENABLED, true);
+        job.put(LineageConfig.URL, "http://Marquez.Example:80/api/lineage/");
+
+        LineageConfig config = LineageConfig.resolve(job, Collections.emptyMap(), environment);
+
+        assertEquals("http://marquez.example/api/lineage", config.url());
+
+        environment.put("OPENLINEAGE_URL", "https://marquez.example:443/api/lineage/");
+        job.put(LineageConfig.URL, "https://Marquez.Example/api/lineage");
+        config = LineageConfig.resolve(job, Collections.emptyMap(), environment);
+
+        assertEquals("https://marquez.example:443/api/lineage/", config.url());
+    }
+
+    @Test
+    void rejectsAPortThatIsNotTheSchemeDefault() {
+        Map<String, Object> environment = new HashMap<>();
+        environment.put("OPENLINEAGE_AUTH_TOKEN", "fixture-token");
+        environment.put("OPENLINEAGE_URL", "http://marquez.example/api/lineage");
+        Map<String, Object> job = new HashMap<>();
+        job.put(LineageConfig.ENABLED, true);
+        job.put(LineageConfig.URL, "http://marquez.example:8080/api/lineage");
+
+        assertReceiverRejected(job, environment);
+
+        job.put(LineageConfig.URL, "http://marquez.example:443/api/lineage");
+        assertReceiverRejected(job, environment);
+
+        environment.put("OPENLINEAGE_URL", "https://marquez.example/api/lineage");
+        job.put(LineageConfig.URL, "https://marquez.example:80/api/lineage");
+        assertReceiverRejected(job, environment);
+
+        environment.put("OPENLINEAGE_URL", "ftp://marquez.example/api/lineage");
+        job.put(LineageConfig.URL, "ftp://marquez.example:80/api/lineage");
+        assertReceiverRejected(job, environment);
+    }
+
+    private static void assertReceiverRejected(
+            Map<String, Object> job, Map<String, Object> environment) {
+        IllegalArgumentException failure =
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () -> LineageConfig.resolve(job, Collections.emptyMap(), environment));
+        assertTrue(failure.getMessage().contains(LineageConfig.URL), failure.getMessage());
+        assertFalse(failure.getMessage().contains("fixture-token"), failure.getMessage());
+    }
+
+    @Test
     void skipsTheReceiverCheckWhenLineageIsDisabled() {
         Map<String, Object> job = new HashMap<>();
         job.put(LineageConfig.ENABLED, false);
@@ -543,9 +601,14 @@ class LineageConfigTest {
     @Test
     void disablesLineageWhenTheEnvironmentEnabledFlagIsMalformed() {
         Map<String, Object> environment = Collections.singletonMap("OPENLINEAGE_ENABLED", "1");
-        Logger logger = Logger.getLogger(LineageConfig.class.getName());
-        RecordingHandler handler = new RecordingHandler();
-        logger.addHandler(handler);
+        Logger logger = (Logger) LogManager.getLogger(LineageConfig.class);
+        CapturingAppender appender = new CapturingAppender("LineageConfigTest");
+        Level originalLevel = logger.getLevel();
+        boolean originalAdditive = logger.isAdditive();
+        logger.addAppender(appender);
+        logger.setLevel(Level.WARN);
+        logger.setAdditive(false);
+        appender.start();
         try {
             assertFalse(
                     LineageConfig.isEnabled(
@@ -555,16 +618,19 @@ class LineageConfigTest {
                             Collections.emptyMap(), Collections.emptyMap(), environment);
             assertFalse(config.enabled());
         } finally {
-            logger.removeHandler(handler);
+            logger.removeAppender(appender);
+            logger.setLevel(originalLevel);
+            logger.setAdditive(originalAdditive);
+            appender.stop();
         }
 
-        assertFalse(handler.records.isEmpty());
+        assertFalse(appender.events.isEmpty());
         String warnings =
-                handler.records.stream()
-                        .map(LogRecord::getMessage)
+                appender.events.stream()
+                        .map(event -> event.getMessage().getFormattedMessage())
                         .reduce("", (left, right) -> left + "\n" + right);
         assertTrue(warnings.contains(LineageConfig.ENABLED), warnings);
-        assertEquals(Level.WARNING, handler.records.get(0).getLevel());
+        assertEquals(Level.WARN, appender.events.get(0).getLevel());
 
         Map<String, Object> job =
                 Collections.singletonMap(LineageConfig.AUTH_TOKEN, "not-a-real-token");
@@ -586,18 +652,16 @@ class LineageConfigTest {
         assertTrue(failure.getMessage().contains(LineageConfig.TIMEOUT_MS), failure.getMessage());
     }
 
-    private static final class RecordingHandler extends Handler {
-        private final java.util.List<LogRecord> records = new java.util.ArrayList<>();
+    private static final class CapturingAppender extends AbstractAppender {
+        private final List<LogEvent> events = new ArrayList<>();
 
-        @Override
-        public void publish(LogRecord record) {
-            records.add(record);
+        private CapturingAppender(String name) {
+            super(name, null, PatternLayout.createDefaultLayout());
         }
 
         @Override
-        public void flush() {}
-
-        @Override
-        public void close() {}
+        public void append(LogEvent event) {
+            events.add(event.toImmutable());
+        }
     }
 }

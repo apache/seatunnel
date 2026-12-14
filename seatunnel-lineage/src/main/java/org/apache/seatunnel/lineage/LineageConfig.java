@@ -17,6 +17,9 @@
 
 package org.apache.seatunnel.lineage;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.io.Serializable;
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -27,13 +30,12 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.logging.Logger;
 
 /** Immutable lineage configuration with per-option source precedence. */
 public final class LineageConfig implements Serializable {
     private static final long serialVersionUID = 1L;
 
-    private static final Logger LOGGER = Logger.getLogger(LineageConfig.class.getName());
+    private static final Logger LOGGER = LoggerFactory.getLogger(LineageConfig.class);
 
     public static final String ENABLED = "openlineage_enabled";
     public static final String TRANSPORT = "openlineage_transport";
@@ -426,7 +428,8 @@ public final class LineageConfig implements Serializable {
 
     /**
      * Transport matches {@link LineageBackendLoader}'s case-insensitive name. URLs match after the
-     * scheme and host are lower-cased and a trailing slash is removed.
+     * scheme and host are lower-cased, a trailing slash is removed, and an explicit default port
+     * ({@code :80} for http, {@code :443} for https) is treated as absent.
      */
     private static boolean receiverValuesMatch(String key, String jobValue, String trustedValue) {
         if (TRANSPORT.equals(key)) {
@@ -458,12 +461,13 @@ public final class LineageConfig implements Serializable {
                 return stripTrailingSlashes(trimmed);
             }
             String path = uri.getPath() == null ? "" : stripTrailingSlashes(uri.getPath());
+            int port = isDefaultHttpPort(scheme, uri.getPort()) ? -1 : uri.getPort();
             URI normalized =
                     new URI(
                             scheme.toLowerCase(Locale.ROOT),
                             uri.getUserInfo(),
                             host.toLowerCase(Locale.ROOT),
-                            uri.getPort(),
+                            port,
                             path,
                             uri.getQuery(),
                             uri.getFragment());
@@ -471,6 +475,19 @@ public final class LineageConfig implements Serializable {
         } catch (URISyntaxException failure) {
             return stripTrailingSlashes(trimmed);
         }
+    }
+
+    /**
+     * An explicit {@code :80} or {@code :443} names the same receiver as the port-less URL. Other
+     * schemes keep the port, including port 80, because it is not their default.
+     */
+    private static boolean isDefaultHttpPort(String scheme, int port) {
+        if (port < 0 || scheme == null) {
+            return false;
+        }
+        String normalized = scheme.toLowerCase(Locale.ROOT);
+        return ("http".equals(normalized) && port == 80)
+                || ("https".equals(normalized) && port == 443);
     }
 
     private static String stripTrailingSlashes(String value) {
@@ -507,13 +524,11 @@ public final class LineageConfig implements Serializable {
         try {
             return asBoolean(value, ENABLED, false);
         } catch (IllegalArgumentException failure) {
-            LOGGER.warning(
-                    "Malformed "
-                            + ENABLED
-                            + " in the "
-                            + source
-                            + "; lineage reporting is disabled. "
-                            + failure.getMessage());
+            LOGGER.warn(
+                    "Malformed {} in the {}; lineage reporting is disabled. {}",
+                    ENABLED,
+                    source,
+                    failure.getMessage());
             return false;
         }
     }
