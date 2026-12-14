@@ -1573,6 +1573,13 @@ public class TaskExecutionService implements DynamicMetricsProvider {
          * Cancels tasks and background work owned by this tracker, regardless of active generation.
          */
         private void cancelAllTask() {
+            // Publish cancellation before interrupting workers. A reader can consume the interrupt
+            // and emit again before its asynchronous resource cancellation hook has even started.
+            for (Task task : taskGroup.getTasks()) {
+                if (task instanceof SeaTunnelTask) {
+                    ((SeaTunnelTask) task).markCancellationRequested();
+                }
+            }
             try {
                 ExecutorService tracingExecutorService = MDCTracer.tracing(executorService);
                 taskGroup

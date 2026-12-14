@@ -20,6 +20,8 @@ package org.apache.seatunnel.engine.e2e;
 import org.apache.seatunnel.api.common.metrics.Counter;
 import org.apache.seatunnel.api.common.metrics.MetricNames;
 import org.apache.seatunnel.api.options.EnvCommonOptions;
+import org.apache.seatunnel.api.table.type.Record;
+import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobExecutionEnvironment;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
@@ -31,14 +33,17 @@ import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
+import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
 import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
+import org.apache.seatunnel.engine.server.task.flow.IntermediateQueueFlowLifeCycle;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -49,10 +54,12 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.net.ServerSocket;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.TimeUnit;
 
 import static io.restassured.RestAssured.given;
@@ -189,7 +196,8 @@ public class BackpressureSlowSinkIT {
                             Assertions.assertTrue(getLong(counts, "completed") >= 1L);
                         });
 
-        Counter flushSignals = sourceFlushCounter(jobId);
+        Counter flushSignals =
+                activeSource(jobId).getMetricsContext().counter(MetricNames.FLUSH_SIGNAL_TOTAL);
         List<Long> flushSamples = new ArrayList<>();
         List<Long> completedSamples = new ArrayList<>();
         List<Long> queueCapacitySamples = new ArrayList<>();
@@ -297,6 +305,65 @@ public class BackpressureSlowSinkIT {
         Assertions.assertEquals(JobStatus.RUNNING, jobProxy.getJobStatus());
     }
 
+    /** A late callback holding the old producer output must not enqueue after cancellation. */
+    @Test
+    void cancelledSourceRejectsLateEmission() throws Exception {
+        startJob(0L);
+        long jobId = jobProxy.getJobId();
+        String metricsUrl = HOST + config.getEngineConfig().getHttpConfig().getPort();
+        Awaitility.await()
+                .atMost(60, TimeUnit.SECONDS)
+                .pollInterval(1, TimeUnit.SECONDS)
+                .until(() -> hasFullQueueWithBlockedWrites(getEdgesMetrics(jobId, metricsUrl)));
+
+        SourceSeaTunnelTask<?, ?> source = activeSource(jobId);
+        List<?> outputs =
+                (List<?>)
+                        ReflectionUtils.getField(source, "outputs")
+                                .orElseThrow(AssertionError::new);
+        IntermediateQueueFlowLifeCycle<?> output =
+                (IntermediateQueueFlowLifeCycle<?>) outputs.get(0);
+        // Avoid a second, unbounded cancel in teardown if the first request times out.
+        ClientJobProxy cancellingJob = jobProxy;
+        jobProxy = null;
+        Assertions.assertTimeoutPreemptively(Duration.ofSeconds(30), cancellingJob::cancelJob);
+        Awaitility.await()
+                .atMost(30, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            Assertions.assertEquals(
+                                    JobStatus.CANCELED, cancellingJob.getJobStatus());
+                            Assertions.assertThrows(
+                                    TaskGroupContextNotFoundException.class,
+                                    () ->
+                                            source.getExecutionContext()
+                                                    .getTaskExecutionService()
+                                                    .getTask(source.getTaskLocation()));
+                        });
+        // Run on a fresh thread so a leftover interrupt cannot satisfy this check.
+        Assertions.assertTimeoutPreemptively(
+                Duration.ofSeconds(5),
+                () -> {
+                    Assertions.assertThrows(
+                            CancellationException.class,
+                            () -> output.received(new Record<>("late")));
+                });
+    }
+
+    private boolean hasFullQueueWithBlockedWrites(Map<String, Object> metrics) {
+        for (Map<String, Object> edge : castList(metrics.get("edges"))) {
+            for (Map<String, Object> point : castList(edge.get("points"))) {
+                long capacity = getLong(point, "queueCapacity");
+                if (capacity > 0
+                        && getLong(point, "queueSize") == capacity
+                        && getLong(point, "emitBlockedNs") > 0) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     /**
      * Starts the unchanged single-split long-poll workload with optional timer-flush contention.
      *
@@ -327,12 +394,12 @@ public class BackpressureSlowSinkIT {
     }
 
     /**
-     * Reads the active worker source counter rather than a submitted or serialized task template.
+     * Resolves the active worker source from the submitted task template.
      *
      * <p>The single-node test uses the physical plan only to resolve the stable source location;
      * the TaskExecutionService supplies the actual running task and its live metric instance.
      */
-    private Counter sourceFlushCounter(long jobId) {
+    private SourceSeaTunnelTask<?, ?> activeSource(long jobId) {
         SeaTunnelServer server = node.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
         for (SubPlan pipeline :
                 server.getCoordinatorService()
@@ -342,12 +409,8 @@ public class BackpressureSlowSinkIT {
             for (PhysicalVertex vertex : pipeline.getPhysicalVertexList()) {
                 for (Task template : vertex.getTaskGroup().getTasks()) {
                     if (template instanceof SourceSeaTunnelTask) {
-                        SourceSeaTunnelTask<?, ?> source =
-                                server.getTaskExecutionService()
-                                        .getTask(
-                                                ((SourceSeaTunnelTask<?, ?>) template)
-                                                        .getTaskLocation());
-                        return source.getMetricsContext().counter(MetricNames.FLUSH_SIGNAL_TOTAL);
+                        return server.getTaskExecutionService()
+                                .getTask(((SourceSeaTunnelTask<?, ?>) template).getTaskLocation());
                     }
                 }
             }
@@ -377,11 +440,11 @@ public class BackpressureSlowSinkIT {
     }
 
     @SuppressWarnings("unchecked")
-    private <T> List<T> castList(Object value) {
+    private List<Map<String, Object>> castList(Object value) {
         if (value == null) {
             return Collections.emptyList();
         }
-        return (List<T>) value;
+        return (List<Map<String, Object>>) value;
     }
 
     @SuppressWarnings("unchecked")

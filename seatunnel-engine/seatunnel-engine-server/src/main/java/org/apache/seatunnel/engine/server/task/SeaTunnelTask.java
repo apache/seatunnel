@@ -126,8 +126,7 @@ public abstract class SeaTunnelTask extends AbstractTask {
     // init() may still be filling it on the task thread.
     protected volatile List<FlowLifeCycle> allCycles;
 
-    // Set by cancel() when it ran before the life cycles were built; init() replays the cancel in
-    // that case so no flow keeps blocking in an external system.
+    // Visible to both the task thread and the engine's asynchronous resource cleanup.
     private volatile boolean cancelRequested;
 
     protected List<OneInputFlowLifeCycle<Record<?>>> outputs;
@@ -415,6 +414,15 @@ public abstract class SeaTunnelTask extends AbstractTask {
 
     protected abstract void collect() throws Exception;
 
+    /** Records cancellation without invoking connector code on the cancelling thread. */
+    public final void markCancellationRequested() {
+        cancelRequested = true;
+    }
+
+    public boolean isCancellationRequested() {
+        return cancelRequested;
+    }
+
     /**
      * Cancels external blocking resources owned by every flow life cycle of this task.
      *
@@ -424,7 +432,7 @@ public abstract class SeaTunnelTask extends AbstractTask {
      */
     @Override
     public void cancel() {
-        cancelRequested = true;
+        markCancellationRequested();
         if (allCycles != null) {
             allCycles.forEach(FlowLifeCycle::cancel);
         }

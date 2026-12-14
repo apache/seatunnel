@@ -32,6 +32,8 @@ import org.apache.seatunnel.engine.server.task.flow.IntermediateQueueFlowLifeCyc
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import java.util.ArrayList;
@@ -40,8 +42,11 @@ import java.util.List;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+
+import static org.awaitility.Awaitility.await;
 
 class IntermediateBlockingQueueSignalTest {
 
@@ -236,6 +241,37 @@ class IntermediateBlockingQueueSignalTest {
         Assertions.assertTrue(downstream.collected.isEmpty());
         Assertions.assertEquals(0L, totalSizeCounter.getCount());
         Assertions.assertEquals(0L, sizeCounter.getCount());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void fullQueueResumesInOrderWhenConsumerDrains(boolean observability) throws Exception {
+        Mockito.when(queue.getRunningTask().isObservabilityEnabled()).thenReturn(observability);
+        List<Record<?>> expected = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            Record<?> record = new Record<>(i);
+            expected.add(record);
+            queue.received(record);
+        }
+        Record<?> last = new Record<>(4);
+        expected.add(last);
+        FutureTask<Void> write = new FutureTask<>(() -> queue.received(last), null);
+        Thread producer = new Thread(write);
+        producer.start();
+        try {
+            await().atMost(5, TimeUnit.SECONDS)
+                    .until(() -> producer.getState() == Thread.State.WAITING);
+            Assertions.assertFalse(write.isDone());
+            RecordingCollector downstream = new RecordingCollector();
+            queue.collect(downstream);
+            write.get(5, TimeUnit.SECONDS);
+            queue.collect(downstream);
+            Assertions.assertEquals(expected, downstream.collected);
+            Assertions.assertEquals(0L, totalSizeCounter.getCount());
+        } finally {
+            write.cancel(true);
+            producer.join(TimeUnit.SECONDS.toMillis(5));
+        }
     }
 
     @Test
