@@ -49,10 +49,10 @@ public final class SchemaEvolutionStreamUtils {
                 .name("SchemaEvolutionTableRouting")
                 .keyBy(new TableIdKeySelector())
                 .transform(
-                        "BroadcastSchemaHandler",
+                        LEGACY_SCHEMA_HANDLER,
                         TypeInformation.of(SeaTunnelRow.class),
                         new BroadcastSchemaSinkOperator(initialSinkTables))
-                .name("BroadcastSchemaHandler")
+                .name(LEGACY_SCHEMA_HANDLER)
                 .setParallelism(sinkParallelism);
     }
 
