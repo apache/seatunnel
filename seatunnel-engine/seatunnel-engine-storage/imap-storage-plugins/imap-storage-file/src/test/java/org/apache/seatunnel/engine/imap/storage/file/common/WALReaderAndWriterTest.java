@@ -32,7 +32,9 @@ import org.apache.seatunnel.engine.serializer.api.Serializer;
 import org.apache.seatunnel.engine.serializer.protobuf.ProtoStuffSerializer;
 
 import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.fs.FSDataInputStream;
 import org.apache.hadoop.fs.FSDataOutputStream;
+import org.apache.hadoop.fs.FileStatus;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.FilterFileSystem;
 import org.apache.hadoop.fs.LocatedFileStatus;
@@ -327,6 +329,55 @@ public class WALReaderAndWriterTest {
         assertReplayed(FileConfiguration.HDFS, path, expected);
     }
 
+    /**
+     * Nothing tells in which order two files without a number were written, also when they are in
+     * one directory, so a timestamp collision between them is resolved as between two writers.
+     */
+    @Test
+    void shouldResolveSameTimestampMutationsOfFilesWithoutNumberByTheirFields() throws IOException {
+        Path path = new Path(PARENT_PATH, "same-timestamp-files-without-number");
+        writeWalFile(
+                new Path(path, "region/first-wal.txt"),
+                mutation("updated", "value-a", 10, false),
+                mutation("removed", null, 10, true));
+        writeWalFile(
+                new Path(path, "region/second-wal.txt"),
+                mutation("updated", "value-b", 10, false),
+                mutation("removed", "value", 10, false));
+
+        assertReplayed(
+                FileConfiguration.HDFS, path, Collections.singletonMap("updated", "value-a"));
+    }
+
+    /**
+     * A cloud writer that runs for a long time leaves many files in its region. A replay reads
+     * every file as soon as it is listed, so that it does not hold the listing of the region, also
+     * when only some of the keys are requested.
+     */
+    @Test
+    void shouldReadEveryFileAsSoonAsItIsListed() throws IOException {
+        Path path = new Path(PARENT_PATH, "large-region");
+        Path file = new Path(path, "region/1_wal.txt");
+        writeWalFile(
+                file,
+                mutation("requested", "value", 10, false),
+                mutation("other", "value", 10, false));
+        int fileCount = 2_000;
+        LargeRegion region = new LargeRegion(file, fileCount);
+        WALReader reader = new WALReader(region, FileConfiguration.S3, SERIALIZER);
+
+        Map<Object, Object> expected = new HashMap<>();
+        expected.put("requested", "value");
+        expected.put("other", "value");
+        Assertions.assertEquals(expected, reader.loadAllData(path, Collections.emptySet()));
+        Assertions.assertEquals(
+                Collections.singletonMap("requested", "value"),
+                reader.loadAllData(path, Collections.singleton("requested")));
+
+        Assertions.assertEquals(2 * fileCount, region.opened);
+        Assertions.assertEquals(1, region.mostListedButNotOpened);
+    }
+
     @Test
     void shouldRetainOnlyRequestedKeysWhileScanning() throws IOException {
         Path path = new Path(PARENT_PATH, "selective");
@@ -514,6 +565,58 @@ public class WALReaderAndWriterTest {
                 };
             }
         };
+    }
+
+    /**
+     * Lists one WAL file as if its region held many numbered files with the same content, and
+     * counts how many of the listed files a reader holds without having opened them.
+     */
+    private static final class LargeRegion extends FilterFileSystem {
+        private final FileStatus file;
+        private final int fileCount;
+        private int listed;
+        private int opened;
+        private int mostListedButNotOpened;
+
+        private LargeRegion(Path file, int fileCount) throws IOException {
+            super(FS);
+            this.file = FS.getFileStatus(file);
+            this.fileCount = fileCount;
+        }
+
+        @Override
+        public RemoteIterator<LocatedFileStatus> listFiles(Path path, boolean recursive) {
+            return new RemoteIterator<LocatedFileStatus>() {
+                private int number;
+
+                @Override
+                public boolean hasNext() {
+                    return number < fileCount;
+                }
+
+                @Override
+                public LocatedFileStatus next() {
+                    listed++;
+                    Path numbered = new Path(file.getPath().getParent(), ++number + "_wal.txt");
+                    return new LocatedFileStatus(
+                            new FileStatus(
+                                    file.getLen(),
+                                    false,
+                                    file.getReplication(),
+                                    file.getBlockSize(),
+                                    file.getModificationTime(),
+                                    numbered),
+                            null);
+                }
+            };
+        }
+
+        @Override
+        public FSDataInputStream open(Path path, int bufferSize) throws IOException {
+            mostListedButNotOpened = Math.max(mostListedButNotOpened, listed - opened);
+            opened++;
+            return super.open(file.getPath(), bufferSize);
+        }
     }
 
     private static PreExpirationTimeIMapFileData preExpirationTimeRecord(
