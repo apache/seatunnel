@@ -4,7 +4,7 @@ sidebar_position: 13
 
 # Client Command Line Tool
 
-The SeaTunnel Engine provides a command line tool for managing the jobs of the SeaTunnel Engine. You can use the command line tool to submit, stop, pause, resume, delete jobs, view job status and monitoring metrics, etc.
+The SeaTunnel Engine provides a command line tool for managing the jobs of the SeaTunnel Engine. You can use the command line tool to submit, stop, savepoint, restore jobs, view job status and monitoring metrics, etc. (There is no dedicated command for deleting jobs; finished job records are removed automatically after `history-job-expire-minutes` elapses.)
 
 You can obtain the help information of the command line tool through the following command:
 
@@ -56,6 +56,10 @@ Usage: seatunnel.sh [options]
 sh bin/seatunnel.sh --config $SEATUNNEL_HOME/config/v2.batch.config.template
 ```
 
+The `--config` file can be HOCON (`.conf`), JSON (`.json`) or SQL (`.sql`); the file extension
+selects the parser. See
+[Supported Formats And Custom Adapters](../../introduction/concepts/config.md#supported-formats-and-custom-adapters).
+
 Without `--async`, the client waits for the final job result. If a job keeps failing during
 task startup or automatic recovery, for example because a Paimon source lacks `SELECT` permission, the job
 returns `FAILED` after exhausting the configured retries and the client exits with a nonzero
@@ -79,7 +83,7 @@ sh bin/seatunnel.sh --config $SEATUNNEL_HOME/config/v2.batch.config.template --a
 sh bin/seatunnel.sh --config $SEATUNNEL_HOME/config/v2.batch.config.template --dry-run static
 ```
 
-The `--dry-run static` (or `--check`) option validates the configuration file **without submitting a job** (for example HOCON/YAML syntax, plugin loadability, DAG topology, missing required options, and unknown connector keys). It does not run the full data pipeline. Plugin loading may read local JARs, so this is offline validation of the configuration file, not a strict zero-I/O sandbox.
+The `--dry-run static` (or `--check`) option validates the configuration file **without submitting a job** (for example HOCON/JSON/SQL syntax, plugin loadability, DAG topology, missing required options, and unknown connector keys). It does not run the full data pipeline. Plugin loading may read local JARs, so this is offline validation of the configuration file, not a strict zero-I/O sandbox.
 
 ```shell
 sh bin/seatunnel.sh --config $SEATUNNEL_HOME/config/v2.batch.config.template --dry-run connect
@@ -265,9 +269,9 @@ This command will output detailed information about all members in the cluster, 
 **Example output:**
 ```
 Member ID                            Address              Role                 Version
-a1b2c3d4-e5f6-7890-abcd-ef1234567890 192.168.1.100:5801  ACTIVE MASTER        5.3.0
-b2c3d4e5-f6g7-8901-bcde-f23456789012 192.168.1.101:5801  MASTER               5.3.0
-c3d4e5f6-g7h8-9012-cdef-345678901234 192.168.1.102:5801  WORKER               5.3.0
+a1b2c3d4-e5f6-7890-abcd-ef1234567890 192.168.1.100:5801  ACTIVE MASTER        5.1.7
+b2c3d4e5-f6a7-8901-bcde-f23456789012 192.168.1.101:5801  MASTER               5.1.7
+c3d4e5f6-a7b8-9012-cdef-345678901234 192.168.1.102:5801  WORKER               5.1.7
 ```
 
 **Note**: You must specify the cluster name with the `-cn` parameter. The cluster must be running for this command to work.

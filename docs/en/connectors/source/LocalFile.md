@@ -57,7 +57,7 @@ For bounded Zeta jobs, restore resumes pending file splits after readers registe
 
 | name                       | type    | required | default value                        |
 |----------------------------|---------|----------|--------------------------------------|
-| path                       | string  | yes      | -                                    |
+| path                       | string  | conditionally yes | -                         |
 | file_format_type           | string  | conditionally yes | -                         |
 | read_columns               | list    | no       | -                                    |
 | read_partitions | list | no | - |
@@ -114,7 +114,7 @@ For bounded Zeta jobs, restore resumes pending file splits after readers registe
 
 ### path [string]
 
-The source file path.
+The source file path. Required when reading a single table; at the top level it is mutually exclusive with `tables_configs`, so it can be omitted when `tables_configs` is used.
 
 ### file_format_type [string]
 
@@ -472,10 +472,10 @@ The compress codec of archive files and the details that supported as the follow
 
 | archive_compress_codec | file_format        | archive_compress_suffix |
 |------------------------|--------------------|-------------------------|
-| ZIP                    | txt,json,excel,xml | .zip                    |
-| TAR                    | txt,json,excel,xml | .tar                    |
-| TAR_GZ                 | txt,json,excel,xml | .tar.gz                 |
-| GZ                     | txt,json,excel,xml | .gz                     |
+| ZIP                    | txt,json,csv,excel,xml | .zip                    |
+| TAR                    | txt,json,csv,excel,xml | .tar                    |
+| TAR_GZ                 | txt,json,csv,excel,xml | .tar.gz                 |
+| GZ                     | txt,json,csv,excel,xml | .gz                     |
 | NONE                   | all                | .*                      |
 
 Note: gz compressed excel file needs to compress the original file or specify the file suffix, such as e2e.xls ->e2e_test.xls.gz
