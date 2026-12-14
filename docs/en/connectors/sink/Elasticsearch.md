@@ -10,7 +10,7 @@ import ChangeLog from '../changelog/connector-elasticsearch.md';
 
 ## Description
 
-Output data to Elasticsearch or OpenSearch-compatible clusters. The connector uses the Bulk API to buffer documents and flush them in batches. Document IDs are derived from the primary key columns, which makes the sink suitable for CDC workloads that need update and delete semantics. Elasticsearch `2.x` through `8.x` is supported.
+Output data to Elasticsearch or OpenSearch-compatible clusters. The connector uses the Bulk API to buffer documents and flush them in batches. Document IDs are derived from the primary key columns, which makes the sink suitable for CDC workloads that need update and delete semantics. Elasticsearch `2.x` through `9.x` is supported.
 
 ## Key features
 
@@ -23,7 +23,7 @@ Output data to Elasticsearch or OpenSearch-compatible clusters. The connector us
 
 Engine Supported
 
-* supported  `ElasticSearch version is >= 2.x and <= 8.x`
+* supported  `ElasticSearch version is >= 2.x and <= 9.x`
 
 :::
 
@@ -39,7 +39,7 @@ Engine Supported
 | primary_keys            | list    | no       | -                            | Primary key fields used to generate the document `_id`. Required for CDC sources that produce update / delete events. |
 | key_delimiter           | string  | no       | `_`                          | Delimiter joining composite keys into `_id` (default `_`). Use a different character to avoid clashes with field values. |
 | key_encoding            | enum    | no       | LEGACY                       | `LEGACY` keeps existing document IDs; `LENGTH_PREFIXED` avoids composite-key delimiter collisions. |
-| auth_type               | string  | no       | basic                        | Authentication mode: `basic` (HTTP Basic with `username`/`password`) or `api_key` (Elasticsearch API key). |
+| auth_type               | enum    | no       | basic                        | Authentication mode: `basic` (HTTP Basic with `username`/`password`), `api_key` (separate API key id and secret) or `api_key_encoded` (Base64-encoded `id:secret`). |
 | username                | string  | no       | -                            | Username for `basic` auth. |
 | password                | string  | no       | -                            | Password for `basic` auth. |
 | auth.api_key_id         | string  | no       | -                            | API key id for `api_key` auth. |
@@ -184,7 +184,23 @@ one bulk request max try size
 
 ### max_batch_size [int]
 
-batch bulk doc max size
+The maximum number of documents buffered by each sink writer before sending a Bulk API request. The default is `10`. This limit counts documents, not bytes.
+
+For batch imports, set this option explicitly and benchmark increasing batch sizes with representative data. Keep parallelism and index settings fixed when comparing results. For example:
+
+```hocon
+sink {
+  Elasticsearch {
+    hosts = ["http://localhost:9200"]
+    index = "batch-import"
+    max_batch_size = 1000
+  }
+}
+```
+
+`1000` is a starting point for measurement, not a universally optimal size. Larger batches reduce per-request overhead but increase buffered memory and the time low-volume input waits for a full batch. Account for document size and concurrent table writers; a document-count limit does not bound the HTTP payload size. See Elasticsearch's [indexing-speed guidance](https://www.elastic.co/docs/deploy-manage/production-guidance/optimize-performance/indexing-speed) for bulk sizing.
+
+Batch jobs flush pending documents at completion. For low-volume streaming jobs on Zeta, see [Timer flush on Zeta](#timer-flush-on-zeta) to configure `sink.flush.interval` independently of the batch-size threshold.
 
 ### tls_verify_certificate [boolean]
 
