@@ -336,11 +336,9 @@ public class CatalogUtils {
     }
 
     /**
-     * Resolves the single physical table that every result column is reported as originating from.
-     * Returns empty when any column reports missing or inconsistent origin metadata (for example
-     * expression columns or join queries), or when the driver fails to report origin metadata at
-     * all — in both cases the query cannot be verified as single-table and no underlying table
-     * metadata should be merged.
+     * Resolves a single physical table for metadata merging only when every result column has the
+     * same table origin and retains its physical name. A renamed column can otherwise inherit
+     * another column's comments or keys when the merge matches by label.
      */
     public static Optional<TablePath> getSinglePhysicalTablePath(ResultSetMetaData metadata) {
         if (metadata == null) {
@@ -370,17 +368,22 @@ public class CatalogUtils {
     }
 
     /**
-     * Returns the origin table path a single result column is reported as coming from, or {@code
-     * null} when the driver reports no table identity for the column (for example expression
-     * columns, or drivers such as Oracle/SQL Server/DuckDB that leave {@link
-     * ResultSetMetaData#getTableName(int)} blank). Blank catalog/schema values are normalized to
-     * {@code null}; filling them from a dialect default (database or schema) is the caller's
-     * responsibility, since only the caller knows how the target catalog maps namespaces.
+     * Returns the origin table path for an unrenamed column, or {@code null} when its physical name
+     * or table cannot be verified (for example expression columns, or drivers such as Oracle/SQL
+     * Server/DuckDB that leave {@link ResultSetMetaData#getTableName(int)} blank). Blank
+     * catalog/schema values are normalized to {@code null}; filling them from a dialect default
+     * (database or schema) is the caller's responsibility, since only the caller knows how the
+     * target catalog maps namespaces.
      */
     private static TablePath getPhysicalTablePath(ResultSetMetaData metadata, int columnIndex)
             throws SQLException {
         String tableName = metadata.getTableName(columnIndex);
         if (StringUtils.isBlank(tableName)) {
+            return null;
+        }
+        String columnName = metadata.getColumnName(columnIndex);
+        if (StringUtils.isBlank(columnName)
+                || !columnName.equals(metadata.getColumnLabel(columnIndex))) {
             return null;
         }
         return TablePath.of(

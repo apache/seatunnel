@@ -17,7 +17,12 @@
 
 package org.apache.seatunnel.connectors.seatunnel.jdbc;
 
+import org.apache.seatunnel.api.table.catalog.Column;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.mysql.MySqlCatalog;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcConnectionConfig;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcSourceTableConfig;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.config.QueryTableMetadataMergeMode;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.utils.JdbcCatalogUtils;
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.apache.seatunnel.e2e.common.container.ContainerExtendedFactory;
@@ -28,6 +33,7 @@ import org.apache.seatunnel.e2e.common.util.DependencyJar;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestTemplate;
 import org.testcontainers.containers.Container;
 import org.testcontainers.containers.MySQLContainer;
@@ -47,6 +53,8 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.util.Collections;
+import java.util.List;
 import java.util.stream.Stream;
 
 @Slf4j
@@ -69,6 +77,7 @@ public class JdbcMysqlTableOptionsIT extends TestSuiteBase implements TestResour
                     + "` (\n"
                     + "    `id`   BIGINT       NOT NULL COMMENT 'id comment',\n"
                     + "    `name` VARCHAR(255) DEFAULT NULL COMMENT 'name comment',\n"
+                    + "    `nickname` VARCHAR(255) DEFAULT NULL COMMENT 'nickname comment',\n"
                     + "    PRIMARY KEY (`id`)\n"
                     + ") COMMENT = 'source table comment';";
 
@@ -120,6 +129,35 @@ public class JdbcMysqlTableOptionsIT extends TestSuiteBase implements TestResour
         if (mysqlContainer != null) {
             mysqlContainer.close();
         }
+    }
+
+    @Test
+    public void testSwappedAliasesDoNotInheritUnrelatedComments() throws Exception {
+        JdbcConnectionConfig connection =
+                JdbcConnectionConfig.builder()
+                        .url(mysqlContainer.getJdbcUrl())
+                        .driverName("com.mysql.cj.jdbc.Driver")
+                        .username(mysqlContainer.getUsername())
+                        .password(mysqlContainer.getPassword())
+                        .build();
+        JdbcSourceTableConfig table =
+                JdbcSourceTableConfig.builder()
+                        .query("SELECT name AS nickname, nickname AS name FROM " + MYSQL_SOURCE)
+                        .queryTableMetadataMerge(QueryTableMetadataMergeMode.COMMENT)
+                        .build();
+        List<Column> columns =
+                JdbcCatalogUtils.getTables(connection, Collections.singletonList(table), null)
+                        .values()
+                        .iterator()
+                        .next()
+                        .getCatalogTable()
+                        .getTableSchema()
+                        .getColumns();
+        Assertions.assertEquals(2, columns.size());
+        Assertions.assertEquals("nickname", columns.get(0).getName());
+        Assertions.assertNull(columns.get(0).getComment());
+        Assertions.assertEquals("name", columns.get(1).getName());
+        Assertions.assertNull(columns.get(1).getComment());
     }
 
     @TestTemplate

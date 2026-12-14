@@ -25,7 +25,7 @@ import java.util.Locale;
  * How much metadata of the resolved underlying physical table is merged into the schema derived
  * from a query-only source table (a table defined by {@code query} without {@code table_path}). The
  * merge only applies when JDBC metadata verifies that every result column originates from the same
- * physical table.
+ * physical table and every result label matches its physical column name.
  */
 public enum QueryTableMetadataMergeMode {
 

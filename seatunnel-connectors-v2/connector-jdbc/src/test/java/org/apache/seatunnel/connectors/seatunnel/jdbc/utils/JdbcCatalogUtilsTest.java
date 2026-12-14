@@ -36,6 +36,7 @@ import org.apache.seatunnel.api.table.catalog.exception.TableNotExistException;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.DecimalType;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.AbstractJdbcCatalog;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.utils.CatalogUtils;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcSourceTableConfig;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.config.QueryTableMetadataMergeMode;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.JdbcDialect;
@@ -43,6 +44,8 @@ import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.JdbcDiale
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.sql.ResultSetMetaData;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -491,7 +494,38 @@ public class JdbcCatalogUtilsTest {
     }
 
     @Test
-    public void testMergeWithUnderlyingTableDefaultModeMergesCommentsOnly() {
+    public void testSwappedStringAliasesKeepQueryCommentsAndKeys() throws SQLException {
+        // SELECT f1, f3 AS f2, f2 AS f3 FROM table-x. Both renamed columns are strings.
+        ResultSetMetaData metadata = mock(ResultSetMetaData.class);
+        when(metadata.getColumnCount()).thenReturn(3);
+        for (int index = 1; index <= 3; index++) {
+            when(metadata.getCatalogName(index)).thenReturn("database-x");
+            when(metadata.getTableName(index)).thenReturn("table-x");
+            when(metadata.getColumnLabel(index)).thenReturn("f" + index);
+        }
+        when(metadata.getColumnName(1)).thenReturn("f1");
+        when(metadata.getColumnName(2)).thenReturn("f3");
+        when(metadata.getColumnName(3)).thenReturn("f2");
+
+        CatalogTable query = buildQueryTable(DEFAULT_TABLE.getTableId());
+        Optional<TablePath> origin = CatalogUtils.getSinglePhysicalTablePath(metadata);
+        for (QueryTableMetadataMergeMode mode :
+                Arrays.asList(
+                        QueryTableMetadataMergeMode.COMMENT, QueryTableMetadataMergeMode.ALL)) {
+            CatalogTable result =
+                    JdbcCatalogUtils.mergeWithUnderlyingTable(
+                            query, origin, path -> DEFAULT_TABLE, mode);
+            Assertions.assertEquals(
+                    Arrays.asList(null, null, null),
+                    result.getTableSchema().getColumns().stream()
+                            .map(Column::getComment)
+                            .collect(Collectors.toList()));
+            Assertions.assertSame(query, result);
+        }
+    }
+
+    @Test
+    public void testMergeWithUnderlyingTableCommentModeMergesCommentsOnly() {
         CatalogTable tableOfQuery =
                 buildQueryTable(
                         TableIdentifier.of("jdbc_catalog", "database-x", null, "table-x"),

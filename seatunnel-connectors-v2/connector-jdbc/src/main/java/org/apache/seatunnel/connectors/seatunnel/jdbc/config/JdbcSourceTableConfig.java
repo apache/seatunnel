@@ -68,6 +68,10 @@ public class JdbcSourceTableConfig implements Serializable {
     @JsonProperty("use_regex")
     private Boolean useRegex;
 
+    /**
+     * A null per-table value inherits the source setting, which defaults to {@code NONE} for
+     * compatibility. An explicit {@code table_path} takes precedence and bypasses this setting.
+     */
     @JsonProperty("query_table_metadata_merge")
     private QueryTableMetadataMergeMode queryTableMetadataMerge;
 

@@ -889,9 +889,10 @@ change text/JSON sources or the buffered binary collector API.
     keys, sink DDL, sink insert/upsert semantics, split planning and checkpoint/savepoint
     compatibility are unchanged. Jobs that opt in to `COMMENT` or `ALL` get sinks with automatic
     table creation (MySQL, Doris, StarRocks, ...) emitting comments (and, with `ALL`, options and
-    keys) on first table creation; already-created sink tables are not modified. Multi-table
-    queries and queries whose column origins cannot be verified (for example expression columns)
-    skip the merge. Note that `ALL` assumes the query preserves the underlying table's row
+    keys) on first table creation; already-created sink tables are not modified. SeaTunnel skips
+    the entire merge if result columns come from multiple tables, any result label differs from
+    its physical column name, or any column origin is unknown (for example, an expression).
+    Note that `ALL` assumes the query preserves the underlying table's row
     cardinality: a one-sided join (`SELECT t.* FROM t JOIN t2 ...`) is not detected as
     multi-table and can produce duplicated rows that a generated-upsert sink collapses — verify
     the join shape before enabling `ALL`. The merge requires the driver to report the origin

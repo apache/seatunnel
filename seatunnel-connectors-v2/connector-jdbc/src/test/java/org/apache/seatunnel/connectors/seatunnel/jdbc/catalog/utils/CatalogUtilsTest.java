@@ -49,33 +49,40 @@ import static org.mockito.Mockito.when;
 
 public class CatalogUtilsTest {
 
-    @Test
-    void testSinglePhysicalTableResolvedFromAllResultColumns() throws SQLException {
+    private static ResultSetMetaData singleTableMetadata(int columnCount) throws SQLException {
         ResultSetMetaData resultSetMetaData = mock(ResultSetMetaData.class);
-        when(resultSetMetaData.getColumnCount()).thenReturn(3);
-        for (int index = 1; index <= 3; index++) {
+        when(resultSetMetaData.getColumnCount()).thenReturn(columnCount);
+        for (int index = 1; index <= columnCount; index++) {
             when(resultSetMetaData.getCatalogName(index)).thenReturn("test_db");
             when(resultSetMetaData.getSchemaName(index)).thenReturn("");
             when(resultSetMetaData.getTableName(index)).thenReturn("source_table");
+            when(resultSetMetaData.getColumnName(index)).thenReturn("col" + index);
+            when(resultSetMetaData.getColumnLabel(index)).thenReturn("col" + index);
         }
+        return resultSetMetaData;
+    }
 
+    @Test
+    void testSinglePhysicalTableResolvedFromAllResultColumns() throws SQLException {
         Assertions.assertEquals(
                 Optional.of(TablePath.of("test_db", null, "source_table")),
-                CatalogUtils.getSinglePhysicalTablePath(resultSetMetaData));
+                CatalogUtils.getSinglePhysicalTablePath(singleTableMetadata(3)));
+    }
+
+    @Test
+    void testMissingOrRenamedFirstColumnSkipsMetadataMerge() throws SQLException {
+        ResultSetMetaData metadata = singleTableMetadata(2);
+        when(metadata.getColumnLabel(1)).thenReturn("renamed");
+        Assertions.assertFalse(CatalogUtils.getSinglePhysicalTablePath(metadata).isPresent());
+
+        when(metadata.getColumnName(1)).thenReturn("");
+        when(metadata.getColumnLabel(1)).thenReturn("");
+        Assertions.assertFalse(CatalogUtils.getSinglePhysicalTablePath(metadata).isPresent());
     }
 
     @Test
     void testJoinIsNotDetectedAsSinglePhysicalTable() throws SQLException {
-        ResultSetMetaData resultSetMetaData = mock(ResultSetMetaData.class);
-        when(resultSetMetaData.getColumnCount()).thenReturn(3);
-        when(resultSetMetaData.getCatalogName(1)).thenReturn("test_db");
-        when(resultSetMetaData.getCatalogName(2)).thenReturn("test_db");
-        when(resultSetMetaData.getCatalogName(3)).thenReturn("test_db");
-        when(resultSetMetaData.getSchemaName(1)).thenReturn("");
-        when(resultSetMetaData.getSchemaName(2)).thenReturn("");
-        when(resultSetMetaData.getSchemaName(3)).thenReturn("");
-        when(resultSetMetaData.getTableName(1)).thenReturn("orders");
-        when(resultSetMetaData.getTableName(2)).thenReturn("orders");
+        ResultSetMetaData resultSetMetaData = singleTableMetadata(3);
         when(resultSetMetaData.getTableName(3)).thenReturn("customers");
 
         Assertions.assertEquals(
@@ -87,11 +94,7 @@ public class CatalogUtilsTest {
         // A computed/expression column reports no origin table, so the whole query is treated
         // as unverified and the underlying table metadata merge is skipped, even though the
         // remaining columns all originate from the same physical table.
-        ResultSetMetaData resultSetMetaData = mock(ResultSetMetaData.class);
-        when(resultSetMetaData.getColumnCount()).thenReturn(2);
-        when(resultSetMetaData.getCatalogName(1)).thenReturn("test_db");
-        when(resultSetMetaData.getSchemaName(1)).thenReturn("");
-        when(resultSetMetaData.getTableName(1)).thenReturn("orders");
+        ResultSetMetaData resultSetMetaData = singleTableMetadata(2);
         when(resultSetMetaData.getCatalogName(2)).thenReturn("");
         when(resultSetMetaData.getSchemaName(2)).thenReturn("");
         when(resultSetMetaData.getTableName(2)).thenReturn("");
@@ -102,11 +105,7 @@ public class CatalogUtilsTest {
 
     @Test
     void testSinglePhysicalTablePathUnverifiedOnMetadataFailure() throws SQLException {
-        ResultSetMetaData resultSetMetaData = mock(ResultSetMetaData.class);
-        when(resultSetMetaData.getColumnCount()).thenReturn(2);
-        when(resultSetMetaData.getTableName(1)).thenReturn("orders");
-        when(resultSetMetaData.getCatalogName(1)).thenReturn("test_db");
-        when(resultSetMetaData.getSchemaName(1)).thenReturn("");
+        ResultSetMetaData resultSetMetaData = singleTableMetadata(2);
         when(resultSetMetaData.getTableName(2)).thenThrow(new SQLException("mock failure"));
 
         Assertions.assertEquals(
