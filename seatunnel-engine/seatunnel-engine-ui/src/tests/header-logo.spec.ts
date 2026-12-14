@@ -66,4 +66,25 @@ describe('Header logo', () => {
     const link = mount(Logo).find('a').element as HTMLAnchorElement
     expect(link.href).toBe('https://acme.example.com/')
   })
+  it('bounds a custom logo that has no explicit height', () => {
+    // a wide, high-resolution image would otherwise load at its natural size
+    branding.token = { brandLogoUrl: 'branding/wide-logo.png' }
+    const img = mount(Logo).find('img').element as HTMLImageElement
+    expect(img.style.height).toBe('')
+    expect(img.style.maxHeight).toBe('3rem')
+    expect(img.style.maxWidth).toBe('12rem')
+  })
+
+  it('keeps an explicit logo height inside the same bound', () => {
+    branding.token = { brandLogoUrl: 'branding/wide-logo.png', brandLogoHeight: '36px' }
+    const img = mount(Logo).find('img').element as HTMLImageElement
+    expect(img.style.height).toBe('36px')
+    expect(img.style.maxHeight).toBe('3rem')
+  })
+
+  it('leaves the built-in logo to its fixed size classes', () => {
+    const img = mount(Logo).find('img')
+    expect(img.classes()).toContain('h-12')
+    expect((img.element as HTMLImageElement).style.maxHeight).toBe('')
+  })
 })

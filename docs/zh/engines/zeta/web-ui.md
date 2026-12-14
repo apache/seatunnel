@@ -186,7 +186,7 @@ config/
 | `brandAppName` | 显示在页头和浏览器标签页标题中的名称。 |
 | `brandLogoUrl` | 页头 Logo:`config/branding/` 内的文件名或相对路径、绝对路径、`http(s)://` 地址,或图片 `data:` URI(PNG、JPEG、GIF、WebP、SVG 或 ICO)。 |
 | `brandLogoAlt` | Logo 的替代文本。 |
-| `brandLogoHeight`、`brandLogoMargin` | Logo 的 CSS 高度和外边距,例如 `36px` 和 `14px 0`。页头自身保留左侧间距。 |
+| `brandLogoHeight`、`brandLogoMargin` | Logo 的 CSS 高度和外边距,例如 `36px` 和 `14px 0`。自定义 Logo 最大不超过 3 rem 高、12 rem 宽,因此大图不会撑破页头;未设置 `brandLogoHeight` 时会按比例缩小以适应。页头自身保留左侧间距。 |
 | `brandLogoHref` | 点击 Logo 时打开的链接。使用 `./` 回到 Web UI 首页:相对链接在引擎部署于 `/console` 等上下文路径下时仍留在 UI 内,而 `/` 会跳出 UI。外部网站请使用 `https://` 地址。 |
 | `brandFaviconUrl` | 浏览器标签页图标,取值形式与 `brandLogoUrl` 相同。 |
 | `colorPrimary` | 主色,同时用于页头。十六进制(`#rgb`、`#rrggbb`、`#rrggbbaa`)或 `rgb()` / `rgba()`。 |

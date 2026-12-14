@@ -20,6 +20,11 @@ import { NSpace } from 'naive-ui'
 import logo from '@/assets/logo.png'
 import { branding } from '@/utils/branding'
 
+// A custom logo never grows past the header, even without brandLogoHeight: 3rem is the size of
+// the built-in logo (h-12) and the header is 4rem high.
+const LOGO_MAX_HEIGHT = '3rem'
+const LOGO_MAX_WIDTH = '12rem'
+
 const Logo = defineComponent({
   setup() {
     return () => {
@@ -29,7 +34,11 @@ const Logo = defineComponent({
           src={t.brandLogoUrl || logo}
           alt={t.brandLogoAlt || 'logo'}
           class={t.brandLogoUrl ? 'object-contain' : 'h-12 w-12'}
-          style={{ height: t.brandLogoHeight, margin: t.brandLogoMargin }}
+          style={{
+            height: t.brandLogoHeight,
+            margin: t.brandLogoMargin,
+            ...(t.brandLogoUrl ? { maxHeight: LOGO_MAX_HEIGHT, maxWidth: LOGO_MAX_WIDTH } : {})
+          }}
         />
       )
       return (

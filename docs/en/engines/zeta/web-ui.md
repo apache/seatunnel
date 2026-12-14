@@ -197,7 +197,7 @@ The keys follow the theme tokens used by Apache Superset (`THEME_DEFAULT`). Keys
 | `brandAppName` | Name shown in the header and as the browser tab title. |
 | `brandLogoUrl` | Header logo: a file name or relative path inside `config/branding/`, an absolute path, an `http(s)://` URL, or an image `data:` URI (PNG, JPEG, GIF, WebP, SVG or ICO). |
 | `brandLogoAlt` | Alternative text of the logo. |
-| `brandLogoHeight`, `brandLogoMargin` | CSS height and margin of the logo, for example `36px` and `14px 0`. The header keeps its own left gap. |
+| `brandLogoHeight`, `brandLogoMargin` | CSS height and margin of the logo, for example `36px` and `14px 0`. A custom logo is never larger than 3 rem high and 12 rem wide, so a large image cannot overflow the header; without `brandLogoHeight` it is scaled down to fit. The header keeps its own left gap. |
 | `brandLogoHref` | Link opened when the logo is clicked. Use `./` to go to the Web UI home: a relative link stays inside the UI even when the engine is served below a context path such as `/console`, whereas `/` would leave it. Use an `https://` URL for an external site. |
 | `brandFaviconUrl` | Browser tab icon. Same forms as `brandLogoUrl`. |
 | `colorPrimary` | Primary colour, also used for the header. Hex (`#rgb`, `#rrggbb`, `#rrggbbaa`) or `rgb()` / `rgba()`. |
