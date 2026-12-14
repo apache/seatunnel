@@ -641,6 +641,60 @@ public class JobMasterFixedSlotMatcherTest
     }
 
     /**
+     * An over-capacity job admitted pipeline by pipeline must stay pipeline by pipeline as it
+     * drains. Once the first pipeline is covered, the undeployed remainder fits the pool — but
+     * re-entering all-or-nothing admission there would re-gate every remaining pipeline on the
+     * whole undeployed remainder, so one slow running pipeline holding its slots would block all
+     * remaining pipelines of the job from being granted (observed in production: 79 waiters
+     * view-gated behind a single running tail pipeline). The classification judges the plan's total
+     * demand, which does not shrink with progress.
+     */
+    @Test
+    void overCapacityJobDoesNotFlipToAtomicAdmissionAsItDrains() throws Exception {
+        long jobId = instance.getFlakeIdGenerator("fixed-slot-no-flip").newId();
+        ResourceManager resourceManager = server.getCoordinatorService().getResourceManager();
+
+        EngineConfig engineConfig = loadSeaTunnelConfig().getEngineConfig();
+        ScheduleStrategy originalStrategy = engineConfig.getScheduleStrategy();
+        engineConfig.setScheduleStrategy(ScheduleStrategy.WAIT);
+
+        JobMaster jobMaster =
+                newJobMaster(
+                        jobId,
+                        resourceManager,
+                        "stream_two_pipelines_over_capacity.conf",
+                        engineConfig);
+        jobMaster.init(System.currentTimeMillis(), false);
+        try {
+            List<SubPlan> pipelines = jobMaster.getPhysicalPlan().getPipelineList();
+            Assertions.assertEquals(2, pipelines.size(), "fixture must produce two pipelines");
+            Assertions.assertFalse(
+                    jobMaster.canBeAdmittedAtomically(),
+                    "the fixture job must start as over-capacity: ten task groups on a"
+                            + " five-slot pool");
+
+            Assertions.assertTrue(
+                    jobMaster.preApplyResources(),
+                    "the pipeline that fits the pool must be admitted");
+            long covered = pipelines.stream().filter(jobMaster::isPipelinePreApplied).count();
+            Assertions.assertEquals(
+                    1,
+                    covered,
+                    "exactly the fitting pipeline may be covered, but covered=" + covered);
+
+            // The undeployed remainder (five task groups) now fits the pool exactly. The
+            // classification must stay frozen at the plan's total demand (ten > five).
+            Assertions.assertFalse(
+                    jobMaster.canBeAdmittedAtomically(),
+                    "a partially admitted over-capacity job must not flip to all-or-nothing"
+                            + " admission as its earlier pipelines are covered");
+        } finally {
+            engineConfig.setScheduleStrategy(originalStrategy);
+            releasePreAppliedSlots(resourceManager, jobMaster, jobId);
+        }
+    }
+
+    /**
      * The matcher round gates on the same view that triggered it: when that view cannot cover the
      * pipeline's missing slots, no request is sent at all (each ungated attempt walks the request
      * handler's retry levels and logs for nothing).

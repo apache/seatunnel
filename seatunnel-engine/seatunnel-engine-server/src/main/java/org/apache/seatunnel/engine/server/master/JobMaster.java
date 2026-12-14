@@ -713,9 +713,9 @@ public class JobMaster {
         boolean anySatisfied = false;
         boolean allSatisfied = true;
         int satisfiedPipelines = 0;
-        // Decided before the attempt: the grants this loop makes cover the very task groups the
-        // decision is about, so asking afterwards would see the demand shrink and turn an
-        // over-capacity job into an "atomic" one halfway through.
+        // The classification is stable for the job's lifetime (it judges the plan's total
+        // demand, not the grants this loop is about to make) and is read before the loop so the
+        // whole attempt applies one consistent admission contract.
         boolean atomicAdmission =
                 ScheduleStrategy.REJECT.equals(engineConfig.getScheduleStrategy())
                         || canBeAdmittedAtomically();
@@ -1071,7 +1071,7 @@ public class JobMaster {
     }
 
     /**
-     * Whether this job can still be admitted as a whole, i.e. its remaining slot demand fits in the
+     * Whether this job must be admitted as a whole, i.e. its total slot demand fits in the
      * cluster's total fixed-slot capacity.
      *
      * <p>Such a job must never start with a partially resourced plan: a multi-pipeline job whose
@@ -1084,10 +1084,22 @@ public class JobMaster {
      * job from PENDING forever into a running job with the pipelines the cluster can hold (the
      * #13345 family). An empty or unreadable worker registry is not evidence of over-capacity: fall
      * back to waiting.
+     *
+     * <p>The demand side is the plan's <b>total</b> task-group count, fixed by the plan structure,
+     * not the shrinking remainder of pipelines still waiting to deploy. Judging the remainder would
+     * flip an over-capacity job into all-or-nothing admission halfway through its run, once enough
+     * of its pipelines have finished: that buys nothing — a partially started job has already given
+     * up the "no partial side effects" property the contract protects — and it re-gates every still
+     * waiting pipeline on the whole undeployed remainder, so the one slowest running pipeline
+     * holding its slots blocks all remaining pipelines of the job from being granted (observed in
+     * production: 79 waiters stayed view-gated behind a single running tail pipeline until it
+     * released its two slots). The decision is therefore stable for the lifetime of the job: a job
+     * that fits is admitted all-or-nothing from its first attempt, an over-capacity job stays
+     * pipeline by pipeline even as it drains.
      */
     public boolean canBeAdmittedAtomically() {
         int capacity = totalSlotCapacity(jobTags());
-        return capacity <= 0 || remainingSlotDemand() <= capacity;
+        return capacity <= 0 || totalSlotDemand() <= capacity;
     }
 
     /**
@@ -1100,7 +1112,11 @@ public class JobMaster {
         return pipelines.isEmpty() ? null : pipelines.get(0).getTags();
     }
 
-    /** Slots still needed by the pipelines that have not been deployed yet. */
+    /**
+     * Slots still needed by the pipelines that have not been deployed yet. Only the matcher's
+     * whole-job view gate measures this — the admission classification itself must not depend on
+     * deployment progress (see {@link #canBeAdmittedAtomically()}).
+     */
     private int remainingSlotDemand() {
         return physicalPlan.getPipelineList().stream()
                 .filter(
@@ -1110,6 +1126,20 @@ public class JobMaster {
                                     || PipelineStatus.SCHEDULED.equals(status);
                         })
                 .mapToInt(pipeline -> missingSlotLocations(pipeline).size())
+                .sum();
+    }
+
+    /**
+     * Slot demand of every pipeline of this plan, deployed or not: the static structure of the job,
+     * not its progress. The admission classification must not change while the job runs, so it is
+     * judged against this fixed demand (see {@link #canBeAdmittedAtomically()}).
+     */
+    private int totalSlotDemand() {
+        return physicalPlan.getPipelineList().stream()
+                .mapToInt(
+                        pipeline ->
+                                pipeline.getCoordinatorVertexList().size()
+                                        + pipeline.getPhysicalVertexList().size())
                 .sum();
     }
 
