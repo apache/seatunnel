@@ -118,6 +118,19 @@ conversion, which differs from the table above: `STRING` maps to `VARCHAR`, `TIM
 and the `ARRAY`, `MAP`, `ROW`, and `NULL` types are not supported (table creation fails with an
 unsupported data type error).
 
+### BYTES Values
+
+A `BYTES` value is written as its hex text, because databend-jdbc sends a byte array parameter as
+the raw bytes, which a `BINARY` column parses as hex. An empty byte array is stored as `NULL`: the
+driver's batch insert loads an empty value as `NULL`. In CDC mode, rows go through a JSON staging
+table instead, and a `BYTES` value is written there as Base64 text.
+
+The driver loads that hex text with the `binary_format` of the `url`, which is hex unless the `url`
+sets it. With another value, such as `binary_format=base64`, the hex text would be stored as other
+bytes, so a job that writes `BYTES` values outside CDC mode stops with an error when it starts.
+Remove `binary_format` from the `url` or set it to `hex`. The server settings `binary_input_format`
+and `binary_output_format` do not affect this write.
+
 ## Task Examples
 
 ### Simple Example
@@ -188,6 +201,11 @@ sink {
 
 Set `conflict_key` to the primary-key column used to merge update/delete events. Set
 `enable_delete = true` only when DELETE events should remove rows from Databend.
+An INSERT event for a key that already exists updates that row, the same as an update event.
+When events of one key from one writer reach the same merge, the latest wins. The order comes from
+the writer's clock in the local time zone of the JVM, so in the hour that repeats when daylight
+saving time ends an older event can still win; a time zone without daylight saving time, such as
+UTC, avoids this.
 If `conflict_key` is not configured, the sink writes normal insert-style batches.
 
 The following end-to-end example feeds CDC row kinds (`INSERT`, `UPDATE_BEFORE`,

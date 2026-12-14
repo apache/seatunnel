@@ -409,7 +409,9 @@ seatunnel:
 
 #### 参数
 
-无。
+| 查询参数 | 是否必填 | 默认值 | 描述 |
+|---------|---------|--------|------|
+| `full`  | 否       | `false` | 设置为 `true` 时，该接口返回与 `/running-jobs` 相同的完整作业列表（包含 DAG 和指标），而不是轻量摘要。 |
 
 #### 响应
 
@@ -426,6 +428,7 @@ seatunnel:
 
 **说明:**
 - 这是 `/running-jobs` 的轻量版本，Web UI 会使用该接口：每个作业只返回 `jobId`、`jobName`、`jobStatus` 和 `createTime`，不解析 DAG 和指标。
+- 追加 `?full=true` 可以绕过摘要形式，获取 `/running-jobs` 的完整响应。
 
 </details>
 
@@ -889,7 +892,12 @@ seatunnel:
       ],
       "pipelineEdges": {}
     },
-    "metrics": ""
+    "pluginJarsUrls": [
+    ],
+    "metrics": {
+      "SourceReceivedCount": "",
+      "SinkWriteCount": ""
+    }
   }
 ]
 ```
