@@ -30,10 +30,6 @@ import org.apache.seatunnel.connectors.seatunnel.hbase.exception.HbaseConnectorE
 import org.apache.hadoop.hbase.util.Bytes;
 
 import java.math.BigDecimal;
-import java.time.LocalDate;
-import java.time.LocalDateTime;
-import java.time.LocalTime;
-import java.time.format.DateTimeFormatter;
 
 public class HBaseDeserializationFormat {
 
@@ -81,15 +77,11 @@ public class HBaseDeserializationFormat {
             case BYTES:
                 return cell;
             case DATE:
-                return LocalDate.parse(
-                        Bytes.toString(cell), DateTimeFormatter.ofPattern(dateFormat.getValue()));
+                return DateUtils.parse(Bytes.toString(cell), dateFormat);
             case TIME:
-                return LocalTime.parse(
-                        Bytes.toString(cell), DateTimeFormatter.ofPattern(timeFormat.getValue()));
+                return TimeUtils.parse(Bytes.toString(cell), timeFormat);
             case TIMESTAMP:
-                return LocalDateTime.parse(
-                        Bytes.toString(cell),
-                        DateTimeFormatter.ofPattern(datetimeFormat.getValue()));
+                return DateTimeUtils.parse(Bytes.toString(cell), datetimeFormat);
             case STRING:
                 return Bytes.toString(cell);
             default:

@@ -344,6 +344,54 @@ public class MongodbIT extends AbstractMongodbIT {
     }
 
     @TestTemplate
+    public void testSinkWithOmittedBufferAndRetryOptions(TestContainer container)
+            throws IOException, InterruptedException {
+        // Without buffer-flush.* / retry.*, the declared defaults apply: rows are batched
+        // (first row, then 1000, then a 233-row tail) and the tail below the batch size is
+        // still written before the job completes.
+        // The insert-command counter is server-wide; the tests of this class run sequentially.
+        try {
+            long insertsBefore = insertCommandCount();
+            Container.ExecResult result =
+                    container.executeJob("/fake_source_to_mongodb_omitted_buffer_options.conf");
+            Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
+            long batchedInserts = insertCommandCount() - insertsBefore;
+            log.info("Omitted buffer options: {} insert commands for 1234 rows", batchedInserts);
+
+            Assertions.assertEquals(1234, countDocuments("test_omitted_buffer_options"));
+            // One insert command per bulk write. Per-row writing, the previous behavior, would
+            // issue 1234; the bound leaves room for engine-specific extra flushes.
+            Assertions.assertTrue(
+                    batchedInserts > 0 && batchedInserts <= 10,
+                    "expected batched bulk writes, got " + batchedInserts + " insert commands");
+
+            // Control: explicit options keep their values (one bulk write per row).
+            insertsBefore = insertCommandCount();
+            result = container.executeJob("/fake_source_to_mongodb_explicit_buffer_options.conf");
+            Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
+            Assertions.assertEquals(1234, countDocuments("test_explicit_buffer_options"));
+            Assertions.assertEquals(1234, insertCommandCount() - insertsBefore);
+        } finally {
+            clearData("test_omitted_buffer_options");
+            clearData("test_explicit_buffer_options");
+        }
+    }
+
+    private long countDocuments(String collection) {
+        return client.getDatabase(MONGODB_DATABASE).getCollection(collection).countDocuments();
+    }
+
+    /** Number of insert commands the server has executed; each bulk write is one command. */
+    private long insertCommandCount() {
+        Document status = client.getDatabase("admin").runCommand(new Document("serverStatus", 1));
+        Document insert =
+                status.get("metrics", Document.class)
+                        .get("commands", Document.class)
+                        .get("insert", Document.class);
+        return ((Number) insert.get("total")).longValue();
+    }
+
+    @TestTemplate
     @DisabledOnContainer(
             value = {},
             type = {EngineType.FLINK, EngineType.SPARK},
@@ -457,6 +505,55 @@ public class MongodbIT extends AbstractMongodbIT {
                         .peek(e -> e.remove("_id"))
                         .collect(Collectors.toList()));
         clearData(MONGODB_SPLIT_RESULT_TABLE);
+    }
+
+    /**
+     * Splits of a split key whose values have several BSON types, or are missing, null or NaN, must
+     * read every document once. A range of the split key matches only values of the type of its
+     * bound, so splits between bounds of two types read nothing, and a sampled document without the
+     * key made a split without bounds that read the whole collection again. A match query on the
+     * split key must hold in every split, and a dotted split key names a field of an embedded
+     * document.
+     */
+    @TestTemplate
+    public void testMongodbSourceSplitKeyOfSeveralTypes(TestContainer container)
+            throws IOException, InterruptedException {
+        List<Integer> all =
+                TEST_SPLIT_KEY_TYPES_DATASET.stream()
+                        .map(d -> d.getInteger("c_id"))
+                        .collect(Collectors.toList());
+        assertSplitKeyTypesJobReads(
+                container, "/splitIT/mongodb_split_key_types_source_to_mongodb.conf", all);
+        assertSplitKeyTypesJobReads(
+                container, "/splitIT/mongodb_split_id_types_source_to_mongodb.conf", all);
+        assertSplitKeyTypesJobReads(
+                container, "/splitIT/mongodb_split_nested_key_source_to_mongodb.conf", all);
+        List<Integer> matched =
+                TEST_SPLIT_KEY_TYPES_DATASET.stream()
+                        .filter(d -> d.get("c_key") instanceof Integer)
+                        .filter(d -> d.getInteger("c_key") >= 150)
+                        .map(d -> d.getInteger("c_id"))
+                        .collect(Collectors.toList());
+        assertSplitKeyTypesJobReads(
+                container, "/splitIT/mongodb_split_key_match_source_to_mongodb.conf", matched);
+    }
+
+    private void assertSplitKeyTypesJobReads(
+            TestContainer container, String config, List<Integer> expectedIds)
+            throws IOException, InterruptedException {
+        try {
+            Container.ExecResult result = container.executeJob(config);
+            Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
+            List<Integer> readIds = new ArrayList<>();
+            client.getDatabase(MONGODB_DATABASE)
+                    .getCollection(MONGODB_SPLIT_KEY_TYPES_RESULT_TABLE)
+                    .find()
+                    .forEach(d -> readIds.add(d.getInteger("c_id")));
+            Collections.sort(readIds);
+            Assertions.assertEquals(expectedIds, readIds, config);
+        } finally {
+            clearData(MONGODB_SPLIT_KEY_TYPES_RESULT_TABLE);
+        }
     }
 
     @TestTemplate
