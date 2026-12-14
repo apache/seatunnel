@@ -85,7 +85,9 @@ All tables share the source-level connection and client options, including `node
 
 `schema.table` identifies the output table for downstream routing; it does not change the IoTDB path in the SQL. Each schema must match its query's columns in order, starting with the time column. Different entries can have different field names and types.
 
-For a table with time partitions, provide all three partition options, a positive `num_partitions`, and `lower_bound < upper_bound`. The range is inclusive at both configured bounds and is divided into non-overlapping partitions. At most one partition per timestamp is created. `upper_bound = Long.MAX_VALUE` and ranges whose inclusive size exceeds `Long.MAX_VALUE` are not supported. Without partition options, that table's SQL runs unchanged as one split.
+For each partitioned `tables_configs` entry, set all three partition options. Before planning splits, the connector checks that `num_partitions > 0` and `lower_bound < upper_bound < Long.MAX_VALUE`. The inclusive range must contain at most `Long.MAX_VALUE` timestamps. The connector divides the range into non-overlapping partitions, at most one per timestamp. Without partition options, that table's SQL runs unchanged as one split.
+
+For equal bounds, an upper bound of `Long.MAX_VALUE`, or a wider range, configure `sql`, `schema`, and the [time partition options](#time-range-partitioning) at the root level.
 
 Per-table time partitioning supports simple SELECT projections with optional WHERE and ALIGN BY clauses. Functions in the SELECT list, subqueries, quoted expressions/identifiers, SQL comments, semicolons, GROUP BY, ORDER BY, LIMIT/OFFSET, SLIMIT/SOFFSET, FILL and INTO are rejected in this mode because adding a time predicate cannot safely preserve their semantics. Leave partition options unset to execute such queries unchanged.
 
@@ -267,6 +269,8 @@ The data format loaded to SeaTunnelRow is as follows:
 With root-level partition options, the connector throws `IotdbConnectorException` if `num_partitions <= 0` or `lower_bound > upper_bound`.
 
 Both bounds are inclusive. Equal bounds produce one partition. Otherwise, the connector creates `min(num_partitions, upper_bound - lower_bound)` adjacent partitions. Their widths differ by at most one timestamp.
+
+Root-level partitioning supports the full range from `Long.MIN_VALUE` to `Long.MAX_VALUE`. When `upper_bound` is `Long.MAX_VALUE`, the last partition uses `time <= 9223372036854775807` to avoid overflow.
 
 For example, `lower_bound = 1`, `upper_bound = 8`, and `num_partitions = 3` produce `[1, 4)`, `[4, 7)`, and `[7, 9)`.
 

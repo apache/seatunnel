@@ -15,6 +15,8 @@ You need to check this document before you upgrade to related version.
 
 For single-table reads, the `IoTDB` and `IoTDBv2` sources now throw `IotdbConnectorException` when enumerating splits if `lower_bound > upper_bound` or `num_partitions <= 0`. Previously, reversed bounds or a negative partition count could produce no splits, and a zero count caused an `ArithmeticException`.
 
+When `lower_bound` equals `upper_bound`, both sources now create one partition to read that timestamp. Previously, they produced no splits and returned no rows.
+
 Before upgrading, set `num_partitions` to a positive integer and ensure `lower_bound <= upper_bound`.
 
 ### Recover rows skipped by old IoTDB time partitions

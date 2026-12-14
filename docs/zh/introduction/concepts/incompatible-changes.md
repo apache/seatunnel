@@ -14,6 +14,8 @@
 
 使用根级配置读取单表时，如果 `lower_bound > upper_bound` 或 `num_partitions <= 0`，`IoTDB` 和 `IoTDBv2` 数据源现在会在划分分区时抛出 `IotdbConnectorException`。此前，上下界颠倒或分区数为负数时可能读不到任何数据，分区数为零时会抛出 `ArithmeticException`。
 
+当 `lower_bound` 与 `upper_bound` 相等时，两个数据源现在都会生成一个分区，读取该时间戳的数据。此前，这种配置不会生成分区，也不会返回任何数据。
+
 升级前，请将 `num_partitions` 设为正整数，并确保 `lower_bound <= upper_bound`。
 
 ### 补读旧版 IoTDB 时间分区漏掉的数据

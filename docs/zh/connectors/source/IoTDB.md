@@ -85,7 +85,9 @@ import ChangeLog from '../changelog/connector-iotdb.md';
 
 `schema.table` 用于下游表路由，不会改变 SQL 中的 IoTDB 路径。各表可以有不同字段及类型，字段顺序必须匹配查询结果，首字段为时间列。
 
-如果启用时间分片，必须同时配置三个分片参数，`num_partitions` 必须为正数且 `lower_bound < upper_bound`。每个表按包含两端的时间范围生成不重叠的分片，最多每个时间戳一个分片。不支持 `upper_bound = Long.MAX_VALUE` 或包含的时间戳数量超过 `Long.MAX_VALUE` 的范围。未配置分片参数时，该表的 SQL 原样作为一个分片执行。
+在 `tables_configs` 中为某张表启用时间分片时，必须同时配置三个分片参数。生成分片前，连接器会检查 `num_partitions > 0` 和 `lower_bound < upper_bound < Long.MAX_VALUE`。时间范围内的时间戳总数（含上下界）不能超过 `Long.MAX_VALUE`。各分片互不重叠，每个时间戳最多对应一个分片。未配置分片参数时，该表的 SQL 原样作为一个分片执行。
+
+如果上下界相等、上界为 `Long.MAX_VALUE`，或需要划分更大的时间范围，请在根级别配置 `sql`、`schema` 和[时间分片参数](#时间范围分片)。
 
 表级时间分片支持带可选 WHERE 和 ALIGN BY 子句的简单 SELECT 投影。此模式拒绝 SELECT 列表中的函数、子查询、带引号的表达式/标识符、SQL 注释、分号、GROUP BY、ORDER BY、LIMIT/OFFSET、SLIMIT/SOFFSET、FILL、INTO，因为添加时间条件无法安全保留这些查询的语义。此类查询请不配置分片参数，以原始 SQL 执行。
 
@@ -268,6 +270,8 @@ IoTDB> SELECT temperature, moisture, c_int, c_bigint, c_float, c_double, c_strin
 使用根级分区参数时，如果 `num_partitions <= 0` 或 `lower_bound > upper_bound`，连接器会抛出 `IotdbConnectorException`。
 
 时间范围包含上下界。上下界相等时只生成一个分区。其余情况下，分区数为 `min(num_partitions, upper_bound - lower_bound)`。各分区首尾相接，宽度最多相差一个时间戳。
+
+根级时间分片支持从 `Long.MIN_VALUE` 到 `Long.MAX_VALUE` 的完整范围。当 `upper_bound` 为 `Long.MAX_VALUE` 时，最后一个分区使用 `time <= 9223372036854775807` 来避免溢出。
 
 例如，`lower_bound = 1`、`upper_bound = 8`、`num_partitions = 3` 生成 `[1, 4)`、`[4, 7)` 和 `[7, 9)`。
 
