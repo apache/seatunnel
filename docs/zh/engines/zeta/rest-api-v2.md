@@ -703,7 +703,7 @@ seatunnel:
 `envOptions`, `pluginJarsUrls`, `isStartWithSavePoint` 字段在Job在RUNNING状态时会返回
 `finishTime`, `errorMsg` 字段在Job结束时会返回，结束状态为不为RUNNING，可能为FINISHED，可能为CANCELED
 
-`createTimeMillis`、`startTimeMillis`、`finishTimeMillis` 与上面的字符串时间戳表示同一时刻，单位为 epoch 毫秒。计算耗时请优先使用它们：字符串时间戳不带时区偏移，客户端在另一个时区解析会得到错误的时长。对应时间戳尚未记录时，该字段为空字符串。
+`createTimeMillis`、`startTimeMillis`、`finishTimeMillis` 与上面的字符串时间戳表示同一时刻，单位为 epoch 毫秒。计算耗时请优先使用它们：字符串时间戳不带时区偏移，客户端在另一个时区解析会得到错误的时长。对应时间戳尚未记录时，该字段为空字符串。尚未记录结束转换的实时终态响应会省略结束时间相关字段。
 
 Job 结束后，`finishTimeMillis` 就是它实际结束的时刻。展示已结束 Job 的耗时应使用 `finishTimeMillis - createTimeMillis`；若改用当前时间计算，重新打开该 Job 时显示的耗时会一天比一天长。
 `diagnostics` 字段在Job运行中且能从Master节点读取到诊断信息时返回。它属于辅助信息，读取失败时该字段会被省略，不会导致请求失败。该字段只在本接口返回，`/running-jobs` 不返回：为列表中的每个Job收集诊断信息会额外增加一次到Master的请求。

@@ -427,7 +427,7 @@ None.
 `envOptions`, `pluginJarsUrls`, `isStartWithSavePoint` will return when job is running.
 `finishTime`, `errorMsg` will return when job is finished.
 
-`createTimeMillis`, `startTimeMillis` and `finishTimeMillis` carry the same instants as the string timestamps above, in epoch milliseconds. Prefer them when computing durations: the string timestamps carry no time zone offset, so a client that parses them in another time zone gets a wrong duration. A field is an empty string when the corresponding timestamp is not recorded yet.
+`createTimeMillis`, `startTimeMillis` and `finishTimeMillis` carry the same instants as the string timestamps above, in epoch milliseconds. Prefer them when computing durations: the string timestamps carry no time zone offset, so a client that parses them in another time zone gets a wrong duration. A field is an empty string when the corresponding timestamp is not recorded yet. On a live terminal response whose transition has not been recorded yet, the finish fields are omitted.
 A running job also returns a `diagnostics` block (state timestamps and per-pipeline restore counts),
 see [REST API V2](rest-api-v2.md) for its fields. Only this endpoint returns it, `/running-jobs` does
 not.

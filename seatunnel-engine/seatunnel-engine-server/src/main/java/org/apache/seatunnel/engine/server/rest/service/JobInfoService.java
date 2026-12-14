@@ -140,7 +140,13 @@ public class JobInfoService extends BaseService {
         if (status == null || status.isNull()) {
             return;
         }
-        JobStatus jobStatus = JobStatus.fromString(status.asString());
+        JobStatus jobStatus;
+        try {
+            jobStatus = JobStatus.fromString(status.asString());
+        } catch (IllegalArgumentException ignored) {
+            log.debug("Unrecognized job status in job info payload: {}", status.asString());
+            return;
+        }
         if (!jobStatus.isEndState()) {
             return;
         }
@@ -310,7 +316,7 @@ public class JobInfoService extends BaseService {
             String jobName = basicInfo == null ? String.valueOf(jobId) : basicInfo.jobName;
             String createTime =
                     basicInfo == null
-                            ? null
+                            ? ""
                             : DateTimeUtils.toString(
                                     basicInfo.createTime,
                                     DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS);

@@ -23,6 +23,8 @@ import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.core.serializable.JobDataSerializerHook;
+import org.apache.seatunnel.engine.server.CoordinatorService;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.master.JobHistoryService;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
 
@@ -42,10 +44,12 @@ import com.hazelcast.spi.impl.NodeEngineImpl;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -252,6 +256,54 @@ class JobInfoServiceNullSafetyTest {
         Assertions.assertEquals(65_000L, result.get(RestConstant.FINISH_TIME_MILLIS).asLong());
         Assertions.assertFalse(result.getString(RestConstant.FINISH_TIME, "").isEmpty());
         Assertions.assertNull(result.get(RestConstant.FOUND));
+    }
+
+    @Test
+    void shouldIgnoreAnUnrecognizedJobStatusInTheLivePayload() {
+        JobInfo runningJob = mock(JobInfo.class);
+        when(runningJobInfoMap.get(jobId)).thenReturn(runningJob);
+        JobInfoService service =
+                new JobInfoService(nodeEngine) {
+                    @Override
+                    protected JsonObject convertToJson(JobInfo jobInfo, long id) {
+                        return new JsonObject()
+                                .add(RestConstant.JOB_ID, String.valueOf(id))
+                                .add(RestConstant.JOB_STATUS, "SOME_FUTURE_STATE");
+                    }
+                };
+
+        JsonObject result = service.getJobInfoJson(jobId);
+
+        Assertions.assertEquals(
+                "SOME_FUTURE_STATE", result.getString(RestConstant.JOB_STATUS, null));
+        Assertions.assertNull(result.get(RestConstant.FINISH_TIME_MILLIS));
+        Assertions.assertNull(result.get(RestConstant.FINISH_TIME));
+    }
+
+    @Test
+    void shouldReportEmptyCreateTimeWhenRunningJobBasicInfoCannotBeDecoded() {
+        JobInfo runningJob = mock(JobInfo.class);
+        Map.Entry<Object, Object> entry = new AbstractMap.SimpleEntry<>(jobId, runningJob);
+        when(runningJobInfoMap.entrySet()).thenReturn(Collections.singleton(entry));
+
+        CoordinatorService coordinatorService = mock(CoordinatorService.class);
+        when(coordinatorService.shouldShowAsRunningJob(jobId)).thenReturn(true);
+        SeaTunnelServer seaTunnelServer = mock(SeaTunnelServer.class);
+        when(seaTunnelServer.getCoordinatorService()).thenReturn(coordinatorService);
+        JobInfoService service =
+                new JobInfoService(nodeEngine) {
+                    @Override
+                    protected SeaTunnelServer getSeaTunnelServer(boolean shouldBeMaster) {
+                        return seaTunnelServer;
+                    }
+                };
+
+        JsonArray result = service.getRunningJobsSummaryJson();
+
+        Assertions.assertEquals(1, result.size());
+        JsonObject row = result.get(0).asObject();
+        Assertions.assertEquals("", row.getString(RestConstant.CREATE_TIME, null));
+        Assertions.assertEquals("", row.getString(RestConstant.CREATE_TIME_MILLIS, null));
     }
 
     @Test

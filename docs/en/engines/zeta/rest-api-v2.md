@@ -712,7 +712,7 @@ cluster knows. An unknown id returns the `found: false` response described below
 `envOptions`, `pluginJarsUrls`, `isStartWithSavePoint` will return when job is running.
 `finishTime`, `errorMsg` will return when job is finished.
 
-`createTimeMillis`, `startTimeMillis` and `finishTimeMillis` carry the same instants as the string timestamps above, in epoch milliseconds. Prefer them when computing durations: the string timestamps carry no time zone offset, so a client that parses them in another time zone gets a wrong duration. A field is an empty string when the corresponding timestamp is not recorded yet.
+`createTimeMillis`, `startTimeMillis` and `finishTimeMillis` carry the same instants as the string timestamps above, in epoch milliseconds. Prefer them when computing durations: the string timestamps carry no time zone offset, so a client that parses them in another time zone gets a wrong duration. A field is an empty string when the corresponding timestamp is not recorded yet. On a live terminal response whose transition has not been recorded yet, the finish fields are omitted.
 
 When a job is finished, `finishTimeMillis` is the instant it actually ended. A client that shows the duration of a finished job should subtract `createTimeMillis` from `finishTimeMillis`; measuring from the current time instead keeps growing the reported duration every day the job is reopened.
 `diagnostics` will return when the job is running and its diagnostics can be read from the master

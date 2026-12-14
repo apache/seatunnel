@@ -446,7 +446,7 @@ network:
 `envOptions`, `pluginJarsUrls`, `isStartWithSavePoint` 字段在Job在RUNNING状态时会返回
 `finishTime`, `errorMsg` 字段在Job结束时会返回，结束状态为不为RUNNING，可能为FINISHED，可能为CANCELED
 
-`createTimeMillis`、`startTimeMillis`、`finishTimeMillis` 与上面的字符串时间戳表示同一时刻，单位为 epoch 毫秒。计算耗时请优先使用它们：字符串时间戳不带时区偏移，客户端在另一个时区解析会得到错误的时长。对应时间戳尚未记录时，该字段为空字符串。
+`createTimeMillis`、`startTimeMillis`、`finishTimeMillis` 与上面的字符串时间戳表示同一时刻，单位为 epoch 毫秒。计算耗时请优先使用它们：字符串时间戳不带时区偏移，客户端在另一个时区解析会得到错误的时长。对应时间戳尚未记录时，该字段为空字符串。尚未记录结束转换的实时终态响应会省略结束时间相关字段。
 运行中的Job还会返回 `diagnostics` 字段（状态时间戳与各 Pipeline 的恢复次数），字段说明见 [REST API V2](rest-api-v2.md)。该字段只在本接口返回，`/running-jobs` 不返回。
 
 #### 指标字段说明
