@@ -205,7 +205,7 @@ sink {
 
 ## 模式演进（DDL）
 
-当上游 source 发出模式变更事件时（例如 `MySQL-CDC` 配置了 `schema-changes.enabled = true`），SQL transform 会把每个列级变更翻译成自身输出的变更，而不是原样转发上游事件。因此到达 sink 的事件描述的始终是 sink 实际收到的列。只有 Zeta 引擎会把模式变更事件传递给 transform。
+当上游 source 发出模式变更事件时（例如 `MySQL-CDC` 配置了 `schema-changes.enabled = true`），SQL transform 会把每个列级变更翻译成自身输出的变更，而不是原样转发上游事件。因此到达 sink 的事件描述的始终是 sink 实际收到的列。Zeta 和 Flink 引擎均支持把模式变更事件传递给 transform；在 Flink 引擎上，SQL transform 的模式演进运行在基于 checkpoint 的按表分区数据平面协议内（详见 [Flink 路由与故障恢复](../introduction/configuration/schema-evolution.md#flink-路由与故障恢复)）。
 
 ```hocon
 transform {
