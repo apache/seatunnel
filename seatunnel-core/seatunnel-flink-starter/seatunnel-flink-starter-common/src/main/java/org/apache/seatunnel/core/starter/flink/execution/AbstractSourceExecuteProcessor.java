@@ -45,6 +45,7 @@ import org.apache.flink.api.common.typeinfo.TypeInformation;
 import org.apache.flink.streaming.api.CheckpointingMode;
 import org.apache.flink.streaming.api.datastream.DataStream;
 import org.apache.flink.streaming.api.datastream.DataStreamSource;
+import org.apache.flink.streaming.api.datastream.SingleOutputStreamOperator;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 
 import scala.Tuple2;
@@ -96,9 +97,10 @@ public abstract class AbstractSourceExecuteProcessor
                             WatermarkStrategy.noWatermarks(),
                             String.format("%s-Source", internalSource.getPluginName()));
 
+            Integer sourceParallelism = null;
             if (pluginConfig.hasPath(EnvCommonOptions.PARALLELISM.key())) {
-                int parallelism = pluginConfig.getInt(EnvCommonOptions.PARALLELISM.key());
-                sourceStream.setParallelism(parallelism);
+                sourceParallelism = pluginConfig.getInt(EnvCommonOptions.PARALLELISM.key());
+                sourceStream.setParallelism(sourceParallelism);
             }
 
             boolean isStreaming =
@@ -116,7 +118,7 @@ public abstract class AbstractSourceExecuteProcessor
                     && enableSchemaChange
                     && sourceTableInfo.getSource() instanceof SupportSchemaEvolution) {
                 validateSchemaEvolutionIncrementalParallelism(pluginConfig);
-                evolvedStream =
+                SingleOutputStreamOperator<SeaTunnelRow> schemaStream =
                         sourceStream.transform(
                                 "schema-evolution",
                                 TypeInformation.of(SeaTunnelRow.class),
@@ -124,6 +126,10 @@ public abstract class AbstractSourceExecuteProcessor
                                         jobContext.getJobId(),
                                         (SupportSchemaEvolution) sourceTableInfo.getSource(),
                                         pluginConfig));
+                if (sourceParallelism != null) {
+                    schemaStream.setParallelism(sourceParallelism);
+                }
+                evolvedStream = schemaStream;
             }
 
             if (evolvedStream != null) {
