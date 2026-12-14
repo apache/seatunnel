@@ -45,8 +45,10 @@ import java.util.concurrent.TimeUnit;
  * <p>The timers themselves are not scheduled on the coordinator executor: that pool is bounded over
  * a {@code SynchronousQueue} and rejects work when saturated, which would silently drop a
  * checkpoint trigger or a timeout watchdog. The dispatch pool here is bounded but never rejects,
- * for the same reason: see {@link #MAX_DISPATCH_THREAD_NUM}. Work a timer starts can still hop to
- * the coordinator executor, and the coordinator handles a rejected hop itself.
+ * for the same reason: see {@link #MAX_DISPATCH_THREAD_NUM}. Only the timers and their hand-off to
+ * the dispatch pool live here. The checkpoint work they start still runs on the coordinator
+ * executor: the trigger body, the barrier, the completion and the expiry handling all hop there,
+ * and the coordinator handles a rejected hop itself.
  *
  * <p>One instance is held per member by {@code SeaTunnelEngineContext}. It is not a singleton
  * because several members run in one JVM during tests and E2E runs.
