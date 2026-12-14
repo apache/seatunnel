@@ -14,7 +14,7 @@ import ChangeLog from '../changelog/connector-mongodb.md';
 
 - [x] [批](../../introduction/concepts/connector-v2-features.md)
 - [ ] [流](../../introduction/concepts/connector-v2-features.md)
-- [x] [精确一次](../../introduction/concepts/connector-v2-features.md)
+- [ ] [精确一次](../../introduction/concepts/connector-v2-features.md)
 - [x] [列投影](../../introduction/concepts/connector-v2-features.md)
 - [x] [并行性](../../introduction/concepts/connector-v2-features.md)
 - [x] [支持用户自定义 split](../../introduction/concepts/connector-v2-features.md)
@@ -31,8 +31,9 @@ split，实现并行读取。
 - 使用 `match.projection` 控制结果中返回的字段。
 - 使用 `flat.sync-string` 把整篇文档作为一条 JSON `STRING` 列读入，跳过固定 schema 的定义。
 
-连接器会通过 checkpoint 跟踪 split 的读取进度，任务重启后会从上次提交的 split 继续读取，
-而不需要重新扫描整张集合。
+checkpoint 只保存尚未读完的 split，split 本身不会记录范围内的读取位置。任务从 checkpoint 重启时，
+enumerator 会先恢复这些待处理的 split，然后对整张集合重新执行一次切分策略，因此已经读过的文档可能会被
+再次读取。如果无法接受恢复后的重复数据，请让下游写入保持幂等（例如按主键 upsert）。
 
 ## 支持的数据源信息
 
@@ -119,6 +120,11 @@ URI 中的认证、TLS 和读取偏好设置保持不变。仅预检查客户端
 > 1. `match.query` 兼容旧版参数名 `matchQuery`，二者等价；若同时设置，以 `match.query` 为准。
 > 2. 使用 `partition.split-key` 时建议选择有索引的字段，能显著加快 split 边界扫描。
 > 3. 当 `flat.sync-string = true` 时，schema 仅用于声明单个接收文档的 `STRING` 字段。
+> 4. 分片字段的值可以有多种 BSON 类型，部分文档中也可以缺失或为 null。MongoDB 只会把范围边界与同一类型组
+>    （数字、字符串、ObjectId、日期等）的值比较，因此 Source 会按采样值的每个类型组分别构建范围，并用另一个
+>    split 读取分片字段缺失、为 null、为 NaN 或属于其他类型的文档；当大多数文档没有分片字段值时，这个 split
+>    可能读取很多文档。`match.query` 对每个 split 都生效。带点号的分片字段（如 `a.b`）表示嵌套文档中的字段。
+>    分片字段不能是数组：范围会按数组中的每个元素匹配，这样的文档可能被读取多次。
 
 ## 如何创建 MongoDB 数据同步作业
 
@@ -338,7 +344,9 @@ sink {
 }
 ```
 
-通过该配置写入的样本数据示例：
+通过该配置写入的样本数据示例。整个文档使用 MongoDB Relaxed Extended JSON 序列化：int32/int64/double
+数值会以普通 JSON 数字输出，日期会以 ISO-8601 字符串输出，而 `Decimal128` 数值保留
+`{"$numberDecimal": ...}` 包装格式：
 
 ```json
 {
@@ -352,24 +360,18 @@ sink {
     "DAgdj": "t",
     "dsJag": "voo"
   },
-  "c_array": [
-    { "$numberInt": "-865590937" },
-    { "$numberInt": "833905600" },
-    { "$numberInt": "-1104586446" },
-    { "$numberInt": "2076336780" },
-    { "$numberInt": "-1028686444" }
-  ],
+  "c_array": [-865590937, 833905600, -1104586446, 2076336780, -1028686444],
   "c_string": "bddkzxr",
   "c_boolean": false,
-  "c_tinyint": { "$numberInt": "39" },
-  "c_smallint": { "$numberInt": "23672" },
-  "c_int": { "$numberInt": "-495763561" },
-  "c_bigint": { "$numberLong": "3768307617923954543" },
-  "c_double": { "$numberDouble": "1.1706091642478246E308" },
+  "c_tinyint": 39,
+  "c_smallint": 23672,
+  "c_int": -495763561,
+  "c_bigint": 3768307617923954543,
+  "c_double": 1.1706091642478246E308,
   "c_bytes": { "$binary": { "base64": "ZWJ4", "subType": "00" } },
-  "c_date": { "$date": { "$numberLong": "1686614400000" } },
+  "c_date": { "$date": "2023-06-13T00:00:00Z" },
   "c_decimal": { "$numberDecimal": "683265300" },
-  "c_timestamp": { "$date": { "$numberLong": "1684283772000" } }
+  "c_timestamp": { "$date": "2023-05-17T00:36:12Z" }
 }
 ```
 
