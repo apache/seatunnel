@@ -29,8 +29,8 @@ endpoints are not covered; see the design note for the scope.
 | page_size | Integer | No | 100 | `limit` list parameter, clamped to 1..100 (the endpoint maximum for `vector_stores` and `batches`). |
 | order | String | No | `desc` | Sort order by `created_at`: `desc` (the API default, newest first - a snapshot tail read) or `asc` (a full export read). Sent only for `files` and `vector_stores`; the Batch list documents no `order` parameter, so `batches` always comes back in the API default order. |
 | max_records | Integer | No | - | Fail, never truncate, once more records than this bound would be read across the whole walk; unlimited when omitted. |
-| request_timeout_ms | Integer | No | 10000 | One deadline for the whole request exchange - connect, headers and body - 100 to 120000 ms; a drip-feed body fails at the deadline even when each single read stays under the socket timeout. |
-| retry_attempts | Integer | No | 3 | Additional attempts per request for 429, 5xx or transport failure, 0 to 10; a `Retry-After` header is honored and capped at 60 s. |
+| request_timeout_ms | Integer | No | 10000 | One deadline for the whole request exchange - connect, headers and body - clamped to 100..120000 ms; a drip-feed body fails at the deadline even when each single read stays under the socket timeout. |
+| retry_attempts | Integer | No | 3 | Additional attempts per request for 429, 5xx or transport failure, clamped to 0..10; a `Retry-After` header is honored and capped at 60 s. |
 | base_url | String | No | `https://api.openai.com/v1` | HTTPS API origin ending with the version path; query, fragment and userinfo components are rejected. Override for gateways or a test double. |
 | allow_insecure_url | Boolean | No | `false` | Test-only switch that permits a non-https `base_url` (a mock origin); off by default so the api_key is never sent in plaintext. |
 

@@ -28,8 +28,8 @@ OpenAI source 从 OpenAI API 读取 LLM 平台资产清单：已上传的 `files
 | page_size | Integer | 否 | 100 | `limit` 列表参数，收敛到 1..100（`vector_stores` 与 `batches` 的端点最大值）。 |
 | order | String | 否 | `desc` | 按 `created_at` 排序：`desc`（API 默认，最新在前——快照式尾部读取）或 `asc`（全量导出式读取）。仅对 `files` 与 `vector_stores` 发送；Batch 列表端点未文档化 `order` 参数，`batches` 始终按 API 默认顺序返回。 |
 | max_records | Integer | 否 | - | 整个读取超过该上限时失败而非截断；省略时不限。 |
-| request_timeout_ms | Integer | 否 | 10000 | 整个请求交换（连接、响应头、响应体）共用的单一截止时间，100 到 120000 毫秒；慢速滴出的响应体即便每次单读都低于 socket 起时，也会在截止时间失败。 |
-| retry_attempts | Integer | 否 | 3 | 429、5xx 或传输失败的单请求额外重试次数，0 到 10；遵循 `Retry-After` 并封顶 60 秒。 |
+| request_timeout_ms | Integer | 否 | 10000 | 整个请求交换（连接、响应头、响应体）共用的单一截止时间，收敛到 100..120000 毫秒；慢速滴出的响应体即便每次单读都低于 socket 起时，也会在截止时间失败。 |
+| retry_attempts | Integer | 否 | 3 | 429、5xx 或传输失败的单请求额外重试次数，收敛到 0..10；遵循 `Retry-After` 并封顶 60 秒。 |
 | base_url | String | 否 | `https://api.openai.com/v1` | 以版本路径结尾的 HTTPS API origin；拒绝 query、fragment 与 userinfo 组件。可为网关或测试替身覆盖。 |
 | allow_insecure_url | Boolean | 否 | `false` | 仅测试用途的开关，允许非 https 的 `base_url`（mock origin）；默认关闭，保证 api_key 不会被明文发送。 |
 

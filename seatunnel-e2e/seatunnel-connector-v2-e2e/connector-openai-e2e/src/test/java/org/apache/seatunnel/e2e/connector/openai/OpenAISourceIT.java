@@ -110,8 +110,9 @@ public class OpenAISourceIT extends TestSuiteBase implements TestResource {
     @TestTemplate
     void readsPaginatedFilesListing(TestContainer container) throws Exception {
         client.reset();
-        // Registered later-first: mockserver prefers the newest matching expectation, so the
-        // after request resolves to the page-two body and the plain request to page one.
+        // Equal-priority expectations match oldest-first in MockServer 5.14.0; the two pages
+        // here are distinguished by the after parameter and each is consumed once, so the
+        // registration order is irrelevant to which body each request resolves to.
         client.when(
                         HttpRequest.request()
                                 .withMethod("GET")

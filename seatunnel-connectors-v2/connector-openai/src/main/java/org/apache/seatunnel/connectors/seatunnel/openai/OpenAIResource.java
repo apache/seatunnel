@@ -213,7 +213,9 @@ enum OpenAIResource implements Serializable {
 
         /**
          * Numeric field exposed as BIGINT, nullable: OpenAI serializes timestamps and byte counts
-         * as JSON numbers; a missing or null node (e.g. an unset expires_at) stays null.
+         * as JSON numbers; a missing or null node (e.g. an unset expires_at) stays null. Numeric
+         * strings are accepted as a gateway tolerance, but a non-numeric value fails the page with
+         * the column named instead of escaping as a raw NumberFormatException.
          */
         static Column textToNullableLong(String name) {
             return new Column() {
@@ -237,7 +239,14 @@ enum OpenAIResource implements Serializable {
                         return node.asLong();
                     }
                     String text = node.asText();
-                    return text.isEmpty() ? null : Long.parseLong(text.trim());
+                    if (text.isEmpty()) {
+                        return null;
+                    }
+                    try {
+                        return Long.parseLong(text.trim());
+                    } catch (NumberFormatException e) {
+                        throw new IllegalArgumentException("a non-numeric " + name + " value", e);
+                    }
                 }
             };
         }

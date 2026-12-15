@@ -67,13 +67,13 @@ public final class OpenAISourceOptions {
             Options.key("request_timeout_ms")
                     .intType()
                     .defaultValue(10000)
-                    .withDescription("Per-request HTTP timeout, 100 to 120000 ms.");
+                    .withDescription("Per-request HTTP timeout, clamped to 100..120000 ms.");
     public static final Option<Integer> RETRIES =
             Options.key("retry_attempts")
                     .intType()
                     .defaultValue(3)
                     .withDescription(
-                            "Additional attempts per request for 429, 5xx or transport failure, 0 to 10; a Retry-After header is honored and capped at 60 s.");
+                            "Additional attempts per request for 429, 5xx or transport failure, clamped to 0..10; a Retry-After header is honored and capped at 60 s.");
     public static final Option<String> BASE_URL =
             Options.key("base_url")
                     .stringType()
@@ -90,11 +90,4 @@ public final class OpenAISourceOptions {
     static final List<String> RESOURCE_NAMES =
             Collections.unmodifiableList(Arrays.asList("files", "vector_stores", "batches"));
     static final List<String> ORDERS = Collections.unmodifiableList(Arrays.asList("asc", "desc"));
-
-    @SuppressWarnings("serial")
-    static final class MissingKeyException extends IllegalArgumentException {
-        MissingKeyException(String message) {
-            super(message);
-        }
-    }
 }

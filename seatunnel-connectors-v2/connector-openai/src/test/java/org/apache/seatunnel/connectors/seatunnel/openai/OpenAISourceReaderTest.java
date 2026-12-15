@@ -1091,6 +1091,29 @@ class OpenAISourceReaderTest {
         }
     }
 
+    // 30. a non-numeric value in a numeric column fails the page with the resource and column
+    // named - the same contextual wrapping as every other malformed response - instead of
+    // escaping as a raw NumberFormatException without page context.
+    @Test
+    void nonNumericColumnValueFailsThePageWithContext() throws Exception {
+        String nonNumericBytes =
+                "{\"id\":\"file-bad\",\"object\":\"file\",\"bytes\":\"n/a\","
+                        + "\"created_at\":1677610602,\"filename\":\"bad.jsonl\","
+                        + "\"purpose\":\"batch\"}";
+        server.enqueue(jsonResponse(listPage(null, false, nonNumericBytes)));
+        OpenAISourceReader reader =
+                new OpenAISourceReader(
+                        new OpenAIConfig(ReadonlyConfig.fromMap(mockOptions(filesOptions()))),
+                        context());
+        reader.open();
+        IOException error =
+                Assertions.assertThrows(
+                        IOException.class,
+                        () -> reader.internalPollNext(collector(new ArrayList<>())));
+        Assertions.assertTrue(error.getMessage().contains("files"), error.getMessage());
+        Assertions.assertTrue(error.getMessage().contains("bytes"), error.getMessage());
+    }
+
     /** Returns once the header worker has left its task; bounded, so a stuck worker fails fast. */
     private static void assertHeaderWorkersIdle() throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);

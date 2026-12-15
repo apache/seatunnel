@@ -46,7 +46,9 @@ final class OpenAIPage {
     /**
      * Parses the shared list envelope {data, first_id, last_id, has_more}. A success response
      * without data, or with has_more but no last_id, is malformed and fails before any row is
-     * emitted; the API answers an empty listing with "data":[].
+     * emitted; the API answers an empty listing with "data":[]. A record whose columns cannot be
+     * mapped (e.g. a non-numeric value in a numeric column) fails the page the same way, with the
+     * resource and column named, instead of escaping as a raw runtime exception.
      */
     static OpenAIPage parse(byte[] body, OpenAIResource resource, SeaTunnelRowType rowType)
             throws IOException {
@@ -94,7 +96,15 @@ final class OpenAIPage {
                                 + " record must be an object, got: "
                                 + record.getNodeType());
             }
-            rows.add(OpenAIResource.rowOf(resource, resource.extract(record, width)));
+            try {
+                rows.add(OpenAIResource.rowOf(resource, resource.extract(record, width)));
+            } catch (RuntimeException e) {
+                throw failure(
+                        "the "
+                                + resource.getName()
+                                + " response contains a record with "
+                                + e.getMessage());
+            }
         }
         return new OpenAIPage(rows, after);
     }
