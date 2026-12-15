@@ -27,25 +27,38 @@ import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
+import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.common.exception.SavePointFailedException;
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
+import org.apache.seatunnel.engine.server.resourcemanager.AbstractResourceManager;
+import org.apache.seatunnel.engine.server.resourcemanager.ResourceRequestHandler;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import com.hazelcast.client.config.ClientConfig;
+import com.hazelcast.cluster.Address;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public class SeaTunnelSlotIT {
 
@@ -56,6 +69,66 @@ public class SeaTunnelSlotIT {
      * skipping the client/node shutdown.
      */
     private static final long CANCEL_REQUEST_TIMEOUT_SECONDS = 60;
+
+    /** Reproduces a worker losing its last free slot between selection and the allocation RPC. */
+    @Test
+    public void testAsyncRetryReusesReleasedFixedSlot() throws Exception {
+        SeaTunnelConfig config = ConfigProvider.locateAndGetSeaTunnelConfig();
+        config.getHazelcastConfig().setClusterName("testAsyncRetryReusesReleasedFixedSlot");
+        config.getEngineConfig().getHttpConfig().setEnabled(false);
+        SlotServiceConfig slots = new SlotServiceConfig();
+        slots.setDynamicSlot(false);
+        slots.setSlotNum(1);
+        config.getEngineConfig().setSlotServiceConfig(slots);
+
+        HazelcastInstanceImpl node = SeaTunnelServerStarter.createHazelcastInstance(config);
+        try {
+            SeaTunnelServer server =
+                    node.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+            AbstractResourceManager manager =
+                    (AbstractResourceManager)
+                            server.awaitCoordinatorService(10_000L).getResourceManager();
+            Awaitility.await()
+                    .atMost(10, TimeUnit.SECONDS)
+                    .until(() -> manager.getUnassignedSlots(null).size() == 1);
+
+            // Retain the pre-allocation view so the first RPC reaches the now-full worker.
+            ConcurrentMap<Address, WorkerProfile> snapshot =
+                    new ConcurrentHashMap<>(manager.getRegisterWorker());
+            ResourceProfile resource = new ResourceProfile();
+            SlotProfile held = manager.applyResource(1L, resource, null).get(5, TimeUnit.SECONDS);
+            String originalSequence = held.getSequence();
+            AtomicInteger selections = new AtomicInteger();
+            CompletableFuture<List<SlotProfile>> request =
+                    new ResourceRequestHandler(
+                                    2L,
+                                    Collections.singletonList(resource),
+                                    snapshot,
+                                    manager,
+                                    candidates -> {
+                                        // Release on retry without racing the backoff timer.
+                                        if (selections.incrementAndGet() == 2) {
+                                            server.getSlotService().releaseSlot(1L, held);
+                                        }
+                                        return manager.getSlotAllocationStrategy()
+                                                .selectWorker(candidates);
+                                    })
+                            .request(Collections.emptyMap());
+
+            SlotProfile reused = request.get(5, TimeUnit.SECONDS).get(0);
+            Assertions.assertEquals(2, selections.get());
+            Assertions.assertEquals(1, manager.getRequestSlotOperationStats().getNoSlotCount());
+            Assertions.assertEquals(held.getSlotID(), reused.getSlotID());
+            Assertions.assertEquals(2L, reused.getOwnerJobID());
+            Assertions.assertNotEquals(originalSequence, reused.getSequence());
+            manager.releaseResource(2L, reused).get(5, TimeUnit.SECONDS);
+            WorkerProfile released = server.getSlotService().getWorkerProfile();
+            Assertions.assertEquals(1, released.getUnassignedSlots().length);
+            Assertions.assertEquals(0, released.getAssignedSlots().length);
+        } finally {
+            node.shutdown();
+        }
+    }
 
     @Test
     public void testSlotNotEnough() throws Exception {
