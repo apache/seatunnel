@@ -43,7 +43,7 @@ CDC 作业分两个阶段顺序执行：
 | `earliest` | 跳过快照，从最早可用的 binlog/WAL 位置开始 | 支持 | 支持 | 不支持 |
 | `latest` | 跳过快照，从当前最新的 binlog/WAL 位置开始 | 支持 | 支持 | 支持 |
 | `specific` | 从用户指定的 binlog 文件+偏移量或 LSN/SCN 开始 | 支持 | 不支持 | 支持 |
-| `timestamp` | 从指定时间戳对应的 binlog/WAL 位置开始 | 支持 | 不支持 | 支持 |
+| `timestamp` | 从指定时间戳对应的 binlog/WAL 位置（Oracle 为 LSN/SCN）开始 | 支持 | 不支持 | 支持 |
 | `committed-offset` | 跳过快照，从复制槽已提交的 LSN 开始消费 WAL | 不支持 | 支持 | 不支持 |
 
 **生产建议**：始终使用 `startup.mode=initial`，除非是在恢复失败的增量作业。使用 `latest` 会静默跳过现有数据。

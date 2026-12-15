@@ -253,7 +253,7 @@ sink {
 
 优先使用 `partition_list` 按分区过滤，或使用 `filter_query` 在服务端下推谓词；这两种方式都能在大表上避免全表扫描。
 `partition_list` 仅在查表模式（配置 `table_path`）下生效；如果还需要投影特定列，可以配置 `sql` 并配合 `filter_query` 使用，
-批量 SQL 读取器会把 `filter_query` 作为额外的服务端过滤条件附加到用户查询上。当连接器走流式读取分支
+批量 SQL 读取器会把 `filter_query` 作为额外的服务端过滤条件附加到用户查询上。当连接器走流式 SQL 路径
 （复杂查询、表没有排序键、或投影列中缺少排序键列）时，`filter_query` 不会被应用，此时应把过滤条件直接写进 `sql` 查询。
 SQL 模式下 `partition_list` 会被忽略。
 

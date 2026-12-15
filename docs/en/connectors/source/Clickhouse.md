@@ -256,8 +256,8 @@ sink {
 Prefer `partition_list` to filter partitions or `filter_query` to apply a server-side predicate. Both avoid full-table
 scans when the upstream table is large. `partition_list` only takes effect in query table mode (`table_path`);
 if you also need to project specific columns, set `sql` and combine it with `filter_query`, which the batch SQL
-reader applies as an additional server-side filter to the user query. When the connector takes the streaming reader
-branch (a complex query, a table without a sorting key, or a projection that omits a sorting-key column),
+reader applies as an additional server-side filter to the user query. When the connector takes the streaming SQL path
+(a complex query, a table without a sorting key, or a projection that omits a sorting-key column),
 `filter_query` is not applied, so put the predicate directly into the `sql` query. In SQL mode `partition_list` is ignored.
 
 ### When should I use SQL mode vs query table mode?

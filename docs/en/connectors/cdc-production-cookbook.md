@@ -45,7 +45,7 @@ This lifecycle is controlled by `startup.mode`. The supported values differ per 
 | `earliest` | Skip snapshot, start from the oldest available binlog/WAL position | Supported | Supported | Not supported |
 | `latest` | Skip snapshot, start from the current binlog/WAL position | Supported | Supported | Supported |
 | `specific` | Start from a user-specified binlog file+offset or LSN/SCN | Supported | Not supported | Supported |
-| `timestamp` | Start from the binlog/WAL position at a given timestamp | Supported | Not supported | Supported |
+| `timestamp` | Start from the binlog/WAL position (LSN/SCN for Oracle) at a given timestamp | Supported | Not supported | Supported |
 | `committed-offset` | Skip snapshot, start WAL streaming from the replication slot's committed LSN | Not supported | Supported | Not supported |
 
 **Production recommendation**: always use `startup.mode=initial` unless you are resuming a failed
