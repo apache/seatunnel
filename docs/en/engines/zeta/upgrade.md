@@ -18,8 +18,7 @@ Whether a savepoint can be restored depends on the connectors a job uses. Read t
 
 ## Before You Upgrade
 
-1. **Read the incompatible changes** for every version between your current version and the target, in [Incompatible Changes](../../introduction/concepts/incompatible-changes.md). For 3.0.0 to 3.1.0, pay particular attention to the entries on runtime requirements, runtime metric counters after a restore, the `-i` variab
-le syntax, the native CLI help exit code, REST API pagination validation, and the Helm chart REST API default.
+1. **Read the incompatible changes** for every version between your current version and the target, in [Incompatible Changes](../../introduction/concepts/incompatible-changes.md). For 3.0.0 to 3.1.0, pay particular attention to the entries on runtime requirements, runtime metric counters after a restore, the `-i` variable syntax, the native CLI help exit code, REST API pagination validation, and the Helm chart REST API default. These entries are listed under the `dev` section of that page: there is no separate 3.1.0 section, and the section also collects changes added after 3.1.0.
 
 2. **Check the Java version on every node.** 3.0.0 is built for Java 8, and 3.1.0 requires Java 11 or newer. On Java 8, the 3.1.0 start scripts stop with `Error: SeaTunnel requires Java 11 or newer, but Java 8 was detected.` Review any custom `jvm_options` files for flags that Java 11 removed, because the JVM refuses to start on an unknown flag.
 
@@ -79,7 +78,7 @@ Keep the old installation directory and the backup of the checkpoint storage unt
 2. Restore the backed-up checkpoint storage directory, so that the savepoints are in the state they had before the upgrade.
 3. Start the old installation with its original configuration and connectors, on its original Java version.
 4. Restore the jobs with `-r <jobId>` and the original configuration files.
-5. If you configured file-based IMap persistence, restore its backed-up directory too. The [Incompatible Changes](../../introduction/concepts/incompatible-changes.md) entry on file-based IMap storage notes that persisted WAL data written by a newer version may not be readable by older releases. The job status classes that entry is about already live in the same package in 3.0.0, so it is not expected to affect this version pair, but this is unverified.
+5. If you configured file-based IMap persistence, restore its backed-up directory too. The [Incompatible Changes](../../introduction/concepts/incompatible-changes.md) entry on file-based IMap storage notes that persisted WAL data written by a newer version may not be readable by older releases. The job status classes that entry is about already live in the same package in 3.0.0, so it is not expected to affect this version pair, but this is unverified. The entry is included in the 3.1.0 release docs, under the `dev` section.
 
 Data that a restored job already wrote to the target stays there. Plan for duplicates or reconcile the target if jobs ran on the new version.
 
