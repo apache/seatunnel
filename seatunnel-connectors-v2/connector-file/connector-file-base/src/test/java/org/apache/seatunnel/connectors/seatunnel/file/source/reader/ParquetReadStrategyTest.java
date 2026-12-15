@@ -854,6 +854,112 @@ public class ParquetReadStrategyTest {
 
     @DisabledOnOs(OS.WINDOWS)
     @Test
+    public void testParquetReadIntDecimalListAndNativeFallback() throws Exception {
+        // LIST columns of INT32/INT64-backed decimals must infer as DECIMAL arrays
+        // (previously COMMON-20 at planning time) and read back scaled, on both the
+        // Avro path and the native fallback forced by an Avro-incompatible name.
+        MessageType schema =
+                MessageTypeParser.parseMessageType(
+                        "message DecimalListRecord {"
+                                + " optional group amounts (LIST) {"
+                                + " repeated group list {"
+                                + " optional int64 element (DECIMAL(18,2)); } }"
+                                + " optional group rates (LIST) {"
+                                + " repeated group list {"
+                                + " optional int32 element (DECIMAL(8,2)); } }"
+                                + " optional int32 dec_amount (DECIMAL(9,2)); }");
+        java.nio.file.Path file = projectionDirectory.resolve("int-decimal-list.parquet");
+        Configuration conf = new Configuration();
+        GroupWriteSupport.setSchema(schema, conf);
+        try (ParquetWriter<Group> writer =
+                ExampleParquetWriter.builder(new Path(file.toUri()))
+                        .withConf(conf)
+                        .withCompressionCodec(CompressionCodecName.SNAPPY)
+                        .build()) {
+            Group record = new SimpleGroup(schema);
+            Group amounts = record.addGroup("amounts");
+            amounts.addGroup("list").add("element", 12345L);
+            amounts.addGroup("list");
+            amounts.addGroup("list").add("element", -678L);
+            Group rates = record.addGroup("rates");
+            rates.addGroup("list").add("element", 12345);
+            record.add("dec_amount", 12345);
+            writer.write(record);
+        }
+
+        ParquetReadStrategy parquetReadStrategy = new ParquetReadStrategy();
+        LocalFileSystemConf.LocalConf localConf =
+                new LocalFileSystemConf.LocalConf(FS_DEFAULT_NAME_DEFAULT);
+        parquetReadStrategy.init(localConf);
+        SeaTunnelRowType rowType = parquetReadStrategy.getSeaTunnelRowTypeInfo(file.toString());
+        Assertions.assertEquals(
+                new DecimalType(18, 2),
+                ((ArrayType<?, ?>) rowType.getFieldType(0)).getElementType());
+        Assertions.assertEquals(
+                new DecimalType(8, 2),
+                ((ArrayType<?, ?>) rowType.getFieldType(1)).getElementType());
+        Assertions.assertEquals(new DecimalType(9, 2), rowType.getFieldType(2));
+
+        TestCollector testCollector = new TestCollector();
+        parquetReadStrategy.read(file.toString(), "", testCollector);
+        Assertions.assertEquals(1, testCollector.getRows().size());
+        SeaTunnelRow row = testCollector.getRows().get(0);
+        Assertions.assertArrayEquals(
+                new BigDecimal[] {new BigDecimal("123.45"), null, new BigDecimal("-6.78")},
+                (BigDecimal[]) row.getField(0));
+        Assertions.assertArrayEquals(
+                new BigDecimal[] {new BigDecimal("123.45")}, (BigDecimal[]) row.getField(1));
+        Assertions.assertEquals(new BigDecimal("123.45"), row.getField(2));
+
+        // Same decimals through the native Group fallback reader: the hyphenated
+        // column name is not a legal Avro field name.
+        MessageType nativeSchema =
+                MessageTypeParser.parseMessageType(
+                        "message DecimalNativeRecord {"
+                                + " optional int32 dec-amount (DECIMAL(9,2));"
+                                + " optional group amounts (LIST) {"
+                                + " repeated group list {"
+                                + " optional int64 element (DECIMAL(18,2)); } } }");
+        java.nio.file.Path nativeFile = projectionDirectory.resolve("int-decimal-native.parquet");
+        Configuration nativeConf = new Configuration();
+        GroupWriteSupport.setSchema(nativeSchema, nativeConf);
+        try (ParquetWriter<Group> writer =
+                ExampleParquetWriter.builder(new Path(nativeFile.toUri()))
+                        .withConf(nativeConf)
+                        .withCompressionCodec(CompressionCodecName.SNAPPY)
+                        .build()) {
+            Group record = new SimpleGroup(nativeSchema);
+            record.add("dec-amount", 12345);
+            Group amounts = record.addGroup("amounts");
+            amounts.addGroup("list").add("element", 12345L);
+            amounts.addGroup("list");
+            writer.write(record);
+            // A second row with both fields null.
+            writer.write(new SimpleGroup(nativeSchema));
+        }
+
+        ParquetReadStrategy nativeStrategy = new ParquetReadStrategy();
+        nativeStrategy.init(new LocalFileSystemConf.LocalConf(FS_DEFAULT_NAME_DEFAULT));
+        SeaTunnelRowType nativeRowType =
+                nativeStrategy.getSeaTunnelRowTypeInfo(nativeFile.toString());
+        Assertions.assertEquals(new DecimalType(9, 2), nativeRowType.getFieldType(0));
+        Assertions.assertEquals(
+                new DecimalType(18, 2),
+                ((ArrayType<?, ?>) nativeRowType.getFieldType(1)).getElementType());
+
+        TestCollector nativeCollector = new TestCollector();
+        nativeStrategy.read(nativeFile.toString(), "", nativeCollector);
+        Assertions.assertEquals(2, nativeCollector.getRows().size());
+        SeaTunnelRow nativeRow = nativeCollector.getRows().get(0);
+        Assertions.assertEquals(new BigDecimal("123.45"), nativeRow.getField(0));
+        Assertions.assertArrayEquals(
+                new BigDecimal[] {new BigDecimal("123.45"), null},
+                (BigDecimal[]) nativeRow.getField(1));
+        Assertions.assertNull(nativeCollector.getRows().get(1).getField(0));
+    }
+
+    @DisabledOnOs(OS.WINDOWS)
+    @Test
     public void testParquetReadColumnNameNotCompatibleWithAvro() throws Exception {
         NativeParquetWriterWithAvroIncompatibleColumn.generateTestData();
         try {

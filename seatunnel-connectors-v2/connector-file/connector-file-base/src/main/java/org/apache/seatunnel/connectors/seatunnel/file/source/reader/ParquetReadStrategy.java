@@ -705,6 +705,18 @@ public class ParquetReadStrategy extends AbstractReadStrategy {
                         return origArray.toArray(TYPE_ARRAY_FLOAT);
                     case DOUBLE:
                         return origArray.toArray(TYPE_ARRAY_DOUBLE);
+                    case DECIMAL:
+                        // INT32/INT64-backed decimal elements arrive as unscaled
+                        // Integer/Long values; scale them like decimal scalars.
+                        BigDecimal[] decimalArray = new BigDecimal[origArray.size()];
+                        for (int i = 0; i < origArray.size(); i++) {
+                            Object element = origArray.get(i);
+                            decimalArray[i] =
+                                    element == null
+                                            ? null
+                                            : (BigDecimal) resolveObject(element, elementType);
+                        }
+                        return decimalArray;
                     case BYTES:
                         byte[][] bytesArray = new byte[origArray.size()][];
                         for (int i = 0; i < origArray.size(); i++) {
@@ -1034,6 +1046,7 @@ public class ParquetReadStrategy extends AbstractReadStrategy {
                                 return ArrayType.DOUBLE_ARRAY_TYPE;
                             case BYTES:
                                 return ArrayType.of(PrimitiveByteArrayType.INSTANCE);
+                            case DECIMAL:
                             case ARRAY:
                             case MAP:
                                 return ArrayType.of(fieldType);
