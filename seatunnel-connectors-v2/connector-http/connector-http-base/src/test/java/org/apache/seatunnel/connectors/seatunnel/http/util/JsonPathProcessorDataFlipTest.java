@@ -127,7 +127,7 @@ public class JsonPathProcessorDataFlipTest {
     }
 
     @Test
-    public void factoryRoutedScalarFirstPathPadsRaggedRows() {
+    public void factoryRoutedListValuedFirstPathPadsRaggedRows() {
         // A first path without [*] is what the factory routes to this processor; the
         // [*]-first reproduction in the PR description actually goes to ArrayJsonPathProcessor.
         // The first path must still read a list: a scalar path such as $.id returns a bare
