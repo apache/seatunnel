@@ -238,9 +238,18 @@ class PaimonSplitAssignmentTest {
             if (Boolean.parseBoolean(args[4])) {
                 // Only this short-lived child JVM is modified; the production scan is unchanged.
                 reversed = new ReversedCompletionExecutor();
-                Field executor = ManifestReadThreadPool.class.getDeclaredField("executorService");
-                executor.setAccessible(true);
-                executor.set(null, reversed);
+                try {
+                    Field executor =
+                            ManifestReadThreadPool.class.getDeclaredField("executorService");
+                    executor.setAccessible(true);
+                    executor.set(null, reversed);
+                } catch (ReflectiveOperationException | RuntimeException failure) {
+                    throw new IllegalStateException(
+                            "This regression relies on Paimon 1.1.1 ManifestReadThreadPool.executorService. "
+                                    + "When upgrading Paimon, review the manifest completion-order fixture "
+                                    + "and adapt it to the new planner internals.",
+                            failure);
+                }
             }
             // DataFileMeta.hashCode includes the FileSource enum identity. Executors can
             // initialize that hash after different allocation histories; do not alter split IDs.

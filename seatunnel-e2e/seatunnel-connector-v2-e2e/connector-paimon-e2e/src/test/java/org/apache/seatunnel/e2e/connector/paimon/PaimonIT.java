@@ -179,32 +179,46 @@ public class PaimonIT extends TestSuiteBase implements TestResource {
                                     .option("file.format", "avro")
                                     .build(),
                             false);
-                    Container.ExecResult result;
+                    Throwable jobFailure = null;
                     try {
+                        Container.ExecResult result;
                         result =
                                 container.executeJob(
                                         "/paimon_parallel_split_assignment.conf",
                                         Arrays.asList(
                                                 "reader_parallelism=" + parallelism,
                                                 "spark_master=local[" + parallelism + "]"));
+                        Assertions.assertEquals(
+                                0, result.getExitCode(), result.getStdout() + result.getStderr());
+                    } catch (Exception | AssertionError failure) {
+                        jobFailure = failure;
+                        throw failure;
                     } finally {
                         // Spark writes as root inside the bind mount; the host must delete its
                         // files.
-                        container.executeExtraCommands(
-                                spark -> {
-                                    Container.ExecResult permissions =
-                                            spark.execInContainer(
-                                                    "chmod",
-                                                    "-R",
-                                                    "a+rwX",
-                                                    CONTAINER_VOLUME_MOUNT_PATH
-                                                            + "/paimon/default.db/spark_split_output");
-                                    Assertions.assertEquals(
-                                            0, permissions.getExitCode(), permissions.getStderr());
-                                });
+                        try {
+                            container.executeExtraCommands(
+                                    spark -> {
+                                        Container.ExecResult permissions =
+                                                spark.execInContainer(
+                                                        "chmod",
+                                                        "-R",
+                                                        "a+rwX",
+                                                        CONTAINER_VOLUME_MOUNT_PATH
+                                                                + "/paimon/default.db/spark_split_output");
+                                        Assertions.assertEquals(
+                                                0,
+                                                permissions.getExitCode(),
+                                                permissions.getStderr());
+                                    });
+                        } catch (Exception | AssertionError cleanupFailure) {
+                            if (jobFailure != null) {
+                                jobFailure.addSuppressed(cleanupFailure);
+                            } else {
+                                throw cleanupFailure;
+                            }
+                        }
                     }
-                    Assertions.assertEquals(
-                            0, result.getExitCode(), result.getStdout() + result.getStderr());
 
                     ReadBuilder read = ((FileStoreTable) catalog.getTable(output)).newReadBuilder();
                     List<Integer> ids = new ArrayList<>();
