@@ -282,6 +282,13 @@ public class SnapshotSplitAssigner<C extends SourceConfig> implements SplitAssig
         return remainingTables.isEmpty() && remainingSplits.isEmpty();
     }
 
+    void excludeRuntimeTablesFromRestore(Collection<TableId> runtimeTables) {
+        if (remainingTables.removeAll(runtimeTables) && allSplitsCompleted()) {
+            // Restore only reopened the snapshot phase for these tables; no new rows were read.
+            assignerCompleted = true;
+        }
+    }
+
     /**
      * Returns whether the snapshot split assigner is completed, which indicates there is no more
      * splits and all records of splits have been completely processed in the pipeline.

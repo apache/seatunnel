@@ -45,6 +45,9 @@ import static org.apache.seatunnel.connectors.cdc.base.utils.SourceRecordUtils.i
 public abstract class AbstractDebeziumDeserializationSchema<T>
         implements DebeziumDeserializationSchema<T> {
 
+    // Keep the default serial UID from SeaTunnel 3.1.0 when adding schema-processing hooks.
+    private static final long serialVersionUID = 6374126268879340608L;
+
     protected final Map<TableId, byte[]> tableChangesStructMap = new HashMap<>();
     protected transient JsonConverter converter;
 
@@ -82,14 +85,34 @@ public abstract class AbstractDebeziumDeserializationSchema<T>
             List<Struct> tableChangesStruct =
                     (List<Struct>) recordValue.get(HistoryRecord.Fields.TABLE_CHANGES);
             synchronized (tableChangesStructMap) {
+                Map<TableId, byte[]> changes = new HashMap<>();
                 tableChangesStruct.forEach(
                         tableChangeStruct -> {
-                            tableChangesStructMap.put(
-                                    TableId.parse(tableChangeStruct.getString("id")),
-                                    serializeStruct(tableChangeStruct));
+                            TableId tableId = TableId.parse(tableChangeStruct.getString("id"));
+                            changes.put(tableId, serializeStruct(tableChangeStruct));
                         });
+                tableChangesStruct.forEach(this::handleTableChangeStruct);
+                handleSchemaChangeRecord(record, out);
+                changes.keySet().removeIf(tableId -> !shouldCheckpointTableHistory(tableId));
+                tableChangesStructMap.putAll(changes);
             }
         }
+    }
+
+    /** Handles a schema record before its history is published to checkpoint readers. */
+    protected void handleSchemaChangeRecord(SourceRecord record, Collector<T> out)
+            throws Exception {}
+
+    /**
+     * Allows format-specific deserializers to react to Debezium table metadata updates.
+     *
+     * <p>The default implementation only records history metadata and does not mutate the runtime
+     * deserializer state.
+     */
+    protected void handleTableChangeStruct(Struct tableChangeStruct) {}
+
+    protected boolean shouldCheckpointTableHistory(TableId tableId) {
+        return true;
     }
 
     private byte[] serializeStruct(Struct struct) {

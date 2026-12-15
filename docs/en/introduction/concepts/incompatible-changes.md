@@ -5,6 +5,19 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### MySQL-CDC: checkpoints with runtime-registered tables cannot be downgraded
+
+- **Affected jobs**: MySQL-CDC jobs that set `scan.binlog.newly-added-table.enabled = true` and
+  register tables created after the job started (for example, a JDBC sink with
+  `table = "${database_name}_${table_name}"`).
+- **Behavior change**: `MultiTableState` checkpoints now also carry the runtime-registered table
+  metadata and writer state. Old-format checkpoints still restore, with an empty runtime-table list.
+  A checkpoint that already contains runtime-registered tables cannot be restored by a version
+  without this feature.
+- **Migration**: jobs that keep the option disabled (the default) are unaffected. Before enabling
+  it, keep a pre-upgrade checkpoint or savepoint and enough binlog retention to replay from it if
+  a rollback is needed. See [MySQL CDC](../../connectors/source/MySQL-CDC.md).
+
 ### HTTP Source pagination with empty and multiline responses
 
 - Successful empty responses, including HTTP 200 with no body and HTTP 204, now update pagination even when `enable_multi_lines = false`. Previously, an empty body skipped the pagination state update and could keep the request loop running. An empty response now ends `PageNumber` pagination with an unknown total (`pageing.total_page_size = 0`) and ends `Cursor` pagination because it has no next cursor. A positive `pageing.total_page_size` still makes `PageNumber` continue through empty intermediate pages to the configured final page.
