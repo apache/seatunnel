@@ -59,6 +59,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -886,8 +887,9 @@ public class WALReaderAndWriterTest {
         Path second = new Path(scope, "segment-00000000000000000002-wal.txt");
         Path third = new Path(scope, "segment-00000000000000000003-wal.txt");
         // The records of one key have the same value and timestamp, so compareTo sees no
-        // difference between them. Replay keeps the one it reads first, in path order. Each key
-        // is named after the place of the record that the compacted prefix competes with.
+        // difference between them. Replay keeps the one it reads first: regions in the order
+        // they are listed, and the files of a compaction region in name order. Each key is named
+        // after the place of the record that the compacted prefix competes with.
         writeWalFile(
                 new Path(earlierRegion, "wal.txt"), expiring("earlier-region", now + 2 * hour));
         writeWalFile(
@@ -906,7 +908,7 @@ public class WALReaderAndWriterTest {
         expected.put("earlier-region", new ExpirableValue("same-value", now + 2 * hour));
         expected.put("later-region", new ExpirableValue("same-value", now + hour));
         expected.put("later-segment", new ExpirableValue("same-value", now + hour));
-        WALReader reader = new WALReader(FS, FileConfiguration.HDFS, SERIALIZER);
+        WALReader reader = new WALReader(listingInNameOrder(), FileConfiguration.HDFS, SERIALIZER);
         Assertions.assertEquals(
                 expected, reader.loadAllDataWithExpirationTime(root, Collections.emptySet()));
 
@@ -1158,6 +1160,140 @@ public class WALReaderAndWriterTest {
         Assertions.assertFalse(FS.exists(first));
         Assertions.assertFalse(FS.exists(second));
         Assertions.assertTrue(FS.exists(tail));
+    }
+
+    @Test
+    void shouldReplayWhileListingAndListACompactionRegionOnItsOwn() throws IOException {
+        Path root = new Path(PARENT_PATH, "streamed-inventory");
+        Path scope = new Path(root, "compacted");
+        new HdfsCompactionStorage(FS, SERIALIZER).initialize(scope);
+        writeWalFile(new Path(root, "legacy-a/wal.txt"), mutation("a", "value", 10, false));
+        writeWalFile(new Path(root, "legacy-b/wal.txt"), mutation("b", "value", 10, false));
+        writeWalFile(new Path(scope, "segment-1-wal.txt"), mutation("c", "value", 10, false));
+        writeWalFile(new Path(scope, "segment-2-wal.txt"), mutation("d", "value", 10, false));
+        AtomicInteger namespaceEntries = new AtomicInteger();
+        AtomicInteger entriesBeforeFirstRead = new AtomicInteger(-1);
+        AtomicInteger tokenReads = new AtomicInteger();
+        List<Path> regionListings = new ArrayList<>();
+        FileSystem observedFileSystem =
+                new FilterFileSystem(FS) {
+                    @Override
+                    public RemoteIterator<LocatedFileStatus> listFiles(Path path, boolean recursive)
+                            throws IOException {
+                        RemoteIterator<LocatedFileStatus> original =
+                                super.listFiles(path, recursive);
+                        if (!recursive) {
+                            regionListings.add(path);
+                            return original;
+                        }
+                        return new RemoteIterator<LocatedFileStatus>() {
+                            @Override
+                            public boolean hasNext() throws IOException {
+                                return original.hasNext();
+                            }
+
+                            @Override
+                            public LocatedFileStatus next() throws IOException {
+                                namespaceEntries.incrementAndGet();
+                                return original.next();
+                            }
+                        };
+                    }
+
+                    @Override
+                    public FSDataInputStream open(Path file, int bufferSize) throws IOException {
+                        if (file.getName().equals(HdfsCompactionStorage.CURRENT_FILE)) {
+                            tokenReads.incrementAndGet();
+                        } else {
+                            entriesBeforeFirstRead.compareAndSet(-1, namespaceEntries.get());
+                        }
+                        return super.open(file, bufferSize);
+                    }
+                };
+        WALReader reader = new WALReader(observedFileSystem, FileConfiguration.HDFS, SERIALIZER);
+        Map<Object, Object> expected = new HashMap<>();
+        for (String key : Arrays.asList("a", "b", "c", "d")) {
+            expected.put(key, "value");
+        }
+
+        Assertions.assertEquals(expected, reader.loadAllData(root, Collections.emptySet()));
+        Assertions.assertEquals(
+                1,
+                entriesBeforeFirstRead.get(),
+                "replay must start before the listing of the namespace is complete");
+        Assertions.assertEquals(
+                Collections.singletonList(FS.makeQualified(scope)),
+                regionListings,
+                "only a compaction region is listed again, and only by itself");
+        Assertions.assertEquals(
+                2, tokenReads.get(), "only a compaction region is checked for a commit");
+    }
+
+    @Test
+    void shouldSkipASegmentRemovedWithoutACommitDuringReplay() throws IOException {
+        Path root = new Path(PARENT_PATH, "removed-unacknowledged-segment");
+        Path scope = new Path(root, "region");
+        new HdfsCompactionStorage(FS, SERIALIZER).initialize(scope);
+        Path acknowledged = new Path(scope, "segment-1-wal.txt");
+        Path unacknowledged = new Path(scope, "segment-2-wal.txt");
+        writeWalFile(acknowledged, mutation("key", "value", 10, false));
+        writeWalFile(unacknowledged, mutation("rejected", "value", 20, false));
+        AtomicInteger acknowledgedReads = new AtomicInteger();
+        FileSystem racingFileSystem =
+                new FilterFileSystem(FS) {
+                    @Override
+                    public FSDataInputStream open(Path file, int bufferSize) throws IOException {
+                        if (file.equals(FS.makeQualified(acknowledged))) {
+                            acknowledgedReads.incrementAndGet();
+                        } else if (file.equals(FS.makeQualified(unacknowledged))) {
+                            // Its writer removes a segment whose first write failed. No commit
+                            // is involved, so the token stays as it was.
+                            FS.delete(unacknowledged, false);
+                        }
+                        return super.open(file, bufferSize);
+                    }
+                };
+        WALReader reader = new WALReader(racingFileSystem, FileConfiguration.HDFS, SERIALIZER);
+
+        Assertions.assertEquals(
+                Collections.singletonMap("key", "value"),
+                reader.loadAllData(root, Collections.emptySet()));
+        Assertions.assertEquals(
+                1,
+                acknowledgedReads.get(),
+                "a segment removed without a commit must not force a fresh scan");
+        Assertions.assertFalse(FS.exists(unacknowledged));
+    }
+
+    /**
+     * HDFS lists a directory in name order and the local file system in no particular order. A test
+     * whose result depends on the order of regions therefore sorts the listing itself.
+     */
+    private static FileSystem listingInNameOrder() {
+        return new FilterFileSystem(FS) {
+            @Override
+            public RemoteIterator<LocatedFileStatus> listFiles(Path path, boolean recursive)
+                    throws IOException {
+                List<LocatedFileStatus> sorted = new ArrayList<>();
+                RemoteIterator<LocatedFileStatus> original = super.listFiles(path, recursive);
+                while (original.hasNext()) {
+                    sorted.add(original.next());
+                }
+                sorted.sort(Comparator.comparing(file -> file.getPath().toString()));
+                Iterator<LocatedFileStatus> files = sorted.iterator();
+                return new RemoteIterator<LocatedFileStatus>() {
+                    @Override
+                    public boolean hasNext() {
+                        return files.hasNext();
+                    }
+
+                    @Override
+                    public LocatedFileStatus next() {
+                        return files.next();
+                    }
+                };
+            }
+        };
     }
 
     private static Map<String, IMapFileData> readRawMutationMap(Path snapshot) throws IOException {

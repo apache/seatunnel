@@ -245,7 +245,10 @@ keeps the one that replay reads first, so replay selects the same expiration tim
 compaction.
 
 A snapshot becomes visible through atomic rename only after it is completely written. Replay
-retries if a snapshot changes during loading. Segments and uniquely named snapshots retain the
+retries if a snapshot changes during loading. Replay reads one region at a time while it lists the
+namespace. Only for a region written with compaction does it hold a listing in memory: the names
+and sizes of that one region's files, sorted so that the snapshot is read before the segments.
+Segments and uniquely named snapshots retain the
 existing WAL record format and filenames ending in `wal.txt`, so earlier releases can replay
 stable files. However, older releases cannot safely load while compaction is running. Upgrade all
 members using IMap persistence to a release with compaction-aware replay before enabling
