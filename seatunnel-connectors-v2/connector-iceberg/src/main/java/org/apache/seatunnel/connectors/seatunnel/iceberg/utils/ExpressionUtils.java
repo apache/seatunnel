@@ -292,8 +292,9 @@ public class ExpressionUtils {
      * can never target a different column than intended. Qualified nested references (for example
      * {@code info.name}) resolve segment by segment and keep their full canonical path; a leading
      * qualifier that is not a schema field is treated as a table qualifier and dropped. Unresolved
-     * references return {@code null} here and are emitted by {@link #resolveColumnName} under their
-     * leaf name, leaving them for Iceberg's binder to reject.
+     * references return {@code null} here; {@link #resolveColumnName} then rejects unresolved
+     * nested references outright and emits other unresolved names by their leaf name, leaving
+     * those for Iceberg's binder to reject.
      */
     private static Types.NestedField resolveField(
             org.apache.iceberg.Schema schema, String columnName, boolean caseSensitive) {
@@ -367,11 +368,22 @@ public class ExpressionUtils {
             org.apache.iceberg.Schema schema, Column column, boolean caseSensitive) {
         Types.NestedField field = resolveField(schema, qualifiedName(column), caseSensitive);
         if (field == null) {
-            // Unresolved reference: emit the leaf name exactly as before this
-            // change, so the source query pushdown (which converts with a
-            // null schema) keeps binding table-qualified columns such as
-            // t.tradedate, and unknown delete columns are left for Iceberg's
-            // binder to reject by their leaf name.
+            String qualifiedName = qualifiedName(column);
+            if (schema != null && isNestedSchemaReference(schema, qualifiedName)) {
+                // The schema identifies a nested path (for example the info
+                // struct in info.name) but the full path does not resolve.
+                // Emitting the leaf name could silently bind a same-named
+                // top-level field, so fail before any delete is created.
+                throw new IllegalArgumentException(
+                        "Unresolved nested column reference '"
+                                + qualifiedName
+                                + "' does not match any schema field");
+            }
+            // Other unresolved references emit the leaf name exactly as
+            // before this change, so the source query pushdown (which
+            // converts with a null schema) keeps binding table-qualified
+            // columns such as t.tradedate, and unknown delete columns are
+            // left for Iceberg's binder to reject by their leaf name.
             return column.getColumnName();
         }
         // Emit the field's full canonical path (for example info.Name), not
@@ -379,6 +391,22 @@ public class ExpressionUtils {
         // field Iceberg resolved.
         String canonical = schema.findColumnName(field.fieldId());
         return canonical != null ? canonical : field.name();
+    }
+
+    private static boolean isNestedSchemaReference(
+            org.apache.iceberg.Schema schema, String qualifiedName) {
+        // A reference is nested when a schema field appears before the leaf
+        // segment, allowing for a leading table qualifier (t.info.name).
+        // Matching is case-insensitive even for case-sensitive deletes: a
+        // differently-cased struct name (INFO.name) must not fall back to a
+        // top-level leaf either. A qualifier alone (t.name) is not nested.
+        String[] segments = qualifiedName.split("\\.");
+        for (int i = 0; i < segments.length - 1; i++) {
+            if (isTopLevelField(schema, segments[i], false)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @SneakyThrows

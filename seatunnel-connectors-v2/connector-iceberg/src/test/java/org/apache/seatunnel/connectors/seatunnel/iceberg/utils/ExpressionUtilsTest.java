@@ -200,6 +200,40 @@ public class ExpressionUtilsTest {
     }
 
     @Test
+    void testUnresolvedNestedReferenceDoesNotBindTopLevelField() throws Exception {
+        // A top-level name plus an info struct without a name child:
+        // info.name must not degrade to the top-level name predicate.
+        Schema schema =
+                new Schema(
+                        Types.NestedField.optional(1, "name", Types.StringType.get()),
+                        Types.NestedField.optional(
+                                2,
+                                "info",
+                                Types.StructType.of(
+                                        Types.NestedField.optional(
+                                                3, "other", Types.StringType.get()))));
+        for (String predicate :
+                new String[] {"info.name IS NULL", "INFO.name IS NULL", "t.info.name IS NULL"}) {
+            Delete delete = (Delete) CCJSqlParserUtil.parse("DELETE FROM t WHERE " + predicate);
+            Assertions.assertThrows(
+                    IllegalArgumentException.class,
+                    () -> ExpressionUtils.convert(delete.getWhere(), schema, false),
+                    predicate);
+        }
+        Delete sensitiveDelete =
+                (Delete) CCJSqlParserUtil.parse("DELETE FROM t WHERE info.name IS NULL");
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () -> ExpressionUtils.convert(sensitiveDelete.getWhere(), schema, true));
+        // A plain table qualifier still binds the top-level field.
+        Delete qualifiedDelete =
+                (Delete) CCJSqlParserUtil.parse("DELETE FROM t WHERE t.name IS NULL");
+        assertEquals(
+                Expressions.isNull("name").toString(),
+                ExpressionUtils.convert(qualifiedDelete.getWhere(), schema, false).toString());
+    }
+
+    @Test
     void testUnresolvedReferencesEmitLeafName() throws Exception {
         // Source query pushdown converts with a null schema: a table-qualified
         // column must keep emitting its leaf name, as before, so Iceberg binds
