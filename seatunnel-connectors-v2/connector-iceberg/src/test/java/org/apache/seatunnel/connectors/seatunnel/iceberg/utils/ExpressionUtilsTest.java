@@ -162,6 +162,44 @@ public class ExpressionUtilsTest {
                 ExpressionUtils.convert(sensitiveDelete.getWhere(), schema, true).toString());
     }
 
+    @Test
+    void testCaseInsensitiveAmbiguousColumnNamesAreRejected() throws Exception {
+        Schema schema =
+                new Schema(
+                        Types.NestedField.optional(1, "Name", Types.StringType.get()),
+                        Types.NestedField.optional(2, "NAME", Types.StringType.get()));
+        Delete delete = (Delete) CCJSqlParserUtil.parse("DELETE FROM t WHERE name = '1'");
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () -> ExpressionUtils.convert(delete.getWhere(), schema, false));
+        // An exact spelling still binds unambiguously to that one field.
+        Delete exactDelete = (Delete) CCJSqlParserUtil.parse("DELETE FROM t WHERE Name = '1'");
+        assertEquals(
+                Expressions.equal("Name", "1").toString(),
+                ExpressionUtils.convert(exactDelete.getWhere(), schema, false).toString());
+    }
+
+    @Test
+    void testQualifiedNestedColumnNamesKeepCanonicalPath() throws Exception {
+        Schema schema =
+                new Schema(
+                        Types.NestedField.optional(
+                                1,
+                                "info",
+                                Types.StructType.of(
+                                        Types.NestedField.optional(
+                                                2, "Name", Types.StringType.get()))));
+        Delete delete = (Delete) CCJSqlParserUtil.parse("DELETE FROM t WHERE INFO.name = '1'");
+        assertEquals(
+                Expressions.equal("info.Name", "1").toString(),
+                ExpressionUtils.convert(delete.getWhere(), schema, false).toString());
+        Delete exactDelete =
+                (Delete) CCJSqlParserUtil.parse("DELETE FROM t WHERE info.Name = '1'");
+        assertEquals(
+                Expressions.equal("info.Name", "1").toString(),
+                ExpressionUtils.convert(exactDelete.getWhere(), schema, true).toString());
+    }
+
     private Expression timestampExpression(String predicate, boolean withZone) throws Exception {
         Delete delete = (Delete) CCJSqlParserUtil.parse("DELETE FROM events WHERE " + predicate);
         Schema schema =
