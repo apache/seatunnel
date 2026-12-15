@@ -80,13 +80,15 @@ public class IcebergCatalog implements Catalog {
     private final String catalogName;
     private final ReadonlyConfig readonlyConfig;
     private final IcebergCatalogLoader icebergCatalogLoader;
+    private final boolean caseSensitive;
     private org.apache.iceberg.catalog.Catalog catalog;
 
     public IcebergCatalog(String catalogName, ReadonlyConfig readonlyConfig) {
         this.readonlyConfig = readonlyConfig;
         this.catalogName = catalogName;
-        this.icebergCatalogLoader =
-                new IcebergCatalogLoader(new IcebergCommonConfig(readonlyConfig));
+        IcebergCommonConfig commonConfig = new IcebergCommonConfig(readonlyConfig);
+        this.caseSensitive = commonConfig.isCaseSensitive();
+        this.icebergCatalogLoader = new IcebergCatalogLoader(commonConfig);
     }
 
     @Override
@@ -248,7 +250,8 @@ public class IcebergCatalog implements Catalog {
 
         TableIdentifier icebergTableIdentifier = toIcebergTableIdentifier(targetTablePath);
         Table table = catalog.loadTable(icebergTableIdentifier);
-        Expression expression = ExpressionUtils.convert(delete.getWhere(), table.schema());
+        Expression expression =
+                ExpressionUtils.convert(delete.getWhere(), table.schema(), caseSensitive);
         catalog.loadTable(icebergTableIdentifier)
                 .newDelete()
                 .deleteFromRowFilter(expression)

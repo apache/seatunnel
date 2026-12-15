@@ -125,6 +125,43 @@ public class ExpressionUtilsTest {
         }
     }
 
+    @Test
+    void testCaseInsensitiveColumnNamesResolveToSchemaNames() throws Exception {
+        Schema schema =
+                new Schema(
+                        Types.NestedField.optional(1, "OBJECT_ID", Types.StringType.get()),
+                        Types.NestedField.optional(2, "TRADEDATE", Types.IntegerType.get()),
+                        Types.NestedField.optional(3, "EVENT_DATE", Types.DateType.get()));
+        Delete delete =
+                (Delete)
+                        CCJSqlParserUtil.parse(
+                                "DELETE FROM iceberg_case_test WHERE tradedate >= 20170101"
+                                        + " AND tradedate <= 20170131 AND object_id = '1'"
+                                        + " AND event_date = '2026-01-01'");
+        Expression expression = ExpressionUtils.convert(delete.getWhere(), schema, false);
+        assertEquals(
+                Expressions.and(
+                                Expressions.and(
+                                        Expressions.and(
+                                                Expressions.greaterThanOrEqual(
+                                                        "TRADEDATE", 20170101L),
+                                                Expressions.lessThanOrEqual(
+                                                        "TRADEDATE", 20170131L)),
+                                        Expressions.equal("OBJECT_ID", "1")),
+                                Expressions.equal(
+                                        "EVENT_DATE",
+                                        DateTimeUtil.daysFromDate(
+                                                java.time.LocalDate.of(2026, 1, 1))))
+                        .toString(),
+                expression.toString());
+
+        Delete sensitiveDelete =
+                (Delete) CCJSqlParserUtil.parse("DELETE FROM t WHERE tradedate IS NULL");
+        assertEquals(
+                Expressions.isNull("tradedate").toString(),
+                ExpressionUtils.convert(sensitiveDelete.getWhere(), schema, true).toString());
+    }
+
     private Expression timestampExpression(String predicate, boolean withZone) throws Exception {
         Delete delete = (Delete) CCJSqlParserUtil.parse("DELETE FROM events WHERE " + predicate);
         Schema schema =
