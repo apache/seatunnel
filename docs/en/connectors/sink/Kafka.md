@@ -469,7 +469,7 @@ In production, we recommend creating topics explicitly in advance to control par
 
 ### What happens if `partition_key_fields` is not configured?
 
-If `partition_key_fields` is not set, SeaTunnel sends records with a **null** Kafka message key. Kafka then distributes records across partitions using its default partitioning strategy (for Kafka clients 2.4 and later, the sticky batch partitioner rather than strict round-robin).
+If `partition_key_fields` is not set, SeaTunnel sends records with a **null** Kafka message key. Kafka then distributes records across partitions using its default partitioning strategy (a sticky partitioner for null-key records, not strict round-robin).
 
 This is suitable for load distribution but does **not** preserve ordering for records with the same business key. If you need records with the same business key to land in the same partition, configure `partition_key_fields` with the relevant field names.
 
