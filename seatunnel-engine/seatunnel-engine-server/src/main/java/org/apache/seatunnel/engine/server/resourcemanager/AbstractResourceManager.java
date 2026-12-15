@@ -186,8 +186,10 @@ public abstract class AbstractResourceManager implements ResourceManager {
                 "Node heartbeat timeout, disconnected for resource manager. "
                         + "Node Address: "
                         + event.getMember().getAddress());
-        registerWorker.remove(event.getMember().getAddress());
+        // Drop the reclaim flag first: a heartbeat in between then still sees the old
+        // registration, and the next one registers anew with a fresh flag.
         reclaimPending.remove(event.getMember().getAddress());
+        registerWorker.remove(event.getMember().getAddress());
     }
 
     @Override
