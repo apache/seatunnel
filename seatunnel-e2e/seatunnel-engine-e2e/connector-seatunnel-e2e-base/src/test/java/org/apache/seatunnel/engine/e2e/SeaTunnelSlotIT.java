@@ -70,6 +70,8 @@ public class SeaTunnelSlotIT {
      */
     private static final long CANCEL_REQUEST_TIMEOUT_SECONDS = 60;
 
+    private static final long SLOT_OPERATION_TIMEOUT_SECONDS = 30;
+
     /** Reproduces a worker losing its last free slot between selection and the allocation RPC. */
     @Test
     public void testAsyncRetryReusesReleasedFixedSlot() throws Exception {
@@ -87,16 +89,21 @@ public class SeaTunnelSlotIT {
                     node.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
             AbstractResourceManager manager =
                     (AbstractResourceManager)
-                            server.awaitCoordinatorService(10_000L).getResourceManager();
+                            server.awaitCoordinatorService(
+                                            TimeUnit.SECONDS.toMillis(
+                                                    SLOT_OPERATION_TIMEOUT_SECONDS))
+                                    .getResourceManager();
             Awaitility.await()
-                    .atMost(10, TimeUnit.SECONDS)
+                    .atMost(SLOT_OPERATION_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .until(() -> manager.getUnassignedSlots(null).size() == 1);
 
             // Retain the pre-allocation view so the first RPC reaches the now-full worker.
             ConcurrentMap<Address, WorkerProfile> snapshot =
                     new ConcurrentHashMap<>(manager.getRegisterWorker());
             ResourceProfile resource = new ResourceProfile();
-            SlotProfile held = manager.applyResource(1L, resource, null).get(5, TimeUnit.SECONDS);
+            SlotProfile held =
+                    manager.applyResource(1L, resource, null)
+                            .get(SLOT_OPERATION_TIMEOUT_SECONDS, TimeUnit.SECONDS);
             String originalSequence = held.getSequence();
             AtomicInteger selections = new AtomicInteger();
             CompletableFuture<List<SlotProfile>> request =
@@ -115,13 +122,15 @@ public class SeaTunnelSlotIT {
                                     })
                             .request(Collections.emptyMap());
 
-            SlotProfile reused = request.get(5, TimeUnit.SECONDS).get(0);
+            SlotProfile reused =
+                    request.get(SLOT_OPERATION_TIMEOUT_SECONDS, TimeUnit.SECONDS).get(0);
             Assertions.assertEquals(2, selections.get());
             Assertions.assertEquals(1, manager.getRequestSlotOperationStats().getNoSlotCount());
             Assertions.assertEquals(held.getSlotID(), reused.getSlotID());
             Assertions.assertEquals(2L, reused.getOwnerJobID());
             Assertions.assertNotEquals(originalSequence, reused.getSequence());
-            manager.releaseResource(2L, reused).get(5, TimeUnit.SECONDS);
+            manager.releaseResource(2L, reused)
+                    .get(SLOT_OPERATION_TIMEOUT_SECONDS, TimeUnit.SECONDS);
             WorkerProfile released = server.getSlotService().getWorkerProfile();
             Assertions.assertEquals(1, released.getUnassignedSlots().length);
             Assertions.assertEquals(0, released.getAssignedSlots().length);

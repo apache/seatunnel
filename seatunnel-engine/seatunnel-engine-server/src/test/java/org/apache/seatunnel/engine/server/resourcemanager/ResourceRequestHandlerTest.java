@@ -40,6 +40,7 @@ import com.hazelcast.spi.impl.operationservice.Operation;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletionException;
@@ -50,8 +51,10 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -879,35 +882,62 @@ class ResourceRequestHandlerTest {
 
     @ParameterizedTest
     @ValueSource(
-            strings = {"failure", "null", "empty", "short", "nullElement", "surplus", "closed"})
+            strings = {
+                "provisionThrows",
+                "failure",
+                "null",
+                "empty",
+                "short",
+                "nullElement",
+                "surplus",
+                "closed"
+            })
     void dynamicWorkerProvisioningFailureRollsBackPartialAllocation(String scenario)
             throws Exception {
         Address address = new Address("localhost", 5801);
-        SlotProfile first = slot(address, 1);
-        SlotProfile second = slot(address, 2);
-        SlotProfile third = slot(address, 3);
+        ResourceProfile firstProfile = resource(1, 1);
+        ResourceProfile secondProfile = resource(2, 2);
+        ResourceProfile thirdProfile = resource(3, 3);
+        SlotProfile first = new SlotProfile(address, 1, firstProfile, "sequence-1");
+        SlotProfile second = new SlotProfile(address, 2, secondProfile, "sequence-2");
+        SlotProfile third = new SlotProfile(address, 3, thirdProfile, "sequence-3");
         DynamicResourceManager manager = new DynamicResourceManager(first, second);
         manager.dynamicResult = new CompletableFuture<>();
+        IllegalStateException provisionFailure = new IllegalStateException("findNewWorker failed");
+        IllegalStateException applyFailure = new IllegalStateException("provisioning failed");
+        if ("provisionThrows".equals(scenario)) {
+            manager.findNewWorkerFailure = provisionFailure;
+        }
         try {
+            SlotProfile capacity = new SlotProfile(address, 10, resource(4, 4), "capacity");
             CompletableFuture<List<SlotProfile>> request =
                     new ResourceRequestHandler(
                                     114L,
-                                    Collections.nCopies(3, new ResourceProfile()),
-                                    workers(address),
+                                    Arrays.asList(firstProfile, secondProfile, thirdProfile),
+                                    workers(address, capacity),
                                     manager,
                                     new RandomStrategy(),
                                     1,
                                     0L,
                                     0L)
                             .request(Collections.emptyMap());
-            assertEquals(2, manager.requestedDynamicResources.size());
-            assertFalse(request.isDone());
             List<SlotProfile> expected = new ArrayList<>();
             expected.add(first);
+            if ("provisionThrows".equals(scenario)) {
+                assertSame(provisionFailure, requestFailure(request).getCause());
+                assertEquals(
+                        Arrays.asList(secondProfile, thirdProfile),
+                        manager.requestedDynamicResources);
+                assertEquals(expected, manager.releasedSlots);
+                return;
+            }
+            assertTrue(manager.dynamicRequestIssued.await(5, TimeUnit.SECONDS));
+            assertEquals(
+                    Arrays.asList(secondProfile, thirdProfile), manager.requestedDynamicResources);
+            assertFalse(request.isDone());
             switch (scenario) {
                 case "failure":
-                    manager.dynamicResult.completeExceptionally(
-                            new IllegalStateException("provisioning failed"));
+                    manager.dynamicResult.completeExceptionally(applyFailure);
                     break;
                 case "null":
                     manager.dynamicResult.complete(null);
@@ -936,7 +966,12 @@ class ResourceRequestHandlerTest {
                 default:
                     throw new AssertionError(scenario);
             }
-            assertInstanceOf(IllegalStateException.class, requestFailure(request).getCause());
+            Throwable cause = requestFailure(request).getCause();
+            if ("failure".equals(scenario)) {
+                assertSame(applyFailure, cause);
+            } else {
+                assertInstanceOf(IllegalStateException.class, cause);
+            }
             assertEquals(expected.size(), manager.releasedSlots.size());
             assertTrue(manager.releasedSlots.containsAll(expected));
         } finally {
@@ -991,6 +1026,507 @@ class ResourceRequestHandlerTest {
             assertEquals(2, manager.scheduledBackoffsMillis.size());
             assertEquals(100L, manager.scheduledBackoffsMillis.get(1).longValue());
         } finally {
+            manager.close();
+        }
+    }
+
+    @Test
+    void closeWinningFinalGrantCommitRollsBackOnceWithoutPublishingSuccess() throws Exception {
+        Address address = new Address("localhost", 5801);
+        SlotProfile first = slot(address, 1);
+        SlotProfile second = slot(address, 2);
+        CountDownLatch enteredFinalCommit = new CountDownLatch(1);
+        CountDownLatch allowFinalCommit = new CountDownLatch(1);
+        AtomicInteger commitDecisions = new AtomicInteger();
+        PendingRetryResourceManager manager =
+                new PendingRetryResourceManager(first, second) {
+                    @Override
+                    boolean tryCommitSlotAllocation(BooleanSupplier commitAction) {
+                        commitDecisions.incrementAndGet();
+                        enteredFinalCommit.countDown();
+                        try {
+                            assertTrue(allowFinalCommit.await(5, TimeUnit.SECONDS));
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            throw new AssertionError(e);
+                        }
+                        return super.tryCommitSlotAllocation(commitAction);
+                    }
+
+                    @Override
+                    public CompletableFuture<Void> releaseResource(
+                            long jobId, SlotProfile slotProfile) {
+                        assertFalse(Thread.holdsLock(this));
+                        return super.releaseResource(jobId, slotProfile);
+                    }
+                };
+        ExecutorService rpcCompletionExecutor =
+                Executors.newSingleThreadExecutor(
+                        r -> {
+                            Thread thread = new Thread(r, "test-final-commit-race");
+                            thread.setDaemon(true);
+                            return thread;
+                        });
+        try {
+            CompletableFuture<List<SlotProfile>> request = requestTwoSlots(address, manager);
+            assertTrue(manager.retryIssued.await(5, TimeUnit.SECONDS));
+            assertEquals(0, manager.getPendingSlotRequestRetryCount());
+
+            CompletableFuture<Void> completionTask =
+                    CompletableFuture.runAsync(
+                            () ->
+                                    manager.retryResponse.complete(
+                                            new SlotAndWorkerProfile(
+                                                    workerProfile(
+                                                            address,
+                                                            Arrays.asList(first, second),
+                                                            second),
+                                                    second)),
+                            rpcCompletionExecutor);
+
+            assertTrue(enteredFinalCommit.await(5, TimeUnit.SECONDS));
+            assertFalse(request.isDone());
+            assertTrue(manager.releasedSlots.isEmpty());
+
+            manager.close();
+            allowFinalCommit.countDown();
+            completionTask.get(5, TimeUnit.SECONDS);
+
+            assertInstanceOf(IllegalStateException.class, requestFailure(request).getCause());
+            assertEquals(1, commitDecisions.get());
+            assertEquals(2, manager.releasedSlots.size());
+            assertTrue(manager.releasedSlots.containsAll(Arrays.asList(first, second)));
+            assertEquals(3, manager.requestCount.get());
+        } finally {
+            allowFinalCommit.countDown();
+            manager.retryResponse.cancel(false);
+            manager.close();
+            rpcCompletionExecutor.shutdownNow();
+            assertTrue(rpcCompletionExecutor.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void finalGrantPublicationRunsOutsideManagerLocks() throws Exception {
+        Address address = new Address("localhost", 5801);
+        SlotProfile first = slot(address, 1);
+        SlotProfile second = slot(address, 2);
+        PendingRetryResourceManager manager = new PendingRetryResourceManager(first, second);
+        CountDownLatch enteredExternalCallback = new CountDownLatch(1);
+        CountDownLatch allowExternalCallback = new CountDownLatch(1);
+        ExecutorService rpcCompletionExecutor =
+                Executors.newSingleThreadExecutor(
+                        r -> {
+                            Thread thread = new Thread(r, "test-external-completion");
+                            thread.setDaemon(true);
+                            return thread;
+                        });
+        try {
+            CompletableFuture<List<SlotProfile>> request = requestTwoSlots(address, manager);
+            CompletableFuture<List<SlotProfile>> observed =
+                    request.whenComplete(
+                            (slots, error) -> {
+                                assertFalse(Thread.holdsLock(manager));
+                                enteredExternalCallback.countDown();
+                                try {
+                                    assertTrue(allowExternalCallback.await(5, TimeUnit.SECONDS));
+                                } catch (InterruptedException e) {
+                                    Thread.currentThread().interrupt();
+                                    throw new AssertionError(e);
+                                }
+                            });
+            assertTrue(manager.retryIssued.await(5, TimeUnit.SECONDS));
+
+            CompletableFuture<Void> completionTask =
+                    CompletableFuture.runAsync(
+                            () ->
+                                    manager.retryResponse.complete(
+                                            new SlotAndWorkerProfile(
+                                                    workerProfile(
+                                                            address,
+                                                            Arrays.asList(first, second),
+                                                            second),
+                                                    second)),
+                            rpcCompletionExecutor);
+
+            assertTrue(enteredExternalCallback.await(5, TimeUnit.SECONDS));
+            // close() acquires both manager and retrySchedulerLock; completing here proves neither
+            // lock is held while publishing request completion.
+            manager.close();
+            allowExternalCallback.countDown();
+            completionTask.get(5, TimeUnit.SECONDS);
+
+            assertEquals(Arrays.asList(first, second), observed.get(5, TimeUnit.SECONDS));
+            assertTrue(manager.releasedSlots.isEmpty());
+        } finally {
+            allowExternalCallback.countDown();
+            manager.retryResponse.cancel(false);
+            manager.close();
+            rpcCompletionExecutor.shutdownNow();
+            assertTrue(rpcCompletionExecutor.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void dynamicWorkerFallbackDoesNotBlockRetrySchedulerThread() throws Exception {
+        Address address = new Address("localhost", 5801);
+        SlotProfile dynamicallyAllocated = slot(address, 2);
+        CountDownLatch provisionStarted = new CountDownLatch(1);
+        CountDownLatch releaseProvision = new CountDownLatch(1);
+        AtomicReference<Thread> retryThread = new AtomicReference<>();
+        AtomicReference<Thread> provisionThread = new AtomicReference<>();
+        DynamicResourceManager manager =
+                new DynamicResourceManager(slot(address, 1), dynamicallyAllocated) {
+                    @Override
+                    void scheduleSlotRequestRetry(
+                            long delayMillis, Runnable retryTask, Consumer<Throwable> onClosed) {
+                        super.scheduleSlotRequestRetry(
+                                delayMillis,
+                                () -> {
+                                    retryThread.set(Thread.currentThread());
+                                    retryTask.run();
+                                },
+                                onClosed);
+                    }
+
+                    @Override
+                    protected void findNewWorker(
+                            List<ResourceProfile> resourceProfiles, Map<String, String> tagFilter) {
+                        super.findNewWorker(resourceProfiles, tagFilter);
+                        provisionThread.set(Thread.currentThread());
+                        provisionStarted.countDown();
+                        try {
+                            assertTrue(releaseProvision.await(5, TimeUnit.SECONDS));
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            throw new AssertionError(e);
+                        }
+                    }
+                };
+        try {
+            // Empty unassigned slots force every round to miss pre-check so the exhaustion round
+            // completes inline on the retry-scheduler thread.
+            ConcurrentMap<Address, WorkerProfile> emptyWorkers = workers(address);
+            emptyWorkers.put(
+                    address,
+                    new WorkerProfile(
+                            address,
+                            new ResourceProfile(),
+                            new ResourceProfile(),
+                            false,
+                            new SlotProfile[0],
+                            new SlotProfile[0],
+                            Collections.emptyMap()));
+            CompletableFuture<List<SlotProfile>> request =
+                    new ResourceRequestHandler(
+                                    117L,
+                                    Collections.singletonList(new ResourceProfile()),
+                                    emptyWorkers,
+                                    manager,
+                                    new RandomStrategy(),
+                                    2,
+                                    0L,
+                                    0L)
+                            .request(Collections.emptyMap());
+
+            assertTrue(provisionStarted.await(5, TimeUnit.SECONDS));
+            assertFalse(
+                    "seatunnel-resource-manager-retry-scheduler"
+                            .equals(provisionThread.get().getName()));
+            assertNotSame(retryThread.get(), provisionThread.get());
+
+            CountDownLatch siblingRetryRan = new CountDownLatch(1);
+            manager.scheduleSlotRequestRetry(
+                    0L,
+                    siblingRetryRan::countDown,
+                    error -> {
+                        throw new AssertionError(error);
+                    });
+            assertTrue(
+                    siblingRetryRan.await(5, TimeUnit.SECONDS),
+                    "blocked dynamic worker provisioning must not stall other scheduled retries");
+
+            releaseProvision.countDown();
+            assertEquals(
+                    Collections.singletonList(dynamicallyAllocated),
+                    request.get(5, TimeUnit.SECONDS));
+        } finally {
+            releaseProvision.countDown();
+            manager.close();
+        }
+    }
+
+    @Test
+    void blockingExternalCallbackOnExhaustedRetryDoesNotStallRetryScheduler() throws Exception {
+        Address address = new Address("localhost", 5801);
+        CountDownLatch allowFirstRetry = new CountDownLatch(1);
+        AtomicInteger scheduledCount = new AtomicInteger();
+        AbstractResourceManager manager =
+                new AbstractResourceManager(null, isolatedEngineConfig()) {
+                    @Override
+                    void scheduleSlotRequestRetry(
+                            long delayMillis, Runnable retryTask, Consumer<Throwable> onClosed) {
+                        if (scheduledCount.incrementAndGet() == 1) {
+                            super.scheduleSlotRequestRetry(
+                                    delayMillis,
+                                    () -> {
+                                        try {
+                                            assertTrue(allowFirstRetry.await(5, TimeUnit.SECONDS));
+                                        } catch (InterruptedException e) {
+                                            Thread.currentThread().interrupt();
+                                            throw new AssertionError(e);
+                                        }
+                                        retryTask.run();
+                                    },
+                                    onClosed);
+                            return;
+                        }
+                        super.scheduleSlotRequestRetry(delayMillis, retryTask, onClosed);
+                    }
+                };
+        CountDownLatch callbackEntered = new CountDownLatch(1);
+        CountDownLatch siblingRetryRan = new CountDownLatch(1);
+        try {
+            ConcurrentMap<Address, WorkerProfile> emptyWorkers = workers(address);
+            emptyWorkers.put(
+                    address,
+                    new WorkerProfile(
+                            address,
+                            new ResourceProfile(),
+                            new ResourceProfile(),
+                            false,
+                            new SlotProfile[0],
+                            new SlotProfile[0],
+                            Collections.emptyMap()));
+            CompletableFuture<List<SlotProfile>> request =
+                    new ResourceRequestHandler(
+                                    118L,
+                                    Collections.singletonList(new ResourceProfile()),
+                                    emptyWorkers,
+                                    manager,
+                                    new RandomStrategy(),
+                                    2,
+                                    0L,
+                                    0L)
+                            .request(Collections.emptyMap());
+            AtomicReference<String> callbackThreadName = new AtomicReference<>();
+            AtomicBoolean callbackUnblocked = new AtomicBoolean();
+            CompletableFuture<List<SlotProfile>> observed =
+                    request.whenComplete(
+                            (slots, error) -> {
+                                callbackThreadName.set(Thread.currentThread().getName());
+                                callbackEntered.countDown();
+                                try {
+                                    callbackUnblocked.set(
+                                            siblingRetryRan.await(5, TimeUnit.SECONDS));
+                                } catch (InterruptedException e) {
+                                    Thread.currentThread().interrupt();
+                                }
+                            });
+            allowFirstRetry.countDown();
+
+            assertTrue(callbackEntered.await(5, TimeUnit.SECONDS));
+            assertFalse(
+                    "seatunnel-resource-manager-retry-scheduler".equals(callbackThreadName.get()));
+            manager.scheduleSlotRequestRetry(
+                    0L,
+                    siblingRetryRan::countDown,
+                    error -> {
+                        throw new AssertionError(error);
+                    });
+            assertTrue(
+                    siblingRetryRan.await(5, TimeUnit.SECONDS),
+                    "blocking external callback must not stall the shared retry scheduler");
+            requestFailure(observed);
+            assertTrue(callbackUnblocked.get());
+        } finally {
+            allowFirstRetry.countDown();
+            siblingRetryRan.countDown();
+            manager.close();
+        }
+    }
+
+    @Test
+    void cancellingHandlerFutureBeforeCompletionReleasesOrphanedSlotsWithRetry() throws Exception {
+        Address address = new Address("localhost", 5801);
+        SlotProfile first = slot(address, 1);
+        SlotProfile second = slot(address, 2);
+        CountDownLatch allReleased = new CountDownLatch(2);
+        AtomicInteger secondReleaseAttempts = new AtomicInteger();
+        List<Long> releaseJobIds = Collections.synchronizedList(new ArrayList<>());
+        PendingRetryResourceManager manager =
+                new PendingRetryResourceManager(first, second) {
+                    @Override
+                    public CompletableFuture<Void> releaseResource(
+                            long jobId, SlotProfile slotProfile) {
+                        releaseJobIds.add(jobId);
+                        if (slotProfile == second && secondReleaseAttempts.incrementAndGet() == 1) {
+                            CompletableFuture<Void> failed = new CompletableFuture<>();
+                            failed.completeExceptionally(
+                                    new IllegalStateException("transient release error"));
+                            return failed;
+                        }
+                        super.releaseResource(jobId, slotProfile);
+                        allReleased.countDown();
+                        return CompletableFuture.completedFuture(null);
+                    }
+                };
+        try {
+            CompletableFuture<List<SlotProfile>> request = requestTwoSlots(address, manager);
+            assertTrue(manager.retryIssued.await(5, TimeUnit.SECONDS));
+            assertTrue(request.cancel(false));
+
+            manager.retryResponse.complete(
+                    new SlotAndWorkerProfile(
+                            workerProfile(address, Arrays.asList(first, second), second), second));
+
+            assertTrue(allReleased.await(5, TimeUnit.SECONDS));
+            assertTrue(request.isCancelled());
+            assertEquals(2, secondReleaseAttempts.get());
+            assertEquals(2, manager.releasedSlots.size());
+            assertTrue(manager.releasedSlots.containsAll(Arrays.asList(first, second)));
+            assertTrue(releaseJobIds.stream().allMatch(id -> id == 100L));
+        } finally {
+            manager.retryResponse.cancel(false);
+            manager.close();
+        }
+    }
+
+    @Test
+    void cancellingApplyResourceFutureReleasesOrphanedSlotWithRetry() throws Exception {
+        Address address = new Address("localhost", 5801);
+        SlotProfile slot = slot(address, 1);
+        CountDownLatch released = new CountDownLatch(1);
+        AtomicInteger releaseAttempts = new AtomicInteger();
+        AtomicReference<Long> releasedJobId = new AtomicReference<>();
+        HeldRetryResourceManager manager =
+                new HeldRetryResourceManager() {
+                    @Override
+                    public CompletableFuture<Void> releaseResource(
+                            long jobId, SlotProfile slotProfile) {
+                        releasedJobId.set(jobId);
+                        if (releaseAttempts.incrementAndGet() == 1) {
+                            CompletableFuture<Void> failed = new CompletableFuture<>();
+                            failed.completeExceptionally(
+                                    new IllegalStateException("transient release error"));
+                            return failed;
+                        }
+                        super.releaseResource(jobId, slotProfile);
+                        released.countDown();
+                        return CompletableFuture.completedFuture(null);
+                    }
+                };
+        try {
+            manager.registerWorker.put(
+                    address, workerProfile(address, Collections.singletonList(slot), null));
+            CompletableFuture<SlotProfile> request =
+                    manager.applyResource(201L, new ResourceProfile(), Collections.emptyMap());
+            assertTrue(request.cancel(false));
+
+            manager.firstAttemptFuture.complete(
+                    new SlotAndWorkerProfile(
+                            workerProfile(address, Collections.singletonList(slot), slot), slot));
+
+            assertTrue(released.await(5, TimeUnit.SECONDS));
+            assertTrue(request.isCancelled());
+            assertEquals(2, releaseAttempts.get());
+            assertEquals(201L, releasedJobId.get().longValue());
+            assertEquals(Collections.singletonList(slot), manager.releasedSlots);
+        } finally {
+            manager.firstAttemptFuture.cancel(false);
+            manager.close();
+        }
+
+        AbstractResourceManager emptyResultManager =
+                new AbstractResourceManager(null, isolatedEngineConfig()) {
+                    @Override
+                    public CompletableFuture<List<SlotProfile>> applyResources(
+                            long jobId,
+                            List<ResourceProfile> resourceProfiles,
+                            Map<String, String> tagFilter) {
+                        return CompletableFuture.completedFuture(Collections.emptyList());
+                    }
+                };
+        try {
+            CompletableFuture<SlotProfile> emptyFuture =
+                    emptyResultManager.applyResource(
+                            202L, new ResourceProfile(), Collections.emptyMap());
+            requestFailure(emptyFuture);
+        } finally {
+            emptyResultManager.close();
+        }
+    }
+
+    @Test
+    void mutatingTagFilterAfterApplyResourcesDoesNotAffectRetries() throws Exception {
+        Address batchAddress = new Address("localhost", 5801);
+        Address streamAddress = new Address("localhost", 5802);
+        SlotProfile batchSlot = slot(batchAddress, 1);
+        SlotProfile streamSlot = slot(streamAddress, 2);
+        Map<String, String> mutableTags = new HashMap<>();
+        mutableTags.put("pool", "batch");
+        AtomicReference<Runnable> scheduled = new AtomicReference<>();
+        AtomicReference<Address> requestedAddress = new AtomicReference<>();
+        HeldRetryResourceManager manager =
+                new HeldRetryResourceManager() {
+                    @Override
+                    void scheduleSlotRequestRetry(
+                            long delay, Runnable retry, Consumer<Throwable> onClosed) {
+                        scheduled.set(retry);
+                    }
+
+                    @Override
+                    protected <E> CompletableFuture<E> sendToMember(
+                            Operation operation, Address address) {
+                        requestedAddress.set(address);
+                        return super.sendToMember(operation, address);
+                    }
+                };
+        try {
+            manager.registerWorker.put(
+                    batchAddress,
+                    new WorkerProfile(
+                            batchAddress,
+                            new ResourceProfile(),
+                            new ResourceProfile(),
+                            false,
+                            new SlotProfile[] {batchSlot},
+                            new SlotProfile[0],
+                            Collections.singletonMap("pool", "batch")));
+            manager.registerWorker.put(
+                    streamAddress,
+                    new WorkerProfile(
+                            streamAddress,
+                            new ResourceProfile(),
+                            new ResourceProfile(),
+                            false,
+                            new SlotProfile[0],
+                            new SlotProfile[] {streamSlot},
+                            Collections.singletonMap("pool", "stream")));
+
+            CompletableFuture<SlotProfile> request =
+                    manager.applyResource(203L, new ResourceProfile(), mutableTags);
+            // Mutate caller map after request submission; retry must still use original "batch"
+            // tag.
+            mutableTags.put("pool", "stream");
+
+            WorkerProfile updatedBatch =
+                    new WorkerProfile(
+                            batchAddress,
+                            new ResourceProfile(),
+                            new ResourceProfile(),
+                            false,
+                            new SlotProfile[0],
+                            new SlotProfile[] {batchSlot},
+                            Collections.singletonMap("pool", "batch"));
+            manager.registerWorker.put(batchAddress, updatedBatch);
+            scheduled.get().run();
+
+            assertEquals(batchAddress, requestedAddress.get());
+            manager.firstAttemptFuture.complete(new SlotAndWorkerProfile(updatedBatch, batchSlot));
+            assertSame(batchSlot, request.get(5, TimeUnit.SECONDS));
+        } finally {
+            manager.firstAttemptFuture.cancel(false);
             manager.close();
         }
     }
@@ -1078,9 +1614,12 @@ class ResourceRequestHandlerTest {
         private final SlotProfile initiallyAllocated;
         private final SlotProfile dynamicallyAllocated;
         private final AtomicInteger requestCount = new AtomicInteger();
-        private final List<SlotProfile> releasedSlots = new ArrayList<>();
+        private final List<SlotProfile> releasedSlots =
+                Collections.synchronizedList(new ArrayList<>());
+        private final CountDownLatch dynamicRequestIssued = new CountDownLatch(1);
         private CompletableFuture<List<SlotProfile>> dynamicResult;
-        private List<ResourceProfile> requestedDynamicResources = Collections.emptyList();
+        private volatile RuntimeException findNewWorkerFailure;
+        private volatile List<ResourceProfile> requestedDynamicResources = Collections.emptyList();
 
         private DynamicResourceManager(
                 SlotProfile initiallyAllocated, SlotProfile dynamicallyAllocated) {
@@ -1101,11 +1640,15 @@ class ResourceRequestHandlerTest {
         protected void findNewWorker(
                 List<ResourceProfile> resourceProfiles, Map<String, String> tagFilter) {
             requestedDynamicResources = new ArrayList<>(resourceProfiles);
+            if (findNewWorkerFailure != null) {
+                throw findNewWorkerFailure;
+            }
         }
 
         @Override
         public CompletableFuture<List<SlotProfile>> applyResources(
                 long jobId, List<ResourceProfile> resourceProfiles, Map<String, String> tagFilter) {
+            dynamicRequestIssued.countDown();
             if (resourceProfiles.isEmpty()) {
                 CompletableFuture<List<SlotProfile>> failed = new CompletableFuture<>();
                 failed.completeExceptionally(new NoEnoughResourceException("empty request"));

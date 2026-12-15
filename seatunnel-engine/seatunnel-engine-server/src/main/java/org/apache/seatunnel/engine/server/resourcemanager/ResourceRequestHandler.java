@@ -162,7 +162,10 @@ public class ResourceRequestHandler {
         if (resourceProfile.isEmpty()) {
             completableFuture.complete(Collections.emptyList());
         } else {
-            requestSlotWithRetry(stillNeedRequestIndexes(), maxRetryTimes, tags);
+            requestSlotWithRetry(
+                    stillNeedRequestIndexes(),
+                    maxRetryTimes,
+                    AbstractResourceManager.copyTagFilter(tags));
         }
         return completableFuture;
     }
@@ -212,16 +215,45 @@ public class ResourceRequestHandler {
         for (int i = 0; i < resourceProfile.size(); i++) {
             slots.add(Objects.requireNonNull(resultSlotProfiles.get(i)));
         }
-        checkRunning();
-        if (completionStarted.compareAndSet(false, true)) {
-            completableFuture.complete(slots);
+        if (resourceManager.tryCommitSlotAllocation(
+                () -> completionStarted.compareAndSet(false, true))) {
+            if (!completableFuture.complete(slots)) {
+                releaseOrphanedSlots();
+            }
+            return;
+        }
+        if (!completionStarted.get()) {
+            completeRequestWithException(
+                    toExternalException(
+                            new IllegalStateException("Resource manager has already been closed")));
+        }
+    }
+
+    private void releaseOrphanedSlots() {
+        try {
+            releaseAllResourceInternal(Collections.emptyList())
+                    .whenComplete(
+                            (ignored, releaseError) -> {
+                                if (releaseError != null) {
+                                    LOGGER.warning(
+                                            String.format(
+                                                    "Failed to release slots after cancelled request for job %d",
+                                                    jobId),
+                                            releaseError);
+                                }
+                            });
+        } catch (Throwable t) {
+            LOGGER.warning(
+                    String.format(
+                            "Failed to release slots after cancelled request for job %d", jobId),
+                    t);
         }
     }
 
     private void scheduleRetry(
             List<Integer> missing, int remainingAttempts, Map<String, String> tags) {
         long delay = calculateRetryBackoffMillis(maxRetryTimes - remainingAttempts + 1);
-        LOGGER.fine(
+        LOGGER.info(
                 String.format(
                         "Retrying slot request for job %d (%d unassigned slots, remaining attempts: %d, backoff: %dms)",
                         jobId, missing.size(), remainingAttempts - 1, delay));
@@ -234,13 +266,26 @@ public class ResourceRequestHandler {
     private void handleRetryExhausted(List<Integer> missing, Map<String, String> tags) {
         if (resourceManager.supportDynamicWorker()) {
             checkRunning();
-            applyByDynamicWorker(missing, tags);
+            dispatchDynamicWorkerFallback(missing, tags);
             return;
         }
         LOGGER.warning(buildFailureMessage());
         completeRequestWithException(
                 new NoEnoughResourceException(
                         "can't apply resource request with retry times: " + maxRetryTimes));
+    }
+
+    /** Offloads blocking worker provisioning so it never stalls the shared retry scheduler. */
+    private void dispatchDynamicWorkerFallback(List<Integer> missing, Map<String, String> tags) {
+        CompletableFuture.runAsync(
+                () -> {
+                    try {
+                        checkRunning();
+                        applyByDynamicWorker(missing, tags);
+                    } catch (Throwable t) {
+                        completeRequestWithException(toExternalException(t));
+                    }
+                });
     }
 
     private long calculateRetryBackoffMillis(int retryAttempt) {
@@ -325,7 +370,13 @@ public class ResourceRequestHandler {
         if (releaseError != null && releaseError != error) {
             error.addSuppressed(releaseError);
         }
-        completableFuture.completeExceptionally(error);
+        if (!completableFuture.completeExceptionally(error) && releaseError != null) {
+            LOGGER.warning(
+                    String.format(
+                            "Failed to release slots during rollback of already-completed request for job %d",
+                            jobId),
+                    releaseError);
+        }
     }
 
     private CompletableFuture<SlotAndWorkerProfile> singleResourceRequestToMember(
@@ -358,9 +409,10 @@ public class ResourceRequestHandler {
                     }
                     SlotProfile slot = slotAndWorkerProfile.getSlotProfile();
                     if (slot != null) {
-                        resourceManager.recordRequestSlotOperationSuccess(elapsedMillis);
-                        // A failed heartbeat must not lose ownership of an acknowledged allocation.
+                        // Record ownership before metrics or heartbeat so rollback never loses an
+                        // acknowledged allocation.
                         resultSlotProfiles.put(index, slot);
+                        resourceManager.recordRequestSlotOperationSuccess(elapsedMillis);
                     } else {
                         resourceManager.recordRequestSlotOperationNoSlot(elapsedMillis);
                     }
@@ -484,13 +536,19 @@ public class ResourceRequestHandler {
                         .map(
                                 profile ->
                                         releaseResourceWithRetry(
-                                                profile, Constant.OPERATION_RETRY_TIME))
+                                                resourceManager,
+                                                jobId,
+                                                profile,
+                                                Constant.OPERATION_RETRY_TIME))
                         .collect(Collectors.toList());
         return getAllOfFuture(releaseFutures);
     }
 
-    private CompletableFuture<Void> releaseResourceWithRetry(
-            SlotProfile slotProfile, int remainingAttempts) {
+    static CompletableFuture<Void> releaseResourceWithRetry(
+            AbstractResourceManager resourceManager,
+            long jobId,
+            SlotProfile slotProfile,
+            int remainingAttempts) {
         CompletableFuture<Void> result = new CompletableFuture<>();
         CompletableFuture<Void> releaseFuture;
         try {
@@ -504,13 +562,15 @@ public class ResourceRequestHandler {
                 (ignored, error) -> {
                     if (error == null) {
                         result.complete(null);
-                    } else if (remainingAttempts > 1 && !(error instanceof Error)) {
+                    } else if (remainingAttempts > 1
+                            && !(unwrapCompletionException(error) instanceof Error)) {
                         LOGGER.warning(
                                 String.format(
                                         "Release slot %d for job %d failed, retrying (%d attempts left)",
                                         slotProfile.getSlotID(), jobId, remainingAttempts - 1),
                                 error);
-                        releaseResourceWithRetry(slotProfile, remainingAttempts - 1)
+                        releaseResourceWithRetry(
+                                        resourceManager, jobId, slotProfile, remainingAttempts - 1)
                                 .whenComplete(
                                         (retryIgnored, retryError) -> {
                                             if (retryError == null) {

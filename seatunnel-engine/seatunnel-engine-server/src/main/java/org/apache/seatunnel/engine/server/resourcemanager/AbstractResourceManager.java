@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.resourcemanager;
 
 import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
 
+import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
@@ -46,6 +47,7 @@ import lombok.extern.slf4j.Slf4j;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -58,6 +60,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
@@ -166,13 +169,52 @@ public abstract class AbstractResourceManager implements ResourceManager {
         applyResources(jobId, Collections.singletonList(resourceProfile), tagFilter)
                 .whenComplete(
                         (profile, error) -> {
-                            if (error != null) {
-                                completableFuture.completeExceptionally(error);
-                            } else {
-                                completableFuture.complete(profile.get(0));
+                            try {
+                                if (error != null) {
+                                    completableFuture.completeExceptionally(error);
+                                    return;
+                                }
+                                if (profile == null
+                                        || profile.isEmpty()
+                                        || profile.get(0) == null) {
+                                    completableFuture.completeExceptionally(
+                                            new NoEnoughResourceException(
+                                                    "Empty slot allocation result for job "
+                                                            + jobId));
+                                    return;
+                                }
+                                SlotProfile slot = profile.get(0);
+                                if (!completableFuture.complete(slot)) {
+                                    releaseOrphanedSlot(jobId, slot);
+                                }
+                            } catch (Throwable t) {
+                                completableFuture.completeExceptionally(t);
                             }
                         });
         return completableFuture;
+    }
+
+    private void releaseOrphanedSlot(long jobId, SlotProfile slot) {
+        try {
+            ResourceRequestHandler.releaseResourceWithRetry(
+                            this, jobId, slot, Constant.OPERATION_RETRY_TIME)
+                    .whenComplete(
+                            (ignored, releaseError) -> {
+                                if (releaseError != null) {
+                                    log.warn(
+                                            "Failed to release slot {} after cancelled applyResource for job {}",
+                                            slot.getSlotID(),
+                                            jobId,
+                                            releaseError);
+                                }
+                            });
+        } catch (Throwable t) {
+            log.warn(
+                    "Failed to release slot {} after cancelled applyResource for job {}",
+                    slot.getSlotID(),
+                    jobId,
+                    t);
+        }
     }
 
     private void waitingWorkerRegister() {
@@ -203,18 +245,29 @@ public abstract class AbstractResourceManager implements ResourceManager {
             long jobId, List<ResourceProfile> resourceProfile, Map<String, String> tagFilter)
             throws NoEnoughResourceException {
         waitingWorkerRegister();
-        ConcurrentMap<Address, WorkerProfile> matchedWorker = filterWorkerByTag(tagFilter);
+        Map<String, String> frozenTagFilter = copyTagFilter(tagFilter);
+        ConcurrentMap<Address, WorkerProfile> matchedWorker = filterWorkerByTag(frozenTagFilter);
         if (matchedWorker.isEmpty()) {
-            log.error("No matched worker with tag filter {}.", tagFilter);
+            log.error("No matched worker with tag filter {}.", frozenTagFilter);
             throw new NoEnoughResourceException();
         }
         return new ResourceRequestHandler(
                         jobId,
                         resourceProfile,
-                        () -> filterWorkerByTag(tagFilter),
+                        () -> filterWorkerByTag(frozenTagFilter),
                         this,
                         slotAllocationStrategy)
-                .request(tagFilter);
+                .request(frozenTagFilter);
+    }
+
+    static Map<String, String> copyTagFilter(Map<String, String> tagFilter) {
+        if (tagFilter == null) {
+            return null;
+        }
+        if (tagFilter.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        return Collections.unmodifiableMap(new HashMap<>(tagFilter));
     }
 
     protected boolean supportDynamicWorker() {
@@ -301,6 +354,23 @@ public abstract class AbstractResourceManager implements ResourceManager {
     }
 
     /**
+     * Atomically verifies that this resource manager is still running and commits a terminal
+     * slot-allocation decision under {@code retrySchedulerLock}. Callers must publish external
+     * completions and execute rollback outside this lock.
+     *
+     * @param commitAction idempotent state transition executed only while this manager is running
+     * @return {@code true} if this manager was running and {@code commitAction} succeeded
+     */
+    boolean tryCommitSlotAllocation(BooleanSupplier commitAction) {
+        synchronized (retrySchedulerLock) {
+            if (!isRunning) {
+                return false;
+            }
+            return commitAction.getAsBoolean();
+        }
+    }
+
+    /**
      * Schedules an asynchronous slot-request retry after the given backoff delay. If this resource
      * manager is already closed or closes before the retry runs, {@code onClosed} is invoked
      * instead so callers complete cleanly. Unexpected task failures also reach this callback.
@@ -350,14 +420,40 @@ public abstract class AbstractResourceManager implements ResourceManager {
             return;
         }
         if (!running) {
-            pending.onClosed.accept(
-                    new IllegalStateException("Resource manager has already been closed"));
+            dispatchRetryFailure(
+                    pending, new IllegalStateException("Resource manager has already been closed"));
             return;
         }
         try {
-            pending.retryTask.run();
+            // Offload retry execution so user callbacks or synchronous completions never stall the
+            // single shared timer thread.
+            CompletableFuture.EXECUTOR.execute(
+                    () -> {
+                        if (!isRunning) {
+                            pending.onClosed.accept(
+                                    new IllegalStateException(
+                                            "Resource manager has already been closed"));
+                            return;
+                        }
+                        try {
+                            pending.retryTask.run();
+                        } catch (Throwable t) {
+                            pending.onClosed.accept(t);
+                        }
+                    });
         } catch (Throwable t) {
             pending.onClosed.accept(t);
+        }
+    }
+
+    private void dispatchRetryFailure(PendingSlotRequestRetry pending, Throwable failure) {
+        try {
+            CompletableFuture.EXECUTOR.execute(() -> pending.onClosed.accept(failure));
+        } catch (Throwable dispatchError) {
+            if (dispatchError != failure) {
+                failure.addSuppressed(dispatchError);
+            }
+            pending.onClosed.accept(failure);
         }
     }
 
