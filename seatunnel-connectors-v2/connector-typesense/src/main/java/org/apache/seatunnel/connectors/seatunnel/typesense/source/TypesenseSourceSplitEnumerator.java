@@ -30,13 +30,12 @@ import lombok.extern.slf4j.Slf4j;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 
 @Slf4j
 public class TypesenseSourceSplitEnumerator
@@ -46,13 +45,11 @@ public class TypesenseSourceSplitEnumerator
 
     private final ReadonlyConfig config;
 
-    private final Object stateLock = new Object();
-
     private final Map<Integer, List<TypesenseSourceSplit>> pendingSplit;
 
-    private final AtomicInteger assignCount = new AtomicInteger(0);
+    private int assignCount;
 
-    private volatile boolean shouldEnumerate;
+    private boolean shouldEnumerate;
 
     public TypesenseSourceSplitEnumerator(
             SourceSplitEnumerator.Context<TypesenseSourceSplit> context, ReadonlyConfig config) {
@@ -69,8 +66,8 @@ public class TypesenseSourceSplitEnumerator
         this.shouldEnumerate = sourceState == null;
         if (sourceState != null) {
             this.shouldEnumerate = sourceState.isShouldEnumerate();
-            this.pendingSplit.putAll(sourceState.getPendingSplit());
-            this.assignCount.set(sourceState.getAssignCount());
+            sourceState.getPendingSplit().forEach(this::addPendingSplitForReader);
+            this.assignCount = sourceState.getAssignCount();
         }
     }
 
@@ -82,16 +79,14 @@ public class TypesenseSourceSplitEnumerator
     @Override
     public void run() throws Exception {
         Set<Integer> readers = context.registeredReaders();
-        if (shouldEnumerate) {
-            List<TypesenseSourceSplit> newSplits = getTypesenseSplit();
-
-            synchronized (stateLock) {
-                addPendingSplit(newSplits);
+        // Keep enumeration and delivery together while Zeta snapshots the enumerator.
+        synchronized (context) {
+            if (shouldEnumerate) {
+                addPendingSplit(getTypesenseSplit());
                 shouldEnumerate = false;
             }
+            readers.forEach(this::assignSplit);
         }
-
-        assignSplit(readers);
         log.debug(
                 "No more splits to assign." + " Sending NoMoreSplitsEvent to reader {}.", readers);
         readers.forEach(context::signalNoMoreSplits);
@@ -103,8 +98,7 @@ public class TypesenseSourceSplitEnumerator
                 .sorted(Comparator.comparing(TypesenseSourceSplit::splitId))
                 .forEach(
                         split -> {
-                            int ownerReader =
-                                    getSplitOwner(assignCount.getAndIncrement(), readerCount);
+                            int ownerReader = getSplitOwner(assignCount++, readerCount);
                             log.info("Assigning {} to {} reader.", split, ownerReader);
                             pendingSplit
                                     .computeIfAbsent(ownerReader, r -> new ArrayList<>())
@@ -112,20 +106,17 @@ public class TypesenseSourceSplitEnumerator
                         });
     }
 
-    private void addPendingSplit(Collection<TypesenseSourceSplit> splits, int ownerReader) {
+    private void addPendingSplitForReader(
+            int ownerReader, Collection<TypesenseSourceSplit> splits) {
         pendingSplit.computeIfAbsent(ownerReader, r -> new ArrayList<>()).addAll(splits);
     }
 
-    private void assignSplit(Collection<Integer> readers) {
-        log.debug("Assign pendingSplits to readers {}", readers);
-
-        for (int reader : readers) {
-            List<TypesenseSourceSplit> assignmentForReader = pendingSplit.get(reader);
-            if (assignmentForReader != null && !assignmentForReader.isEmpty()) {
-                log.info("Assign splits {} to reader {}", assignmentForReader, reader);
-                context.assignSplit(reader, assignmentForReader);
-                pendingSplit.remove(reader);
-            }
+    private void assignSplit(int reader) {
+        List<TypesenseSourceSplit> splits = pendingSplit.get(reader);
+        if (splits != null && !splits.isEmpty()) {
+            log.info("Assign splits {} to reader {}", splits, reader);
+            context.assignSplit(reader, splits);
+            pendingSplit.remove(reader);
         }
     }
 
@@ -153,10 +144,23 @@ public class TypesenseSourceSplitEnumerator
 
     @Override
     public void addSplitsBack(List<TypesenseSourceSplit> splits, int subtaskId) {
-        if (!splits.isEmpty()) {
-            addPendingSplit(splits, subtaskId);
+        if (splits.isEmpty()) {
+            return;
+        }
+        synchronized (context) {
+            // A returned split already represents the only collection this source enumerates.
+            shouldEnumerate = false;
+            // Reader barriers are asynchronous. Prefer the reader's offset if both sides
+            // checkpointed the same split during a handoff.
+            Set<String> returnedIds =
+                    splits.stream().map(TypesenseSourceSplit::splitId).collect(Collectors.toSet());
+            pendingSplit
+                    .values()
+                    .forEach(list -> list.removeIf(split -> returnedIds.contains(split.splitId())));
+            pendingSplit.values().removeIf(List::isEmpty);
+            addPendingSplitForReader(subtaskId, splits);
             if (context.registeredReaders().contains(subtaskId)) {
-                assignSplit(Collections.singletonList(subtaskId));
+                assignSplit(subtaskId);
             } else {
                 log.warn(
                         "Reader {} is not registered. Pending splits {} are not assigned.",
@@ -168,7 +172,9 @@ public class TypesenseSourceSplitEnumerator
 
     @Override
     public int currentUnassignedSplitSize() {
-        return pendingSplit.values().stream().mapToInt(List::size).sum();
+        synchronized (context) {
+            return pendingSplit.values().stream().mapToInt(List::size).sum();
+        }
     }
 
     @Override
@@ -181,15 +187,17 @@ public class TypesenseSourceSplitEnumerator
     @Override
     public void registerReader(int subtaskId) {
         log.debug("Register reader {} to TypesenseSourceSplitEnumerator.", subtaskId);
-        if (!pendingSplit.isEmpty()) {
-            assignSplit(Collections.singletonList(subtaskId));
+        synchronized (context) {
+            assignSplit(subtaskId);
         }
     }
 
     @Override
     public TypesenseSourceState snapshotState(long checkpointId) throws Exception {
-        synchronized (stateLock) {
-            return new TypesenseSourceState(shouldEnumerate, pendingSplit, assignCount.get());
+        synchronized (context) {
+            Map<Integer, List<TypesenseSourceSplit>> snapshot = new HashMap<>();
+            pendingSplit.forEach((reader, splits) -> snapshot.put(reader, new ArrayList<>(splits)));
+            return new TypesenseSourceState(shouldEnumerate, snapshot, assignCount);
         }
     }
 
