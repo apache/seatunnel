@@ -274,6 +274,10 @@ Split a single index into multiple slices for parallel reads. Only effective for
 
 Source plugin common parameters, please refer to [Source Common Options](../common-options/source-common-options.md) for details
 
+## Split assignment failures
+
+If split assignment fails, the source keeps the failed splits pending and reports the original error to the engine before signaling completion. The engine can retry the job or mark it as failed according to its retry policy. On recovery, the source assigns pending splits before notifying readers that no more splits are available.
+
 ## Examples
 
 Demo 1
