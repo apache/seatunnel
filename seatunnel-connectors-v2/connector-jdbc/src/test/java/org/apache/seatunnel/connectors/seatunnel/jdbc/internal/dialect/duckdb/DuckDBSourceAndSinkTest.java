@@ -167,7 +167,7 @@ public class DuckDBSourceAndSinkTest {
         options.put("batch_size", 2);
         options.put("schema_save_mode", SchemaSaveMode.IGNORE);
         options.put("data_save_mode", DataSaveMode.APPEND_DATA);
-        SeaTunnelSink<SeaTunnelRow, ?, ?> sink =
+        SeaTunnelSink<SeaTunnelRow, ?, ?, ?> sink =
                 new JdbcSinkFactory()
                         .createSink(
                                 new TableSinkFactoryContext(
