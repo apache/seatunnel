@@ -70,6 +70,8 @@ Used to read data from IoTDB 2.x. The connector name in job configuration is `Io
 
 You can use the time column to split a source query into multiple partitions. To enable this, set `lower_bound`, `upper_bound`, and `num_partitions` together.
 
+If split assignment fails, the source reports the failure to the engine. The engine's retry policy determines whether the job retries or fails.
+
 ### num_partitions [int]
 
 The requested number of time partitions.
