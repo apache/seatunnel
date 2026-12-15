@@ -21,6 +21,12 @@ public class EdgeAgentStarterConstants {
 
     public static final int USAGE_EXIT_CODE = 234;
 
+    /**
+     * Exit code for a help request that was served successfully, kept apart from {@link
+     * #USAGE_EXIT_CODE} so wrappers and CI can tell help from an argument error.
+     */
+    public static final int HELP_EXIT_CODE = 0;
+
     public static final String PROGRAM_NAME = "seatunnel-edge-agent";
 
     public static final String PROGRAM_NAME_DB = "seatunnel-edge-agent db";

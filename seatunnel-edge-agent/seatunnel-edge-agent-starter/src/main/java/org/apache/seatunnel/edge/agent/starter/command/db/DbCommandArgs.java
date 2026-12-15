@@ -76,8 +76,16 @@ public class DbCommandArgs extends EdgeAgentCommandArgs {
 
     @Override
     public EdgeAgentCommand<?> buildCommand() {
-        if (getSubcommand() == null || "help".equals(getSubcommand())) {
-            return new EdgeAgentDbHelpCommand();
+        if (getSubcommand() == null) {
+            // bare `db` is not a help request: it stays an argument error
+            return new EdgeAgentDbHelpCommand(EdgeAgentStarterConstants.USAGE_EXIT_CODE);
+        }
+        if ("help".equals(getSubcommand())) {
+            // `db help` is an explicit help request, but only when nothing else was asked for
+            return new EdgeAgentDbHelpCommand(
+                    onlyHelpRequested()
+                            ? EdgeAgentStarterConstants.HELP_EXIT_CODE
+                            : EdgeAgentStarterConstants.USAGE_EXIT_CODE);
         }
         DbSubcommand subcommand = DbSubcommand.fromCliName(getSubcommand());
         if (subcommand == null) {
@@ -88,6 +96,22 @@ public class DbCommandArgs extends EdgeAgentCommandArgs {
                     "wal-show requires --id <row-id> (run db wal-list; use the id column)");
         }
         return new EdgeAgentDbCommand(this, subcommand);
+    }
+
+    /**
+     * True when `help` is the only thing on the command line, so a malformed form stays nonzero.
+     */
+    private boolean onlyHelpRequested() {
+        return commands != null
+                && commands.size() == 1
+                && sqlitePath == null
+                && !yes
+                && !dryRun
+                && status == null
+                && limit == 20
+                && walId == null
+                && sourceId == null
+                && olderThanMs == 0L;
     }
 
     public String getSubcommand() {
@@ -106,10 +130,16 @@ public class DbCommandArgs extends EdgeAgentCommandArgs {
 
     private static final class EdgeAgentDbHelpCommand implements EdgeAgentCommand<DbCommandArgs> {
 
+        private final int exitCode;
+
+        EdgeAgentDbHelpCommand(int exitCode) {
+            this.exitCode = exitCode;
+        }
+
         @Override
         public void execute() {
             EdgeAgentDbUsage.printUsage(System.out);
-            System.exit(EdgeAgentStarterConstants.USAGE_EXIT_CODE);
+            System.exit(exitCode);
         }
     }
 }

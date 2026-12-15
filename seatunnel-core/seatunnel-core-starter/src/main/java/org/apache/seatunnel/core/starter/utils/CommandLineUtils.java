@@ -46,6 +46,20 @@ public class CommandLineUtils {
     }
 
     /**
+     * Parses arguments for entrypoints that run no command-specific validation, letting the caller
+     * choose the exit code for a served help request. Invalid arguments still use the usage exit
+     * code.
+     */
+    public static <T extends CommandArgs> T parse(
+            String[] args,
+            T obj,
+            String programName,
+            boolean acceptUnknownOptions,
+            int helpExitCode) {
+        return parse(args, obj, programName, acceptUnknownOptions, ignored -> {}, helpExitCode);
+    }
+
+    /**
      * Parses command-line arguments and runs command-specific validation through the same usage
      * error path as JCommander validation.
      */
