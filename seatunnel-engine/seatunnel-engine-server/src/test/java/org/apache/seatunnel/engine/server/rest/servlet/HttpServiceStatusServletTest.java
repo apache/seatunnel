@@ -50,7 +50,7 @@ class HttpServiceStatusServletTest {
      */
     @Test
     void shouldNotExposeSensitiveHttpConfiguration() throws IOException, ServletException {
-        SeaTunnelConfig seaTunnelConfig = new SeaTunnelConfig();
+        SeaTunnelConfig seaTunnelConfig = newTestConfig();
         HttpConfig httpConfig = seaTunnelConfig.getEngineConfig().getHttpConfig();
         httpConfig.setKeyStorePath("/secrets/key-store.p12");
         httpConfig.setKeyStorePassword("key-store-password");
@@ -82,7 +82,7 @@ class HttpServiceStatusServletTest {
      */
     @Test
     void shouldReportMutualTlsFromActiveSslConnector() throws IOException, ServletException {
-        SeaTunnelConfig seaTunnelConfig = new SeaTunnelConfig();
+        SeaTunnelConfig seaTunnelConfig = newTestConfig();
         seaTunnelConfig.getEngineConfig().getHttpConfig().setEnableHttps(true);
         Server server = new Server();
         SslContextFactory.Server sslContextFactory = new SslContextFactory.Server();
@@ -96,5 +96,12 @@ class HttpServiceStatusServletTest {
         new HttpServiceStatusServlet(null, seaTunnelConfig, server).doGet(null, response);
 
         assertTrue(body.toString().contains("\"mutualTlsEnabled\":true"));
+    }
+
+    private static SeaTunnelConfig newTestConfig() {
+        SeaTunnelConfig config = new SeaTunnelConfig();
+        // EngineConfig's default HttpConfig is shared across instances.
+        config.getEngineConfig().setHttpConfig(new HttpConfig());
+        return config;
     }
 }
