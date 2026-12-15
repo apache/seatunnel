@@ -324,7 +324,7 @@ If the `dialect` option is not set and no dialect matches the url, SeaTunnel use
 | Vertica   | OceanBase    | XUGU     |
 | IRIS      | Presto       | Highgo   |
 | YashanDB  | DSQL         | CockroachDB |
-| DuckDB    |              |          |
+| DuckDB    | Sybase       |          |
 | GoldenDB  | Generic      |          |
 
 Dameng `NCHAR` source columns are mapped to SeaTunnel `STRING`.
@@ -391,6 +391,7 @@ The following values are starting points. Confirm the driver artifact, license, 
 | dm                | dm.jdbc.driver.DmDriver                             | jdbc:dm://localhost:5236                                               | https://mvnrepository.com/artifact/com.dameng/DmJdbcDriver18                                                                  |
 | phoenix           | org.apache.phoenix.queryserver.client.Driver        | jdbc:phoenix:thin:url=http://localhost:8765;serialization=PROTOBUF     | https://mvnrepository.com/artifact/com.aliyun.phoenix/ali-phoenix-shaded-thin-client                                          |
 | sqlserver         | com.microsoft.sqlserver.jdbc.SQLServerDriver        | jdbc:sqlserver://localhost:1433                                        | https://mvnrepository.com/artifact/com.microsoft.sqlserver/mssql-jdbc                                                         |
+| sybase            | net.sourceforge.jtds.jdbc.Driver                    | jdbc:jtds:sybase://localhost:5000/master                               | https://mvnrepository.com/artifact/net.sourceforge.jtds/jtds                                                                  |
 | oracle            | oracle.jdbc.OracleDriver                            | jdbc:oracle:thin:@localhost:1521/xepdb1                                | https://mvnrepository.com/artifact/com.oracle.database.jdbc/ojdbc8                                                            |
 | sqlite            | org.sqlite.JDBC                                     | jdbc:sqlite:test.db                                                    | https://mvnrepository.com/artifact/org.xerial/sqlite-jdbc                                                                     |
 | gbase8a           | com.gbase.jdbc.Driver                               | jdbc:gbase://localhost:5258/test                                        | https://cdn.gbase.cn/products/30/p5CiVwXBKQYIUGN8ecHvk/gbase-connector-java-9.5.0.7-build1-bin.jar                           |
