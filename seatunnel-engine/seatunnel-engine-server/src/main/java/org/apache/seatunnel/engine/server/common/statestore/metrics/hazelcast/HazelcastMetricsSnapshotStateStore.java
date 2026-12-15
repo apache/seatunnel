@@ -80,7 +80,8 @@ public class HazelcastMetricsSnapshotStateStore
      * Single-flight guard for {@link #refreshStats()}. The scan-scoped marker set can track only
      * one scan at a time: two overlapping refreshes would let the newer one clear markers the older
      * scan still needs and republish a pipeline that a concurrent mutation removed. The guard is
-     * also what makes the marker set safe even though {@link #refreshStats()} is public.
+     * also what makes the marker set safe even though {@link #refreshStats()} is public, and it
+     * serializes {@link #close()} against the publication of a refresh that is still in flight.
      */
     private final Lock refreshLock = new ReentrantLock();
 
@@ -221,13 +222,24 @@ public class HazelcastMetricsSnapshotStateStore
 
     @Override
     public void close() {
-        statsLock.writeLock().lock();
+        // Serialize against an in-flight refreshStats(): shutdown interrupts the refresh
+        // executor before the stores close, but neither refreshLock nor the write lock below
+        // responds to interruption, so a refresh that already finished its scan could otherwise
+        // run publishScan() after this method cleared the counters and repopulate them on a
+        // closed store. Taking refreshLock first keeps the refreshLock -> statsLock order of
+        // refreshStats(), so this cannot deadlock and waits at most for the final publication.
+        refreshLock.lock();
         try {
-            taskCountsByPartitionKey.clear();
-            taskSnapshotCount.set(0L);
-            activeScanMutatedPipelines = null;
+            statsLock.writeLock().lock();
+            try {
+                taskCountsByPartitionKey.clear();
+                taskSnapshotCount.set(0L);
+                activeScanMutatedPipelines = null;
+            } finally {
+                statsLock.writeLock().unlock();
+            }
         } finally {
-            statsLock.writeLock().unlock();
+            refreshLock.unlock();
         }
     }
 

@@ -49,6 +49,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiConsumer;
 
 import static org.awaitility.Awaitility.await;
@@ -870,12 +871,80 @@ class HazelcastMetricsSnapshotStateStoreTest {
         }
     }
 
+    @Test
+    void refreshAlreadyInFlightMustNotRepublishCountersAfterClose() throws Exception {
+        IMap<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> realMap =
+                hazelcast().getMap("metrics-snapshot-close-during-refresh");
+        TaskLocation kept = taskLocation(18L, 180, 1800L, 0L, 0);
+        TaskLocation other = taskLocation(19L, 190, 1900L, 0L, 0);
+
+        @SuppressWarnings("unchecked")
+        IMap<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> iMap =
+                mock(IMap.class, delegatesTo(realMap));
+        CountDownLatch scanRead = new CountDownLatch(1);
+        CountDownLatch releaseScan = new CountDownLatch(1);
+        doAnswer(
+                        invocation -> {
+                            BiConsumer<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>>
+                                    scanner = invocation.getArgument(0);
+                            realMap.forEach(scanner);
+                            // The scan has read both pipelines and stays parked until the test
+                            // releases it, like a refresh whose executor was shut down between
+                            // the scan and the publication.
+                            scanRead.countDown();
+                            assertTrue(
+                                    releaseScan.await(10, TimeUnit.SECONDS),
+                                    "the test must release the parked scan");
+                            return null;
+                        })
+                .when(iMap)
+                .forEach(any(BiConsumer.class));
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try (HazelcastMetricsSnapshotStateStore store =
+                new HazelcastMetricsSnapshotStateStore(iMap)) {
+            store.merge(snapshot(kept, 1));
+            store.merge(snapshot(other, 1));
+            assertStats(store, 2, 2);
+
+            Future<?> refresh = executor.submit(store::refreshStats);
+            assertTrue(
+                    scanRead.await(10, TimeUnit.SECONDS),
+                    "the refresh must read the map before close runs");
+            Future<?> closed = executor.submit(store::close);
+            // Release the parked scan only once close() has taken effect: it either returned
+            // without waiting (the publication then lands after it), or it is parked on
+            // refreshLock behind the in-flight refresh (the serialized order: the publication
+            // completes first, the counters are cleared last).
+            await().atMost(10, TimeUnit.SECONDS)
+                    .until(() -> closed.isDone() || refreshLockOf(store).hasQueuedThreads());
+            releaseScan.countDown();
+            refresh.get(10, TimeUnit.SECONDS);
+            closed.get(10, TimeUnit.SECONDS);
+
+            // A publication that lands inside the shutdown window must not repopulate the
+            // counters the close already cleared.
+            assertStats(store, 0, 0);
+            assertNull(scanMarkerField().get(store));
+        } finally {
+            releaseScan.countDown();
+            executor.shutdownNow();
+        }
+    }
+
     private static Field scanMarkerField() throws Exception {
         Field field =
                 HazelcastMetricsSnapshotStateStore.class.getDeclaredField(
                         "activeScanMutatedPipelines");
         field.setAccessible(true);
         return field;
+    }
+
+    private static ReentrantLock refreshLockOf(HazelcastMetricsSnapshotStateStore store)
+            throws Exception {
+        Field field = HazelcastMetricsSnapshotStateStore.class.getDeclaredField("refreshLock");
+        field.setAccessible(true);
+        return (ReentrantLock) field.get(store);
     }
 
     private static <T> T roundTrip(InternalSerializationService serializationService, T value) {
