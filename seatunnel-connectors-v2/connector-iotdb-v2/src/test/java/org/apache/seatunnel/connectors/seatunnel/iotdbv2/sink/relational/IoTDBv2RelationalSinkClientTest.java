@@ -38,49 +38,83 @@ import static java.util.Collections.emptyList;
 import static java.util.Collections.singletonList;
 
 class IoTDBv2RelationalSinkClientTest {
+    private static final List<String> FIELDS = singletonList("value");
+    private static final List<TSDataType> TYPES = singletonList(TSDataType.INT64);
+    private static final int CAPACITY =
+            new Tablet("metrics", FIELDS, TYPES, singletonList(ColumnCategory.FIELD))
+                    .getMaxRowNumber();
+
+    private final ITableSession session = Mockito.mock(ITableSession.class);
+
     @Test
     void shouldKeepFullTabletsUntilTheConfiguredBatchIsReady() throws Exception {
-        List<String> fields = singletonList("value");
-        List<TSDataType> types = singletonList(TSDataType.INT64);
-        int capacity =
-                new Tablet("metrics", fields, types, singletonList(ColumnCategory.FIELD))
-                        .getMaxRowNumber();
-        int batchSize = 2 * capacity;
-        SinkConfig config = new SinkConfig(singletonList("localhost:6667"), "root", "root");
-        config.setStorageGroup("test");
-        config.setBatchSize(batchSize);
-        IoTDBv2RelationalSinkClient client =
-                new IoTDBv2RelationalSinkClient(config, emptyList(), emptyList(), fields, types);
-        ITableSession session = Mockito.mock(ITableSession.class);
-        try (MockedConstruction<TableSessionBuilder> ignored =
-                Mockito.mockConstruction(
-                        TableSessionBuilder.class,
-                        Mockito.withSettings().defaultAnswer(Mockito.RETURNS_SELF),
-                        (builder, context) -> Mockito.when(builder.build()).thenReturn(session))) {
+        int batchSize = 2 * CAPACITY;
+        IoTDBv2RelationalSinkClient client = createClient(batchSize);
+        try (MockedConstruction<TableSessionBuilder> ignored = mockSession()) {
             for (long time = 0; time < batchSize - 1; time++) {
-                client.write(record(time));
+                client.write(record("metrics", time));
             }
             Mockito.verify(session, Mockito.never()).insert(Mockito.any(Tablet.class));
-            client.write(record(batchSize - 1));
+            client.write(record("metrics", batchSize - 1));
+
             ArgumentCaptor<Tablet> inserts = ArgumentCaptor.forClass(Tablet.class);
             Mockito.verify(session, Mockito.times(2)).insert(inserts.capture());
             List<Tablet> tablets = inserts.getAllValues();
-            long expectedTime = 0;
-            for (Tablet tablet : tablets) {
-                Assertions.assertEquals(capacity, tablet.getRowSize());
-                for (int row = 0; row < tablet.getRowSize(); row++) {
-                    Assertions.assertEquals(expectedTime, tablet.getTimestamp(row));
-                    Assertions.assertEquals(expectedTime, tablet.getValue(row, 0));
-                    expectedTime++;
-                }
-            }
+            assertTablet(tablets.get(0), "metrics", 0, CAPACITY);
+            assertTablet(tablets.get(1), "metrics", CAPACITY, CAPACITY);
             client.close();
             Mockito.verify(session, Mockito.times(2)).insert(Mockito.any(Tablet.class));
         }
     }
 
-    private IoTDBv2RelationalRecord record(long time) {
+    @Test
+    void shouldCountRowsAcrossTablesWhenOneTabletRollsOver() throws Exception {
+        IoTDBv2RelationalSinkClient client = createClient(CAPACITY + 3);
+        try (MockedConstruction<TableSessionBuilder> ignored = mockSession()) {
+            client.write(record("metrics", 0));
+            client.write(record("events", 10_000));
+            for (long time = 1; time <= CAPACITY; time++) {
+                client.write(record("metrics", time));
+            }
+            Mockito.verify(session, Mockito.never()).insert(Mockito.any(Tablet.class));
+            client.write(record("events", 10_001));
+
+            ArgumentCaptor<Tablet> inserts = ArgumentCaptor.forClass(Tablet.class);
+            Mockito.verify(session, Mockito.times(3)).insert(inserts.capture());
+            List<Tablet> tablets = inserts.getAllValues();
+            assertTablet(tablets.get(0), "metrics", 0, CAPACITY);
+            assertTablet(tablets.get(1), "events", 10_000, 2);
+            assertTablet(tablets.get(2), "metrics", CAPACITY, 1);
+            client.close();
+            Mockito.verify(session, Mockito.times(3)).insert(Mockito.any(Tablet.class));
+        }
+    }
+
+    private IoTDBv2RelationalSinkClient createClient(int batchSize) {
+        SinkConfig config = new SinkConfig(singletonList("localhost:6667"), "root", "root");
+        config.setStorageGroup("test");
+        config.setBatchSize(batchSize);
+        return new IoTDBv2RelationalSinkClient(config, emptyList(), emptyList(), FIELDS, TYPES);
+    }
+
+    private MockedConstruction<TableSessionBuilder> mockSession() {
+        return Mockito.mockConstruction(
+                TableSessionBuilder.class,
+                Mockito.withSettings().defaultAnswer(Mockito.RETURNS_SELF),
+                (builder, context) -> Mockito.when(builder.build()).thenReturn(session));
+    }
+
+    private IoTDBv2RelationalRecord record(String table, long time) {
         return new IoTDBv2RelationalRecord(
-                "metrics", time, emptyList(), emptyList(), singletonList(time));
+                table, time, emptyList(), emptyList(), singletonList(time));
+    }
+
+    private void assertTablet(Tablet tablet, String table, long firstTime, int rowCount) {
+        Assertions.assertEquals(table, tablet.getTableName());
+        Assertions.assertEquals(rowCount, tablet.getRowSize());
+        for (int row = 0; row < rowCount; row++) {
+            Assertions.assertEquals(firstTime + row, tablet.getTimestamp(row));
+            Assertions.assertEquals(firstTime + row, tablet.getValue(row, 0));
+        }
     }
 }
