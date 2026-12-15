@@ -81,6 +81,14 @@ public class ResourceReleaseRefreshTest {
         Assertions.assertFalse(resourceManager.slotActiveCheck(secondSlot));
         Assertions.assertEquals(2, resourceManager.releaseCalls);
         Assertions.assertEquals(1, resourceManager.refreshCalls);
+        // The stale release response must never be applied by the master: the sentinel
+        // returned by the release mock never lands in registerWorker, and the registry
+        // ends up holding exactly the profile returned by the post-batch sync.
+        Assertions.assertFalse(
+                resourceManager.registerWorker.containsKey(
+                        resourceManager.staleReleaseResponse.getAddress()));
+        Assertions.assertSame(
+                resourceManager.refreshedWorkerProfile, resourceManager.registerWorker.get(worker));
     }
 
     @Test
@@ -122,15 +130,27 @@ public class ResourceReleaseRefreshTest {
 
     private static class TestResourceManager extends AbstractResourceManager {
         private final WorkerProfile refreshedWorkerProfile;
+        private final WorkerProfile staleReleaseResponse;
         private int releaseCalls;
         private int refreshCalls;
 
         private TestResourceManager(
                 NodeEngine nodeEngine,
                 WorkerProfile initialWorkerProfile,
-                WorkerProfile refreshedWorkerProfile) {
+                WorkerProfile refreshedWorkerProfile)
+                throws Exception {
             super(nodeEngine, new EngineConfig());
             this.refreshedWorkerProfile = refreshedWorkerProfile;
+            // The release mock answers with this stale snapshot under a foreign address,
+            // so a master that (wrongly) applies the release response leaves a detectable
+            // extra entry in registerWorker instead of being silently overwritten by the
+            // later profile sync.
+            this.staleReleaseResponse =
+                    workerProfile(
+                            new Address(
+                                    initialWorkerProfile.getAddress().getHost(),
+                                    initialWorkerProfile.getAddress().getPort() + 1),
+                            initialWorkerProfile.getAssignedSlots());
             registerWorker.put(initialWorkerProfile.getAddress(), initialWorkerProfile);
         }
 
@@ -140,7 +160,7 @@ public class ResourceReleaseRefreshTest {
             if (operation instanceof ReleaseSlotOperation) {
                 releaseCalls++;
                 return (CompletableFuture<E>)
-                        CompletableFuture.completedFuture(registerWorker.get(address));
+                        CompletableFuture.completedFuture(staleReleaseResponse);
             }
             if (operation instanceof SyncWorkerProfileOperation) {
                 refreshCalls++;
