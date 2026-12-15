@@ -1589,18 +1589,29 @@ public class CoordinatorService {
         persistTerminalZombieHistoryIfNecessary(jobId, jobImmutableInformation, finalStatus);
         JobCleanupRecord cleanupRecord =
                 createTerminalZombieCleanupRecord(jobId, jobInfo, finalStatus);
+        if (pendingJobCleanupIMap != null) {
+            // The durable record must exist BEFORE the release joins Worker RPCs: a same-id
+            // submission that arrives while the release is in flight is then forced through the
+            // fenced cleanupPendingJobStateForRestore branch (or rejected until this cleanup
+            // finishes) instead of racing the trailing state removal of this zombie.
+            pendingJobCleanupIMap.put(jobId, cleanupRecord);
+        }
         if ((schedulingPendingJobIds.contains(jobId) || !releaseTerminalJobOwnedSlots(jobId))
                 && pendingJobCleanupIMap != null) {
             // This job had no delayed cleanup record, so the release would have no other owner
-            // after the state of the job is dropped. Record the obligation and let the delayed
-            // cleanup
-            // retry it instead of losing the only handle on the remaining capacity.
-            pendingJobCleanupIMap.put(jobId, cleanupRecord);
+            // after the state of the job is dropped. Keep the obligation and let the delayed
+            // cleanup retry it instead of losing the only handle on the remaining capacity.
             schedulePendingJobCleanup(jobId, cleanupRecord);
             return;
         }
         cleanupPendingJobStateMaps(cleanupRecord);
-        runningJobInfoIMap.remove(jobId);
+        if (pendingJobCleanupIMap != null) {
+            removePendingJobCleanupRecord(jobId, cleanupRecord);
+        }
+        // A submission that read no record just before this cleanup published one can land a
+        // new JobInfo for the same id while the release is in flight: remove the entry only
+        // when it still holds this zombie's JobInfo, never the newer round's.
+        runningJobInfoIMap.remove(jobId, jobInfo);
     }
 
     private void cleanupPendingJobStateForRestore(long jobId, JobCleanupRecord record) {

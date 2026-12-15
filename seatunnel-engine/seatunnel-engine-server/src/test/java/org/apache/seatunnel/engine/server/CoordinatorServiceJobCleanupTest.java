@@ -843,6 +843,72 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
         return createJobData(jobId, isStartWithSavePoint, configFile, Collections.emptyMap());
     }
 
+    @Test
+    void testTerminalZombieCleanupDoesNotRemoveSameIdReplacementPublishedMidRelease()
+            throws Exception {
+        CoordinatorService coordinator = server.getCoordinatorService();
+        long jobId = System.currentTimeMillis();
+        IMap<Long, JobInfo> owners =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
+        IMap<Object, Object> states =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_STATE);
+        IMap<Long, JobCleanupRecord> records =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_JOB_CLEANUP);
+        ResourceManager manager = coordinator.getResourceManager();
+        Data jobData = createJobData(jobId, false);
+        JobInfo zombieInfo = new JobInfo(100L, jobData);
+        JobInfo replacementInfo = new JobInfo(200L, jobData);
+        SlotProfile slot = null;
+        try {
+            states.put(jobId, JobStatus.CANCELED);
+            owners.put(jobId, zombieInfo);
+            slot = manager.applyResource(jobId, new ResourceProfile(), null).get();
+
+            // The durable record must already be visible while the zombie cleanup joins the
+            // Worker release RPCs, and the same-id submission that publishes its replacement
+            // JobInfo in that window must survive the trailing state removal.
+            ResourceManager spiedManager = Mockito.spy(manager);
+            Mockito.doAnswer(
+                            invocation -> {
+                                owners.put(jobId, replacementInfo);
+                                return invocation.callRealMethod();
+                            })
+                    .when(spiedManager)
+                    .releaseResources(Mockito.eq(jobId), Mockito.any());
+            ReflectionUtils.setField(coordinator, "resourceManager", spiedManager);
+            try {
+                invokeCleanupTerminalZombieJob(coordinator, jobId, zombieInfo, JobStatus.CANCELED);
+            } finally {
+                ReflectionUtils.setField(coordinator, "resourceManager", manager);
+            }
+
+            Assertions.assertNotNull(owners.get(jobId));
+            Assertions.assertEquals(200L, owners.get(jobId).getInitializationTimestamp());
+            Assertions.assertFalse(records.containsKey(jobId));
+            Assertions.assertFalse(manager.slotActiveCheck(slot));
+        } finally {
+            if (slot != null && manager.slotActiveCheck(slot)) {
+                manager.releaseResource(jobId, slot).join();
+            }
+            owners.remove(jobId);
+            states.remove(jobId);
+            records.remove(jobId);
+        }
+    }
+
+    private void invokeCleanupTerminalZombieJob(
+            CoordinatorService coordinatorService,
+            long jobId,
+            JobInfo jobInfo,
+            JobStatus finalStatus)
+            throws Exception {
+        Method method =
+                CoordinatorService.class.getDeclaredMethod(
+                        "cleanupTerminalZombieJob", long.class, JobInfo.class, JobStatus.class);
+        method.setAccessible(true);
+        method.invoke(coordinatorService, jobId, jobInfo, finalStatus);
+    }
+
     private Data createJobData(
             long jobId,
             boolean isStartWithSavePoint,
