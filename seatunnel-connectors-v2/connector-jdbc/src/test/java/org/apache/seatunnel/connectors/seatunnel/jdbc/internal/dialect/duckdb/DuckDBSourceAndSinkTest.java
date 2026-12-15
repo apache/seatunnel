@@ -58,6 +58,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import lombok.SneakyThrows;
@@ -127,13 +129,27 @@ public class DuckDBSourceAndSinkTest {
     }
 
     @Test
-    void rollsBackFailedAppenderBatchWithoutDiscardingEarlierCommit() throws Exception {
+    void rejectsFlushAfterNonInsertRow() throws SQLException {
+        DuckDBAppenderBatchStatementExecutor executor = appender("unused");
+        executor.addToBatch(new SeaTunnelRow(new Object[] {1, "pending"}));
+        SeaTunnelRow rejected = new SeaTunnelRow(new Object[] {2, "rejected"});
+        rejected.setRowKind(RowKind.DELETE);
+        SQLException failure =
+                Assertions.assertThrows(SQLException.class, () -> executor.addToBatch(rejected));
+        Assertions.assertSame(
+                failure, Assertions.assertThrows(SQLException.class, executor::executeBatch));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rollsBackFailedAppenderBatchWithoutDiscardingEarlierCommit(boolean rejectBeforeFlush)
+            throws Exception {
         requireNativeAppender();
-        String tableName = "appender_transactions";
+        String tableName = rejectBeforeFlush ? "appender_rejected_row" : "appender_transactions";
         try (Connection connection = DriverManager.getConnection(jdbcUrl);
                 Statement statement = connection.createStatement()) {
             statement.execute(
-                    "CREATE TABLE main.appender_transactions (id INTEGER PRIMARY KEY, value VARCHAR)");
+                    "CREATE TABLE main." + tableName + " (id INTEGER PRIMARY KEY, value VARCHAR)");
         }
 
         CatalogTable input =
@@ -186,21 +202,23 @@ public class DuckDBSourceAndSinkTest {
                 () -> Assertions.assertThrows(JdbcConnectorException.class, writer::close)) {
             writer.write(new SeaTunnelRow(new Object[] {1, null}));
             writer.write(new SeaTunnelRow(new Object[] {2, "é中"}));
-            assertCommittedAppenderRows();
+            assertCommittedAppenderRows(tableName);
             writer.write(new SeaTunnelRow(new Object[] {3, "partial"}));
-            Assertions.assertThrows(
-                    JdbcConnectorException.class,
-                    () -> writer.write(new SeaTunnelRow(new Object[] {1, "duplicate"})));
+            SeaTunnelRow rejected = new SeaTunnelRow(new Object[] {1, "rejected"});
+            if (rejectBeforeFlush) {
+                rejected.setRowKind(RowKind.DELETE);
+            }
+            Assertions.assertThrows(JdbcConnectorException.class, () -> writer.write(rejected));
         }
-        assertCommittedAppenderRows();
+        assertCommittedAppenderRows(tableName);
     }
 
-    private void assertCommittedAppenderRows() throws SQLException {
+    private void assertCommittedAppenderRows(String tableName) throws SQLException {
         try (Connection connection = DriverManager.getConnection(jdbcUrl);
                 Statement statement = connection.createStatement();
                 ResultSet rows =
                         statement.executeQuery(
-                                "SELECT id, value FROM main.appender_transactions ORDER BY id")) {
+                                "SELECT id, value FROM main." + tableName + " ORDER BY id")) {
             Assertions.assertTrue(rows.next());
             Assertions.assertEquals(1, rows.getInt(1));
             Assertions.assertNull(rows.getString(2));

@@ -45,6 +45,7 @@ public final class DuckDBAppenderBatchStatementExecutor
     private final SeaTunnelRowType rowType;
     private final List<SeaTunnelRow> pending = new ArrayList<>();
     private final Method[] appendValue;
+    private SQLException enqueueFailure;
     private Connection connection;
     private Connection driverConnection;
     private Method newAppender;
@@ -147,14 +148,23 @@ public final class DuckDBAppenderBatchStatementExecutor
 
     @Override
     public void addToBatch(SeaTunnelRow row) throws SQLException {
+        if (enqueueFailure != null) {
+            throw enqueueFailure;
+        }
         if (row.getRowKind() != RowKind.INSERT) {
-            throw new SQLException("DuckDB Appender accepts INSERT rows only");
+            // Teardown may flush the writer after a failed enqueue.
+            pending.clear();
+            enqueueFailure = new SQLException("DuckDB Appender accepts INSERT rows only");
+            throw enqueueFailure;
         }
         pending.add(row);
     }
 
     @Override
     public void executeBatch() throws SQLException {
+        if (enqueueFailure != null) {
+            throw enqueueFailure;
+        }
         if (pending.isEmpty()) {
             return;
         }
