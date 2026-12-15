@@ -284,7 +284,14 @@ public class CheckpointManager {
                                                         restoreSourceJobId, plan.getPipelineId())) {
                                                     throw new IllegalStateException(
                                                             String.format(
-                                                                    "Pipeline %s of savepoint source job %s has neither savepoint state nor a completed-before-savepoint marker; refusing to restore it as a new pipeline.",
+                                                                    "No savepoint state was found"
+                                                                            + " for pipeline %s of"
+                                                                            + " savepoint source job"
+                                                                            + " %s, and no durable"
+                                                                            + " completion proof"
+                                                                            + " exists; refusing to"
+                                                                            + " restore it as a new"
+                                                                            + " pipeline.",
                                                                     plan.getPipelineId(),
                                                                     restoreSourceJobId));
                                                 }
@@ -403,7 +410,8 @@ public class CheckpointManager {
      * are acknowledged.
      */
     @SuppressWarnings("unchecked")
-    public PassiveCompletableFuture<CompletedCheckpoint>[] triggerSavePoints() {
+    public PassiveCompletableFuture<CompletedCheckpoint>[] triggerSavePoints()
+            throws CheckpointException {
         return MDCTracer.tracing(selectSavepointCoordinators().values().stream().parallel())
                 .map(CheckpointCoordinator::startSavepoint)
                 .toArray(PassiveCompletableFuture[]::new);
@@ -414,8 +422,8 @@ public class CheckpointManager {
      * reaches a stable terminal state.
      */
     @SuppressWarnings("unchecked")
-    public PassiveCompletableFuture<CheckpointCoordinatorState>[]
-            triggerSavePointsAndWaitComplete() {
+    public PassiveCompletableFuture<CheckpointCoordinatorState>[] triggerSavePointsAndWaitComplete()
+            throws CheckpointException {
         return MDCTracer.tracing(selectSavepointCoordinators().values().stream().parallel())
                 .map(CheckpointCoordinator::startSavepointAndWaitComplete)
                 .toArray(PassiveCompletableFuture[]::new);
@@ -439,7 +447,7 @@ public class CheckpointManager {
      * @return the coordinators that have to take part in the request
      */
     @VisibleForTesting
-    Map<Integer, CheckpointCoordinator> selectSavepointCoordinators() {
+    Map<Integer, CheckpointCoordinator> selectSavepointCoordinators() throws CheckpointException {
         Map<Integer, CheckpointCoordinator> activeCoordinators = activeCoordinatorsForSavepoint();
         if (activeCoordinators.isEmpty()) {
             // Every pipeline already ended cleanly, so this request cannot produce a savepoint
@@ -458,10 +466,11 @@ public class CheckpointManager {
         } catch (Exception e) {
             // The markers are written before any active coordinator starts a barrier, so this
             // request can still be retried. It must not leave the skip set behind: isSavePointEnd()
-            // would then report a completed savepoint for a job that keeps running.
+            // would then report a completed savepoint for a job that keeps running. The rethrow is
+            // the terminal statement of this block: sneakyThrow never returns, so the caller of
+            // this method sees the original storage failure.
             completedPipelineIdsBeforeSavepoint = Collections.emptySet();
             ExceptionUtil.sneakyThrow(e);
-            throw new IllegalStateException("unreachable", e);
         }
         return activeCoordinators;
     }
@@ -524,11 +533,64 @@ public class CheckpointManager {
      * Coordinators that take part in a savepoint request of this job, excluding the pipelines that
      * already completed cleanly before the savepoint this job was restored from.
      */
-    private Map<Integer, CheckpointCoordinator> activeCoordinatorsForSavepoint() {
+    private Map<Integer, CheckpointCoordinator> activeCoordinatorsForSavepoint()
+            throws CheckpointException {
+        waitPipelinesFinishingCleanCompletion();
         Map<Integer, CheckpointCoordinator> activeCoordinators =
                 savepointCoordinators(coordinatorMap);
         completedPipelineIdsBeforeRestore.forEach(activeCoordinators::remove);
         return activeCoordinators;
+    }
+
+    /**
+     * Bounded wait budget of {@link #waitPipelinesFinishingCleanCompletion()}. The completion
+     * notification is a subtask RPC fan-out that settles in milliseconds normally; the budget only
+     * caps the savepoint decision when a worker stall keeps the finalization in flight.
+     */
+    private static final long SAVEPOINT_FINALIZATION_WAIT_MILLIS = 30_000L;
+
+    /**
+     * Waits for pipelines whose final checkpoint is published but whose completion notification is
+     * still in flight, so the fan-out decides on the settled outcome.
+     *
+     * <p>Inside that window {@code isCompleted()} is already {@code true} while {@code
+     * isCleanlyCompleted()} is not: the coordinator would reject the savepoint request although the
+     * pipeline is about to end {@code FINISHED}, and the healthy siblings that already suspended
+     * would drag the job into the force-stop path. Waiting closes that window:
+     *
+     * <ul>
+     *   <li>a pipeline that ends {@code FINISHED} settles {@code cleanlyCompleted} and is skipped
+     *       by the regular filter;
+     *   <li>a pipeline whose finalization ends {@code FAILED} fails the request here, before any
+     *       sibling barrier is issued, so the job is restored to {@code RUNNING} and the caller
+     *       gets the original failure;
+     *   <li>a wait that times out keeps today's semantics: the pipeline takes part and its
+     *       rejection is reported through the ordinary savepoint failure path.
+     * </ul>
+     */
+    private void waitPipelinesFinishingCleanCompletion() throws CheckpointException {
+        for (Map.Entry<Integer, CheckpointCoordinator> entry : coordinatorMap.entrySet()) {
+            CheckpointCoordinator coordinator = entry.getValue();
+            if (!coordinator.isCompleted() || coordinator.isCleanlyCompleted()) {
+                continue;
+            }
+            log.info(
+                    "pipeline({}) of job {} published its final checkpoint while a savepoint is"
+                            + " requested, waiting for the settled finalization",
+                    entry.getKey(),
+                    jobId);
+            boolean settledCleanly =
+                    coordinator.awaitCleanCompletion(SAVEPOINT_FINALIZATION_WAIT_MILLIS);
+            if (!settledCleanly) {
+                log.warn(
+                        "pipeline({}) of job {} did not settle its finalization within {}ms,"
+                                + " the savepoint fan-out proceeds with the ordinary rejection"
+                                + " semantics",
+                        entry.getKey(),
+                        jobId,
+                        SAVEPOINT_FINALIZATION_WAIT_MILLIS);
+            }
+        }
     }
 
     public void reportedPipelineRunning(int pipelineId, boolean alreadyStarted) {

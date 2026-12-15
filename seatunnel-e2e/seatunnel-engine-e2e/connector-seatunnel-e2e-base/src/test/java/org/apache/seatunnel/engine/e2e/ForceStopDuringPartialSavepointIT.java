@@ -408,14 +408,14 @@ public class ForceStopDuringPartialSavepointIT {
         int storedPipelineId = retainedSavepoints.get(0).getPipelineId();
         int missingPipelineId = storedPipelineId == 1 ? 2 : 1;
         Assertions.assertTrue(
-                restoreMessage.contains(
-                        "has neither savepoint state nor a completed-before-savepoint marker"),
+                restoreMessage.contains("No savepoint state was found")
+                        && restoreMessage.contains("no durable completion proof exists"),
                 "the restore must be rejected by the per-pipeline savepoint completeness check,"
                         + " but failed with: "
                         + restoreMessage);
         Assertions.assertTrue(
                 restoreMessage.contains(
-                        "Pipeline " + missingPipelineId + " of savepoint source job " + jobId),
+                        "pipeline " + missingPipelineId + " of savepoint source job " + jobId),
                 "the rejection must name the pipeline without stored state and the savepoint source"
                         + " job, but failed with: "
                         + restoreMessage);

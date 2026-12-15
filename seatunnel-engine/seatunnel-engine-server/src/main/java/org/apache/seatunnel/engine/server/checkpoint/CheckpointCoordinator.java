@@ -95,6 +95,13 @@ import static org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTask
 public class CheckpointCoordinator {
     private static final Logger LOG = LoggerFactory.getLogger(CheckpointCoordinator.class);
 
+    /**
+     * Poll interval of {@link #awaitCleanCompletion(long)}: a pipeline in the
+     * completion-notification window settles in milliseconds normally, so a coarse grid only delays
+     * the savepoint decision of that rare case.
+     */
+    private static final long FINALIZATION_POLL_MILLIS = 50L;
+
     private final long jobId;
 
     private final int pipelineId;
@@ -1512,11 +1519,120 @@ public class CheckpointCoordinator {
                 updateStatus(CheckpointCoordinatorStatus.FINISHED);
                 checkpointCoordinatorFuture.complete(
                         new CheckpointCoordinatorState(CheckpointCoordinatorStatus.FINISHED, null));
+                persistNaturalCompletionMarker();
             }
             // Publish the clean outcome only after the notification and the terminal transition
             // succeeded, so a savepoint of a sibling pipeline never treats a pipeline that can
             // still turn FAILED as satisfied.
             cleanlyCompleted = true;
+        }
+    }
+
+    /**
+     * Persists the durable completion proof of a pipeline that finished cleanly on its own.
+     *
+     * <p>The regular finalization never stores the completed-point checkpoint, so a pipeline that
+     * finished before any savepoint has no durable record of that outcome. A master switch then
+     * rebuilds the savepoint skip decision only from durable markers: without this proof the
+     * rebuilt fan-out includes the finished pipeline, its coordinator rejects the request, and the
+     * still-healthy siblings are force-stopped - the failure this pipeline family exists to remove.
+     * Writing the final completed-point checkpoint under this job's own namespace at finalization
+     * makes the outcome durable: the master-switch rebuild classifies it and excludes the pipeline,
+     * and the savepoint-skip marker write stays idempotent on the same key.
+     *
+     * <p>A failure to store only logs a warning: it loses the takeover protection of this one
+     * pipeline, not the checkpoint itself, and the next savepoint fan-out re-derives and re-writes
+     * the marker through the same key.
+     */
+    private void persistNaturalCompletionMarker() {
+        try {
+            checkpointStorage.storeCheckPoint(
+                    PipelineState.builder()
+                            .checkpointId(latestCompletedCheckpoint.getCheckpointId())
+                            .jobId(String.valueOf(jobId))
+                            .pipelineId(pipelineId)
+                            .states(serializer.serialize(latestCompletedCheckpoint))
+                            .build());
+            LOG.info(
+                    "persisted the completion marker of pipeline({}) that finished cleanly, job id: {}",
+                    pipelineId,
+                    jobId);
+        } catch (Throwable e) {
+            LOG.warn(
+                    "persist the completion marker of pipeline({}) failed, job id: {};"
+                            + " a master switch before the next savepoint may re-derive the skip"
+                            + " decision from the in-memory state only",
+                    pipelineId,
+                    jobId,
+                    e);
+        }
+    }
+
+    /**
+     * Waits until this pipeline's in-flight completion finalization settles, so a savepoint of the
+     * job decides on the settled outcome instead of racing it.
+     *
+     * <p>{@link #completePendingCheckpoint(CompletedCheckpoint)} publishes the final checkpoint
+     * before it blocks in the completion notification, and only sets {@code cleanlyCompleted} after
+     * the notification and the terminal transition succeeded. Inside that window {@link
+     * #isCompleted()} is already {@code true} while {@link #isCleanlyCompleted()} is not, and the
+     * pipeline's rejection would otherwise fail the request and force-stop the healthy siblings
+     * even though the pipeline is about to end {@code FINISHED}.
+     *
+     * @param timeoutMillis the bounded wait budget
+     * @return {@code true} when the pipeline finished cleanly and may be skipped; {@code false}
+     *     when the finalization failed or the wait timed out, in which case the pipeline still has
+     *     to take part in the request
+     * @throws CheckpointException when the finalization ended in the {@code FAILED} terminal state,
+     *     so the request fails before any sibling barrier is irreversible
+     */
+    public boolean awaitCleanCompletion(long timeoutMillis) throws CheckpointException {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+        while (true) {
+            if (cleanlyCompleted) {
+                return true;
+            }
+            if (isFinalizationFailed()) {
+                throw new CheckpointException(
+                        String.format(
+                                "pipeline %s of job %s failed the final notification of its final"
+                                        + " checkpoint, savepoint request fails before any barrier",
+                                pipelineId, jobId),
+                        CheckpointCloseReason.CHECKPOINT_NOTIFY_COMPLETE_FAILED);
+            }
+            long remainingMillis = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+            if (remainingMillis <= 0) {
+                return false;
+            }
+            try {
+                Thread.sleep(Math.min(FINALIZATION_POLL_MILLIS, remainingMillis));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+    }
+
+    /**
+     * Returns whether this pipeline's terminal outcome is {@code FAILED}, published through the
+     * coordinator future by {@link #handleCoordinatorError(String, Throwable,
+     * CheckpointCloseReason)} when the completion notification fails. A future that already
+     * completed {@code FINISHED}/{@code SUSPEND} is not a failure signal: it completes before
+     * {@code cleanlyCompleted} is published, so the wait keeps polling for the flag.
+     */
+    private boolean isFinalizationFailed() {
+        if (!checkpointCoordinatorFuture.isDone()) {
+            return false;
+        }
+        try {
+            CheckpointCoordinatorState state =
+                    (CheckpointCoordinatorState) checkpointCoordinatorFuture.get();
+            return state != null
+                    && CheckpointCoordinatorStatus.FAILED.equals(
+                            state.getCheckpointCoordinatorStatus());
+        } catch (Exception e) {
+            // A failed read cannot prove the terminal outcome; keep waiting within the budget.
+            return false;
         }
     }
 

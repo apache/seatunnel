@@ -40,6 +40,8 @@ import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.mockito.Mockito;
 
+import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
+
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collections;
@@ -47,6 +49,13 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.apache.seatunnel.engine.common.Constant.IMAP_RUNNING_JOB_STATE;
 
@@ -260,6 +269,234 @@ public class CheckpointManagerTest extends AbstractSeaTunnelServerTest {
                         .checkpointId(checkpointId)
                         .states(new ProtoStuffSerializer().serialize(completedCheckpoint))
                         .build());
+    }
+
+    /**
+     * A fresh job whose pipeline finished cleanly before any savepoint persists its completion
+     * marker at finalization. After a master switch the rebuilt manager classifies that marker and
+     * keeps the finished pipeline out of the first savepoint fan-out, instead of rejecting it and
+     * force-stopping the still-healthy sibling.
+     */
+    @Test
+    public void testMasterFailoverRebuildSkipsNaturallyFinishedPipelineOfFreshJob()
+            throws Exception {
+        long jobId = (long) (Math.random() * 1000000L);
+        CheckpointStorage checkpointStorage = createCheckpointStorage();
+        CheckpointManager checkpointManager =
+                createCheckpointManager(jobId, false, checkpointStorage, new CheckpointConfig(), 2);
+        // Pipeline 1 finished cleanly on its own; no savepoint was ever requested. The
+        // finalization persists the completed-point checkpoint under the job's own namespace.
+        checkpointManager
+                .getCheckpointCoordinator(1)
+                .completePendingCheckpoint(
+                        completedCheckpoint(
+                                jobId,
+                                1,
+                                Barrier.PREPARE_CLOSE_BARRIER_ID,
+                                CheckpointType.COMPLETED_POINT_TYPE));
+        // Pipeline 2 kept running and has an ordinary checkpoint to continue from.
+        storeCompletedCheckpoint(checkpointStorage, jobId, 2, 6L, CheckpointType.CHECKPOINT_TYPE);
+
+        CheckpointManager rebuiltManager =
+                createCheckpointManager(
+                        jobId,
+                        true,
+                        RestoreMode.NONE,
+                        null,
+                        true,
+                        checkpointStorage,
+                        new CheckpointConfig(),
+                        2);
+
+        Assertions.assertTrue(
+                rebuiltManager.isCompletedBeforeRestore(1),
+                "the natural completion marker found on the new master must keep the finished"
+                        + " pipeline out of the first savepoint");
+        Assertions.assertFalse(
+                rebuiltManager.isCompletedBeforeRestore(2),
+                "a pipeline with running state must be restored and run again");
+        Assertions.assertEquals(
+                new HashSet<>(Collections.singletonList(2)),
+                rebuiltManager.selectSavepointCoordinators().keySet(),
+                "the first savepoint of the rebuilt job must skip the naturally finished"
+                        + " pipeline instead of rejecting it");
+        Assertions.assertEquals(
+                7L,
+                rebuiltManager.getCheckpointCoordinator(2).getCheckpointIdCounter().get(),
+                "the restored pipeline must continue after its stored checkpoint");
+        Assertions.assertEquals(
+                1L,
+                rebuiltManager.getCheckpointCoordinator(1).getCheckpointIdCounter().get(),
+                "a completion marker is not a counter position and must stay at the initial"
+                        + " value");
+    }
+
+    /**
+     * A savepoint requested while a sibling pipeline is inside its completion-notification window
+     * must wait for the settled outcome instead of rejecting the pipeline: the pipeline is about to
+     * end {@code FINISHED}, and rejecting it would fail the request and force-stop the healthy
+     * sibling.
+     */
+    @Test
+    public void testSavepointFanOutWaitsForFinishingPipelineToSettleCleanly() throws Exception {
+        long jobId = (long) (Math.random() * 1000000L);
+        CheckpointStorage checkpointStorage = createCheckpointStorage();
+        CheckpointManager checkpointManager =
+                createCheckpointManager(jobId, false, checkpointStorage, new CheckpointConfig(), 2);
+        CheckpointCoordinator finishing =
+                Mockito.spy(checkpointManager.getCheckpointCoordinator(1));
+        CountDownLatch notificationStarted = new CountDownLatch(1);
+        CountDownLatch releaseNotification = new CountDownLatch(1);
+        Mockito.doAnswer(
+                        invocation -> {
+                            notificationStarted.countDown();
+                            releaseNotification.await(30, TimeUnit.SECONDS);
+                            return new InvocationFuture<?>[0];
+                        })
+                .when(finishing)
+                .notifyCheckpointCompleted(Mockito.any());
+        replaceCoordinator(checkpointManager, 1, finishing);
+
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        try {
+            Future<?> finalization =
+                    executorService.submit(
+                            () ->
+                                    finishing.completePendingCheckpoint(
+                                            completedCheckpoint(
+                                                    jobId,
+                                                    1,
+                                                    Barrier.PREPARE_CLOSE_BARRIER_ID,
+                                                    CheckpointType.COMPLETED_POINT_TYPE)));
+            Assertions.assertTrue(
+                    notificationStarted.await(30, TimeUnit.SECONDS),
+                    "the final checkpoint must reach its completion notification");
+            Assertions.assertTrue(
+                    finishing.isCompleted(),
+                    "the final checkpoint is published before its notification");
+            Assertions.assertFalse(
+                    finishing.isCleanlyCompleted(),
+                    "a pipeline inside its completion-notification window is not skippable yet");
+
+            Future<Map<Integer, CheckpointCoordinator>> selection =
+                    executorService.submit(checkpointManager::selectSavepointCoordinators);
+            Assertions.assertThrows(
+                    TimeoutException.class,
+                    () -> selection.get(500, TimeUnit.MILLISECONDS),
+                    "the fan-out selection must wait for the in-flight finalization instead of"
+                            + " rejecting the pipeline that is about to finish cleanly");
+
+            releaseNotification.countDown();
+            finalization.get(30, TimeUnit.SECONDS);
+            Map<Integer, CheckpointCoordinator> selected = selection.get(30, TimeUnit.SECONDS);
+            Assertions.assertEquals(
+                    new HashSet<>(Collections.singletonList(2)),
+                    selected.keySet(),
+                    "the pipeline that finished cleanly while the request waited is skipped, so"
+                            + " the savepoint can succeed");
+            Assertions.assertTrue(
+                    finishing.isCleanlyCompleted(),
+                    "the finalization settled as a clean completion");
+        } finally {
+            executorService.shutdownNow();
+        }
+    }
+
+    /**
+     * A savepoint requested while a sibling pipeline is inside its completion-notification window
+     * must fail before any sibling barrier is issued when the finalization ends {@code FAILED}: the
+     * request reports the original failure and the job stays retryable instead of being
+     * force-stopped after a sibling already suspended.
+     */
+    @Test
+    public void testSavepointFanOutFailsBeforeAnyBarrierWhenFinishingPipelineFails()
+            throws Exception {
+        long jobId = (long) (Math.random() * 1000000L);
+        CheckpointStorage checkpointStorage = createCheckpointStorage();
+        CheckpointManager checkpointManager =
+                createCheckpointManager(jobId, false, checkpointStorage, new CheckpointConfig(), 2);
+        CheckpointCoordinator finishing =
+                Mockito.spy(checkpointManager.getCheckpointCoordinator(1));
+        CountDownLatch notificationStarted = new CountDownLatch(1);
+        CountDownLatch releaseNotification = new CountDownLatch(1);
+        Mockito.doAnswer(
+                        invocation -> {
+                            notificationStarted.countDown();
+                            releaseNotification.await(30, TimeUnit.SECONDS);
+                            throw new IllegalStateException("worker lost");
+                        })
+                .when(finishing)
+                .notifyCheckpointCompleted(Mockito.any());
+        replaceCoordinator(checkpointManager, 1, finishing);
+
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        try {
+            Future<?> finalization =
+                    executorService.submit(
+                            () ->
+                                    finishing.completePendingCheckpoint(
+                                            completedCheckpoint(
+                                                    jobId,
+                                                    1,
+                                                    Barrier.PREPARE_CLOSE_BARRIER_ID,
+                                                    CheckpointType.COMPLETED_POINT_TYPE)));
+            Assertions.assertTrue(
+                    notificationStarted.await(30, TimeUnit.SECONDS),
+                    "the final checkpoint must reach its completion notification");
+
+            Future<Map<Integer, CheckpointCoordinator>> selection =
+                    executorService.submit(checkpointManager::selectSavepointCoordinators);
+            Assertions.assertThrows(
+                    TimeoutException.class,
+                    () -> selection.get(500, TimeUnit.MILLISECONDS),
+                    "the fan-out selection must wait for the in-flight finalization before it"
+                            + " decides");
+
+            releaseNotification.countDown();
+            try {
+                finalization.get(30, TimeUnit.SECONDS);
+            } catch (ExecutionException tolerated) {
+                // The injected notification failure fails the coordinator; the unit-test manager
+                // has no job master, so the error path can also surface through this future.
+            }
+            ExecutionException selectionFailure =
+                    Assertions.assertThrows(
+                            ExecutionException.class,
+                            () -> selection.get(30, TimeUnit.SECONDS),
+                            "the savepoint fan-out must fail when the finishing pipeline ends"
+                                    + " FAILED");
+            Assertions.assertTrue(
+                    selectionFailure.getCause() instanceof CheckpointException,
+                    "the fan-out failure must carry the checkpoint failure of the finishing"
+                            + " pipeline: "
+                            + selectionFailure.getCause());
+            Assertions.assertEquals(
+                    CheckpointCloseReason.CHECKPOINT_NOTIFY_COMPLETE_FAILED,
+                    ((CheckpointException) selectionFailure.getCause())
+                            .getCheckpointFailureReason(),
+                    "the request must fail with the finalization failure before any sibling"
+                            + " barrier is irreversible");
+            Assertions.assertFalse(
+                    finishing.isCleanlyCompleted(),
+                    "a pipeline whose final notification failed is not cleanly completed");
+        } finally {
+            executorService.shutdownNow();
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void replaceCoordinator(
+            CheckpointManager checkpointManager,
+            int pipelineId,
+            CheckpointCoordinator replacement) {
+        Map<Integer, CheckpointCoordinator> coordinatorMap =
+                (Map<Integer, CheckpointCoordinator>)
+                        ReflectionUtils.getField(checkpointManager, "coordinatorMap")
+                                .orElseThrow(
+                                        () ->
+                                                new IllegalStateException(
+                                                        "coordinatorMap field not found"));
+        coordinatorMap.put(pipelineId, replacement);
     }
 
     private CheckpointManager createCheckpointManager(
@@ -535,10 +772,11 @@ public class CheckpointManagerTest extends AbstractSeaTunnelServerTest {
     }
 
     /**
-     * The completion marker a savepoint writes for a skipped pipeline is what explains the missing
-     * savepoint state of that pipeline on restore: the writer persists the final completed-point
-     * checkpoint that the regular finalization deliberately does not store, and the restore then
-     * classifies the pipeline as finished instead of running it again.
+     * The completion marker a savepoint accepts for a skipped pipeline is what explains the missing
+     * savepoint state of that pipeline on restore: the natural finalization persists the final
+     * completed-point checkpoint as the durable completion proof, the savepoint fan-out re-writes
+     * the same marker idempotently, and the restore then classifies the pipeline as finished
+     * instead of running it again.
      */
     @Test
     public void testSavepointRestoreSkipsPipelineThatCompletedBeforeTheSavepoint()
@@ -547,15 +785,16 @@ public class CheckpointManagerTest extends AbstractSeaTunnelServerTest {
         CheckpointStorage checkpointStorage = createCheckpointStorage();
         CheckpointManager checkpointManager =
                 createCheckpointManager(jobId, false, checkpointStorage, new CheckpointConfig(), 2);
-        // Pipeline 1 finished cleanly before the savepoint: finalization keeps its completed-point
-        // checkpoint in memory only.
+        // Pipeline 1 finished cleanly before the savepoint: finalization persists its
+        // completed-point checkpoint under the job's own namespace as the completion proof.
         checkpointManager
                 .getCheckpointCoordinator(1)
                 .completePendingCheckpoint(
                         completedCheckpoint(jobId, 1, 4L, CheckpointType.COMPLETED_POINT_TYPE));
-        Assertions.assertNull(
-                readLatestCheckpoint(checkpointStorage, jobId, 1),
-                "the regular finalization must not store the completed-point checkpoint");
+        Assertions.assertEquals(
+                CheckpointType.COMPLETED_POINT_TYPE,
+                readLatestCheckpoint(checkpointStorage, jobId, 1).getCheckpointType(),
+                "the natural finalization persists the completed-point checkpoint durably");
 
         // The savepoint skips pipeline 1 and records that durably; pipeline 2 stays active.
         Assertions.assertEquals(
@@ -565,7 +804,8 @@ public class CheckpointManagerTest extends AbstractSeaTunnelServerTest {
         Assertions.assertEquals(
                 CheckpointType.COMPLETED_POINT_TYPE,
                 readLatestCheckpoint(checkpointStorage, jobId, 1).getCheckpointType(),
-                "the savepoint fan-out persists the completion marker of the skipped pipeline");
+                "the savepoint fan-out re-writes the same completion marker of the skipped"
+                        + " pipeline idempotently");
 
         // Pipeline 2 completes the savepoint itself, which stores its savepoint state.
         checkpointManager
@@ -622,9 +862,16 @@ public class CheckpointManagerTest extends AbstractSeaTunnelServerTest {
                 checkpointManager.isSavePointEnd(),
                 "A rejected all-completed request must not look like a completed savepoint");
         Assertions.assertEquals(
+                2,
+                checkpointStorage.getAllCheckpoints(jobId + "").size(),
+                "A rejected all-completed request must not persist any entry of its own: the"
+                        + " natural finalization marker and the job's own checkpoint are all"
+                        + " there is");
+        Assertions.assertEquals(
                 CheckpointType.CHECKPOINT_TYPE,
                 readLatestCheckpoint(checkpointStorage, jobId, 1).getCheckpointType(),
-                "A rejected request must not publish a completion marker for a savepoint that never happened");
+                "The latest entry must stay the job's own last stored checkpoint, not a savepoint"
+                        + " of a request that never happened");
 
         checkpointManager.clearCheckpointIfNeed(JobStatus.FINISHED);
         Assertions.assertTrue(
@@ -701,8 +948,9 @@ public class CheckpointManagerTest extends AbstractSeaTunnelServerTest {
                 1,
                 Barrier.PREPARE_CLOSE_BARRIER_ID,
                 CheckpointType.COMPLETED_POINT_TYPE);
-        Thread.sleep(5);
-        // Pipeline 2 kept running and its savepoint state is what the restore must resume.
+        // Pipeline 2 kept running and its savepoint state is what the restore must resume. The
+        // entries live in different pipeline namespaces and the assertions read them per
+        // pipeline, so no wall-clock separation is needed.
         storeCompletedCheckpoint(checkpointStorage, jobId, 2, 4L, CheckpointType.SAVEPOINT_TYPE);
 
         CheckpointConfig config = new CheckpointConfig();
@@ -762,8 +1010,10 @@ public class CheckpointManagerTest extends AbstractSeaTunnelServerTest {
                                         new CheckpointConfig(),
                                         1));
         Assertions.assertTrue(
-                failure.getMessage().contains("completed-before-savepoint marker"),
-                "the failure must explain that the missing savepoint state is not accounted for: "
+                failure.getMessage().contains("No savepoint state was found")
+                        && failure.getMessage().contains("no durable completion proof exists"),
+                "the failure must lead with the user-facing fact and explain that the missing"
+                        + " savepoint state is not accounted for: "
                         + failure.getMessage());
     }
 
