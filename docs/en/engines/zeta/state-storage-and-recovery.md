@@ -117,7 +117,9 @@ A stop-with-savepoint request sent through the SeaTunnel Engine client (CLI `-s 
 `SeaTunnelClient#savePointJob`) is **not replayed automatically when the connection to the member
 that owns the request is lost**. The request is sent to the master that owns the savepoint operation;
 if that member is lost while the request is in flight, the caller receives an error instead of the
-client quietly replaying the same request on the newly elected master.
+client quietly replaying the same request on the newly elected master. This flag is the per-request
+default; enabling the Hazelcast client's global `redo-operation` overrides it and restores
+replay-on-disconnect for this request as well.
 
 **The REST `stop-job` endpoint is not covered by this flag.** A REST stop-with-savepoint request
 never goes through the client codec: the receiving node either forwards `SavePointJobOperation` to

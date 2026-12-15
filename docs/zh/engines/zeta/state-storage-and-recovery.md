@@ -107,7 +107,7 @@ curl -X POST http://<master>:8080/stop-job \
 
 ### Master 丢失后的 Savepoint
 
-通过 SeaTunnel Engine 客户端（命令行 `-s <job-id>` 与 `SeaTunnelClient#savePointJob`）发送的带 Savepoint 的停止请求，**在负责该请求的成员连接丢失时不会被自动重放**。该请求会发送给负责执行 Savepoint 的 Master 成员；如果该成员在请求处理过程中丢失（例如发生主备切换），调用方会收到错误，客户端不会把同一个请求悄悄重发到新选举出的 Master 上。
+通过 SeaTunnel Engine 客户端（命令行 `-s <job-id>` 与 `SeaTunnelClient#savePointJob`）发送的带 Savepoint 的停止请求，**在负责该请求的成员连接丢失时不会被自动重放**。该请求会发送给负责执行 Savepoint 的 Master 成员；如果该成员在请求处理过程中丢失（例如发生主备切换），调用方会收到错误，客户端不会把同一个请求悄悄重发到新选举出的 Master 上。该标志是单个请求级别的默认设置；启用 Hazelcast 客户端的全局 `redo-operation` 会覆盖该标志，并同样为该请求恢复连接丢失时的自动重放。
 
 **REST `stop-job` 接口不受该标志影响。** 通过 REST 发起的带 Savepoint 的停止请求不会经过客户端编解码代码：接收节点要么把 `SavePointJobOperation` 转发给 Master，要么在 Master 上直接调用 `CoordinatorService#savePoint`，因此不可重试标志并不生效，服务端同样无法区分重发请求与丢失的请求。REST 调用方必须按下文先检查作业状态，再决定是否重新发起请求。
 
