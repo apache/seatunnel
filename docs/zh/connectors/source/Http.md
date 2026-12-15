@@ -51,7 +51,7 @@ import ChangeLog from '../changelog/connector-http.md';
 | pageing.cursor_response_field | String  | 否       | -           | 此参数指定从中检索游标的响应字段。                                                                                            |
 | content_field                  | String  | 否       | -           | 此参数可以获取一些 json 数据。如果您只需要 'book' 部分的数据，配置 `content_field = "$.store.book.*"`。                                              |
 | format                        | String  | 否       | text        | 上游数据的格式，支持 `json` `text` `binary`，默认为 `text`。当设置为 `binary` 时，响应体作为原始字节处理，用于下载文件（PDF、图片、ZIP 等）。                                     |
-| binary_chunk_size             | Long    | 否       | 10485760    | 当 `format = binary` 时的分片大小（字节）。大文件会被拆分为多行。默认 10MB。仅在 BATCH 模式下生效。                                                                             |
+| binary_chunk_size             | Long    | 否       | 10485760    | 当 `format = binary` 时的分片大小（字节）。大文件会被拆分为多行。默认 10MB。仅在 BATCH 模式下生效。 必须在 `1` 到 `2147483647` 之间，无效值会在初始化时被拒绝。请根据 Worker 堆内存选择大小。 |
 | method                        | String  | 否       | get         | Http 请求方法，仅支持 GET、POST 方法。                                                                                                                              |
 | headers                       | Map     | 否       | -           | Http 头信息。                                                                                                                                                                     |
 | params                        | Map     | 否       | -           | Http 参数。                                                                                                                                                                      |
@@ -502,11 +502,29 @@ source {
 - 任务配置请参考此链接 [http_jsonpath_to_assert.conf](../../../../seatunnel-e2e/seatunnel-connector-v2-e2e/connector-http-e2e/src/test/resources/http_jsonpath_to_assert.conf)。
 
 ### pageing
+
+成功响应的响应体为空（包括 HTTP 204）时不会输出数据行，但仍会更新分页状态。`total_page_size` 为正数时，`PageNumber` 分页会继续读取中间空页之后的页面，并在配置的最后一页停止。总页数未知（`total_page_size = 0`）时，空响应会结束分页。在 `Cursor` 模式下，空响应不包含下一页游标，因此会结束分页。
+
 当前支持的分页类型是 `PageNumber` 和 `Cursor`。
 如果您需要使用分页，您需要配置 `pageing`。默认分页类型是 `PageNumber`。
 
 
+#### 多行响应分页
+
+`enable_multi_lines = true` 且页码分页未指定 `pageing.total_page_size` 时，
+会将整个 HTTP 响应实际输出的记录总数与 `pageing.batch_size` 比较，
+统计发生在 `content_field` 或 `json_field` 提取之后。分页响应中的空白分隔行会被忽略。
+满页继续读取，短页或空页结束；显式总页数仍决定结束位置，包括短页或空页。
+游标分页使用响应最后一个非空白行中的游标，并在完整响应处理后与请求使用的游标比较一次。
+同一响应内重复出现相同游标不会提前终止；最终游标缺失、为空或与请求游标相同时结束。
+非多行响应的非空响应体仍使用原有的 JSON 大小计算方式。
+空响应体的分页处理也适用于 `enable_multi_lines = false`。
+
+
 #### 1. PageNumber
+
+在 `PageNumber` 分页中，省略 `page_field` 时使用 `page`。请在 `params`、`headers` 或 `body` 中配置该字段，或设置 `keep_page_param_as_http_param = true` 将其自动加入 `params`。显式设置 `page_field` 会覆盖该默认值。`Cursor` 分页默认不会添加页码字段。
+
 使用 `PageNumber` 分页时，您可以在 HTTP 请求的不同部分包含页面参数：
 
 - **在 URL 参数中**：将页面参数添加到 `params` 部分
