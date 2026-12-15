@@ -61,7 +61,20 @@ public class TableStoreSourceSplitEnumerator
         this.shouldEnumerate = sourceState == null;
         if (sourceState != null) {
             this.shouldEnumerate = sourceState.isShouldEnumerate();
-            this.pendingSplits.putAll(sourceState.getPendingSplits());
+            // A checkpoint may refer to readers removed by a decrease in parallelism.
+            // Remap those splits to a current reader instead of leaving them pending
+            // for a reader that will never register, and copy the lists so that later
+            // assignments do not mutate the restored state.
+            int parallelism = enumeratorContext.currentParallelism();
+            sourceState
+                    .getPendingSplits()
+                    .forEach(
+                            (reader, splits) -> {
+                                int ownerReader = reader % parallelism;
+                                pendingSplits
+                                        .computeIfAbsent(ownerReader, k -> new ArrayList<>())
+                                        .addAll(splits);
+                            });
         }
     }
 
@@ -71,32 +84,50 @@ public class TableStoreSourceSplitEnumerator
     @Override
     public void run() throws Exception {
         Set<Integer> readers = enumeratorContext.registeredReaders();
-        if (shouldEnumerate) {
-            Set<TableStoreSourceSplit> newSplits = getTableStoreDBSourceSplit();
-            synchronized (stateLock) {
-                addPendingSplit(newSplits);
+        synchronized (stateLock) {
+            if (shouldEnumerate) {
+                addPendingSplit(getTableStoreDBSourceSplit());
                 shouldEnumerate = false;
             }
-            assignSplit(readers);
         }
+        // Also assign splits left pending by a restored state or by an earlier
+        // failed assignment, so that a later run() can retry them.
+        assignSplit(readers);
     }
 
     private void assignSplit(Set<Integer> readers) {
+        RuntimeException assignmentFailure = null;
         for (int reader : readers) {
-            List<TableStoreSourceSplit> assignmentForReader = pendingSplits.remove(reader);
+            List<TableStoreSourceSplit> assignmentForReader;
+            synchronized (stateLock) {
+                assignmentForReader = pendingSplits.remove(reader);
+            }
             if (assignmentForReader != null && !assignmentForReader.isEmpty()) {
                 log.info("Assign splits {} to reader {}", assignmentForReader, reader);
                 try {
                     enumeratorContext.assignSplit(reader, assignmentForReader);
-                } catch (Exception e) {
+                } catch (RuntimeException e) {
                     log.error(
                             "Failed to assign splits {} to reader {}",
                             assignmentForReader,
                             reader,
                             e);
-                    pendingSplits.put(reader, assignmentForReader);
+                    // Keep the splits pending and report the failure to the engine
+                    // instead of swallowing it: the reader must not be told that
+                    // there are no more splits while these are still unassigned.
+                    synchronized (stateLock) {
+                        pendingSplits
+                                .computeIfAbsent(reader, k -> new ArrayList<>())
+                                .addAll(0, assignmentForReader);
+                    }
+                    if (assignmentFailure == null) {
+                        assignmentFailure = e;
+                    }
                 }
             }
+        }
+        if (assignmentFailure != null) {
+            throw assignmentFailure;
         }
     }
 
@@ -131,7 +162,18 @@ public class TableStoreSourceSplitEnumerator
     public void addSplitsBack(List<TableStoreSourceSplit> splits, int subtaskId) {
         log.debug("Add back splits {} to tablestore.", splits);
         if (!splits.isEmpty()) {
-            addPendingSplit(splits);
+            synchronized (stateLock) {
+                addPendingSplit(splits);
+            }
+            // During checkpoint recovery, splits may be returned before their reader
+            // registers. Keep them pending until registerReader instead of assigning
+            // to a reader that is not there yet.
+            if (!enumeratorContext.registeredReaders().contains(subtaskId)) {
+                log.debug("Deferring split assignment until reader {} registers.", subtaskId);
+                return;
+            }
+            // If the assignment fails, assignSplit keeps the splits pending and
+            // throws, so the reader is not signaled that there are no more splits.
             assignSplit(Collections.singleton(subtaskId));
             enumeratorContext.signalNoMoreSplits(subtaskId);
         }
@@ -139,7 +181,9 @@ public class TableStoreSourceSplitEnumerator
 
     @Override
     public int currentUnassignedSplitSize() {
-        return pendingSplits.size();
+        synchronized (stateLock) {
+            return pendingSplits.values().stream().mapToInt(List::size).sum();
+        }
     }
 
     @Override
@@ -148,15 +192,16 @@ public class TableStoreSourceSplitEnumerator
     @Override
     public void registerReader(int subtaskId) {
         log.debug("Register reader {} to TablestoreSplitEnumerator.", subtaskId);
-        if (!pendingSplits.isEmpty()) {
-            assignSplit(Collections.singleton(subtaskId));
-        }
+        assignSplit(Collections.singleton(subtaskId));
     }
 
     @Override
     public TableStoreSourceState snapshotState(long checkpointId) throws Exception {
         synchronized (stateLock) {
-            return new TableStoreSourceState(shouldEnumerate, pendingSplits);
+            Map<Integer, List<TableStoreSourceSplit>> pendingSplitsCopy = new HashMap<>();
+            pendingSplits.forEach(
+                    (reader, splits) -> pendingSplitsCopy.put(reader, new ArrayList<>(splits)));
+            return new TableStoreSourceState(shouldEnumerate, pendingSplitsCopy);
         }
     }
 

@@ -43,6 +43,7 @@ Read full and incremental data from Alibaba Cloud Tablestore. The source uses Ta
 - When `table` contains multiple table names, `primary_keys` must contain the same number of entries. For example, `table = "orders,users"` can use `primary_keys = ["id", "id"]` when both tables use `id` as the primary key field.
 - Multi-table reads use one `schema` block for the source, so the listed tables should have compatible output fields.
 - The source emits `INSERT`, `UPDATE_AFTER`, and `DELETE` row kinds according to Tablestore stream records.
+- If split assignment fails, the source keeps the splits pending and reports the error to the engine instead of signaling that there are no more splits. The engine's retry policy determines whether the job retries or fails.
 - Keep `access_key_id` and `access_key_secret` out of committed job files. Prefer runtime variable substitution or a secret manager supported by your deployment environment.
 
 ## Example
