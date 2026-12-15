@@ -5,6 +5,18 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Zeta: schema-change checkpoint notifications require matching engine versions
+
+Schema-change checkpoint completion notifications now carry the checkpoint type so a recovered
+sink can resume schema changes only after the preceding schema-change checkpoint was committed.
+The internal Zeta member operation is not wire-compatible with previous members. Upgrade all
+Zeta members together; do not run a mixed-version cluster during a rolling upgrade across this
+change. This does not change the persisted checkpoint or savepoint format.
+
+A sink applies ordinary schema changes only inside the completed before/after schema-change
+checkpoint window. Restore-only schema refresh events still refresh writer metadata without
+requiring that window.
+
 ### HTTP Source pagination with empty and multiline responses
 
 - Successful empty responses, including HTTP 200 with no body and HTTP 204, now update pagination even when `enable_multi_lines = false`. Previously, an empty body skipped the pagination state update and could keep the request loop running. An empty response now ends `PageNumber` pagination with an unknown total (`pageing.total_page_size = 0`) and ends `Cursor` pagination because it has no next cursor. A positive `pageing.total_page_size` still makes `PageNumber` continue through empty intermediate pages to the configured final page.

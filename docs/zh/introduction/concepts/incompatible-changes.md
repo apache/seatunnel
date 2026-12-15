@@ -4,6 +4,16 @@
 
 ## dev
 
+### Zeta：Schema Change 检查点通知要求引擎节点版本一致
+
+Schema Change 检查点完成通知现在携带检查点类型，确保 Sink 在恢复后仅在前置
+Schema Change 检查点提交之后继续执行结构变更。此 Zeta 节点间操作的序列化格式
+与旧版本不兼容。请协调升级全部 Zeta 节点，跨越此变更时不要在滚动升级过程中
+混用新旧版本。本变更不修改持久化检查点或保存点的格式。
+
+Sink 只在前置 Schema Change 检查点完成到后置检查点完成之间执行常规结构变更。
+仅用于恢复的 Schema 刷新事件仍可在该窗口之外刷新 Writer 元数据。
+
 ### HTTP Source 空响应与多行响应的分页
 
 - 成功的空响应（包括无响应体的 HTTP 200 和 HTTP 204）现在也会更新分页状态，即使 `enable_multi_lines = false`。此前空响应体会跳过分页状态更新，可能导致请求循环持续运行。现在，空响应会结束总页数未知（`pageing.total_page_size = 0`）的 `PageNumber` 分页，也会因缺少下一页游标而结束 `Cursor` 分页。配置正数 `pageing.total_page_size` 时，`PageNumber` 仍会越过中间空页，读取至配置的最后一页。
