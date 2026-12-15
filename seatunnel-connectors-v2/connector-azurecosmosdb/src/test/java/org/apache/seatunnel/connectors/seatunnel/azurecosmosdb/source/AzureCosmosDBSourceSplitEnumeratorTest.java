@@ -25,10 +25,12 @@ import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -52,7 +54,110 @@ public class AzureCosmosDBSourceSplitEnumeratorTest {
         Assertions.assertEquals("0", context.assignedSplits.get(0).get(0).splitId());
         Assertions.assertTrue(
                 context.assignedSplits.getOrDefault(1, Collections.emptyList()).isEmpty());
-        Assertions.assertEquals(readers, context.noMoreSplitReaders);
+        Assertions.assertEquals(readers, new HashSet<>(context.noMoreSplitReaders));
+        Assertions.assertEquals(readers.size(), context.noMoreSplitReaders.size());
+    }
+
+    @Test
+    public void testFailedInitialAssignmentIsDeliveredOnRestore() throws Exception {
+        RecordingContext context = new RecordingContext(1, Collections.singleton(0));
+        context.failNextAssignmentTo = 0;
+        AzureCosmosDBSourceState checkpoint;
+        try (AzureCosmosDBSourceSplitEnumerator enumerator =
+                new AzureCosmosDBSourceSplitEnumerator(context, null)) {
+            Assertions.assertSame(
+                    context.failure,
+                    Assertions.assertThrows(IllegalStateException.class, enumerator::run));
+            Assertions.assertTrue(context.noMoreSplitReaders.isEmpty());
+            checkpoint = enumerator.snapshotState(1L);
+            Assertions.assertFalse(checkpoint.isShouldEnumerate());
+            Assertions.assertEquals(1, checkpoint.getPendingSplits().get(0).size());
+        }
+
+        try (AzureCosmosDBSourceSplitEnumerator restored =
+                new AzureCosmosDBSourceSplitEnumerator(context, checkpoint)) {
+            restored.run();
+            Assertions.assertEquals(0, restored.currentUnassignedSplitSize());
+        }
+        Assertions.assertEquals(1, context.assignedSplits.get(0).size());
+        Assertions.assertEquals("0", context.assignedSplits.get(0).get(0).splitId());
+        Assertions.assertEquals(Collections.singletonList(0), context.noMoreSplitReaders);
+    }
+
+    @Test
+    public void testRetrySkipsPreviouslyAssignedSplits() throws Exception {
+        RecordingContext context =
+                new RecordingContext(2, new LinkedHashSet<>(Arrays.asList(0, 1)));
+        context.failNextAssignmentTo = 1;
+        Map<Integer, List<AzureCosmosDBSourceSplit>> pending = new HashMap<>();
+        pending.put(0, Collections.singletonList(new AzureCosmosDBSourceSplit(0)));
+        pending.put(1, Collections.singletonList(new AzureCosmosDBSourceSplit(1)));
+        try (AzureCosmosDBSourceSplitEnumerator enumerator =
+                new AzureCosmosDBSourceSplitEnumerator(
+                        context, new AzureCosmosDBSourceState(false, pending))) {
+            Assertions.assertSame(
+                    context.failure,
+                    Assertions.assertThrows(IllegalStateException.class, enumerator::run));
+            Assertions.assertEquals(Collections.singletonList(0), context.noMoreSplitReaders);
+            AzureCosmosDBSourceState checkpoint = enumerator.snapshotState(1L);
+            Assertions.assertEquals(
+                    Collections.singleton(1), checkpoint.getPendingSplits().keySet());
+            enumerator.registerReader(1);
+            Assertions.assertEquals(0, enumerator.currentUnassignedSplitSize());
+            Assertions.assertEquals(1, checkpoint.getPendingSplits().get(1).size());
+        }
+        Assertions.assertEquals(1, context.assignedSplits.get(0).size());
+        Assertions.assertEquals(1, context.assignedSplits.get(1).size());
+        Assertions.assertEquals(Arrays.asList(0, 1), context.noMoreSplitReaders);
+    }
+
+    @Test
+    public void testReturnedSplitSurvivesAssignmentAndRegistrationFailures() throws Exception {
+        RecordingContext context = new RecordingContext(1, Collections.singleton(0));
+        AzureCosmosDBSourceSplit split = new AzureCosmosDBSourceSplit(0, "token-1");
+        try (AzureCosmosDBSourceSplitEnumerator enumerator =
+                new AzureCosmosDBSourceSplitEnumerator(context, null)) {
+            context.failNextAssignmentTo = 0;
+            Assertions.assertSame(
+                    context.failure,
+                    Assertions.assertThrows(
+                            IllegalStateException.class,
+                            () -> enumerator.addSplitsBack(Collections.singletonList(split), 0)));
+            context.failNextAssignmentTo = 0;
+            Assertions.assertSame(
+                    context.failure,
+                    Assertions.assertThrows(
+                            IllegalStateException.class, () -> enumerator.registerReader(0)));
+            Assertions.assertTrue(context.noMoreSplitReaders.isEmpty());
+            AzureCosmosDBSourceState checkpoint = enumerator.snapshotState(1L);
+            Assertions.assertEquals(1, checkpoint.getPendingSplits().get(0).size());
+            enumerator.addSplitsBack(Collections.singletonList(split), 0);
+            enumerator.run();
+            Assertions.assertEquals(0, enumerator.currentUnassignedSplitSize());
+            Assertions.assertEquals(1, context.assignedSplits.get(0).size());
+            AzureCosmosDBSourceSplit delivered = context.assignedSplits.get(0).get(0);
+            Assertions.assertEquals("token-1", delivered.getContinuationToken());
+            delivered.setContinuationToken("token-2");
+            Assertions.assertEquals(
+                    "token-1", checkpoint.getPendingSplits().get(0).get(0).getContinuationToken());
+            Assertions.assertEquals(Collections.singletonList(0), context.noMoreSplitReaders);
+        }
+    }
+
+    @Test
+    public void testReturnedSplitWaitsForReaderRegistration() throws Exception {
+        RecordingContext context = new RecordingContext(1, new HashSet<>());
+        try (AzureCosmosDBSourceSplitEnumerator enumerator =
+                new AzureCosmosDBSourceSplitEnumerator(context, null)) {
+            enumerator.addSplitsBack(Collections.singletonList(new AzureCosmosDBSourceSplit(0)), 0);
+            Assertions.assertTrue(context.assignedSplits.isEmpty());
+            Assertions.assertTrue(context.noMoreSplitReaders.isEmpty());
+            context.registeredReaders.add(0);
+            enumerator.registerReader(0);
+            enumerator.run();
+            Assertions.assertEquals(1, context.assignedSplits.get(0).size());
+            Assertions.assertEquals(Collections.singletonList(0), context.noMoreSplitReaders);
+        }
     }
 
     @Test
@@ -70,6 +175,7 @@ public class AzureCosmosDBSourceSplitEnumeratorTest {
 
         Assertions.assertEquals(
                 "token-1", context.assignedSplits.get(0).get(0).getContinuationToken());
+        Assertions.assertEquals(Collections.singletonList(0), context.noMoreSplitReaders);
     }
 
     @Test
@@ -122,7 +228,10 @@ public class AzureCosmosDBSourceSplitEnumeratorTest {
         private final int parallelism;
         private final Set<Integer> registeredReaders;
         private final Map<Integer, List<AzureCosmosDBSourceSplit>> assignedSplits = new HashMap<>();
-        private final Set<Integer> noMoreSplitReaders = new HashSet<>();
+        private final List<Integer> noMoreSplitReaders = new ArrayList<>();
+        private final IllegalStateException failure =
+                new IllegalStateException("Assignment failed");
+        private int failNextAssignmentTo = -1;
 
         private RecordingContext(int parallelism, Set<Integer> registeredReaders) {
             this.parallelism = parallelism;
@@ -141,7 +250,11 @@ public class AzureCosmosDBSourceSplitEnumeratorTest {
 
         @Override
         public void assignSplit(int subtaskId, List<AzureCosmosDBSourceSplit> splits) {
-            assignedSplits.put(subtaskId, splits);
+            if (subtaskId == failNextAssignmentTo) {
+                failNextAssignmentTo = -1;
+                throw failure;
+            }
+            assignedSplits.computeIfAbsent(subtaskId, id -> new ArrayList<>()).addAll(splits);
         }
 
         @Override

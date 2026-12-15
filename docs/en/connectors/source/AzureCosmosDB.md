@@ -162,6 +162,7 @@ Source plugin common parameters, refer to [Source Common Options](../common-opti
 > 3. Use Cosmos SQL in `query` for filtering and projection. Connector-level column projection is not supported as a separate feature.<br/>
 > 4. The connector reads from an existing container only. It does not create databases, containers, or indexes.
 > 5. Checkpoint resume is based on Cosmos query page boundaries, not individual rows. Change feed reading is still out of scope.
+> 6. If split assignment fails, the source keeps the split and its continuation token pending and reports the error to the engine. The engine's retry policy determines whether the job retries or fails.
 
 ## How to Create an Azure Cosmos DB Data Synchronization Job
 

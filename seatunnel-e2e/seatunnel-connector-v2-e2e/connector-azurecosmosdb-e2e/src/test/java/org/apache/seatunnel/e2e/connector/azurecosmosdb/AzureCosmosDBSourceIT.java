@@ -17,18 +17,23 @@
 
 package org.apache.seatunnel.e2e.connector.azurecosmosdb;
 
+import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.connectors.seatunnel.azurecosmosdb.source.AzureCosmosDBSourceReader;
 import org.apache.seatunnel.connectors.seatunnel.azurecosmosdb.source.AzureCosmosDBSourceSplit;
+import org.apache.seatunnel.connectors.seatunnel.azurecosmosdb.source.AzureCosmosDBSourceSplitEnumerator;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.mockito.Mockito;
 
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 public class AzureCosmosDBSourceIT extends AbstractAzureCosmosDBIT {
 
@@ -70,7 +75,9 @@ public class AzureCosmosDBSourceIT extends AbstractAzureCosmosDBIT {
     }
 
     @Test
-    public void testCheckpointRestoreResumesFromContinuationToken() throws Exception {
+    @Timeout(value = 5, unit = TimeUnit.MINUTES)
+    public void testCheckpointRestoreResumesFromContinuationTokenAfterAssignmentFailure()
+            throws Exception {
         String query = "SELECT c.id, c.name, c.score FROM c";
         RecordingCollector firstCollector = new RecordingCollector();
         RecordingReaderContext firstContext = new RecordingReaderContext();
@@ -99,10 +106,45 @@ public class AzureCosmosDBSourceIT extends AbstractAzureCosmosDBIT {
                 new AzureCosmosDBSourceReader(
                         restoredContext, createConfig(PAGINATION_CONTAINER, query, 1), rowType());
 
+        @SuppressWarnings("unchecked")
+        SourceSplitEnumerator.Context<AzureCosmosDBSourceSplit> context =
+                Mockito.mock(SourceSplitEnumerator.Context.class);
+        Mockito.when(context.currentParallelism()).thenReturn(1);
+        Mockito.when(context.registeredReaders()).thenReturn(Collections.singleton(0));
+        IllegalStateException failure =
+                new IllegalStateException("Failed to deliver returned split");
+        Mockito.doThrow(failure)
+                .doAnswer(
+                        invocation -> {
+                            restoredReader.addSplits(invocation.getArgument(1));
+                            return null;
+                        })
+                .when(context)
+                .assignSplit(Mockito.eq(0), Mockito.anyList());
+        Mockito.doAnswer(
+                        invocation -> {
+                            restoredReader.handleNoMoreSplits();
+                            return null;
+                        })
+                .when(context)
+                .signalNoMoreSplits(0);
+
         restoredReader.open();
-        try {
-            restoredReader.addSplits(checkpoint);
-            restoredReader.handleNoMoreSplits();
+        try (AzureCosmosDBSourceSplitEnumerator enumerator =
+                new AzureCosmosDBSourceSplitEnumerator(context, null)) {
+            enumerator.open();
+            Assertions.assertSame(
+                    failure,
+                    Assertions.assertThrows(
+                            IllegalStateException.class,
+                            () -> enumerator.addSplitsBack(checkpoint, 0)));
+            restoredReader.pollNext(restoredCollector);
+            Assertions.assertFalse(restoredContext.isNoMoreElement());
+            Assertions.assertTrue(restoredCollector.getRows().isEmpty());
+
+            enumerator.registerReader(0);
+            enumerator.run();
+            Mockito.verify(context).signalNoMoreSplits(0);
             while (!restoredContext.isNoMoreElement()) {
                 restoredReader.pollNext(restoredCollector);
             }
@@ -119,7 +161,7 @@ public class AzureCosmosDBSourceIT extends AbstractAzureCosmosDBIT {
         for (String firstReadId : firstReadIds) {
             Assertions.assertFalse(restoredReadIds.contains(firstReadId));
         }
-        Assertions.assertEquals(3, allReadIds.size());
+        Assertions.assertEquals(Set.of("1", "2", "3"), allReadIds);
     }
 
     private void assertRow(SeaTunnelRow row, String id, String name, int score) {
