@@ -89,10 +89,9 @@ public class TypesenseSourceSplitEnumerator
                 addPendingSplit(newSplits);
                 shouldEnumerate = false;
             }
-
-            assignSplit(readers);
         }
 
+        assignSplit(readers);
         log.debug(
                 "No more splits to assign." + " Sending NoMoreSplitsEvent to reader {}.", readers);
         readers.forEach(context::signalNoMoreSplits);
@@ -121,19 +120,11 @@ public class TypesenseSourceSplitEnumerator
         log.debug("Assign pendingSplits to readers {}", readers);
 
         for (int reader : readers) {
-            List<TypesenseSourceSplit> assignmentForReader = pendingSplit.remove(reader);
+            List<TypesenseSourceSplit> assignmentForReader = pendingSplit.get(reader);
             if (assignmentForReader != null && !assignmentForReader.isEmpty()) {
                 log.info("Assign splits {} to reader {}", assignmentForReader, reader);
-                try {
-                    context.assignSplit(reader, assignmentForReader);
-                } catch (Exception e) {
-                    log.error(
-                            "Failed to assign splits {} to reader {}",
-                            assignmentForReader,
-                            reader,
-                            e);
-                    pendingSplit.put(reader, assignmentForReader);
-                }
+                context.assignSplit(reader, assignmentForReader);
+                pendingSplit.remove(reader);
             }
         }
     }
