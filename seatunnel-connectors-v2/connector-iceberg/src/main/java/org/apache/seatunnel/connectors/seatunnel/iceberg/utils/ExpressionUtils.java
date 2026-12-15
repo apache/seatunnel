@@ -293,8 +293,8 @@ public class ExpressionUtils {
      * {@code info.name}) resolve segment by segment and keep their full canonical path; a leading
      * qualifier that is not a schema field is treated as a table qualifier and dropped. Unresolved
      * references return {@code null} here; {@link #resolveColumnName} then rejects unresolved
-     * nested references outright and emits other unresolved names by their leaf name, leaving
-     * those for Iceberg's binder to reject.
+     * nested references outright and emits other unresolved names by their leaf name, leaving those
+     * for Iceberg's binder to reject.
      */
     private static Types.NestedField resolveField(
             org.apache.iceberg.Schema schema, String columnName, boolean caseSensitive) {

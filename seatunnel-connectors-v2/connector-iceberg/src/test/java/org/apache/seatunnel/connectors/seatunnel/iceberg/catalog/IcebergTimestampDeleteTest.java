@@ -203,8 +203,7 @@ class IcebergTimestampDeleteTest {
                         IllegalArgumentException.class,
                         () ->
                                 catalog.executeSql(
-                                        path,
-                                        "DELETE FROM test.events WHERE info.name IS NULL"));
+                                        path, "DELETE FROM test.events WHERE info.name IS NULL"));
                 table.refresh();
                 assertEquals(snapshotId, table.currentSnapshot().snapshotId());
                 assertEquals(new HashSet<>(Arrays.asList(1, 2)), readIds(table));
