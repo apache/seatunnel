@@ -152,4 +152,4 @@ Portability is a design goal, not a free side effect. Contributors still need to
 3. [Core API Design](./core-api-design.md)
 4. [CDC Pipeline Architecture](./cdc-pipeline-architecture.md)
 5. [Plugin Discovery and Class Loading](./plugin-discovery-and-class-loading.md)
-6. [Transforms Catalog](../transforms)
+6. [Transforms Catalog](../transforms/overview.md)
