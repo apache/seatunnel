@@ -21,6 +21,7 @@ slug: /getting-started/recipes
 | 从 PostgreSQL CDC 数据实时同步到 Iceberg | [PostgreSQL CDC 到 Iceberg](./postgresql-cdc-to-iceberg.md) |
 | 从 HTTP 数据批量写入 JDBC 关系型数据库 | [HTTP 到 JDBC](./http-to-jdbc.md) |
 | 从 MySQL CDC 数据实时同步到 Doris | [MySQL CDC 到 Doris](./mysql-cdc-to-doris.md) |
+| 从 MySQL CDC 数据实时同步到 StarRocks | [MySQL CDC 到 StarRocks](./mysql-cdc-to-starrocks.md) |
 | 从 File 文件数据同步到 StarRocks| [文件到 StarRocks](./file-to-starrocks.md) |
 | CDC 实时多表数据同步 | [多表 CDC](./multi-table-cdc.md) |
 
