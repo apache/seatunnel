@@ -24,6 +24,7 @@ import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.DecimalType;
 import org.apache.seatunnel.api.table.type.LocalTimeType;
 import org.apache.seatunnel.api.table.type.PrimitiveByteArrayType;
+import org.apache.seatunnel.api.table.type.VectorType;
 import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 
 import org.junit.jupiter.api.Assertions;
@@ -35,6 +36,48 @@ import java.sql.Types;
 
 @Slf4j
 public class RedshiftTypeConverterTest {
+    /**
+     * PostgreSQL JDBC vectors must not change this vendor's inherited user-defined-type policy.
+     * OTHER retains text fallback; VARCHAR, missing sqlType and reverse vector conversion still
+     * fail.
+     */
+    @Test
+    public void testVectorKeepsLegacyVendorBoundary() {
+        BasicTypeDefine<Object> text =
+                BasicTypeDefine.builder()
+                        .name("embedding")
+                        .dataType("vector")
+                        .columnType("vector")
+                        .sqlType(Types.OTHER)
+                        .build();
+        Column column = RedshiftTypeConverter.INSTANCE.convert(text);
+        Assertions.assertEquals(BasicType.STRING_TYPE, column.getDataType());
+        Assertions.assertEquals("vector", column.getSourceType());
+        for (int sqlType : new int[] {Types.VARCHAR, 0}) {
+            BasicTypeDefine<Object> unsupported =
+                    BasicTypeDefine.builder()
+                            .name("embedding")
+                            .dataType("vector")
+                            .columnType("vector(3)")
+                            .sqlType(sqlType)
+                            .build();
+            SeaTunnelRuntimeException error =
+                    Assertions.assertThrows(
+                            SeaTunnelRuntimeException.class,
+                            () -> RedshiftTypeConverter.INSTANCE.convert(unsupported));
+            Assertions.assertTrue(error.getMessage().contains("embedding"));
+        }
+        Assertions.assertThrows(
+                SeaTunnelRuntimeException.class,
+                () ->
+                        RedshiftTypeConverter.INSTANCE.reconvert(
+                                PhysicalColumn.builder()
+                                        .name("embedding")
+                                        .dataType(VectorType.VECTOR_FLOAT_TYPE)
+                                        .scale(3)
+                                        .build()));
+    }
+
     @Test
     public void testConvertUnsupportedVarcharSqlType() {
         BasicTypeDefine<Object> typeDefine =

@@ -53,12 +53,20 @@ public class OpenGaussDialectFactory extends PostgresDialectFactory {
      * {@code JdbcDialectLoader#load} creates dialects through this variant, which {@link
      * PostgresDialectFactory} overrides to return Postgres dialects. Without this override
      * openGauss would get the Postgres upsert, which it does not support.
+     *
+     * <p>This separate entry must also reject the JDBC-only PostgreSQL vector choice instead of
+     * silently accepting it without the PostgreSQL factory's native-mapping guard.
      */
     @Override
     public JdbcDialect create(
             @Nonnull String compatibleMode,
             String fieldIde,
             JdbcConnectionConfig jdbcConnectionConfig) {
+        if (jdbcConnectionConfig != null && jdbcConnectionConfig.isPostgresNativeVectorMapping()) {
+            throw new IllegalArgumentException(
+                    "postgres.vector_mapping=native is supported only by the PostgreSQL JDBC factory; matched "
+                            + dialectFactoryName());
+        }
         boolean numericSpecialValueAsNull =
                 jdbcConnectionConfig != null && jdbcConnectionConfig.isNumericSpecialValueAsNull();
         return new OpenGaussDialect(fieldIde, numericSpecialValueAsNull);

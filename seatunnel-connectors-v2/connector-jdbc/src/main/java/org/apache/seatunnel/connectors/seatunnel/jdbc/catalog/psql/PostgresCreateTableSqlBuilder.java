@@ -24,6 +24,8 @@ import org.apache.seatunnel.api.table.catalog.Column;
 import org.apache.seatunnel.api.table.catalog.ConstraintKey;
 import org.apache.seatunnel.api.table.catalog.PrimaryKey;
 import org.apache.seatunnel.api.table.catalog.TablePath;
+import org.apache.seatunnel.api.table.converter.BasicTypeDefine;
+import org.apache.seatunnel.api.table.converter.TypeConverter;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.utils.CatalogUtils;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.DatabaseIdentifier;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.psql.PostgresTypeConverter;
@@ -52,7 +54,26 @@ public class PostgresCreateTableSqlBuilder {
     @Getter public List<String> createIndexSqls = new ArrayList<>();
     private boolean createIndex;
 
+    /**
+     * Reverse mapping follows the catalog's explicit JDBC policy; generic builders remain legacy.
+     * Keeping selection here covers auto-create and save-mode recreation with the same dimensions.
+     */
+    private final TypeConverter<BasicTypeDefine> typeConverter;
+
     public PostgresCreateTableSqlBuilder(CatalogTable catalogTable, boolean createIndex) {
+        this(catalogTable, createIndex, PostgresTypeConverter.INSTANCE);
+    }
+
+    /**
+     * Uses the selected catalog converter without changing sinkType or native sourceType
+     * precedence. Existing callers retain the generic converter through the two-argument
+     * constructor.
+     */
+    public PostgresCreateTableSqlBuilder(
+            CatalogTable catalogTable,
+            boolean createIndex,
+            TypeConverter<BasicTypeDefine> typeConverter) {
+        this.typeConverter = typeConverter;
         this.columns = catalogTable.getTableSchema().getColumns();
         this.primaryKey = catalogTable.getTableSchema().getPrimaryKey();
         this.sourceCatalogName = catalogTable.getCatalogName();
@@ -163,7 +184,7 @@ public class PostgresCreateTableSqlBuilder {
     }
 
     private String buildColumnType(Column column) {
-        return PostgresTypeConverter.INSTANCE.reconvert(column).getColumnType();
+        return typeConverter.reconvert(column).getColumnType();
     }
 
     private String buildColumnCommentSql(Column column, String tableName) {

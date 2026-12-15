@@ -26,6 +26,7 @@ import org.apache.seatunnel.api.configuration.util.RequiredOption;
 import org.apache.seatunnel.api.options.ConnectorCommonOptions;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
+import org.apache.seatunnel.api.table.factory.TableSourceFactoryContext;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
@@ -191,6 +192,30 @@ public class OpengaussIncrementalSourceFactoryTest {
         Assertions.assertEquals("public.orders", dbzConfiguration.getString("table.include.list"));
         Assertions.assertEquals("false", dbzConfiguration.getString("include.schema.changes"));
         Assertions.assertEquals("org.postgresql.Driver", sourceConfig.getDriverClassName());
+    }
+
+    /**
+     * OpenGauss CDC uses the shared PostgreSQL catalog, never the native JDBC catalog hook. A
+     * misplaced JDBC-native request is rejected before metadata connections or vector row setup.
+     */
+    @Test
+    public void testCdcFactoryCannotSelectNativeJdbcVectors() {
+        Map<String, Object> options = new HashMap<>();
+        options.put("url", "jdbc:postgresql://opengauss-host:5432/inventory");
+        options.put("username", "og_user");
+        options.put("password", "og_pwd");
+        options.put("postgres.vector_mapping", "native");
+        TableSourceFactoryContext context =
+                new TableSourceFactoryContext(
+                        ReadonlyConfig.fromMap(options), getClass().getClassLoader());
+        IllegalArgumentException error =
+                Assertions.assertThrows(
+                        IllegalArgumentException.class,
+                        () ->
+                                new OpengaussIncrementalSourceFactory()
+                                        .createSource(context)
+                                        .createSource());
+        Assertions.assertTrue(error.getMessage().contains("shared catalogs and CDC"));
     }
 
     /** Config mirroring a minimal OpenGauss CDC job so the real config factory can run. */

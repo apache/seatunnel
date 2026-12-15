@@ -20,6 +20,8 @@ package org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.psql;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
 import org.apache.seatunnel.api.common.SeaTunnelAPIErrorCode;
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.table.catalog.Catalog;
 import org.apache.seatunnel.api.table.catalog.Column;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.converter.BasicTypeDefine;
@@ -28,6 +30,7 @@ import org.apache.seatunnel.api.table.schema.event.AlterTableAddColumnEvent;
 import org.apache.seatunnel.api.table.schema.event.AlterTableChangeColumnEvent;
 import org.apache.seatunnel.api.table.schema.event.AlterTableModifyColumnEvent;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.psql.PostgresCatalog;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.psql.PostgresCatalogFactory;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.exception.JdbcConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.converter.JdbcRowConverter;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.DatabaseIdentifier;
@@ -83,6 +86,12 @@ public class PostgresDialect implements JdbcDialect {
 
     private final boolean numericSpecialValueAsNull;
 
+    /**
+     * Immutable JDBC-only opt-in assigned by the matched PostgreSQL factory. Existing constructors
+     * and compatible-vendor subclasses remain on legacy type mapping.
+     */
+    private final boolean nativeVectorMapping;
+
     public PostgresDialect() {
         this(FieldIdeEnum.ORIGINAL.getValue());
     }
@@ -92,8 +101,18 @@ public class PostgresDialect implements JdbcDialect {
     }
 
     public PostgresDialect(String fieldIde, boolean numericSpecialValueAsNull) {
+        this(fieldIde, numericSpecialValueAsNull, false);
+    }
+
+    /**
+     * Retains the selected JDBC type policy across discovery, DDL and serialized worker dialects.
+     * Existing callers use the legacy constructors; only the matched PostgreSQL factory opts in.
+     */
+    public PostgresDialect(
+            String fieldIde, boolean numericSpecialValueAsNull, boolean nativeVectorMapping) {
         this.fieldIde = fieldIde;
         this.numericSpecialValueAsNull = numericSpecialValueAsNull;
+        this.nativeVectorMapping = nativeVectorMapping;
     }
 
     @Override
@@ -108,7 +127,21 @@ public class PostgresDialect implements JdbcDialect {
 
     @Override
     public JdbcDialectTypeMapper getJdbcDialectTypeMapper() {
-        return new PostgresTypeMapper();
+        return new PostgresTypeMapper(nativeVectorMapping);
+    }
+
+    /**
+     * Restricts the native catalog to an explicitly selected JDBC dialect instance. Shared catalog
+     * factory calls, including CDC, retain legacy behavior.
+     */
+    @Override
+    public Optional<Catalog> createCatalog(ReadonlyConfig config, ClassLoader classLoader) {
+        if (nativeVectorMapping) {
+            return Optional.of(
+                    PostgresCatalogFactory.createNativeJdbcCatalog(
+                            DatabaseIdentifier.POSTGRESQL, config));
+        }
+        return JdbcDialect.super.createCatalog(config, classLoader);
     }
 
     @Override
@@ -304,9 +337,15 @@ public class PostgresDialect implements JdbcDialect {
         return SQLUtils.countForSubquery(connection, table.getQuery());
     }
 
+    /**
+     * Keeps schema-change DDL consistent with the selected JDBC discovery representation. Default
+     * and compatible-vendor dialects continue using the established generic converter.
+     */
     @Override
     public TypeConverter<BasicTypeDefine> getTypeConverter() {
-        return PostgresTypeConverter.INSTANCE;
+        return nativeVectorMapping
+                ? PostgresNativeVectorTypeConverter.INSTANCE
+                : PostgresTypeConverter.INSTANCE;
     }
 
     @Override

@@ -34,6 +34,7 @@ import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcSourceOptions;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcSourceTableConfig;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.JdbcDialect;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.JdbcDialectLoader;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.psql.PostgresJdbcOptions;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.utils.JdbcCatalogUtils;
 
 import com.google.auto.service.AutoService;
@@ -87,6 +88,7 @@ public class JdbcSourceFactory implements TableSourceFactory, SupportSourceDryRu
                         JdbcSourceOptions.CONNECT_TIMEOUT_MS,
                         JdbcSourceOptions.SOCKET_TIMEOUT_MS,
                         JdbcSourceOptions.HANDLE_BLOB_AS_STRING,
+                        PostgresJdbcOptions.VECTOR_MAPPING,
                         JdbcSourceOptions.USE_KERBEROS,
                         JdbcSourceOptions.KERBEROS_PRINCIPAL,
                         JdbcSourceOptions.KERBEROS_KEYTAB_PATH,

@@ -27,6 +27,8 @@ import com.google.auto.service.AutoService;
 
 import javax.annotation.Nonnull;
 
+import java.util.Optional;
+
 @AutoService(JdbcDialectFactory.class)
 public class PostgresDialectFactory implements JdbcDialectFactory {
     @Override
@@ -53,16 +55,55 @@ public class PostgresDialectFactory implements JdbcDialectFactory {
         return new PostgresDialect(fieldIde);
     }
 
+    /**
+     * Applies the JDBC-only schema choice using the factory actually selected by the loader. Vendor
+     * factories inheriting this implementation cannot opt in through a raw PostgreSQL dialect.
+     */
     @Override
     public JdbcDialect create(
             @Nonnull String compatibleMode,
             String fieldIde,
             JdbcConnectionConfig jdbcConnectionConfig) {
+        // Inherited vendor factories can return a raw PostgresDialect. Use the actual matched
+        // factory identity, not the returned dialect name or URL, to authorize native mapping.
+        boolean nativeVectorMapping =
+                jdbcConnectionConfig != null
+                        && jdbcConnectionConfig.isPostgresNativeVectorMapping();
+        if (nativeVectorMapping
+                && !DatabaseIdentifier.POSTGRESQL.equalsIgnoreCase(dialectFactoryName())) {
+            throw new IllegalArgumentException(
+                    "postgres.vector_mapping=native is supported only by the PostgreSQL JDBC factory; matched "
+                            + dialectFactoryName());
+        }
         boolean numericSpecialValueAsNull =
                 jdbcConnectionConfig != null && jdbcConnectionConfig.isNumericSpecialValueAsNull();
         if ("postgresLow".equalsIgnoreCase(compatibleMode)) {
-            return new PostgresLowDialect(fieldIde, numericSpecialValueAsNull);
+            return nativeVectorMapping
+                    ? new NativeVectorLowDialect(fieldIde, numericSpecialValueAsNull)
+                    : new PostgresLowDialect(fieldIde, numericSpecialValueAsNull);
         }
-        return new PostgresDialect(fieldIde, numericSpecialValueAsNull);
+        return new PostgresDialect(fieldIde, numericSpecialValueAsNull, nativeVectorMapping);
+    }
+
+    /**
+     * Opted-in low-version dialect without changing the legacy low dialect's serialized member set.
+     * This static class captures no factory and retains the existing no-upsert SQL contract.
+     */
+    private static final class NativeVectorLowDialect extends PostgresDialect {
+        private static final long serialVersionUID = 1L;
+
+        private NativeVectorLowDialect(String fieldIde, boolean numericSpecialValueAsNull) {
+            super(fieldIde, numericSpecialValueAsNull, true);
+        }
+
+        /**
+         * PostgreSQL low mode cannot use ON CONFLICT, including when vector mapping is enabled.
+         * Preserve the established fallback to non-upsert writing.
+         */
+        @Override
+        public Optional<String> getUpsertStatement(
+                String database, String tableName, String[] fieldNames, String[] pkNames) {
+            return Optional.empty();
+        }
     }
 }

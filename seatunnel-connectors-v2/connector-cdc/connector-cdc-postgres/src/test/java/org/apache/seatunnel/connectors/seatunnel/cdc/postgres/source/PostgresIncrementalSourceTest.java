@@ -205,6 +205,28 @@ public class PostgresIncrementalSourceTest {
      * Builds the dialect through the real {@code createDataSourceDialect(config)} entry point, so
      * the test exercises the wiring under review rather than constructing the dialect directly.
      */
+    /**
+     * PostgreSQL CDC must not use the native JDBC catalog even when given its explicit option.
+     * Startup rejects this misplaced choice before metadata loading and row-schema construction.
+     */
+    @Test
+    public void testCdcRestoreFactoryCannotSelectNativeJdbcVectors() {
+        Map<String, Object> options = baseOptions();
+        options.put(ConnectorCommonOptions.PLUGIN_NAME.key(), "Postgres-CDC");
+        options.put("postgres.vector_mapping", "native");
+        TableSourceFactoryContext context =
+                new TableSourceFactoryContext(
+                        ReadonlyConfig.fromMap(options), getClass().getClassLoader());
+        IllegalArgumentException error =
+                Assertions.assertThrows(
+                        IllegalArgumentException.class,
+                        () ->
+                                new PostgresIncrementalSourceFactory()
+                                        .restoreSource(context, Collections.emptyList())
+                                        .createSource());
+        Assertions.assertTrue(error.getMessage().contains("shared catalogs and CDC"));
+    }
+
     private static PostgresDialect buildDialect(Map<String, Object> extraOptions) {
         Map<String, Object> options = new HashMap<>(baseOptions());
         options.putAll(extraOptions);

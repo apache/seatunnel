@@ -18,6 +18,7 @@
 package org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.psql;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.configuration.util.ConfigValidator;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
 import org.apache.seatunnel.api.table.catalog.Catalog;
 import org.apache.seatunnel.api.table.factory.CatalogFactory;
@@ -25,6 +26,7 @@ import org.apache.seatunnel.api.table.factory.Factory;
 import org.apache.seatunnel.common.utils.JdbcUrlUtil;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcCommonOptions;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.DatabaseIdentifier;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.psql.PostgresJdbcOptions;
 
 import com.google.auto.service.AutoService;
 
@@ -36,8 +38,32 @@ public class PostgresCatalogFactory implements CatalogFactory {
         return DatabaseIdentifier.POSTGRESQL;
     }
 
+    /**
+     * Preserves shared catalog interpretation for direct API and CDC callers. Native vector
+     * discovery is authorized only through the separate JDBC dialect hook.
+     */
     @Override
     public Catalog createCatalog(String catalogName, ReadonlyConfig options) {
+        if (options.get(PostgresJdbcOptions.VECTOR_MAPPING)
+                == PostgresJdbcOptions.VectorMapping.NATIVE) {
+            throw new IllegalArgumentException(
+                    "postgres.vector_mapping=native requires the PostgreSQL Jdbc source/sink; "
+                            + "shared catalogs and CDC retain legacy type mapping");
+        }
+        return createCatalog(catalogName, options, false);
+    }
+
+    /**
+     * Selects native mapping only for a dialect authorized by the matched PostgreSQL JDBC factory.
+     * Shared factory discovery deliberately continues to use the legacy createCatalog overload.
+     */
+    public static Catalog createNativeJdbcCatalog(String catalogName, ReadonlyConfig options) {
+        ConfigValidator.of(options).validate(JdbcCommonOptions.baseCatalogRule().build());
+        return createCatalog(catalogName, options, true);
+    }
+
+    private static Catalog createCatalog(
+            String catalogName, ReadonlyConfig options, boolean nativeVectorMapping) {
         String urlWithDatabase = options.get(JdbcCommonOptions.URL);
         JdbcUrlUtil.UrlInfo urlInfo = JdbcUrlUtil.getUrlInfo(urlWithDatabase);
         return new PostgresCatalog(
@@ -46,7 +72,8 @@ public class PostgresCatalogFactory implements CatalogFactory {
                 options.get(JdbcCommonOptions.PASSWORD),
                 urlInfo,
                 options.get(JdbcCommonOptions.SCHEMA),
-                options.get(JdbcCommonOptions.DRIVER));
+                options.get(JdbcCommonOptions.DRIVER),
+                nativeVectorMapping);
     }
 
     @Override

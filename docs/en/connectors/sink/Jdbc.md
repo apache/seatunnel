@@ -194,6 +194,26 @@ Do not use MySQL Connector/J with a `jdbc:mysql:` URL for MariaDB. That configur
 
 :::
 
+## PostgreSQL pgvector
+
+Set `postgres.vector_mapping = native` explicitly in the PostgreSQL JDBC source and
+sink to use native `FLOAT_VECTOR` discovery and reverse mapping for generated DDL.
+The default `legacy` preserves existing generic type mapping and unsupported-type
+errors. Explicit `sinkType` and PostgreSQL `sourceType` DDL overrides retain their
+existing precedence. This JDBC option does not enable native vectors in CDC,
+OpenGauss, HighGo, Kingbase or Redshift.
+
+Install pgvector on the server and run
+`CREATE EXTENSION IF NOT EXISTS vector` in the target database before writing or
+automatically creating tables. The PostgreSQL JDBC driver must also be installed
+as described above. The pgvector integration tests cover SeaTunnel Zeta; Flink and Spark require separate validation.
+
+When the source catalog or JDBC physical-column metadata provides a dimension,
+automatically created sink columns use `vector(N)`; otherwise they use `vector`.
+An existing target `vector(N)` column requires every non-null value to have `N`
+elements. Query expressions without physical-column metadata do not infer a
+dimension from the query text. See the [PostgreSQL source](../source/PostgreSQL.md#pgvector).
+
 ## Key Features
 
 - [x] [exactly-once](../../introduction/concepts/connector-v2-features.md)
@@ -203,6 +223,12 @@ Exactly-once delivery uses XA transactions and therefore requires XA support fro
 - [x] [cdc](../../introduction/concepts/connector-v2-features.md)
 - [x] [support multiple table write](../../introduction/concepts/connector-v2-features.md)
 - [x] [timer flush](../../introduction/concepts/connector-v2-features.md) (Zeta engine only)
+
+
+Changing an existing text job to `native` changes its vector column schema from
+`STRING` to `FLOAT_VECTOR` and its row representation to `ByteBuffer`. Update
+downstream schemas and use a controlled job migration; do not assume an old
+STRING-schema checkpoint can be resumed with the new representation.
 
 ## Options
 
@@ -215,6 +241,7 @@ Exactly-once delivery uses XA transactions and therefore requires XA support fro
 | Name                                      | Type    | Required | Default                      |
 |-------------------------------------------|---------|----------|------------------------------|
 | url                                       | String  | Yes      | -                            |
+| postgres.vector_mapping | Enum | No | legacy |
 | driver                                    | String  | Yes      | -                            |
 | username                                  | String  | No       | -                            |
 | password                                  | String  | No       | -                            |

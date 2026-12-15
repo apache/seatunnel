@@ -48,6 +48,7 @@ import org.apache.seatunnel.connectors.seatunnel.jdbc.exception.JdbcConnectorExc
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.JdbcDialect;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.JdbcDialectLoader;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.dialectenum.FieldIdeEnum;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.psql.PostgresJdbcOptions;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.utils.JdbcCatalogUtils;
 
 import org.apache.commons.collections4.CollectionUtils;
@@ -174,7 +175,8 @@ public class JdbcSinkFactory implements TableSinkFactory, SupportSinkDryRunValid
                         sinkConfig.getJdbcConnectionConfig().getUrl(),
                         sinkConfig.getJdbcConnectionConfig().getCompatibleMode(),
                         sinkConfig.getJdbcConnectionConfig().getDialect(),
-                        fieldIdeEnum == null ? null : fieldIdeEnum.getValue());
+                        fieldIdeEnum == null ? null : fieldIdeEnum.getValue(),
+                        sinkConfig.getJdbcConnectionConfig().forTypeMapping());
         dialect.connectionUrlParse(
                 sinkConfig.getJdbcConnectionConfig().getUrl(),
                 sinkConfig.getJdbcConnectionConfig().getProperties(),
@@ -224,6 +226,7 @@ public class JdbcSinkFactory implements TableSinkFactory, SupportSinkDryRunValid
                         JdbcSinkOptions.DECIMAL_TYPE_NARROWING,
                         JdbcSinkOptions.INT_TYPE_NARROWING,
                         JdbcSinkOptions.HANDLE_BLOB_AS_STRING,
+                        PostgresJdbcOptions.VECTOR_MAPPING,
                         JdbcSinkOptions.USE_KERBEROS,
                         JdbcSinkOptions.KERBEROS_PRINCIPAL,
                         JdbcSinkOptions.KERBEROS_KEYTAB_PATH,
@@ -294,7 +297,8 @@ public class JdbcSinkFactory implements TableSinkFactory, SupportSinkDryRunValid
                         sinkConfig.getJdbcConnectionConfig().getUrl(),
                         sinkConfig.getJdbcConnectionConfig().getCompatibleMode(),
                         sinkConfig.getJdbcConnectionConfig().getDialect(),
-                        fieldIdeEnum == null ? null : fieldIdeEnum.getValue());
+                        fieldIdeEnum == null ? null : fieldIdeEnum.getValue(),
+                        sinkConfig.getJdbcConnectionConfig().forTypeMapping());
         dialect.connectionUrlParse(
                 sinkConfig.getJdbcConnectionConfig().getUrl(),
                 sinkConfig.getJdbcConnectionConfig().getProperties(),

@@ -27,7 +27,14 @@ import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
 import org.apache.seatunnel.api.table.schema.exception.SchemaEvolutionException;
 import org.apache.seatunnel.api.table.schema.exception.SchemaValidationException;
 import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.connectors.cdc.debezium.DebeziumDeserializationConverterFactory;
+import org.apache.seatunnel.connectors.cdc.debezium.MetadataConverter;
+import org.apache.seatunnel.connectors.cdc.debezium.row.SeaTunnelRowDebeziumDeserializationConverters;
 
+import org.apache.kafka.connect.data.Schema;
+import org.apache.kafka.connect.data.SchemaBuilder;
+import org.apache.kafka.connect.data.Struct;
 import org.apache.kafka.connect.source.SourceRecord;
 
 import org.junit.jupiter.api.Assertions;
@@ -38,6 +45,7 @@ import io.debezium.relational.Table;
 import io.debezium.relational.TableId;
 
 import java.sql.Types;
+import java.time.ZoneId;
 import java.util.Arrays;
 import java.util.Collections;
 
@@ -191,6 +199,76 @@ class PostgresRelationSchemaChangeResolverTest {
                         .getMessage()
                         .contains("Failed to resolve PostgreSQL RELATION schema change"));
         Assertions.assertNotNull(exception.getCause());
+    }
+
+    /**
+     * pgoutput's user-defined vector remains a STRING at relation addition, comparison and row
+     * converter rebuild. This pins legacy text handling without asserting native CDC wire support.
+     */
+    @Test
+    void shouldKeepVectorRelationAndRebuiltRowConverterAsLegacyString() throws Exception {
+        Column vector =
+                Column.editor()
+                        .name("embedding")
+                        .jdbcType(Types.OTHER)
+                        .nativeType(16385)
+                        .type("vector", "vector")
+                        .position(3)
+                        .optional(true)
+                        .create();
+        SourceRecord record =
+                createRecord(intColumn("id", 1), varcharColumn("name", 2, 64), vector);
+        AlterTableColumnsEvent event =
+                (AlterTableColumnsEvent)
+                        resolver.resolve(record, Collections.singletonList(createCatalogTable()));
+        Assertions.assertEquals(1, event.getEvents().size());
+        AlterTableAddColumnEvent addition = (AlterTableAddColumnEvent) event.getEvents().get(0);
+        Assertions.assertEquals("embedding", addition.getColumn().getName());
+        Assertions.assertEquals(BasicType.STRING_TYPE, addition.getColumn().getDataType());
+        Assertions.assertEquals("vector", addition.getColumn().getSourceType());
+        CatalogTable retained =
+                CatalogTable.of(
+                        TABLE_IDENTIFIER,
+                        TableSchema.builder()
+                                .columns(createCatalogTable().getTableSchema().getColumns())
+                                .column(addition.getColumn())
+                                .build(),
+                        Collections.emptyMap(),
+                        Collections.emptyList(),
+                        null,
+                        null);
+        Table relation =
+                Table.editor()
+                        .tableId(new TableId(null, SCHEMA_NAME, TABLE_NAME))
+                        .setColumns(
+                                Arrays.asList(
+                                        intColumn("id", 1), varcharColumn("name", 2, 64), vector))
+                        .create();
+        Assertions.assertTrue(
+                PostgresRelationSchemaChangeResolver.hasSameCatalogSchema(retained, relation));
+        SeaTunnelRowDebeziumDeserializationConverters converters =
+                new SeaTunnelRowDebeziumDeserializationConverters(
+                        retained.getSeaTunnelRowType(),
+                        new MetadataConverter[0],
+                        ZoneId.of("UTC"),
+                        DebeziumDeserializationConverterFactory.DEFAULT);
+        Schema schema =
+                SchemaBuilder.struct()
+                        .field("id", Schema.INT32_SCHEMA)
+                        .field("name", Schema.STRING_SCHEMA)
+                        .field("embedding", Schema.STRING_SCHEMA)
+                        .build();
+        SeaTunnelRow row =
+                converters.convert(
+                        null,
+                        new Struct(schema)
+                                .put("id", 1)
+                                .put("name", "item")
+                                .put("embedding", "[1,2,3]"),
+                        schema);
+        Assertions.assertEquals(1, row.getField(0));
+        Assertions.assertEquals("item", row.getField(1));
+        Assertions.assertEquals("[1,2,3]", row.getField(2));
     }
 
     private CatalogTable createCatalogTable() {
