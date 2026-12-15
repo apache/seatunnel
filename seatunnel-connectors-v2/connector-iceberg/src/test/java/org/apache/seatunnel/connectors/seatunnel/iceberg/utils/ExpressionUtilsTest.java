@@ -193,11 +193,30 @@ public class ExpressionUtilsTest {
         assertEquals(
                 Expressions.equal("info.Name", "1").toString(),
                 ExpressionUtils.convert(delete.getWhere(), schema, false).toString());
-        Delete exactDelete =
-                (Delete) CCJSqlParserUtil.parse("DELETE FROM t WHERE info.Name = '1'");
+        Delete exactDelete = (Delete) CCJSqlParserUtil.parse("DELETE FROM t WHERE info.Name = '1'");
         assertEquals(
                 Expressions.equal("info.Name", "1").toString(),
                 ExpressionUtils.convert(exactDelete.getWhere(), schema, true).toString());
+    }
+
+    @Test
+    void testUnresolvedReferencesEmitLeafName() throws Exception {
+        // Source query pushdown converts with a null schema: a table-qualified
+        // column must keep emitting its leaf name, as before, so Iceberg binds
+        // it instead of reading t.tradedate as a nested path.
+        assertEquals(
+                Expressions.greaterThanOrEqual("tradedate", 20170101L).toString(),
+                ExpressionUtils.parseWhereClauseToIcebergExpression(
+                                "select * from t where t.tradedate >= 20170101")
+                        .toString());
+        // With a schema, an unknown qualified column is likewise emitted by
+        // leaf name for Iceberg's binder to reject.
+        Schema schema =
+                new Schema(Types.NestedField.optional(1, "TRADEDATE", Types.IntegerType.get()));
+        Delete delete = (Delete) CCJSqlParserUtil.parse("DELETE FROM t WHERE t.unknown_col = 1");
+        assertEquals(
+                Expressions.equal("unknown_col", 1).toString(),
+                ExpressionUtils.convert(delete.getWhere(), schema, false).toString());
     }
 
     private Expression timestampExpression(String predicate, boolean withZone) throws Exception {

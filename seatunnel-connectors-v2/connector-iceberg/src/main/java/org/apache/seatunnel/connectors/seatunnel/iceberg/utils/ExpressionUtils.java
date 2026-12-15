@@ -162,7 +162,7 @@ public class ExpressionUtils {
                                     equalsTo.getRightExpression(),
                                     resolveField(schema, qualifiedName(column), caseSensitive));
             return Expressions.equal(
-                    resolveColumnName(schema, qualifiedName(column), caseSensitive), value);
+                    resolveColumnName(schema, column, caseSensitive), value);
         }
         if (condition instanceof NotEqualsTo) {
             NotEqualsTo notEqualsTo = (NotEqualsTo) condition;
@@ -174,7 +174,7 @@ public class ExpressionUtils {
                                     notEqualsTo.getRightExpression(),
                                     resolveField(schema, qualifiedName(column), caseSensitive));
             return Expressions.notEqual(
-                    resolveColumnName(schema, qualifiedName(column), caseSensitive), value);
+                    resolveColumnName(schema, column, caseSensitive), value);
         }
         if (condition instanceof NotExpression) {
             NotExpression expr = (NotExpression) condition;
@@ -190,7 +190,7 @@ public class ExpressionUtils {
                                     greaterThan.getRightExpression(),
                                     resolveField(schema, qualifiedName(column), caseSensitive));
             return Expressions.greaterThan(
-                    resolveColumnName(schema, qualifiedName(column), caseSensitive), value);
+                    resolveColumnName(schema, column, caseSensitive), value);
         }
         if (condition instanceof GreaterThanEquals) {
             GreaterThanEquals greaterThanEquals = (GreaterThanEquals) condition;
@@ -202,7 +202,7 @@ public class ExpressionUtils {
                                     greaterThanEquals.getRightExpression(),
                                     resolveField(schema, qualifiedName(column), caseSensitive));
             return Expressions.greaterThanOrEqual(
-                    resolveColumnName(schema, qualifiedName(column), caseSensitive), value);
+                    resolveColumnName(schema, column, caseSensitive), value);
         }
         if (condition instanceof MinorThan) {
             MinorThan minorThan = (MinorThan) condition;
@@ -214,7 +214,7 @@ public class ExpressionUtils {
                                     minorThan.getRightExpression(),
                                     resolveField(schema, qualifiedName(column), caseSensitive));
             return Expressions.lessThan(
-                    resolveColumnName(schema, qualifiedName(column), caseSensitive), value);
+                    resolveColumnName(schema, column, caseSensitive), value);
         }
         if (condition instanceof MinorThanEquals) {
             MinorThanEquals minorThanEquals = (MinorThanEquals) condition;
@@ -226,17 +226,17 @@ public class ExpressionUtils {
                                     minorThanEquals.getRightExpression(),
                                     resolveField(schema, qualifiedName(column), caseSensitive));
             return Expressions.lessThanOrEqual(
-                    resolveColumnName(schema, qualifiedName(column), caseSensitive), value);
+                    resolveColumnName(schema, column, caseSensitive), value);
         }
         if (condition instanceof IsNullExpression) {
             IsNullExpression isNullExpression = (IsNullExpression) condition;
             Column column = (Column) isNullExpression.getLeftExpression();
             if (isNullExpression.isNot()) {
                 return Expressions.notNull(
-                        resolveColumnName(schema, qualifiedName(column), caseSensitive));
+                        resolveColumnName(schema, column, caseSensitive));
             }
             return Expressions.isNull(
-                    resolveColumnName(schema, qualifiedName(column), caseSensitive));
+                    resolveColumnName(schema, column, caseSensitive));
         }
         if (condition instanceof InExpression) {
             InExpression inExpression = (InExpression) condition;
@@ -258,31 +258,27 @@ public class ExpressionUtils {
                             .collect(Collectors.toList());
             if (inExpression.isNot()) {
                 return Expressions.notIn(
-                        resolveColumnName(schema, qualifiedName(column), caseSensitive), values);
+                        resolveColumnName(schema, column, caseSensitive), values);
             }
             return Expressions.in(
-                    resolveColumnName(schema, qualifiedName(column), caseSensitive), values);
+                    resolveColumnName(schema, column, caseSensitive), values);
         }
         if (condition instanceof IsBooleanExpression) {
             IsBooleanExpression booleanExpression = (IsBooleanExpression) condition;
             Column column = (Column) booleanExpression.getLeftExpression();
             if (booleanExpression.isNot()) {
                 return Expressions.notEqual(
-                        resolveColumnName(
-                                schema, qualifiedName(column), caseSensitive),
+                        resolveColumnName(schema, column, caseSensitive),
                         booleanExpression.isTrue());
             }
             return Expressions.equal(
-                        resolveColumnName(schema, qualifiedName(column), caseSensitive),
-                        booleanExpression.isTrue());
+                    resolveColumnName(schema, column, caseSensitive),
+                    booleanExpression.isTrue());
         }
         if (condition instanceof LikeExpression) {
             LikeExpression expr = (LikeExpression) condition;
             String columnName =
-                    resolveColumnName(
-                            schema,
-                            qualifiedName((Column) expr.getLeftExpression()),
-                            caseSensitive);
+                    resolveColumnName(schema, (Column) expr.getLeftExpression(), caseSensitive);
             String value = ((StringValue) expr.getRightExpression()).getValue();
             LikeExpression.KeyWord keyWord = expr.getLikeKeyWord();
             if (keyWord == LikeExpression.KeyWord.LIKE) {
@@ -299,14 +295,14 @@ public class ExpressionUtils {
     /**
      * Resolves a predicate reference to the single schema field it binds to.
      *
-     * <p>An exact (case-sensitive) match always wins. With {@code caseSensitive=false}, a
-     * reference that matches more than one field at any path segment is ambiguous and rejected
-     * with {@link IllegalArgumentException} instead of silently binding to the first match, so a
-     * delete filter can never target a different column than intended. Qualified nested
-     * references (for example {@code info.name}) resolve segment by segment and keep their full
-     * canonical path; a leading qualifier that is not a schema field is treated as a table
-     * qualifier and dropped. Unresolved references return {@code null} here and are emitted
-     * unchanged by {@link #resolveColumnName}, leaving them for Iceberg's binder to reject.
+     * <p>An exact (case-sensitive) match always wins. With {@code caseSensitive=false}, a reference
+     * that matches more than one field at any path segment is ambiguous and rejected with {@link
+     * IllegalArgumentException} instead of silently binding to the first match, so a delete filter
+     * can never target a different column than intended. Qualified nested references (for example
+     * {@code info.name}) resolve segment by segment and keep their full canonical path; a leading
+     * qualifier that is not a schema field is treated as a table qualifier and dropped. Unresolved
+     * references return {@code null} here and are emitted by {@link #resolveColumnName} under their
+     * leaf name, leaving them for Iceberg's binder to reject.
      */
     private static Types.NestedField resolveField(
             org.apache.iceberg.Schema schema, String columnName, boolean caseSensitive) {
@@ -377,10 +373,15 @@ public class ExpressionUtils {
     }
 
     private static String resolveColumnName(
-            org.apache.iceberg.Schema schema, String columnName, boolean caseSensitive) {
-        Types.NestedField field = resolveField(schema, columnName, caseSensitive);
+            org.apache.iceberg.Schema schema, Column column, boolean caseSensitive) {
+        Types.NestedField field = resolveField(schema, qualifiedName(column), caseSensitive);
         if (field == null) {
-            return columnName;
+            // Unresolved reference: emit the leaf name exactly as before this
+            // change, so the source query pushdown (which converts with a
+            // null schema) keeps binding table-qualified columns such as
+            // t.tradedate, and unknown delete columns are left for Iceberg's
+            // binder to reject by their leaf name.
+            return column.getColumnName();
         }
         // Emit the field's full canonical path (for example info.Name), not
         // just its leaf name, so nested predicates keep binding to the same
