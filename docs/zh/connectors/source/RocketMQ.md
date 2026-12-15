@@ -34,7 +34,7 @@ import ChangeLog from '../changelog/connector-rocketmq.md';
 |--------|------|----------|--------|------|
 | name.srv.addr | String | 是 | - | RocketMQ NameServer 地址，例如 `localhost:9876`。 |
 | topics | String | 否 | - | topic 名称，多个 topic 使用逗号分隔，例如 `"topic_a,topic_b"`。`topics`、`tables_configs` 和 `table_list` 只能配置其中一个。 |
-| tables_configs | List | 否 | - | 多表读取配置。每一项必须包含 `topics`，并可配置 `format`、`schema`、`tags`、`start.mode`、`start.mode.timestamp`、`start.mode.offsets` 和 `ignore_parse_errors`。 |
+| tables_configs | List | 否 | - | 多表读取配置。每一项必须包含 `topics`，并可配置 `format`、`schema`、`tags`、`start.mode`、`start.mode.timestamp`、`start.mode.offsets`、`ignore_parse_errors` 和 `field.delimiter`。 |
 | table_list | List | 否 | - | 已废弃，请使用 `tables_configs`。 |
 | tags | String | 否 | - | tag 名称，多个 tag 使用逗号分隔。只消费 RocketMQ tag 与配置值完全匹配的消息。 |
 | acl.enabled | Boolean | 否 | false | 是否启用 RocketMQ ACL 鉴权。 |
@@ -55,6 +55,10 @@ import ChangeLog from '../changelog/connector-rocketmq.md';
 | common-options | config | 否 | - | 源连接器通用参数，详情请参考 [源通用参数](../common-options/source-common-options.md)。 |
 
 ## 参数说明
+
+### 批量读取
+
+批处理模式下，每个队列读取到作业启动时记录的结束位点（不包含该位点）。如果 Broker 保留策略或截断导致所需位点不可用，批处理作业会失败，并报告受影响的队列和位点范围。`batch.size` 限制每次拉取的消息数。流式作业会继续读取新消息。读取器在处理两条消息之间让出检查点锁，因此 Zeta 可以在一批已拉取的消息处理完成之前触发检查点。
 
 ### 启动消费位置
 
