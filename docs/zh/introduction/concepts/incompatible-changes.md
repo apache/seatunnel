@@ -17,6 +17,17 @@
 `engine_state_store_running_job_metrics_active_partition_keys` 现在统计非空的 `PipelineLocation` 键数量。原来按固定哈希桶数量解读该指标的仪表盘和告警，现在应按持有任务快照的流水线数量解读。
 
 升级需要重启所有引擎成员；不支持混合版本集群，因为新的 EntryProcessor 使用了旧成员无法识别的序列化 ID。`engine_runningJobMetrics` 是不持久化的内存映射，全集群重启后从空开始，无需手动重置或迁移该指标映射。
+### IoTDB 数据源拒绝无效的根级时间分区配置
+
+使用根级配置读取单表时，如果 `lower_bound > upper_bound` 或 `num_partitions <= 0`，`IoTDB` 和 `IoTDBv2` 数据源现在会在划分分区时抛出 `IotdbConnectorException`。此前，上下界颠倒或分区数为负数时可能读不到任何数据，分区数为零时会抛出 `ArithmeticException`。
+
+当 `lower_bound` 与 `upper_bound` 相等时，两个数据源现在都会生成一个分区，读取该时间戳的数据。此前，这种配置不会生成分区，也不会返回任何数据。
+
+升级前，请将 `num_partitions` 设为正整数，并确保 `lower_bound <= upper_bound`。
+
+### 补读旧版 IoTDB 时间分区漏掉的数据
+
+升级后，`IoTDB` 和 `IoTDBv2` 数据源在划分新分区时会使用修正后的时间边界。从已有的 checkpoint 或 savepoint 恢复时，先前划分的分区会沿用已保存的查询及其原有边界。要补回旧分区漏读的数据，请新建读取任务，重新读取受影响的时间区间，并将结果与下游已写入的数据核对。
 
 ### 文件连接器：ORC ZSTD 输出需要兼容的读取器
 

@@ -18,6 +18,17 @@ The `seatunnel.engine.job-metrics-partition-count` option is deprecated and igno
 The `engine_state_store_running_job_metrics_active_partition_keys` gauge now counts non-empty `PipelineLocation` keys. Dashboards and alerts that used it as a fixed hash bucket count should interpret it as the number of pipelines with task snapshots.
 
 Upgrading requires restarting all engine members; mixed-version clusters are not supported because the new entry processors use serializer IDs that older members do not recognize. `engine_runningJobMetrics` is an in-memory map that is not persisted, so a full-cluster restart starts empty and no manual reset or migration of the metrics map is required.
+### IoTDB sources reject invalid root-level time partitions
+
+For single-table reads, the `IoTDB` and `IoTDBv2` sources now throw `IotdbConnectorException` when enumerating splits if `lower_bound > upper_bound` or `num_partitions <= 0`. Previously, reversed bounds or a negative partition count could produce no splits, and a zero count caused an `ArithmeticException`.
+
+When `lower_bound` equals `upper_bound`, both sources now create one partition to read that timestamp. Previously, they produced no splits and returned no rows.
+
+Before upgrading, set `num_partitions` to a positive integer and ensure `lower_bound <= upper_bound`.
+
+### Recover rows skipped by old IoTDB time partitions
+
+After upgrading, the `IoTDB` and `IoTDBv2` sources use the corrected time bounds when planning new splits. Resuming from an existing checkpoint or savepoint reuses the queries stored for previously planned splits, including their original bounds. To recover rows skipped by an old plan, start a fresh read of the affected time interval and reconcile the results with the data already in the sink.
 
 ### File connectors: ORC ZSTD output requires compatible readers
 
