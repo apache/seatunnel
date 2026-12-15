@@ -26,6 +26,7 @@ checkpoint/savepoint 恢复及扩缩容，再执行升级。此修改仍要求�
 `engine_state_store_running_job_metrics_active_partition_keys` 现在统计非空的 `PipelineLocation` 键数量。原来按固定哈希桶数量解读该指标的仪表盘和告警，现在应按持有任务快照的流水线数量解读。
 
 升级需要重启所有引擎成员；不支持混合版本集群，因为新的 EntryProcessor 使用了旧成员无法识别的序列化 ID。`engine_runningJobMetrics` 是不持久化的内存映射，全集群重启后从空开始，无需手动重置或迁移该指标映射。
+
 ### IoTDB 数据源拒绝无效的根级时间分区配置
 
 使用根级配置读取单表时，如果 `lower_bound > upper_bound` 或 `num_partitions <= 0`，`IoTDB` 和 `IoTDBv2` 数据源现在会在划分分区时抛出 `IotdbConnectorException`。此前，上下界颠倒或分区数为负数时可能读不到任何数据，分区数为零时会抛出 `ArithmeticException`。

@@ -227,7 +227,9 @@ public class HazelcastMetricsSnapshotStateStore
         // responds to interruption, so a refresh that already finished its scan could otherwise
         // run publishScan() after this method cleared the counters and repopulate them on a
         // closed store. Taking refreshLock first keeps the refreshLock -> statsLock order of
-        // refreshStats(), so this cannot deadlock and waits at most for the final publication.
+        // refreshStats(), so this cannot deadlock; the wait covers the remainder of an
+        // in-flight refresh (at most one distributed scan, bounded by the Hazelcast
+        // invocation timeouts), not only its final publication.
         refreshLock.lock();
         try {
             statsLock.writeLock().lock();
