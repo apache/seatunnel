@@ -34,9 +34,11 @@ import org.junit.jupiter.api.condition.EnabledOnOs;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -663,6 +665,164 @@ public class LocalFileStorageTest {
         } finally {
             jobDir.setWritable(true, false);
             storage.deleteCheckpoint(jobId);
+        }
+    }
+
+    /**
+     * The retention ledger hands the storage names {@code storeCheckPoint} returned to {@code
+     * deleteCheckpointByStorageNames}, so the delete is name-indexed: it removes exactly the named
+     * files without enumerating the job namespace, and a retry after a partially successful cycle
+     * must stay idempotent for the files that are already absent.
+     */
+    @Test
+    public void testDeleteByStorageNamesIsNameIndexedAndIdempotent() throws Exception {
+        String jobId = "batch-delete-by-names-" + System.nanoTime();
+        LocalFileStorage storage = new LocalFileStorage(null);
+        File jobDir = new File(storage.getStorageParentDirectory() + jobId);
+        FileUtils.forceMkdir(jobDir);
+        try {
+            List<String> storageNames = new ArrayList<>();
+            for (int checkpointId = 1; checkpointId <= 3; checkpointId++) {
+                storageNames.add(
+                        storage.storeCheckPoint(
+                                PipelineState.builder()
+                                        .jobId(jobId)
+                                        .pipelineId(1)
+                                        .checkpointId(checkpointId)
+                                        .states(new byte[0])
+                                        .build()));
+            }
+            Assertions.assertEquals(
+                    3, storage.getCheckpointsByJobIdAndPipelineId(jobId, "1").size());
+
+            // The delete receives the recorded names, so exactly the named files disappear while
+            // the others stay untouched.
+            storage.deleteCheckpointByStorageNames(
+                    jobId, "1", Arrays.asList(storageNames.get(0), storageNames.get(1)));
+            Assertions.assertFalse(new File(storageNames.get(0)).exists());
+            Assertions.assertFalse(new File(storageNames.get(1)).exists());
+            Assertions.assertTrue(
+                    new File(storageNames.get(2)).exists(), "an unnamed file must stay on disk");
+            Assertions.assertEquals(
+                    1, storage.getCheckpointsByJobIdAndPipelineId(jobId, "1").size());
+
+            // A retry after a partially successful cycle must not fail on the files the cycle
+            // already removed: an absent name counts as deleted.
+            Assertions.assertDoesNotThrow(
+                    () ->
+                            storage.deleteCheckpointByStorageNames(
+                                    jobId, "1", Collections.singletonList(storageNames.get(0))));
+
+            // Probe that this environment really refuses a delete inside a read-only directory; a
+            // privileged user would make the failure impossible to produce.
+            Path probe = Files.createFile(jobDir.toPath().resolve("delete-probe"));
+            Assertions.assertTrue(jobDir.setWritable(false, false));
+            boolean deleteRefused;
+            try {
+                Files.delete(probe);
+                deleteRefused = false;
+            } catch (IOException expected) {
+                deleteRefused = true;
+            } finally {
+                jobDir.setWritable(true, false);
+                Files.deleteIfExists(probe);
+            }
+            Assumptions.assumeTrue(
+                    deleteRefused, "this environment cannot produce a real deletion failure");
+
+            Assertions.assertTrue(jobDir.setWritable(false, false));
+            try {
+                CheckpointStorageException failure =
+                        Assertions.assertThrows(
+                                CheckpointStorageException.class,
+                                () ->
+                                        storage.deleteCheckpointByStorageNames(
+                                                jobId,
+                                                "1",
+                                                Arrays.asList(
+                                                        storageNames.get(0), storageNames.get(2))));
+                Assertions.assertTrue(
+                        failure.getMessage().startsWith("Failed to delete the checkpoint files"),
+                        "an incomplete deletion must surface as a failure: "
+                                + failure.getMessage());
+                Assertions.assertTrue(
+                        failure.getMessage().contains(storageNames.get(2)),
+                        "only the file that is still present may be reported: "
+                                + failure.getMessage());
+                Assertions.assertFalse(
+                        failure.getMessage().contains(storageNames.get(0)),
+                        "an already deleted name must not be reported as a failure: "
+                                + failure.getMessage());
+                Assertions.assertTrue(
+                        new File(storageNames.get(2)).exists(),
+                        "the file that could not be deleted must still be on disk");
+            } finally {
+                jobDir.setWritable(true, false);
+            }
+        } finally {
+            jobDir.setWritable(true, false);
+            storage.deleteCheckpoint(jobId);
+        }
+    }
+
+    /**
+     * A namespace that supports neither hard links nor atomic moves, for example certain SMB or
+     * FUSE mounts, makes the publication fallback throw {@link AtomicMoveNotSupportedException}.
+     * The store call has to fail closed with the declared {@link CheckpointStorageException}
+     * instead of leaking the raw {@code RuntimeException}, and it must not leave a candidate file
+     * behind.
+     */
+    @Test
+    public void testPublicationWithoutHardLinksOrAtomicMovesFailsClosed() throws Exception {
+        String jobId = "publication-unsupported-" + System.nanoTime();
+        LocalFileStorage storage =
+                new LocalFileStorage(null) {
+                    @Override
+                    public String getCheckPointName(PipelineState state) {
+                        return "same-name.ser";
+                    }
+
+                    @Override
+                    void createHardLink(Path tempFile, Path target) {
+                        throw new UnsupportedOperationException(
+                                "this test volume does not support hard links");
+                    }
+
+                    @Override
+                    void publishByMove(Path tempFile, Path target) throws IOException {
+                        throw new AtomicMoveNotSupportedException(
+                                target.toString(),
+                                target.toString(),
+                                "this test volume does not support atomic moves");
+                    }
+                };
+        File jobDir = new File(storage.getStorageParentDirectory() + jobId);
+        FileUtils.forceMkdir(jobDir);
+        try {
+            CheckpointStorageException failure =
+                    Assertions.assertThrows(
+                            CheckpointStorageException.class,
+                            () ->
+                                    storage.storeCheckPoint(
+                                            PipelineState.builder()
+                                                    .jobId(jobId)
+                                                    .pipelineId(1)
+                                                    .checkpointId(1)
+                                                    .states(new byte[0])
+                                                    .build()));
+            Assertions.assertTrue(
+                    failure.getMessage().startsWith("Failed to publish checkpoint data"),
+                    "the publication failure must keep its context: " + failure.getMessage());
+            Assertions.assertTrue(
+                    failure.getCause() instanceof AtomicMoveNotSupportedException,
+                    "the cause must be the filesystem's move rejection: " + failure.getCause());
+            Assertions.assertTrue(
+                    storage.getAllCheckpoints(jobId).isEmpty(),
+                    "no checkpoint may be visible after a failed publication");
+            Assertions.assertEquals(
+                    0, temporaryFiles(jobDir).length, "the temporary file must be cleaned up");
+        } finally {
+            FileUtils.deleteDirectory(jobDir);
         }
     }
 

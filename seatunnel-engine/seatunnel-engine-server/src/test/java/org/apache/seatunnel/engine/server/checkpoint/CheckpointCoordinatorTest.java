@@ -1308,7 +1308,7 @@ public class CheckpointCoordinatorTest
 
             ArrayDeque<String> ledger =
                     (ArrayDeque<String>)
-                            ReflectionUtils.getField(coordinator, "completedCheckpointIds")
+                            ReflectionUtils.getField(coordinator, "completedCheckpointStorageNames")
                                     .orElseThrow(
                                             () ->
                                                     new IllegalStateException(
@@ -1355,7 +1355,100 @@ public class CheckpointCoordinatorTest
                     "the marker has no stored state, so it must not count toward retention");
             Mockito.verify(storage, Mockito.never()).storeCheckPoint(Mockito.any());
             Mockito.verify(storage, Mockito.never())
-                    .deleteCheckpoint(Mockito.anyString(), Mockito.anyString(), Mockito.anyList());
+                    .deleteCheckpointByStorageNames(
+                            Mockito.anyString(), Mockito.anyString(), Mockito.anyList());
+        } finally {
+            executorService.shutdownNow();
+        }
+    }
+
+    /**
+     * The retention ledger is name-indexed: it records the storage names {@code storeCheckPoint}
+     * returned, so a retention cycle hands exactly those names to {@code
+     * deleteCheckpointByStorageNames} and an implementation can delete the files directly instead
+     * of enumerating the whole job namespace to translate checkpoint ids.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void testRetentionDeletesTheRecordedStorageNames() throws Exception {
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        try {
+            CheckpointCoordinator coordinator =
+                    Mockito.spy(buildMinimalCoordinator(executorService));
+            Mockito.doReturn(true).when(coordinator).notifyCompleted(Mockito.any());
+
+            CheckpointStorage storage =
+                    (CheckpointStorage)
+                            ReflectionUtils.getField(coordinator, "checkpointStorage")
+                                    .orElseThrow(
+                                            () ->
+                                                    new IllegalStateException(
+                                                            "checkpointStorage field not found"));
+            CheckpointConfig config =
+                    (CheckpointConfig)
+                            ReflectionUtils.getField(coordinator, "coordinatorConfig")
+                                    .orElseThrow(
+                                            () ->
+                                                    new IllegalStateException(
+                                                            "coordinatorConfig field not found"));
+            ArrayDeque<String> ledger =
+                    (ArrayDeque<String>)
+                            ReflectionUtils.getField(coordinator, "completedCheckpointStorageNames")
+                                    .orElseThrow(
+                                            () ->
+                                                    new IllegalStateException(
+                                                            "completedCheckpointStorageNames field"
+                                                                    + " not found"));
+            int maxRetained = config.getStorage().getMaxRetainedCheckpoints();
+            Assertions.assertTrue(maxRetained > 0, "max-retained must be positive");
+
+            // Every stored checkpoint answers with a distinct storage name; the retention cycle
+            // must hand those names to the storage, not the checkpoint ids.
+            Mockito.doAnswer(
+                            invocation -> {
+                                PipelineState state = invocation.getArgument(0);
+                                return "stored-checkpoint-" + state.getCheckpointId();
+                            })
+                    .when(storage)
+                    .storeCheckPoint(Mockito.any());
+            List<String> deletedNames = new ArrayList<>();
+            Mockito.doAnswer(
+                            invocation -> {
+                                deletedNames.addAll(invocation.getArgument(2));
+                                return null;
+                            })
+                    .when(storage)
+                    .deleteCheckpointByStorageNames(
+                            Mockito.anyString(), Mockito.anyString(), Mockito.anyList());
+
+            for (long id = 1; id <= 2L * maxRetained; id++) {
+                coordinator.completePendingCheckpoint(
+                        new CompletedCheckpoint(
+                                1L,
+                                1,
+                                id,
+                                System.currentTimeMillis(),
+                                CheckpointType.CHECKPOINT_TYPE,
+                                System.currentTimeMillis(),
+                                new HashMap<>(),
+                                new HashMap<>()));
+            }
+
+            // The oldest maxRetained stored checkpoints were pruned, and exactly by the names
+            // their writes returned, so the storage never has to translate ids against the job
+            // namespace.
+            Assertions.assertEquals(maxRetained, deletedNames.size());
+            for (long id = 1; id <= maxRetained; id++) {
+                Assertions.assertTrue(
+                        deletedNames.contains("stored-checkpoint-" + id),
+                        "the retention delete must receive the storage name of checkpoint " + id);
+            }
+            Assertions.assertFalse(
+                    deletedNames.contains("stored-checkpoint-" + (maxRetained + 1L)),
+                    "the newest maxRetained checkpoints must stay retained");
+            // The ledger holds the newest maxRetained names and drops the deleted ones.
+            Assertions.assertEquals(maxRetained, ledger.size());
+            Assertions.assertEquals("stored-checkpoint-" + (2L * maxRetained), ledger.peekLast());
         } finally {
             executorService.shutdownNow();
         }
@@ -1376,7 +1469,7 @@ public class CheckpointCoordinatorTest
 
             ArrayDeque<String> ledger =
                     (ArrayDeque<String>)
-                            ReflectionUtils.getField(coordinator, "completedCheckpointIds")
+                            ReflectionUtils.getField(coordinator, "completedCheckpointStorageNames")
                                     .orElseThrow(
                                             () ->
                                                     new IllegalStateException(
@@ -1405,7 +1498,8 @@ public class CheckpointCoordinatorTest
             }
             Mockito.doThrow(new CheckpointStorageException("injected delete failure"))
                     .when(storage)
-                    .deleteCheckpoint(Mockito.anyString(), Mockito.anyString(), Mockito.anyList());
+                    .deleteCheckpointByStorageNames(
+                            Mockito.anyString(), Mockito.anyString(), Mockito.anyList());
 
             long checkpointId = 2L * maxRetained;
             CompletedCheckpoint stored =
@@ -1423,7 +1517,8 @@ public class CheckpointCoordinatorTest
 
             Mockito.verify(storage).storeCheckPoint(Mockito.any());
             Mockito.verify(storage)
-                    .deleteCheckpoint(Mockito.anyString(), Mockito.anyString(), Mockito.anyList());
+                    .deleteCheckpointByStorageNames(
+                            Mockito.anyString(), Mockito.anyString(), Mockito.anyList());
             Assertions.assertEquals(
                     2L * maxRetained,
                     ledger.size(),
@@ -1453,7 +1548,7 @@ public class CheckpointCoordinatorTest
 
             ArrayDeque<String> ledger =
                     (ArrayDeque<String>)
-                            ReflectionUtils.getField(coordinator, "completedCheckpointIds")
+                            ReflectionUtils.getField(coordinator, "completedCheckpointStorageNames")
                                     .orElseThrow(
                                             () ->
                                                     new IllegalStateException(
@@ -1480,7 +1575,8 @@ public class CheckpointCoordinatorTest
             }
             Mockito.doThrow(new CheckpointStorageException("injected delete failure"))
                     .when(storage)
-                    .deleteCheckpoint(Mockito.anyString(), Mockito.anyString(), Mockito.anyList());
+                    .deleteCheckpointByStorageNames(
+                            Mockito.anyString(), Mockito.anyString(), Mockito.anyList());
 
             // The cycle at 2 * maxRetained fails, so every id stays in the ledger.
             completeStoredCheckpoint(coordinator, 2L * maxRetained);
@@ -1493,7 +1589,8 @@ public class CheckpointCoordinatorTest
             // 3 * maxRetained, which triggers the next retention cycle.
             Mockito.doNothing()
                     .when(storage)
-                    .deleteCheckpoint(Mockito.anyString(), Mockito.anyString(), Mockito.anyList());
+                    .deleteCheckpointByStorageNames(
+                            Mockito.anyString(), Mockito.anyString(), Mockito.anyList());
             long nextId = 2L * maxRetained + 1;
             for (int i = 0; i < maxRetained; i++) {
                 completeStoredCheckpoint(coordinator, nextId++);
@@ -1502,7 +1599,7 @@ public class CheckpointCoordinatorTest
             @SuppressWarnings("unchecked")
             ArgumentCaptor<List<String>> deletedIds = ArgumentCaptor.forClass(List.class);
             Mockito.verify(storage, Mockito.atLeastOnce())
-                    .deleteCheckpoint(
+                    .deleteCheckpointByStorageNames(
                             Mockito.anyString(), Mockito.anyString(), deletedIds.capture());
             Assertions.assertEquals(
                     2L * maxRetained,
@@ -1555,7 +1652,7 @@ public class CheckpointCoordinatorTest
 
             ArrayDeque<String> ledger =
                     (ArrayDeque<String>)
-                            ReflectionUtils.getField(coordinator, "completedCheckpointIds")
+                            ReflectionUtils.getField(coordinator, "completedCheckpointStorageNames")
                                     .orElseThrow(
                                             () ->
                                                     new IllegalStateException(
@@ -1585,7 +1682,8 @@ public class CheckpointCoordinatorTest
             }
             Mockito.doThrow(new CheckpointStorageException("injected delete failure"))
                     .when(storage)
-                    .deleteCheckpoint(Mockito.anyString(), Mockito.anyString(), Mockito.anyList());
+                    .deleteCheckpointByStorageNames(
+                            Mockito.anyString(), Mockito.anyString(), Mockito.anyList());
 
             long nextId = 200;
             for (int i = 0; i < 200; i++) {
@@ -1594,7 +1692,7 @@ public class CheckpointCoordinatorTest
 
             ArgumentCaptor<List<String>> outageBatches = ArgumentCaptor.forClass(List.class);
             Mockito.verify(storage, Mockito.atLeastOnce())
-                    .deleteCheckpoint(
+                    .deleteCheckpointByStorageNames(
                             Mockito.anyString(), Mockito.anyString(), outageBatches.capture());
             for (List<String> batch : outageBatches.getAllValues()) {
                 Assertions.assertTrue(
@@ -1612,7 +1710,8 @@ public class CheckpointCoordinatorTest
             // the ledger is back at the configured retention.
             Mockito.doNothing()
                     .when(storage)
-                    .deleteCheckpoint(Mockito.anyString(), Mockito.anyString(), Mockito.anyList());
+                    .deleteCheckpointByStorageNames(
+                            Mockito.anyString(), Mockito.anyString(), Mockito.anyList());
             Mockito.clearInvocations(storage);
             int guard = 0;
             while (ledger.size() > maxRetained && guard++ < 1000) {
@@ -1621,7 +1720,7 @@ public class CheckpointCoordinatorTest
 
             ArgumentCaptor<List<String>> recoveryBatches = ArgumentCaptor.forClass(List.class);
             Mockito.verify(storage, Mockito.atLeastOnce())
-                    .deleteCheckpoint(
+                    .deleteCheckpointByStorageNames(
                             Mockito.anyString(), Mockito.anyString(), recoveryBatches.capture());
             for (List<String> batch : recoveryBatches.getAllValues()) {
                 Assertions.assertTrue(

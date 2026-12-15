@@ -31,6 +31,10 @@ public interface CheckpointStorage {
      * save checkpoint to storage
      *
      * @param state PipelineState
+     * @return the storage name of the stored checkpoint, for example the path or the file name it
+     *     was written to. The caller records it and hands it back to {@link
+     *     #deleteCheckpointByStorageNames(String, String, List)} when the checkpoint is pruned, so
+     *     the value must identify the written checkpoint for this implementation.
      * @throws CheckpointStorageException if save checkpoint failed
      */
     String storeCheckPoint(PipelineState state) throws CheckpointStorageException;
@@ -125,6 +129,12 @@ public interface CheckpointStorage {
      * file that is already absent counts as deleted, so a retry after a partially successful cycle
      * stays idempotent.
      *
+     * <p>Implementations usually resolve the ids against the files of the job namespace, for
+     * example by enumerating its directory. Callers that hold the storage names {@code
+     * storeCheckPoint} returned should prefer {@link #deleteCheckpointByStorageNames(String,
+     * String, List)}, which lets an implementation delete the files directly without that
+     * translation.
+     *
      * @param jobId job id
      * @param pipelineId pipeline id
      * @param checkpointIdList the checkpoint ids to delete
@@ -132,4 +142,38 @@ public interface CheckpointStorage {
      */
     void deleteCheckpoint(String jobId, String pipelineId, List<String> checkpointIdList)
             throws CheckpointStorageException;
+
+    /**
+     * Delete the checkpoint data of the given storage names.
+     *
+     * <p>The names are the values {@link #storeCheckPoint(PipelineState)} returned when the
+     * checkpoints were written, so this implementation knows the file behind every name and can
+     * delete it directly. The work of one call is therefore linear in the size of the request: a
+     * caller that already holds the recorded names does not make the implementation enumerate the
+     * whole job namespace to translate checkpoint ids into files.
+     *
+     * <p>The contract is the one of {@link #deleteCheckpoint(String, String, List)}: the call may
+     * only return normally when every requested file is absent afterwards. An implementation that
+     * cannot delete one of the requested files has to throw instead of logging and returning, so
+     * the caller can keep that checkpoint and retry it in the next cycle. A requested file that is
+     * already absent counts as deleted, so a retry after a partially successful cycle stays
+     * idempotent.
+     *
+     * <p>The default implementation falls back to {@link #deleteCheckpoint(String, String, List)}
+     * with the storage names, which keeps an implementation whose {@code storeCheckPoint} already
+     * returns the checkpoint id working unchanged. An implementation whose storage names are not
+     * checkpoint ids has to override this method, otherwise its id-based delete receives names it
+     * cannot match.
+     *
+     * @param jobId job id
+     * @param pipelineId pipeline id
+     * @param storageNames the storage names returned by {@code storeCheckPoint} for the checkpoints
+     *     to delete
+     * @throws CheckpointStorageException if one of the requested files could not be deleted
+     */
+    default void deleteCheckpointByStorageNames(
+            String jobId, String pipelineId, List<String> storageNames)
+            throws CheckpointStorageException {
+        deleteCheckpoint(jobId, pipelineId, storageNames);
+    }
 }

@@ -146,7 +146,13 @@ public class LocalFileStorage extends AbstractCheckpointStorage {
             publishCheckPointData(tempFile, target);
         } catch (FileAlreadyExistsException e) {
             throw new CheckpointStorageException("Checkpoint file already exists: " + fileName, e);
-        } catch (IOException e) {
+        } catch (IOException | UnsupportedOperationException e) {
+            // UnsupportedOperationException is part of the publication contract: an {@link
+            // java.nio.file.AtomicMoveNotSupportedException} extends it and leaves a namespace
+            // that supports neither hard links nor atomic moves, for example certain SMB or FUSE
+            // mounts. It has to leave this method wrapped in the declared {@link
+            // CheckpointStorageException} with the publication context instead of escaping as a
+            // raw RuntimeException that a caller catching the storage exception would miss.
             throw new CheckpointStorageException(
                     "Failed to publish checkpoint data to file " + fileName, e);
         } finally {
@@ -233,8 +239,11 @@ public class LocalFileStorage extends AbstractCheckpointStorage {
     /**
      * Publishes the temporary file with an atomic move, fenced by a striped lock so that writers of
      * this process cannot both claim a name they consider free.
+     *
+     * <p>Kept package-private and overridable so a test can force the filesystems that do not
+     * support atomic moves.
      */
-    private void publishByMove(Path tempFile, Path target) throws IOException {
+    void publishByMove(Path tempFile, Path target) throws IOException {
         synchronized (publicationLock(target)) {
             if (Files.exists(target)) {
                 throw new FileAlreadyExistsException(target.toString());
@@ -358,9 +367,6 @@ public class LocalFileStorage extends AbstractCheckpointStorage {
     @Override
     public List<PipelineState> getAllCheckpoints(String jobId) throws CheckpointStorageException {
         File filePath = new File(getStorageParentDirectory() + jobId);
-        if (!filePath.exists()) {
-            return new ArrayList<>();
-        }
 
         Collection<File> fileList = listCheckpointFiles(filePath, true);
         if (fileList.isEmpty()) {
@@ -516,7 +522,7 @@ public class LocalFileStorage extends AbstractCheckpointStorage {
                     return deserializeCheckPointData(data);
                 } catch (Exception e) {
                     log.error(
-                            "Failed to delete checkpoint {} for job {}, pipeline {}",
+                            "Failed to read checkpoint {} for job {}, pipeline {}",
                             checkpointId,
                             jobId,
                             pipelineId,
@@ -598,6 +604,43 @@ public class LocalFileStorage extends AbstractCheckpointStorage {
                     String.format(
                             "Failed to delete the checkpoint files %s of job %s, pipeline %s. They stay in the retention ledger and the next retention cycle retries them.",
                             failedCheckpointIds, jobId, pipelineId));
+        }
+    }
+
+    @Override
+    public void deleteCheckpointByStorageNames(
+            String jobId, String pipelineId, List<String> storageNames)
+            throws CheckpointStorageException {
+        // The names are the paths storeCheckPoint returned, so every file is deleted directly
+        // without enumerating the job namespace: the work of one call is linear in the size of
+        // the request, which keeps a retention cycle bounded even while the namespace grows
+        // during a deletion outage.
+        List<String> failedStorageNames = new ArrayList<>();
+        for (String storageName : storageNames) {
+            try {
+                // A requested checkpoint that is already absent counts as deleted: the retention
+                // ledger keeps its names until a delete cycle succeeds, so a retry after a
+                // partially successful cycle must not fail on the files that cycle already
+                // removed.
+                Files.deleteIfExists(new File(storageName).toPath());
+            } catch (Exception e) {
+                failedStorageNames.add(storageName);
+                log.error(
+                        "Failed to delete the checkpoint file {} of job {}, pipeline {}",
+                        storageName,
+                        jobId,
+                        pipelineId,
+                        e);
+            }
+        }
+        if (!failedStorageNames.isEmpty()) {
+            // The caller may only drop the names from its retention ledger when the files are
+            // really gone, so an incomplete deletion has to surface as a failure instead of a
+            // normal return.
+            throw new CheckpointStorageException(
+                    String.format(
+                            "Failed to delete the checkpoint files %s of job %s, pipeline %s. They stay in the retention ledger and the next retention cycle retries them.",
+                            failedStorageNames, jobId, pipelineId));
         }
     }
 }

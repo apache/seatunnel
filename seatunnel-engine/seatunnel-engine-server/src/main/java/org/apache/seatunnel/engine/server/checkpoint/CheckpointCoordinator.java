@@ -96,10 +96,10 @@ public class CheckpointCoordinator {
     private static final Logger LOG = LoggerFactory.getLogger(CheckpointCoordinator.class);
 
     /**
-     * Upper bound of the checkpoint ids one retention cycle hands to {@link
-     * CheckpointStorage#deleteCheckpoint(String, String, List)}.
+     * Upper bound of the stored checkpoints one retention cycle hands to {@link
+     * CheckpointStorage#deleteCheckpointByStorageNames(String, String, List)}.
      *
-     * <p>A cycle deletes at least {@code max-retained} ids, so the configured retention is still
+     * <p>A cycle deletes at least {@code max-retained} names, so the configured retention is still
      * reached in one cycle in steady state. The bound only limits the catch-up work after a
      * deletion outage: without it a namespace that can create files but cannot delete them would
      * make every cycle reconstruct and delete the whole growing excess while the completion
@@ -170,7 +170,13 @@ public class CheckpointCoordinator {
 
     private final ConcurrentHashMap<Long, PendingCheckpoint> pendingCheckpoints;
 
-    private final ArrayDeque<String> completedCheckpointIds;
+    /**
+     * The storage names {@code storeCheckPoint} returned for the checkpoints this coordinator
+     * stored, in completion order. The retention cycle hands the oldest of them back to {@code
+     * deleteCheckpointByStorageNames}, which deletes the files directly instead of translating
+     * checkpoint ids against the whole job namespace.
+     */
+    private final ArrayDeque<String> completedCheckpointStorageNames;
 
     private volatile CompletedCheckpoint latestCompletedCheckpoint = null;
 
@@ -248,7 +254,7 @@ public class CheckpointCoordinator {
         this.coordinatorConfig = checkpointConfig;
         this.checkpointMonitorService = checkpointMonitorService;
         this.pendingCheckpoints = new ConcurrentHashMap<>();
-        this.completedCheckpointIds =
+        this.completedCheckpointStorageNames =
                 new ArrayDeque<>(coordinatorConfig.getStorage().getMaxRetainedCheckpoints() + 1);
         this.scheduler = createScheduler();
         this.serializer = new ProtoStuffSerializer();
@@ -1450,29 +1456,38 @@ public class CheckpointCoordinator {
         final long checkpointId = completedCheckpoint.getCheckpointId();
         try {
             boolean stateStored = false;
+            String storedCheckpointName = null;
             if (completedCheckpoint.getCheckpointType().notCompletedCheckpoint()) {
                 byte[] states = serializer.serialize(completedCheckpoint);
-                checkpointStorage.storeCheckPoint(
-                        PipelineState.builder()
-                                .checkpointId(checkpointId)
-                                .jobId(String.valueOf(jobId))
-                                .pipelineId(pipelineId)
-                                .states(states)
-                                .build());
+                storedCheckpointName =
+                        checkpointStorage.storeCheckPoint(
+                                PipelineState.builder()
+                                        .checkpointId(checkpointId)
+                                        .jobId(String.valueOf(jobId))
+                                        .pipelineId(pipelineId)
+                                        .states(states)
+                                        .build());
                 stateStored = true;
             }
             // Only a checkpoint whose state was durably stored belongs to the retention ledger.
-            // The queue drives retention deletions, so an id recorded before a failed write would
-            // later be handed to deleteCheckpoint() although it never existed. A final
+            // The queue is name-indexed: it records the storage names storeCheckPoint returned
+            // and hands them back to deleteCheckpointByStorageNames(), which deletes the files
+            // directly without enumerating the job namespace, so a name recorded before a failed
+            // write would be handed to a delete although its file never existed. A final
             // COMPLETED_POINT_TYPE marker is deliberately not written to storage, so counting it
             // would also make the queue describe one file fewer than it claims and could prune a
             // real checkpoint earlier than max-retained intends.
             if (stateStored) {
-                completedCheckpointIds.addLast(String.valueOf(checkpointId));
+                // The name is what the retention delete needs. A storage that reports no name
+                // keeps the pre-existing id semantics, which the id-based delete still accepts.
+                completedCheckpointStorageNames.addLast(
+                        storedCheckpointName != null
+                                ? storedCheckpointName
+                                : String.valueOf(checkpointId));
                 int maxRetainedCheckpoints =
                         coordinatorConfig.getStorage().getMaxRetainedCheckpoints();
-                if (completedCheckpointIds.size() % maxRetainedCheckpoints == 0
-                        && completedCheckpointIds.size() / maxRetainedCheckpoints > 1) {
+                if (completedCheckpointStorageNames.size() % maxRetainedCheckpoints == 0
+                        && completedCheckpointStorageNames.size() / maxRetainedCheckpoints > 1) {
                     // In steady state the ledger holds maxRetained ids after a cycle and the next
                     // cycle deletes exactly maxRetained of the oldest ones. A cycle whose deletion
                     // failed keeps its ids, so the ledger can be far above the threshold when the
@@ -1490,7 +1505,7 @@ public class CheckpointCoordinator {
                     // ids are never discarded to reach a memory bound: an id only leaves the
                     // ledger once its file is really gone.
                     int excessCheckpointIds =
-                            completedCheckpointIds.size() - maxRetainedCheckpoints;
+                            completedCheckpointStorageNames.size() - maxRetainedCheckpoints;
                     int deleteBatchSize =
                             Math.min(
                                     excessCheckpointIds,
@@ -1499,25 +1514,25 @@ public class CheckpointCoordinator {
                                             MAX_RETENTION_DELETE_BATCH_SIZE));
                     if (deleteBatchSize < excessCheckpointIds) {
                         LOG.warn(
-                                "The retention ledger of job {}, pipeline {} holds {} checkpoint ids, {} more than the configured max-retained {}. This cycle deletes the oldest {} of them and the following cycles continue with the rest.",
+                                "The retention ledger of job {}, pipeline {} holds {} stored checkpoints, {} more than the configured max-retained {}. This cycle deletes the oldest {} of them and the following cycles continue with the rest.",
                                 completedCheckpoint.getJobId(),
                                 completedCheckpoint.getPipelineId(),
-                                completedCheckpointIds.size(),
+                                completedCheckpointStorageNames.size(),
                                 excessCheckpointIds,
                                 maxRetainedCheckpoints,
                                 deleteBatchSize);
                     }
-                    List<String> needDeleteCheckpointId =
+                    List<String> needDeleteStorageNames =
                             new ArrayList<>(
-                                    completedCheckpointIds.stream()
+                                    completedCheckpointStorageNames.stream()
                                             .limit(deleteBatchSize)
                                             .collect(Collectors.toList()));
                     boolean expiredCheckpointsDeleted = true;
                     try {
-                        checkpointStorage.deleteCheckpoint(
+                        checkpointStorage.deleteCheckpointByStorageNames(
                                 String.valueOf(completedCheckpoint.getJobId()),
                                 String.valueOf(completedCheckpoint.getPipelineId()),
-                                needDeleteCheckpointId);
+                                needDeleteStorageNames);
                     } catch (Throwable e) {
                         // The checkpoint of this cycle is already stored and recorded, so pruning
                         // old files must not fail it. The ids stay in the ledger because their
@@ -1525,16 +1540,16 @@ public class CheckpointCoordinator {
                         expiredCheckpointsDeleted = false;
                         LOG.warn(
                                 "Failed to delete the expired checkpoints {} of job {}, pipeline {}. They stay in the retention ledger and the next retention cycle retries them.",
-                                needDeleteCheckpointId,
+                                needDeleteStorageNames,
                                 completedCheckpoint.getJobId(),
                                 completedCheckpoint.getPipelineId(),
                                 e);
                     }
                     if (expiredCheckpointsDeleted) {
-                        // The ids are dropped from the ledger only after the files are really
+                        // The names are dropped from the ledger only after the files are really
                         // gone, so the ledger keeps describing what is on disk.
-                        for (int i = 0; i < needDeleteCheckpointId.size(); i++) {
-                            completedCheckpointIds.removeFirst();
+                        for (int i = 0; i < needDeleteStorageNames.size(); i++) {
+                            completedCheckpointStorageNames.removeFirst();
                         }
                     }
                 }
