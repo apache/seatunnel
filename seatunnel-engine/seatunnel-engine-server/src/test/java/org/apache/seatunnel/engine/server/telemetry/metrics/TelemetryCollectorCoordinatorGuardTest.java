@@ -50,19 +50,23 @@ import com.hazelcast.internal.partition.InternalPartitionService;
 import com.hazelcast.logging.ILogger;
 import com.hazelcast.partition.PartitionService;
 import com.hazelcast.spi.impl.NodeEngineImpl;
+import com.hazelcast.version.MemberVersion;
 import com.hazelcast.version.Version;
 import io.prometheus.client.Collector;
 
 import java.lang.reflect.Field;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.stream.Collectors;
 
 public class TelemetryCollectorCoordinatorGuardTest {
 
     private Node mockNode;
+    private NodeEngineImpl mockNodeEngine;
     private SeaTunnelServer mockServer;
     private CoordinatorService mockCoordinatorService;
     private ClusterServiceImpl mockClusterService;
@@ -83,7 +87,7 @@ public class TelemetryCollectorCoordinatorGuardTest {
         mockPartitionService = Mockito.mock(InternalPartitionService.class);
         mockHazelcastPartitionService = Mockito.mock(PartitionService.class);
 
-        NodeEngineImpl mockNodeEngine = Mockito.mock(NodeEngineImpl.class);
+        mockNodeEngine = Mockito.mock(NodeEngineImpl.class);
         MemberImpl mockMember = Mockito.mock(MemberImpl.class);
         Config mockConfig = Mockito.mock(Config.class);
         mockHazelcastInstance = Mockito.mock(HazelcastInstanceImpl.class);
@@ -92,6 +96,7 @@ public class TelemetryCollectorCoordinatorGuardTest {
         Mockito.when(mockNodeEngine.getService(SeaTunnelServer.SERVICE_NAME))
                 .thenReturn(mockServer);
         Mockito.when(mockNodeEngine.getLocalMember()).thenReturn(mockMember);
+        Mockito.when(mockNodeEngine.getClusterService()).thenReturn(mockClusterService);
         Mockito.when(mockNode.getClusterService()).thenReturn(mockClusterService);
         Mockito.when(mockNode.getLogger(Mockito.any(Class.class))).thenReturn(mockLogger);
         Mockito.when(mockNode.getConfig()).thenReturn(mockConfig);
@@ -136,8 +141,8 @@ public class TelemetryCollectorCoordinatorGuardTest {
     }
 
     @Test
-    void testJobMetricExportsReturnsEmptyWhenCoordinatorNotReady() {
-        Mockito.when(mockNode.isMaster()).thenReturn(true);
+    void testJobMetricExportsReturnsEmptyWhenCoordinatorNotReady() throws UnknownHostException {
+        stubSeparatedClusterWithLocalCoordinator();
         Mockito.when(mockServer.isCoordinatorActive()).thenReturn(false);
 
         JobMetricExports exports = new JobMetricExports(mockNode);
@@ -181,8 +186,8 @@ public class TelemetryCollectorCoordinatorGuardTest {
     }
 
     @Test
-    void testJobMetricExportsReturnsMetricsWhenCoordinatorReady() {
-        Mockito.when(mockNode.isMaster()).thenReturn(true);
+    void testJobMetricExportsReturnsMetricsWhenCoordinatorReady() throws UnknownHostException {
+        stubSeparatedClusterWithLocalCoordinator();
         Mockito.when(mockServer.isCoordinatorActive()).thenReturn(true);
         Mockito.when(mockCoordinatorService.getJobCountMetrics())
                 .thenReturn(new JobCounter(0, 0, 0, 1, 0, 0, 0, 0, 0));
@@ -196,8 +201,8 @@ public class TelemetryCollectorCoordinatorGuardTest {
     }
 
     @Test
-    void testJobMetricExportsReturnsEmptyWhenNotMaster() {
-        Mockito.when(mockNode.isMaster()).thenReturn(false);
+    void testJobMetricExportsReturnsEmptyWhenNotMaster() throws UnknownHostException {
+        stubSeparatedClusterWithLocalWorker();
 
         JobMetricExports exports = new JobMetricExports(mockNode);
         List<Collector.MetricFamilySamples> result = exports.collect();
@@ -207,8 +212,9 @@ public class TelemetryCollectorCoordinatorGuardTest {
     }
 
     @Test
-    void testJobThreadPoolStatusExportsReturnsEmptyWhenCoordinatorNotReady() {
-        Mockito.when(mockNode.isMaster()).thenReturn(true);
+    void testJobThreadPoolStatusExportsReturnsEmptyWhenCoordinatorNotReady()
+            throws UnknownHostException {
+        stubSeparatedClusterWithLocalCoordinator();
         Mockito.when(mockServer.isCoordinatorActive()).thenReturn(false);
 
         JobThreadPoolStatusExports exports = new JobThreadPoolStatusExports(mockNode);
@@ -222,8 +228,9 @@ public class TelemetryCollectorCoordinatorGuardTest {
     }
 
     @Test
-    void testJobThreadPoolStatusExportsReturnsMetricsWhenCoordinatorReady() {
-        Mockito.when(mockNode.isMaster()).thenReturn(true);
+    void testJobThreadPoolStatusExportsReturnsMetricsWhenCoordinatorReady()
+            throws UnknownHostException {
+        stubSeparatedClusterWithLocalCoordinator();
         Mockito.when(mockServer.isCoordinatorActive()).thenReturn(true);
         ThreadPoolStatus status = new ThreadPoolStatus(1, 2, 10, 3, 100L, 110L, 0L, 0L);
         Mockito.when(mockServer.getThreadPoolStatusMetrics()).thenReturn(status);
@@ -237,8 +244,8 @@ public class TelemetryCollectorCoordinatorGuardTest {
     }
 
     @Test
-    void testJobThreadPoolStatusExportsReturnsEmptyWhenNotMaster() {
-        Mockito.when(mockNode.isMaster()).thenReturn(false);
+    void testJobThreadPoolStatusExportsReturnsEmptyWhenNotMaster() throws UnknownHostException {
+        stubSeparatedClusterWithLocalWorker();
 
         JobThreadPoolStatusExports exports = new JobThreadPoolStatusExports(mockNode);
         List<Collector.MetricFamilySamples> result = exports.collect();
@@ -318,8 +325,8 @@ public class TelemetryCollectorCoordinatorGuardTest {
     }
 
     @Test
-    void testRequestSlotOperationExportsReturnsEmptyWhenNotMaster() {
-        Mockito.when(mockNode.isMaster()).thenReturn(false);
+    void testRequestSlotOperationExportsReturnsEmptyWhenNotMaster() throws UnknownHostException {
+        stubSeparatedClusterWithLocalWorker();
 
         RequestSlotOperationExports exports = new RequestSlotOperationExports(mockNode);
         List<Collector.MetricFamilySamples> result = exports.collect();
@@ -329,8 +336,9 @@ public class TelemetryCollectorCoordinatorGuardTest {
     }
 
     @Test
-    void testRequestSlotOperationExportsReturnsEmptyWhenCoordinatorNotReady() {
-        Mockito.when(mockNode.isMaster()).thenReturn(true);
+    void testRequestSlotOperationExportsReturnsEmptyWhenCoordinatorNotReady()
+            throws UnknownHostException {
+        stubSeparatedClusterWithLocalCoordinator();
         Mockito.when(mockServer.isCoordinatorActive()).thenReturn(false);
 
         RequestSlotOperationExports exports = new RequestSlotOperationExports(mockNode);
@@ -374,8 +382,9 @@ public class TelemetryCollectorCoordinatorGuardTest {
     }
 
     @Test
-    void testRequestSlotOperationExportsDoesNotInitializeResourceManager() {
-        Mockito.when(mockNode.isMaster()).thenReturn(true);
+    void testRequestSlotOperationExportsDoesNotInitializeResourceManager()
+            throws UnknownHostException {
+        stubSeparatedClusterWithLocalCoordinator();
         Mockito.when(mockServer.isCoordinatorActive()).thenReturn(true);
 
         RequestSlotOperationExports exports = new RequestSlotOperationExports(mockNode);
@@ -389,8 +398,9 @@ public class TelemetryCollectorCoordinatorGuardTest {
     }
 
     @Test
-    void testRequestSlotOperationExportsReturnsMetricsWhenCoordinatorReady() {
-        Mockito.when(mockNode.isMaster()).thenReturn(true);
+    void testRequestSlotOperationExportsReturnsMetricsWhenCoordinatorReady()
+            throws UnknownHostException {
+        stubSeparatedClusterWithLocalCoordinator();
         Mockito.when(mockServer.isCoordinatorActive()).thenReturn(true);
         ResourceManager resourceManager = Mockito.mock(ResourceManager.class);
         Mockito.when(mockCoordinatorService.getInitializedResourceManager())
@@ -443,7 +453,7 @@ public class TelemetryCollectorCoordinatorGuardTest {
 
     @Test
     void testClusterMetricExportsSkipsClusterInfoWhenMasterAddressNull() {
-        Mockito.when(mockClusterService.getMasterAddress()).thenReturn(null);
+        Mockito.when(mockNodeEngine.getMasterAddress()).thenReturn(null);
 
         List<Collector.MetricFamilySamples> result = new ClusterMetricExports(mockNode).collect();
 
@@ -455,8 +465,11 @@ public class TelemetryCollectorCoordinatorGuardTest {
     @Test
     void testClusterMetricExportsIncludesClusterInfoWhenMasterAddressAvailable()
             throws UnknownHostException {
-        Mockito.when(mockClusterService.getMasterAddress())
-                .thenReturn(new Address("127.0.0.1", 5801));
+        Address coordinatorAddress = new Address("127.0.0.1", 5801);
+        MemberImpl coordinatorMember = newMember(coordinatorAddress, false);
+        Mockito.when(mockNodeEngine.getMasterAddress()).thenReturn(coordinatorAddress);
+        Mockito.when(mockClusterService.getMember(coordinatorAddress))
+                .thenReturn(coordinatorMember);
 
         List<Collector.MetricFamilySamples> result = new ClusterMetricExports(mockNode).collect();
 
@@ -474,13 +487,35 @@ public class TelemetryCollectorCoordinatorGuardTest {
         Assertions.assertEquals("127.0.0.1:5801", sample.labelValues.get(masterLabelIndex));
     }
 
+    /**
+     * Verifies that cluster telemetry reports the active coordinator when Hazelcast elects a lite
+     * member as its raw master.
+     */
+    @Test
+    void testClusterMetricExportsUsesActiveCoordinatorInsteadOfLiteMaster()
+            throws UnknownHostException {
+        stubSeparatedClusterWithLocalCoordinator();
+
+        List<Collector.MetricFamilySamples> result = new ClusterMetricExports(mockNode).collect();
+
+        Collector.MetricFamilySamples clusterInfoMetric =
+                result.stream().filter(s -> "cluster_info".equals(s.name)).findFirst().orElse(null);
+        Assertions.assertNotNull(clusterInfoMetric);
+        Collector.MetricFamilySamples.Sample sample = clusterInfoMetric.samples.get(0);
+        int masterLabelIndex = sample.labelNames.indexOf("master");
+        Assertions.assertEquals("127.0.0.1:5802", sample.labelValues.get(masterLabelIndex));
+    }
+
     @Test
     void testClusterMetricExportsSkipsClusterInfoAndLogsWarningWhenMasterAddressUnresolvable()
             throws UnknownHostException {
         Address mockAddress = Mockito.mock(Address.class);
+        MemberImpl coordinatorMember = Mockito.mock(MemberImpl.class);
         Mockito.when(mockAddress.getInetAddress()).thenThrow(new UnknownHostException("mock"));
         Mockito.when(mockAddress.getPort()).thenReturn(5801);
-        Mockito.when(mockClusterService.getMasterAddress()).thenReturn(mockAddress);
+        Mockito.when(mockNodeEngine.getMasterAddress()).thenReturn(mockAddress);
+        Mockito.when(mockClusterService.getMember(mockAddress)).thenReturn(coordinatorMember);
+        Mockito.when(coordinatorMember.isLiteMember()).thenReturn(false);
 
         List<Collector.MetricFamilySamples> result = new ClusterMetricExports(mockNode).collect();
 
@@ -679,5 +714,50 @@ public class TelemetryCollectorCoordinatorGuardTest {
         int addressLabelIndex = sample.labelNames.indexOf("address");
         Assertions.assertTrue(addressLabelIndex >= 0, "metric sample must contain 'address' label");
         Assertions.assertEquals("127.0.0.1:5801", sample.labelValues.get(addressLabelIndex));
+    }
+
+    /**
+     * Simulates a separated deployment where Hazelcast mastership points to a lite worker, while
+     * the local node is the non-lite SeaTunnel coordinator chosen by active-master resolution.
+     */
+    private void stubSeparatedClusterWithLocalCoordinator() throws UnknownHostException {
+        Address workerAddress = new Address("127.0.0.1", 5801);
+        Address coordinatorAddress = new Address("127.0.0.1", 5802);
+        MemberImpl workerMember = newMember(workerAddress, true);
+        MemberImpl coordinatorMember = newMember(coordinatorAddress, false);
+        stubClusterMembership(coordinatorAddress, workerAddress, workerMember, coordinatorMember);
+    }
+
+    /**
+     * Simulates a separated deployment where the local node is still the lite worker, so telemetry
+     * collectors must not treat it as the active coordinator.
+     */
+    private void stubSeparatedClusterWithLocalWorker() throws UnknownHostException {
+        Address workerAddress = new Address("127.0.0.1", 5801);
+        Address coordinatorAddress = new Address("127.0.0.1", 5802);
+        MemberImpl workerMember = newMember(workerAddress, true);
+        MemberImpl coordinatorMember = newMember(coordinatorAddress, false);
+        stubClusterMembership(workerAddress, workerAddress, workerMember, coordinatorMember);
+    }
+
+    private void stubClusterMembership(
+            Address localAddress,
+            Address hazelcastMasterAddress,
+            MemberImpl hazelcastMasterMember,
+            MemberImpl... members)
+            throws UnknownHostException {
+        Mockito.when(mockNodeEngine.getThisAddress()).thenReturn(localAddress);
+        Mockito.when(mockNodeEngine.getMasterAddress()).thenReturn(hazelcastMasterAddress);
+        Mockito.when(mockClusterService.getMember(hazelcastMasterAddress))
+                .thenReturn(hazelcastMasterMember);
+        Mockito.when(mockClusterService.getMembers())
+                .thenReturn(new LinkedHashSet<>(Arrays.asList(members)));
+    }
+
+    private MemberImpl newMember(Address address, boolean liteMember) {
+        return new MemberImpl.Builder(address)
+                .version(MemberVersion.of(5, 1, 0))
+                .liteMember(liteMember)
+                .build();
     }
 }
