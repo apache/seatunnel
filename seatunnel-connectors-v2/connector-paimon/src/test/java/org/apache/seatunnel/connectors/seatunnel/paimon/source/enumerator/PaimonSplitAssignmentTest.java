@@ -37,12 +37,15 @@ import org.apache.paimon.table.sink.BatchTableWrite;
 import org.apache.paimon.table.sink.BatchWriteBuilder;
 import org.apache.paimon.table.source.DataSplit;
 import org.apache.paimon.table.source.ReadBuilder;
+import org.apache.paimon.table.source.Split;
+import org.apache.paimon.table.source.TableScan;
 import org.apache.paimon.types.DataTypes;
 import org.apache.paimon.utils.ManifestReadThreadPool;
 
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -53,6 +56,7 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Properties;
@@ -63,20 +67,86 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RunnableFuture;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class PaimonSplitAssignmentTest {
     @TempDir private Path directory;
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1})
+    void retryOnlyUndeliveredSplitsAfterAssignmentFailure(int failingReader) throws Exception {
+        Split first = mock(Split.class);
+        Split second = mock(Split.class);
+        TableScan scan = mock(TableScan.class);
+        when(scan.plan()).thenReturn(() -> Arrays.asList(first, second));
+        ReadBuilder builder = mock(ReadBuilder.class);
+        when(builder.newScan()).thenReturn(scan);
+
+        SourceSplitEnumerator.Context<PaimonSourceSplit> context =
+                mock(SourceSplitEnumerator.Context.class);
+        when(context.currentParallelism()).thenReturn(2);
+        when(context.registeredReaders()).thenReturn(new HashSet<>(Arrays.asList(0, 1)));
+        IllegalStateException failure = new IllegalStateException("Assignment failed");
+        AtomicBoolean failOnce = new AtomicBoolean(true);
+        List<Split> delivered = new ArrayList<>();
+        doAnswer(
+                        invocation -> {
+                            int reader = invocation.getArgument(0);
+                            List<PaimonSourceSplit> splits = invocation.getArgument(1);
+                            if (reader == failingReader && failOnce.getAndSet(false)) {
+                                throw failure;
+                            }
+                            splits.forEach(split -> delivered.add(split.getSplit()));
+                            return null;
+                        })
+                .when(context)
+                .assignSplit(anyInt(), anyList());
+
+        try (PaimonBatchSourceSplitEnumerator enumerator =
+                new PaimonBatchSourceSplitEnumerator(
+                        context,
+                        new LinkedList<>(),
+                        null,
+                        Collections.singletonMap("db.t", builder),
+                        1)) {
+            enumerator.registerReader(0);
+            enumerator.registerReader(1);
+            assertSame(failure, assertThrows(IllegalStateException.class, enumerator::run));
+            verify(context, never()).signalNoMoreSplits(anyInt());
+            assertEquals(failingReader, delivered.size());
+            List<Split> pending =
+                    enumerator.snapshotState(1L).getAssignedSplits().stream()
+                            .map(PaimonSourceSplit::getSplit)
+                            .collect(Collectors.toList());
+            assertEquals(
+                    failingReader == 0
+                            ? Arrays.asList(first, second)
+                            : Collections.singletonList(first),
+                    pending);
+
+            enumerator.run();
+            verify(scan).plan();
+            assertEquals(Arrays.asList(second, first), delivered);
+            assertEquals(0, enumerator.currentUnassignedSplitSize());
+            verify(context).signalNoMoreSplits(0);
+            verify(context).signalNoMoreSplits(1);
+        }
+    }
 
     @ParameterizedTest
     @CsvSource({"1, false", "2, false", "1, true", "2, true"})

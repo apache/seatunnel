@@ -47,7 +47,12 @@ public class PaimonBatchSourceSplitEnumerator extends AbstractSplitEnumerator {
     @Override
     public void run() throws Exception {
         synchronized (stateLock) {
-            this.processDiscoveredSplits(this.scanNextSnapshot(), null);
+            // A batch scan plans the entire snapshot. Retry or restore only the remaining splits.
+            if (pendingSplits.isEmpty()) {
+                processDiscoveredSplits(scanNextSnapshot(), null);
+            } else {
+                assignSplits();
+            }
         }
         Set<Integer> readers = context.registeredReaders();
         log.debug(

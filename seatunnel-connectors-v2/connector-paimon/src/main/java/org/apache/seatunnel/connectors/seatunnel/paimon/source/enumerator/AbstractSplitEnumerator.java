@@ -50,7 +50,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -78,6 +77,8 @@ public abstract class AbstractSplitEnumerator
     protected final Map<String, Long> nextSnapshotIds;
 
     private ExecutorService executorService;
+
+    @Nullable private RuntimeException discoveryFailure;
 
     public AbstractSplitEnumerator(
             Context<PaimonSourceSplit> context,
@@ -140,6 +141,7 @@ public abstract class AbstractSplitEnumerator
     @Override
     public void run() throws Exception {
         synchronized (stateLock) {
+            checkDiscoveryFailure();
             loadNewSplits();
         }
     }
@@ -197,6 +199,7 @@ public abstract class AbstractSplitEnumerator
     }
 
     private void assignSplitsLocked() {
+        checkDiscoveryFailure();
         Iterator<Integer> pendingReaderIterator = readersAwaitingSplit.iterator();
         while (pendingReaderIterator.hasNext()) {
             Integer pendingReader = pendingReaderIterator.next();
@@ -215,25 +218,51 @@ public abstract class AbstractSplitEnumerator
 
             if (!assignedTaskSplits.isEmpty()) {
                 log.info("Assign splits {} to reader {}", assignedTaskSplits, pendingReader);
-                try {
-                    context.assignSplit(pendingReader, assignedTaskSplits);
-                    // remove the assigned splits from pending splits
-                    assignedTaskSplits.forEach(pendingSplits::remove);
-                } catch (Exception e) {
-                    log.error(
-                            "Failed to assign splits {} to reader {}",
-                            assignedTaskSplits,
-                            pendingReader,
-                            e);
-                    pendingSplits.addAll(assignedTaskSplits);
-                }
+                context.assignSplit(pendingReader, assignedTaskSplits);
+                assignedTaskSplits.forEach(pendingSplits::remove);
             }
         }
     }
 
     protected void loadNewSplits() {
-        CompletableFuture.supplyAsync(this::scanNextSnapshot, executorService)
-                .whenComplete(this::processDiscoveredSplits);
+        executorService.execute(this::discoverSplitsAsync);
+    }
+
+    private void discoverSplitsAsync() {
+        synchronized (stateLock) {
+            if (discoveryFailure != null) {
+                return;
+            }
+            try {
+                scanAndAssignSplits();
+            } catch (Exception failure) {
+                // Zeta can also throw a checked exception while serializing a split.
+                discoveryFailure =
+                        failure instanceof RuntimeException
+                                ? (RuntimeException) failure
+                                : new SeaTunnelException(failure);
+            }
+        }
+    }
+
+    /** Report an async failure to the engine before retrying delivery. Called under stateLock. */
+    private void checkDiscoveryFailure() {
+        if (discoveryFailure != null) {
+            RuntimeException failure = discoveryFailure;
+            discoveryFailure = null;
+            throw failure;
+        }
+    }
+
+    private void scanAndAssignSplits() {
+        List<PlanWithNextSnapshotId> plans;
+        try {
+            plans = scanNextSnapshot();
+        } catch (RuntimeException e) {
+            processDiscoveredSplits(null, e);
+            return;
+        }
+        processDiscoveredSplits(plans, null);
     }
 
     /** Hash algorithm for assigning splits to readers */

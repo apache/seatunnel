@@ -76,12 +76,15 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -215,11 +218,24 @@ class PaimonRestCatalogIT {
                 mock(SourceSplitEnumerator.Context.class);
         when(enumeratorContext.registeredReaders()).thenReturn(Collections.singleton(0));
         when(enumeratorContext.currentParallelism()).thenReturn(1);
+        PaimonSourceState checkpoint;
+        try (SourceSplitEnumerator<PaimonSourceSplit, PaimonSourceState> enumerator =
+                source.createEnumerator(enumeratorContext)) {
+            IllegalStateException failure = new IllegalStateException("Assignment failed");
+            doThrow(failure).when(enumeratorContext).assignSplit(eq(0), anyList());
+            enumerator.open();
+            enumerator.registerReader(0);
+            assertSame(failure, assertThrows(IllegalStateException.class, enumerator::run));
+            verify(enumeratorContext, never()).signalNoMoreSplits(0);
+            checkpoint = enumerator.snapshotState(1L);
+            assertEquals(1, checkpoint.getAssignedSplits().size());
+        }
+
         List<SeaTunnelRow> records = new ArrayList<>();
         try (SourceReader<SeaTunnelRow, PaimonSourceSplit> reader =
                         source.createReader(readerContext);
                 SourceSplitEnumerator<PaimonSourceSplit, PaimonSourceState> enumerator =
-                        source.createEnumerator(enumeratorContext)) {
+                        source.restoreEnumerator(enumeratorContext, checkpoint)) {
             doAnswer(
                             invocation -> {
                                 reader.addSplits(invocation.getArgument(1));
