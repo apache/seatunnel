@@ -2,30 +2,40 @@
 
 > LLM transform plugin
 
+## Support Those Engines
+
+> Spark<br/>
+> Flink<br/>
+> SeaTunnel Zeta<br/>
+
 ## Description
 
 Leverage the power of a large language model (LLM) to process data by sending it to the LLM and receiving the
 generated results. Utilize the LLM's capabilities to label, clean, enrich data, perform data inference, and
-more.
+more. The transform supports multi-table configuration; see [Multi-Table Configuration](#multi-table-configuration).
 
 ## Options
 
-| name                       | type   | required                              | default value |
-|----------------------------|--------|---------------------------------------|---------------|
-| model_provider             | enum   | yes                                   |               |
-| output_data_type           | enum   | no                                    | String        |
-| strict_boolean_output  | boolean | no      | false         |
-| output_column_name         | string | no                                    | llm_output    |
-| prompt                     | string | yes                                   |               |
-| inference_columns          | list   | no                                    |               |
-| model                      | string | yes                                   |               |
-| api_key                    | string | conditional (required for OPENAI, DOUBAO, MICROSOFT) |             |
-| api_path                   | string | no                                    |               |
-| process_batch_size         | int    | no                                    | 100           |
-| custom_config              | map    | no                                    |               |
-| custom_response_parse      | string | no                                    |               |
-| custom_request_headers     | map    | no                                    |               |
-| custom_request_body        | map    | no                                    |               |
+| Name | Type | Required | Default | Description |
+|------|------|----------|---------|-------------|
+| model_provider | enum | yes | - | Model provider. Supported values are `OPENAI`, `DOUBAO`, `DEEPSEEK`, `KIMIAI`, `MICROSOFT`, `ZHIPU`, and `CUSTOM`; see the QIANFAN note below. |
+| model | string | yes | - | Model name accepted by the selected provider. |
+| prompt | string | yes | - | Prompt used to process each input row. |
+| api_key | string | conditional | - | Required by the option rule for `OPENAI`, `DOUBAO`, and `MICROSOFT`; not used by `CUSTOM`. |
+| api_path | string | no | Provider default | Provider API endpoint. `openai.api_path` is accepted as a legacy fallback. |
+| output_data_type | enum | no | `STRING` | Output type: `STRING`, `INT`, `BIGINT`, `DOUBLE`, or `BOOLEAN`. |
+| strict_boolean_output | boolean | no | `false` | Require exactly one valid non-null boolean result when `output_data_type = BOOLEAN`. |
+| output_column_name | string | no | `llm_output` | Name of the generated output column; it must not duplicate an input column. |
+| inference_columns | array&lt;String&gt; | no | all input columns | Input columns included in the model request. |
+| process_batch_size | int | no | `100` | Compatibility option only; it does not change the current one-row-per-request behavior. `inference_batch_size` is a legacy fallback. |
+| custom_config | map | conditional for `CUSTOM` | - | Custom provider configuration, including custom response parsing and request construction. |
+| custom_response_parse | string | no | - | JsonPath used to extract the model response. Only read inside `custom_config`. |
+| custom_request_headers | map | no | - | Additional request headers. Only read inside `custom_config`. |
+| custom_request_body | map | no | - | Custom request body supporting `${model}`, `${input}`, and `${prompt}`. Only read inside `custom_config`. |
+| table_match_regex | string | no | `.*` | Regex selecting upstream table paths for the transform-level rule. |
+| table_transform | array&lt;Map&gt; | no | - | Complete per-table LLM rules; see [Multi-Table Transform](transform-multi-table.md). |
+| rule_match_mode | enum | no | `FIRST_MATCH` | Whether duplicate `table_transform` paths use `FIRST_MATCH` or `ALL_MATCH`. |
+| common options | - | no | - | Transform plugin common parameters; see [Transform Plugin](common-options/common-options.md). |
 
 > Note: `process_batch_size` is accepted by the LLM transform factory for compatibility and defaults to `100`, but the LLM transform does not currently consume it: every row is sent to the model as a single-element request, so changing this option does not alter batching behavior.
 
@@ -186,6 +196,106 @@ The `custom_request_body` option supports placeholders:
 - `${input}`: Placeholder to determine input value and define request body request type based on the type of body
   value. Example: `"${input}"` -> "input"
 - `${prompt}`：Placeholder for LLM model prompts.
+
+### process_batch_size [int]
+
+The default is `100`, with `inference_batch_size` accepted as a legacy fallback. The current LLM implementation sends one row per model request and does not consume this value to group rows, so changing it does not change request batching.
+
+### table_match_regex [String]
+
+A regular expression matched against the actual upstream table path, not `plugin_output`. When a transform-level rule is configured, it applies to tables that match. The default `.*` matches every table. A `table_transform` entry takes precedence over this rule for its exact `table_path`.
+
+### table_transform [Array&lt;Map&gt;]
+
+A list of per-table rules. Every entry requires a non-blank `table_path` in the form `databaseName[.schemaName].tableName`, matched exactly. Each entry is constructed as an independent `LLMTransform`; include the provider, model, prompt, credentials, and custom settings needed by that entry rather than relying on the outer LLM block to supply them.
+
+### rule_match_mode [String]
+
+Controls duplicate exact `table_path` entries. `FIRST_MATCH` uses only the first entry; `ALL_MATCH` applies all entries in declaration order. If duplicates are present and this option is not explicitly configured, configuration validation rejects them.
+
+## Multi-Table Configuration
+
+`LLMMultiCatalogTransform` selects a `table_transform` entry before the transform-level rule. An entry therefore replaces the outer LLM configuration for that table. Other tables use the transform-level rule when it is configured and their table path matches `table_match_regex`; otherwise they pass through unchanged.
+
+The following complete example generates `test.xyz`, `test.abc`, and `test.www`. The source, transform, and Console are connected explicitly with `plugin_input` and `plugin_output`:
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  FakeSource {
+    plugin_output = "fake"
+    tables_configs = [
+      {
+        row.num = 1
+        schema = {
+          table = "test.xyz"
+          columns = [
+            { name = id, type = int }
+            { name = name, type = string }
+          ]
+        }
+      },
+      {
+        row.num = 1
+        schema = {
+          table = "test.abc"
+          columns = [
+            { name = id, type = int }
+            { name = name, type = string }
+          ]
+        }
+      },
+      {
+        row.num = 1
+        schema = {
+          table = "test.www"
+          columns = [
+            { name = id, type = int }
+            { name = name, type = string }
+          ]
+        }
+      }
+    ]
+  }
+}
+
+transform {
+  LLM {
+    plugin_input = "fake"
+    plugin_output = "llm"
+
+    model_provider = OPENAI
+    model = gpt-4o-mini
+    api_key = sk-xxx
+    prompt = "Classify the input row"
+    table_match_regex = "test.a.*"
+    inference_columns = ["name"]
+
+    table_transform = [
+      {
+        table_path = "test.xyz"
+        model_provider = OPENAI
+        model = gpt-4o-mini
+        api_key = sk-xxx
+        prompt = "Classify this table's input row"
+        inference_columns = ["name"]
+      }
+    ]
+  }
+}
+
+sink {
+  Console {
+    plugin_input = "llm"
+  }
+}
+```
+
+With these table paths, `test.xyz` uses its exact `table_transform` entry, `test.abc` uses the outer rule because it matches `test.a.*`, and `test.www` matches no rule and passes through unchanged without an `llm_output` column. Replace the placeholder API key before running the example.
 
 ### common options [string]
 
