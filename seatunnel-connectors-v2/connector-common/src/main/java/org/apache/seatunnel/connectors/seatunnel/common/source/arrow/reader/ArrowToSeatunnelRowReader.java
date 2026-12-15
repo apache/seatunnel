@@ -47,6 +47,7 @@ import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
@@ -187,6 +188,9 @@ public class ArrowToSeatunnelRowReader implements AutoCloseable {
             }
             Types.MinorType minorType = fieldVector.getMinorType();
             SeaTunnelDataType<?> seaTunnelDataType = seaTunnelDataTypes[fieldIndex];
+            if (seaTunnelDataType == null) {
+                throw new IllegalArgumentException("seaTunnelDataType cannot be null");
+            }
             SqlType sqlType = seaTunnelDataType.getSqlType();
             // The converter and the generic conversion plan of a column only depend on its
             // type, so they are resolved once per column and reused for every value.
@@ -318,9 +322,6 @@ public class ArrowToSeatunnelRowReader implements AutoCloseable {
             FieldVector fieldVector,
             SeaTunnelDataType<?> seaTunnelDataType,
             Map<String, Function> genericsConverters) {
-        if (seaTunnelDataType == null) {
-            throw new IllegalArgumentException("seaTunnelDataType cannot be null");
-        }
         if (converter == defaultConverter) {
             // no converter supports this vector type, keep the generic object read
             return defaultConverter.convert(rowIndex, fieldVector);
@@ -362,7 +363,9 @@ public class ArrowToSeatunnelRowReader implements AutoCloseable {
         }
         Map<String, Function> cached = genericsConvertersCache.get(fieldIndex);
         if (cached == null) {
-            cached = buildGenericsConverters(seaTunnelDataType);
+            // One plan instance is shared by every value of the column, so hand it out
+            // read-only to enforce the Converter contract that implementations only read it.
+            cached = Collections.unmodifiableMap(buildGenericsConverters(seaTunnelDataType));
             genericsConvertersCache.put(fieldIndex, cached);
         }
         return cached;
