@@ -18,13 +18,17 @@
 package org.apache.seatunnel.connectors.seatunnel.influxdb.source;
 
 import org.apache.seatunnel.api.common.metrics.MetricsContext;
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.event.EventListener;
 import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
+import org.apache.seatunnel.connectors.seatunnel.influxdb.config.SourceConfig;
 import org.apache.seatunnel.connectors.seatunnel.influxdb.state.InfluxDBSourceState;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -36,6 +40,70 @@ import java.util.Map;
 import java.util.Set;
 
 public class InfluxDBSourceSplitEnumeratorTest {
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1})
+    void shouldKeepUndeliveredSplitsPendingWithoutSignalingCompletion(int failedReader) {
+        Map<String, Object> options = new HashMap<>();
+        options.put("url", "http://localhost:8086");
+        options.put("database", "test");
+        options.put("sql", "select seq from readings");
+        options.put("split_column", "seq");
+        options.put("lower_bound", 1);
+        options.put("upper_bound", 8);
+        options.put("partition_num", 2);
+        SourceConfig config = SourceConfig.loadConfig(ReadonlyConfig.fromMap(options));
+        TestingContext context = new TestingContext(2);
+        context.failedReader = failedReader;
+        InfluxDBSourceSplitEnumerator enumerator =
+                new InfluxDBSourceSplitEnumerator(context, config);
+
+        Assertions.assertSame(
+                context.failure,
+                Assertions.assertThrows(IllegalStateException.class, enumerator::run));
+        Assertions.assertTrue(context.finishedReaders.isEmpty());
+        Assertions.assertEquals(failedReader, context.assignments.size());
+        InfluxDBSourceState state = enumerator.snapshotState(1L);
+        Assertions.assertFalse(state.isShouldEnumerate());
+        Assertions.assertEquals(2 - failedReader, state.getPendingSplit().size());
+        Assertions.assertEquals(1, state.getPendingSplit().get(failedReader).size());
+
+        TestingContext restored = new TestingContext(2);
+        new InfluxDBSourceSplitEnumerator(restored, state, config).run();
+        Assertions.assertEquals(state.getPendingSplit(), restored.assignments);
+        Assertions.assertEquals(restored.registeredReaders(), restored.finishedReaders);
+    }
+
+    @Test
+    void shouldPropagateAssignmentFailureOnReaderRegistration() {
+        TestingContext context = new TestingContext(1);
+        context.failedReader = 0;
+        List<InfluxDBSourceSplit> pending = buildSplits(2);
+        InfluxDBSourceState state =
+                new InfluxDBSourceState(false, Collections.singletonMap(0, pending), 2);
+        InfluxDBSourceSplitEnumerator enumerator =
+                new InfluxDBSourceSplitEnumerator(context, state, null);
+
+        Assertions.assertSame(
+                context.failure,
+                Assertions.assertThrows(
+                        IllegalStateException.class, () -> enumerator.registerReader(0)));
+        Assertions.assertEquals(pending, enumerator.snapshotState(1L).getPendingSplit().get(0));
+    }
+
+    @Test
+    void shouldPropagateAssignmentFailureWhenReturningSplits() {
+        TestingContext context = new TestingContext(1);
+        context.failedReader = 0;
+        InfluxDBSourceSplitEnumerator enumerator = new InfluxDBSourceSplitEnumerator(context, null);
+        List<InfluxDBSourceSplit> returned = buildSplits(2);
+
+        Assertions.assertSame(
+                context.failure,
+                Assertions.assertThrows(
+                        IllegalStateException.class, () -> enumerator.addSplitsBack(returned, 0)));
+        Assertions.assertEquals(returned, enumerator.snapshotState(1L).getPendingSplit().get(0));
+    }
 
     @Test
     public void shouldBalanceSplitsEvenlyAcrossReaders() throws Exception {
@@ -111,6 +179,10 @@ public class InfluxDBSourceSplitEnumeratorTest {
         private final int parallelism;
         private final Set<Integer> readers;
         private final Map<Integer, List<InfluxDBSourceSplit>> assignments = new HashMap<>();
+        private final Set<Integer> finishedReaders = new LinkedHashSet<>();
+        private final IllegalStateException failure =
+                new IllegalStateException("Split delivery failed");
+        private int failedReader = -1;
 
         private TestingContext(int parallelism) {
             this.parallelism = parallelism;
@@ -132,11 +204,16 @@ public class InfluxDBSourceSplitEnumeratorTest {
 
         @Override
         public void assignSplit(int subtaskId, List<InfluxDBSourceSplit> splits) {
+            if (subtaskId == failedReader) {
+                throw failure;
+            }
             assignments.computeIfAbsent(subtaskId, ignored -> new ArrayList<>()).addAll(splits);
         }
 
         @Override
-        public void signalNoMoreSplits(int subtask) {}
+        public void signalNoMoreSplits(int subtask) {
+            finishedReaders.add(subtask);
+        }
 
         @Override
         public void sendEventToSourceReader(int subtaskId, SourceEvent event) {}

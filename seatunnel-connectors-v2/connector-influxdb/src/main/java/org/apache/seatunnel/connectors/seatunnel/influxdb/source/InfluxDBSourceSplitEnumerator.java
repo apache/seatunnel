@@ -90,10 +90,10 @@ public class InfluxDBSourceSplitEnumerator
                 addPendingSplit(newSplits);
                 shouldEnumerate = false;
             }
-
-            assignSplit(readers);
         }
 
+        // Restored splits may still need delivery even when enumeration is complete.
+        assignSplit(readers);
         log.debug(
                 "No more splits to assign." + " Sending NoMoreSplitsEvent to reader {}.", readers);
         readers.forEach(context::signalNoMoreSplits);
@@ -283,6 +283,7 @@ public class InfluxDBSourceSplitEnumerator
                             reader,
                             e);
                     pendingSplit.put(reader, assignmentForReader);
+                    throw e;
                 }
             }
         }

@@ -16,6 +16,9 @@ import ChangeLog from '../changelog/connector-influxdb.md';
 让多个并行任务分别读取不同范围的数据。
 使用 `tables_configs` 可以在一个 source 中读取多个查询、数据库以及不同的输出 schema。
 
+如果分片分配失败，数据源会保留待分配的分片，在发送读取结束通知前将异常上报给引擎。
+引擎会根据重试策略决定重试或将作业标记为失败。
+
 ## 关键特性
 
 - [x] [批处理](../../introduction/concepts/connector-v2-features.md)
