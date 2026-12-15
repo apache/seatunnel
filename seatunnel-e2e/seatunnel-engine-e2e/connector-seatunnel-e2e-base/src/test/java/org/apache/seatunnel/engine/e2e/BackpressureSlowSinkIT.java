@@ -29,8 +29,10 @@ import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
@@ -347,6 +349,11 @@ public class BackpressureSlowSinkIT {
                     Assertions.assertThrows(
                             CancellationException.class,
                             () -> output.received(new Record<>("late")));
+                    CheckpointBarrier barrier =
+                            new CheckpointBarrier(1L, 0L, CheckpointType.CHECKPOINT_TYPE);
+                    Assertions.assertThrows(
+                            CancellationException.class,
+                            () -> output.received(new Record<>(barrier)));
                 });
     }
 

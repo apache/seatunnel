@@ -25,7 +25,6 @@ import org.apache.seatunnel.api.transform.Collector;
 import org.apache.seatunnel.common.utils.function.ConsumerWithException;
 import org.apache.seatunnel.common.utils.function.FunctionWithException;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
-import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
 import org.apache.seatunnel.engine.server.trace.StainTraceStage;
 import org.apache.seatunnel.engine.server.trace.StainTraceUtils;
@@ -34,7 +33,6 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.CancellationException;
 import java.util.concurrent.TimeUnit;
 
 /** Blocking-queue implementation that records queue-stage stain trace entries on buffered rows. */
@@ -84,18 +82,10 @@ public class IntermediateBlockingQueue extends AbstractIntermediateQueue<Blockin
 
     @Override
     public void received(Record<?> record) {
-        SeaTunnelTask task = getRunningTask();
-        // A previous blocking operation may have cleared the worker's interrupt flag.
-        // Once cancelled, the downstream task may no longer drain this queue.
-        if (task != null
-                && task.isCancellationRequested()
-                && !(record.getData() instanceof Signal)) {
-            throw new CancellationException(
-                    "Cannot enqueue for cancelled task " + task.getTaskID());
-        }
         boolean result;
         try {
-            boolean metricsEnabled = task != null && task.isObservabilityEnabled();
+            boolean metricsEnabled =
+                    getRunningTask() != null && getRunningTask().isObservabilityEnabled();
             if (record.getData() instanceof Signal) {
                 result = handleSignalRecord(record, getIntermediateQueue()::offer);
             } else {

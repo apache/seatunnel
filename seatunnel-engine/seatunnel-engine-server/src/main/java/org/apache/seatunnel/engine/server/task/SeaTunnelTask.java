@@ -126,7 +126,7 @@ public abstract class SeaTunnelTask extends AbstractTask {
     // init() may still be filling it on the task thread.
     protected volatile List<FlowLifeCycle> allCycles;
 
-    // Visible to both the task thread and the engine's asynchronous resource cleanup.
+    // init() replays cancellation if the request arrived while it was building allCycles.
     private volatile boolean cancelRequested;
 
     protected List<OneInputFlowLifeCycle<Record<?>>> outputs;
@@ -419,6 +419,11 @@ public abstract class SeaTunnelTask extends AbstractTask {
         cancelRequested = true;
     }
 
+    /**
+     * Returns whether cancellation was requested. The engine sets this volatile flag before
+     * interrupting the worker so queue writers can observe cancellation even after a reader clears
+     * the interrupt status.
+     */
     public boolean isCancellationRequested() {
         return cancelRequested;
     }

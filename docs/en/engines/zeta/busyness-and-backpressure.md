@@ -165,7 +165,9 @@ bp_ratio = emit_blocked_ns / (bucket_ns * subtask_count)
 
 ## Cancelling a backpressured task group
 
-While a task group is running, a producer waits for space in a full blocking queue and resumes when the consumer drains it. When Zeta cancels the group, it interrupts blocked workers. If a reader handles the interrupt and tries to emit another record, the queue rejects that write with `CancellationException` so the reader can exit even if the consumer has already stopped. This behavior also applies when real-time metrics are disabled.
+During normal operation, a producer waits for space in a full queue and resumes when the consumer drains it. When Zeta cancels a task group, it marks the tasks as cancelled before interrupting their workers. If a reader handles the interrupt and emits another record, Zeta rejects the new write with `CancellationException` before it can block. This applies to both `blockingqueue` and `disruptor`, even when real-time metrics are disabled.
+
+Zeta also rejects new checkpoint barriers after cancellation because they can block on a full queue. The in-flight checkpoint is aborted during cancellation. Flush signals still use a non-blocking offer.
 
 ## Locate a Bottleneck
 
