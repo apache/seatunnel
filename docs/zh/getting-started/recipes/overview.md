@@ -23,6 +23,7 @@ slug: /getting-started/recipes
 | 从 MySQL CDC 数据实时同步到 Doris | [MySQL CDC 到 Doris](./mysql-cdc-to-doris.md) |
 | 从 File 文件数据同步到 StarRocks| [文件到 StarRocks](./file-to-starrocks.md) |
 | CDC 实时多表数据同步 | [多表 CDC](./multi-table-cdc.md) |
+| 将文档和数据库记录处理为 RAG 所需的向量并写入向量数据库 | [RAG Ready 数据处理](../../introduction/rag-data-processing.md) |
 
 ## 阅读示例时建议这样看
 

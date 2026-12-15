@@ -23,6 +23,7 @@ The recipes in this section include concrete prerequisites, complete configurati
 | CDC from MySQL into Doris | [MySQL CDC to Doris](./mysql-cdc-to-doris.md) |
 | File-based loading into StarRocks | [File to StarRocks](./file-to-starrocks.md) |
 | Multi-table CDC orchestration | [Multi-Table CDC](./multi-table-cdc.md) |
+| Generate embeddings from documents and database rows for RAG and write them to a vector database | [RAG-Ready Data Processing](../../introduction/rag-data-processing.md) |
 
 ## How To Read A Recipe
 
