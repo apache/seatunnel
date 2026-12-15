@@ -52,7 +52,7 @@ Read data from hdfs file system.
 
 | Name                       | Type    | Required | Default                     | Description                                                                                                                                                                                                                                                                                                                                   |
 |----------------------------|---------|----------|-----------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| path                       | string  | yes      | -                           | The source file path.                                                                                                                                                                                                                                                                                                                         |
+| path                       | string  | conditionally yes | -                  | The source file path. Required for single-table mode; `path` and `tables_configs` are mutually exclusive, so it must not be set when `tables_configs` is used.                                                                                                                                                                                 |
 | tables_configs             | list    | no       | -                           | Configure multiple HDFS source tables in one source block. Each item has the same options as a single-table `HdfsFile` source, and can set its downstream table name through `schema.table`.                                                                                                                                                  |
 | file_format_type           | string  | conditionally yes | -                  | Required for single-table mode. We supported as the following file types:`text` `csv` `parquet` `orc` `json` `excel` `xml` `binary` `markdown` `pdf`.Please note that, The final file name will end with the file_format's suffix, the suffix of the text file is `txt`.                                                                                                            |
 | fs.defaultFS               | string  | yes      | -                           | The hadoop cluster address that start with `hdfs://`, for example: `hdfs://hadoopcluster`                                                                                                                                                                                                                                                     |
@@ -81,7 +81,7 @@ Read data from hdfs file system.
 | filename_extension         | string  | no       | -                           | Filter filename extension, which used for filtering files with specific extension. Example: `csv` `.txt` `json` `.xml`.                                                                                                                                                                                                                       |
 | compress_codec             | string  | no       | none                        | The compress codec of files                                                                                                                                                                                                                                                                                                                   |
 | archive_compress_codec     | string  | no       | none                        | Which archive compress codec the files used. Supported: `none` `zip` `tar` `tar.gz` `gz`. |
-| encoding                   | string  | no       | UTF-8                       |                                                                                                                                                                                                                                                                                                                                               |
+| encoding                   | string  | no       | UTF-8                       | Only used when `file_format_type` is `json`, `text`, `csv`, or `xml`.                                                                                                                                                                                                                                                                        |
 | null_format                | string  | no       | -                           | Used when `file_format_type` is `text` or `csv`. Defines which field value represents null. For CSV with a configured `schema.columns[].defaultValue`, a matching `null_format` value or a column absent from the file header uses that default. An empty CSV field still produces null unless it matches `null_format`; columns without a default keep their existing behavior. CSV defaults are converted to the column type when the reader is created. A default that cannot be converted fails the job even if no field needs it. DATE and TIMESTAMP defaults may use a different supported format from the file data. e.g. `\N` |
 | excel_use_header_line      | boolean | no       | false                       | Use the first Excel row as column headers for name-based mapping. Only used when file_format_type is `excel`.                                                                                                                                                                                                                                 |
 | markdown_rag_metadata_enabled | boolean | no    | false                       | Whether to append RAG-oriented metadata columns when reading markdown files. Only valid when file_format_type is `markdown`.                                                                                                                                                                                                                  |
@@ -278,10 +278,10 @@ The compress codec of archive files and the details that supported as the follow
 
 | archive_compress_codec | file_format        | archive_compress_suffix |
 |------------------------|--------------------|-------------------------|
-| ZIP                    | txt,json,excel,xml | .zip                    |
-| TAR                    | txt,json,excel,xml | .tar                    |
-| TAR_GZ                 | txt,json,excel,xml | .tar.gz                 |
-| GZ                     | txt,json,excel,xml | .gz                     |
+| ZIP                    | txt,json,csv,excel,xml | .zip                    |
+| TAR                    | txt,json,csv,excel,xml | .tar                    |
+| TAR_GZ                 | txt,json,csv,excel,xml | .tar.gz                 |
+| GZ                     | txt,json,csv,excel,xml | .gz                     |
 | NONE                   | all                | .*                      |
 
 Note: gz compressed excel file needs to compress the original file or specify the file suffix, such as e2e.xls ->e2e_test.xls.gz
@@ -435,7 +435,7 @@ A single character that allows the quote or other special characters to appear i
 
 ### schema [config]
 
-Required when the file format type is `text`, `json`, `excel`, `xml`, or `csv` (or other formats whose schema cannot be read from metadata).
+Required when the file format type is `json`, `excel`, or `xml` (or other formats whose schema cannot be read from metadata). Optional for `text` and `csv`; when omitted, each input line is read into a single `content` field of type string, and `read_columns` is not supported.
 
 The schema information of upstream data. For more details, please refer to [Schema Feature](../../introduction/concepts/schema-feature.md).
 

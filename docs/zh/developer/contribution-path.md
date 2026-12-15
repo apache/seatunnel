@@ -70,7 +70,7 @@ title: 贡献路径
 
 - [贡献 Transform-V2 插件](./contribute-transform-v2-guide.md)
 - [Transform 插件体系](../architecture/transform-plugin-system.md)
-- [Transforms 目录](../transforms)
+- [Transforms 目录](../transforms/overview.md)
 
 ### 性能贡献
 
