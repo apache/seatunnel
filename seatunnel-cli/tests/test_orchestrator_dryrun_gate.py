@@ -24,10 +24,14 @@ the config could not stop it being delivered, and `_run_fix` was never given
 an engine error to work from -- it only ever saw the validator's text.
 """
 
+import os
+import shutil
+import stat
+import tempfile
 import unittest
 from unittest import mock
 
-from seatunnel_cli.agents import Orchestrator, _engine_rejection
+from seatunnel_cli.agents import Orchestrator, _engine_rejection, dry_run_config
 
 
 CONFIG_A = """env {
@@ -281,6 +285,79 @@ class UnvalidatedConfigReachesTheTerminalTest(unittest.TestCase):
         )
 
         self.assertIn("cannot read path [/opt/seatunnel/conf]", out)
+
+
+class LauncherFailureIsNotAnEngineVerdictTest(unittest.TestCase):
+    """Only the engine may produce a `FAIL:`, because `FAIL:` triggers a rewrite.
+
+    `seatunnel.sh` is `#!/bin/bash` and uses bash arrays (`args=("$@")`,
+    `"${args[@]}"`). It was invoked as `["sh", sh_path, ...]`, so wherever
+    /bin/sh is not bash -- dash on Debian and Ubuntu -- the shell aborted with
+    `Syntax error: "(" unexpected` and exit code 2 before the engine read the
+    config. Every non-zero exit was mapped to `FAIL: <stderr>`, so that shell
+    error became an engine rejection and sent a perfectly valid config into the
+    repair loop. These tests run a real script through the real subprocess call
+    rather than a pre-built verdict, which is what the mocked fixtures above
+    cannot catch.
+    """
+
+    def _launcher(self, body: str) -> str:
+        directory = tempfile.mkdtemp(prefix="st_launcher_")
+        self.addCleanup(shutil.rmtree, directory, True)
+        path = os.path.join(directory, "seatunnel.sh")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(body)
+        os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC)
+        return path
+
+    def _run(self, launcher_path):
+        with mock.patch("seatunnel_cli.agents._find_seatunnel_sh",
+                        return_value=launcher_path), \
+             mock.patch("seatunnel_cli.agents.validate_hocon", return_value="VALID"):
+            return dry_run_config(CONFIG_A)
+
+    def test_a_bash_array_launcher_is_not_reported_as_a_rejection(self):
+        # Exactly the shape of seatunnel.sh line 50 and line 184.
+        path = self._launcher(
+            '#!/bin/bash\nargs=("$@")\necho "checked ${args[@]}"\nexit 0\n'
+        )
+
+        result = self._run(path)
+
+        self.assertEqual(result["phase2_check"], "PASS")
+        self.assertIsNone(_engine_rejection(result))
+
+    def test_a_shell_syntax_error_is_reported_as_could_not_run(self):
+        path = self._launcher("#!/bin/bash\nthis is ( not valid shell\n")
+
+        result = self._run(path)
+
+        self.assertTrue(
+            result["phase2_check"].startswith("ERROR:"),
+            result["phase2_check"],
+        )
+        # The decisive part: a broken install must not consume repair budget.
+        self.assertIsNone(_engine_rejection(result))
+
+    def test_a_launcher_that_cannot_be_found_is_not_a_rejection(self):
+        result = self._run("/nonexistent/path/to/seatunnel.sh")
+
+        self.assertIsNone(_engine_rejection(result))
+
+    def test_a_real_engine_rejection_is_still_a_rejection(self):
+        # Exit code 1 with engine output on stderr is the engine's own verdict,
+        # and must still reach the repair loop.
+        path = self._launcher(
+            '#!/bin/bash\n'
+            'echo "ConfigRuntimeException: option [url] is required" >&2\n'
+            'exit 1\n'
+        )
+
+        result = self._run(path)
+
+        self.assertTrue(result["phase2_check"].startswith("FAIL:"))
+        self.assertIsNotNone(_engine_rejection(result))
+        self.assertIn("option [url] is required", _engine_rejection(result))
 
 
 if __name__ == "__main__":

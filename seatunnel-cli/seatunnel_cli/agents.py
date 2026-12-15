@@ -31,6 +31,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -659,6 +660,13 @@ def validate_hocon(config_str: str) -> str:
 
 # ─── Dry-run validation ───
 
+# Exit codes that mean the shell never ran the launcher, so the engine cannot
+# have evaluated the config: 2 is a shell syntax error, 126 is "found but not
+# executable" and 127 is "not found". None of these can be an engine verdict,
+# and the engine's own starter reports a rejected config as 1.
+_LAUNCHER_STARTUP_EXIT_CODES = frozenset({2, 126, 127})
+
+
 def _find_seatunnel_sh() -> str | None:
     """Locate seatunnel.sh script."""
     from . import get_seatunnel_home
@@ -735,7 +743,21 @@ def dry_run_config(config_str: str) -> dict:
                 tmp.write(config_str)
                 tmp_path = tmp.name
 
-            cmd = ["sh", sh_path, "--check", "--config", tmp_path]
+            # seatunnel.sh is `#!/bin/bash` and uses bash arrays (`args=("$@")`,
+            # `"${args[@]}"`) plus `[[ ]]`. Running it through `sh` breaks it
+            # wherever /bin/sh is not bash -- on Debian and Ubuntu that is dash,
+            # which aborts with `Syntax error: "(" unexpected` and exit code 2
+            # before the engine has read the config at all. Honour the script's
+            # own interpreter instead.
+            interpreter = shutil.which("bash")
+            if interpreter is None:
+                # No verdict is better than a wrong one: without bash the check
+                # cannot run, and reporting a rejection here would send a config
+                # the engine never saw into the repair loop.
+                result["phase2_check"] = "ERROR: bash is required to run seatunnel.sh"
+                return result
+
+            cmd = [interpreter, sh_path, "--check", "--config", tmp_path]
             proc = subprocess.run(
                 cmd,
                 capture_output=True,
@@ -743,10 +765,19 @@ def dry_run_config(config_str: str) -> dict:
                 timeout=30,
             )
 
+            stderr = proc.stderr.strip() or proc.stdout.strip()
             if proc.returncode == 0:
                 result["phase2_check"] = "PASS"
+            elif proc.returncode in _LAUNCHER_STARTUP_EXIT_CODES:
+                # The shell could not run the launcher (2 syntax error, 126 not
+                # executable, 127 not found), so the engine never evaluated the
+                # config. Only an engine verdict may be reported as FAIL:
+                # `_engine_rejection` routes that into a rewrite, and rewriting a
+                # config the engine never saw is the wrong answer to a broken
+                # install.
+                result["phase2_check"] = f"ERROR: could not run {sh_path}: {stderr[-500:]}"
+                return result
             else:
-                stderr = proc.stderr.strip() or proc.stdout.strip()
                 result["phase2_check"] = f"FAIL: {stderr[-500:]}"
                 result["summary"] = (
                     f"Dry-run FAILED (engine --check)\n"
