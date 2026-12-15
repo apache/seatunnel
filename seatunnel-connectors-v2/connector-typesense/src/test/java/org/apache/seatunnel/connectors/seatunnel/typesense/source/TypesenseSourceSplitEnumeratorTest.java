@@ -112,7 +112,7 @@ class TypesenseSourceSplitEnumeratorTest {
 
         enumerator.run();
 
-        Assertions.assertEquals(List.of(pending), context.getAssignedSplits(0));
+        assertSplits(List.of(pending), context.getAssignedSplits(0));
         Assertions.assertEquals(0, enumerator.currentUnassignedSplitSize());
         Assertions.assertEquals(List.of(0), context.completedReaders);
     }
@@ -134,7 +134,8 @@ class TypesenseSourceSplitEnumeratorTest {
         Assertions.assertEquals(List.of(first), context.getAssignedSplits(0));
         Assertions.assertTrue(context.completedReaders.isEmpty());
         TypesenseSourceState snapshot = enumerator.snapshotState(1L);
-        Assertions.assertEquals(Map.of(1, remaining), snapshot.getPendingSplit());
+        Assertions.assertEquals(Set.of(1), snapshot.getPendingSplit().keySet());
+        assertSplits(remaining, snapshot.getPendingSplit().get(1));
 
         TypesenseSource source =
                 new TypesenseSource(
@@ -144,7 +145,7 @@ class TypesenseSourceSplitEnumeratorTest {
         restored.run();
 
         Assertions.assertEquals(List.of(first), context.getAssignedSplits(0));
-        Assertions.assertEquals(remaining, context.getAssignedSplits(1));
+        assertSplits(remaining, context.getAssignedSplits(1));
         Assertions.assertEquals(0, restored.currentUnassignedSplitSize());
         Assertions.assertEquals(List.of(0, 1), context.completedReaders);
     }
@@ -167,6 +168,7 @@ class TypesenseSourceSplitEnumeratorTest {
         Assertions.assertEquals(2, context.getAssignedSplits(0).size());
         Assertions.assertEquals(0, enumerator.currentUnassignedSplitSize());
 
+        context.getAssignedSplits(0).get(0).getSourceCollectionInfo().setOffset(10);
         byte[] bytes = source.getEnumeratorStateSerializer().serialize(snapshot);
         TestingEnumeratorContext restoredContext = new TestingEnumeratorContext(1, Set.of(0));
         SourceSplitEnumerator<TypesenseSourceSplit, TypesenseSourceState> restored =
@@ -177,6 +179,9 @@ class TypesenseSourceSplitEnumeratorTest {
 
         Assertions.assertEquals(1, restoredContext.getAssignedSplits(0).size());
         Assertions.assertEquals("books", restoredContext.getAssignedSplits(0).get(0).splitId());
+        Assertions.assertEquals(
+                0,
+                restoredContext.getAssignedSplits(0).get(0).getSourceCollectionInfo().getOffset());
         Assertions.assertEquals(List.of(0), restoredContext.completedReaders);
     }
 
@@ -208,6 +213,16 @@ class TypesenseSourceSplitEnumeratorTest {
         withReturnedSplit.addSplitsBack(context.getAssignedSplits(0), 0);
         withReturnedSplit.run();
         Assertions.assertEquals(context.getAssignedSplits(0), withReaderState.getAssignedSplits(0));
+
+        // The old live map could gain a split after the enumeration flag was captured.
+        TypesenseSourceState staleFlag =
+                new TypesenseSourceState(true, Map.of(0, context.getAssignedSplits(0)));
+        TestingEnumeratorContext withPending = new TestingEnumeratorContext(1, Set.of(0));
+        SourceSplitEnumerator<TypesenseSourceSplit, TypesenseSourceState> pending =
+                source.restoreEnumerator(withPending, staleFlag);
+        pending.registerReader(0);
+        pending.run();
+        Assertions.assertEquals(1, withPending.getAssignedSplits(0).size());
 
         TypesenseSourceState completed = restored.snapshotState(2L);
         TestingEnumeratorContext next = new TestingEnumeratorContext(1, Set.of(0));
@@ -264,8 +279,7 @@ class TypesenseSourceSplitEnumeratorTest {
                 Assertions.assertThrows(
                         RuntimeException.class, () -> enumerator.registerReader(0)));
         Assertions.assertTrue(context.completedReaders.isEmpty());
-        Assertions.assertEquals(
-                Map.of(0, List.of(split)), enumerator.snapshotState(1L).getPendingSplit());
+        assertSplits(List.of(split), enumerator.snapshotState(1L).getPendingSplit().get(0));
 
         enumerator.registerReader(0);
         enumerator.run();
@@ -288,8 +302,9 @@ class TypesenseSourceSplitEnumeratorTest {
         enumerator.addSplitsBack(returned, 1);
 
         Assertions.assertTrue(context.getAssignedSplits(1).isEmpty());
-        Assertions.assertEquals(
-                Map.of(0, pending, 1, returned), enumerator.snapshotState(1L).getPendingSplit());
+        TypesenseSourceState snapshot = enumerator.snapshotState(1L);
+        assertSplits(pending, snapshot.getPendingSplit().get(0));
+        assertSplits(returned, snapshot.getPendingSplit().get(1));
         readers.add(1);
         enumerator.registerReader(1);
         Assertions.assertEquals(returned, context.getAssignedSplits(1));
@@ -314,8 +329,7 @@ class TypesenseSourceSplitEnumeratorTest {
                 Assertions.assertThrows(
                         RuntimeException.class, () -> enumerator.addSplitsBack(returned, 1)));
         Assertions.assertTrue(context.completedReaders.isEmpty());
-        Assertions.assertEquals(
-                Map.of(1, returned), enumerator.snapshotState(1L).getPendingSplit());
+        assertSplits(returned, enumerator.snapshotState(1L).getPendingSplit().get(1));
 
         enumerator.run();
 
@@ -323,6 +337,17 @@ class TypesenseSourceSplitEnumeratorTest {
         Assertions.assertEquals(0, enumerator.currentUnassignedSplitSize());
         Assertions.assertEquals(2, context.completedReaders.size());
         Assertions.assertTrue(context.completedReaders.containsAll(context.registeredReaders()));
+    }
+
+    private static void assertSplits(
+            List<TypesenseSourceSplit> expected, List<TypesenseSourceSplit> actual) {
+        Assertions.assertEquals(expected.size(), actual.size());
+        for (int i = 0; i < expected.size(); i++) {
+            Assertions.assertEquals(expected.get(i).splitId(), actual.get(i).splitId());
+            Assertions.assertEquals(
+                    expected.get(i).getSourceCollectionInfo(),
+                    actual.get(i).getSourceCollectionInfo());
+        }
     }
 
     private static TypesenseSourceSplit newSplit(String splitId) {

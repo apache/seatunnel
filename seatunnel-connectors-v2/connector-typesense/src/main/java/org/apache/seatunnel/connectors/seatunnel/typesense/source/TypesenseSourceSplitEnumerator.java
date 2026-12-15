@@ -65,8 +65,9 @@ public class TypesenseSourceSplitEnumerator
         this.pendingSplit = new HashMap<>();
         this.shouldEnumerate = sourceState == null;
         if (sourceState != null) {
-            this.shouldEnumerate = sourceState.isShouldEnumerate();
             sourceState.getPendingSplit().forEach(this::addPendingSplitForReader);
+            // Legacy snapshots could capture the flag before the live pending map was populated.
+            this.shouldEnumerate = sourceState.isShouldEnumerate() && pendingSplit.isEmpty();
             this.assignCount = sourceState.getAssignCount();
         }
     }
@@ -99,7 +100,7 @@ public class TypesenseSourceSplitEnumerator
                 .forEach(
                         split -> {
                             int ownerReader = getSplitOwner(assignCount++, readerCount);
-                            log.info("Assigning {} to {} reader.", split, ownerReader);
+                            log.info("Assigning {} to {} reader.", split.splitId(), ownerReader);
                             pendingSplit
                                     .computeIfAbsent(ownerReader, r -> new ArrayList<>())
                                     .add(split);
@@ -114,10 +115,22 @@ public class TypesenseSourceSplitEnumerator
     private void assignSplit(int reader) {
         List<TypesenseSourceSplit> splits = pendingSplit.get(reader);
         if (splits != null && !splits.isEmpty()) {
-            log.info("Assign splits {} to reader {}", splits, reader);
-            context.assignSplit(reader, splits);
+            try {
+                context.assignSplit(reader, splits);
+            } catch (RuntimeException failure) {
+                log.error(
+                        "Failed to assign Typesense splits {} to reader {}",
+                        splitIds(splits),
+                        reader,
+                        failure);
+                throw failure;
+            }
             pendingSplit.remove(reader);
         }
+    }
+
+    private static Set<String> splitIds(List<TypesenseSourceSplit> splits) {
+        return splits.stream().map(TypesenseSourceSplit::splitId).collect(Collectors.toSet());
     }
 
     private static int getSplitOwner(int assignCount, int numReaders) {
@@ -152,8 +165,7 @@ public class TypesenseSourceSplitEnumerator
             shouldEnumerate = false;
             // Reader barriers are asynchronous. Prefer the reader's offset if both sides
             // checkpointed the same split during a handoff.
-            Set<String> returnedIds =
-                    splits.stream().map(TypesenseSourceSplit::splitId).collect(Collectors.toSet());
+            Set<String> returnedIds = splitIds(splits);
             pendingSplit
                     .values()
                     .forEach(list -> list.removeIf(split -> returnedIds.contains(split.splitId())));
@@ -165,7 +177,7 @@ public class TypesenseSourceSplitEnumerator
                 log.warn(
                         "Reader {} is not registered. Pending splits {} are not assigned.",
                         subtaskId,
-                        splits);
+                        returnedIds);
             }
         }
     }
@@ -196,9 +208,28 @@ public class TypesenseSourceSplitEnumerator
     public TypesenseSourceState snapshotState(long checkpointId) throws Exception {
         synchronized (context) {
             Map<Integer, List<TypesenseSourceSplit>> snapshot = new HashMap<>();
-            pendingSplit.forEach((reader, splits) -> snapshot.put(reader, new ArrayList<>(splits)));
+            pendingSplit.forEach(
+                    (reader, splits) ->
+                            snapshot.put(
+                                    reader,
+                                    splits.stream()
+                                            .map(TypesenseSourceSplitEnumerator::copySplit)
+                                            .collect(Collectors.toList())));
             return new TypesenseSourceState(shouldEnumerate, snapshot, assignCount);
         }
+    }
+
+    // In-process readers can advance the offset before the checkpoint is serialized.
+    private static TypesenseSourceSplit copySplit(TypesenseSourceSplit split) {
+        SourceCollectionInfo info = split.getSourceCollectionInfo();
+        return new TypesenseSourceSplit(
+                split.splitId(),
+                new SourceCollectionInfo(
+                        info.getCollection(),
+                        info.getQuery(),
+                        info.getFound(),
+                        info.getOffset(),
+                        info.getQueryBatchSize()));
     }
 
     @Override
