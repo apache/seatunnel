@@ -90,11 +90,27 @@ public final class SegmentedHdfsWriter extends HdfsWriter {
                     e.addSuppressed(closeFailure);
                 }
             }
+            if (writtenBytes == 0) {
+                removeUnacknowledged(failed, e);
+            }
             throw new IOException("Cannot append IMap WAL segment " + failed, e);
         }
         writtenBytes += bytes.length + WALDataUtils.WAL_DATA_METADATA_LENGTH;
         if (writtenBytes >= segmentSize) {
             seal();
+        }
+    }
+
+    /**
+     * Removes a segment that failed before any write to it succeeded. It holds no acknowledged
+     * record, and keeping it would leave one file for every write the storage rejects. Removal is
+     * best effort: a segment that cannot be removed is replayed like any other failed segment.
+     */
+    private void removeUnacknowledged(Path segment, IOException failure) {
+        try {
+            fs.delete(segment, false);
+        } catch (IOException | RuntimeException removalFailure) {
+            failure.addSuppressed(removalFailure);
         }
     }
 

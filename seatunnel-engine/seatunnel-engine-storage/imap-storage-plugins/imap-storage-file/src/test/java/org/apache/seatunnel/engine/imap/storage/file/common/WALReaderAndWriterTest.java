@@ -500,7 +500,7 @@ public class WALReaderAndWriterTest {
     void shouldQuarantineASegmentAfterSyncFailureAndResumeWrites() throws IOException {
         Path scope = new Path(PARENT_PATH, "failed-sync/region");
         RegionCompactionPlanner planner = new RegionCompactionPlanner(scope);
-        AtomicBoolean failSync = new AtomicBoolean(true);
+        AtomicBoolean failSync = new AtomicBoolean();
         IOException syncFailure = new IOException("injected sync failure");
         FileSystem failingFileSystem =
                 new FilterFileSystem(FS) {
@@ -517,9 +517,15 @@ public class WALReaderAndWriterTest {
                         };
                     }
                 };
+        IMapFileData kept = mutation("kept", "value", 5, false);
+        // One byte more than the first record: the failing write goes to the segment that already
+        // holds an acknowledged record, and the longer record after it seals a segment of its own.
+        long segmentSize = wrapped(kept).length + 1;
 
-        try (SegmentedHdfsWriter writer = new SegmentedHdfsWriter(1, planner)) {
+        try (SegmentedHdfsWriter writer = new SegmentedHdfsWriter(segmentSize, planner)) {
             writer.initialize(failingFileSystem, scope, SERIALIZER);
+            writer.write(kept);
+            failSync.set(true);
             IOException failure =
                     Assertions.assertThrows(
                             IOException.class,
@@ -527,13 +533,72 @@ public class WALReaderAndWriterTest {
             Assertions.assertSame(syncFailure, failure.getCause());
             writer.write(mutation("following", "value", 20, false));
             Assertions.assertFalse(planner.plan().isPresent());
+            Assertions.assertTrue(
+                    FS.exists(new Path(scope, "segment-00000000000000000001-wal.txt")),
+                    "a failed segment that holds an acknowledged record must stay for replay");
         }
 
         // A failed sync is not acknowledged. Its partial/durable outcome is not assumed, but it
-        // must not prevent a later successful mutation from being recovered.
+        // must not prevent the mutations acknowledged before and after it from being recovered.
         WALReader reader = new WALReader(FS, FileConfiguration.HDFS, SERIALIZER);
-        Assertions.assertEquals(
-                "value", reader.loadAllData(scope, Collections.emptySet()).get("following"));
+        Map<Object, Object> replayed = reader.loadAllData(scope, Collections.emptySet());
+        Assertions.assertEquals("value", replayed.get("kept"));
+        Assertions.assertEquals("value", replayed.get("following"));
+    }
+
+    @Test
+    void shouldRemoveSegmentsThatFailBeforeAnyWriteSucceeds() throws IOException {
+        Path scope = new Path(PARENT_PATH, "rejected-writes/region");
+        RegionCompactionPlanner planner = new RegionCompactionPlanner(scope);
+        AtomicBoolean failSync = new AtomicBoolean();
+        FileSystem failingFileSystem =
+                new FilterFileSystem(FS) {
+                    @Override
+                    public FSDataOutputStream create(Path path) throws IOException {
+                        return new FSDataOutputStream(super.create(path), null) {
+                            @Override
+                            public void hsync() throws IOException {
+                                if (failSync.get()) {
+                                    throw new IOException("injected sync failure");
+                                }
+                                super.hsync();
+                            }
+                        };
+                    }
+                };
+
+        try (SegmentedHdfsWriter writer = new SegmentedHdfsWriter(1024 * 1024, planner)) {
+            writer.initialize(failingFileSystem, scope, SERIALIZER);
+            writer.write(mutation("before", "value", 10, false));
+            failSync.set(true);
+            for (int attempt = 0; attempt < 5; attempt++) {
+                IMapFileData rejected =
+                        mutation("rejected-" + attempt, "value", 20 + attempt, false);
+                Assertions.assertThrows(IOException.class, () -> writer.write(rejected));
+            }
+            // The first rejected write hit the segment that holds an acknowledged record, which
+            // stays. Each later one opened a segment of its own, and none of those is left.
+            Assertions.assertTrue(
+                    FS.exists(new Path(scope, "segment-00000000000000000001-wal.txt")));
+            Assertions.assertEquals(
+                    1,
+                    Arrays.stream(FS.listStatus(scope))
+                            .filter(file -> file.getPath().getName().startsWith("segment-"))
+                            .count(),
+                    "rejected writes must not leave one segment each");
+            failSync.set(false);
+            writer.write(mutation("after", "value", 30, false));
+        }
+
+        WALReader reader = new WALReader(FS, FileConfiguration.HDFS, SERIALIZER);
+        Map<Object, Object> replayed = reader.loadAllData(scope, Collections.emptySet());
+        Assertions.assertEquals("value", replayed.get("before"));
+        Assertions.assertEquals("value", replayed.get("after"));
+        // The first rejected write shares a segment with an acknowledged record, so its outcome
+        // is not assumed. The others went with the segments that held nothing else.
+        for (int attempt = 1; attempt < 5; attempt++) {
+            Assertions.assertFalse(replayed.containsKey("rejected-" + attempt));
+        }
     }
 
     @Test

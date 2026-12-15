@@ -272,7 +272,9 @@ are safety budgets, not benchmark-derived optima.
 
 An unresolved segment write/close failure retains that file and disables compaction for that writer
 region, so later snapshots cannot move records ahead of it. Subsequent writes open another segment;
-failed writes are reported to Hazelcast. Restart creates a fresh region and still replays the old one.
+failed writes are reported to Hazelcast. A segment that fails before any write to it has succeeded
+holds no acknowledged record and is deleted instead, so writes rejected during a storage outage do
+not leave one file each. Restart creates a fresh region and still replays the old one.
 A compaction run that fails for another reason, for example because an input cannot be read or a
 replaced input cannot be deleted, is retried at the next interval. A region holds at most 1024
 closed segments for compaction. Closing another segment while that many still wait, whether because
@@ -280,6 +282,10 @@ runs keep failing or because the shared compaction thread is busy with other reg
 compaction for that region as well, so the segments a region tracks and rereads stay bounded.
 Choose `wal.segment-size` and `compaction.interval-seconds` so that a region closes far fewer than
 1024 segments between two of its compactions.
+A paused region keeps closing one file per `wal.segment-size` of writes until its writer restarts.
+On HDFS every file and block occupies NameNode memory, and a directory holds at most 1,048,576
+entries by default (`dfs.namenode.fs-limits.max-directory-items`), so do not choose a very small
+segment size for IMaps with heavy writes.
 Ordinary stop requests cancellation and waits at most five seconds for the current compaction;
 uninterruptible filesystem I/O may outlive that wait. If close cannot confirm completion, destruction
 fails and does not delete the storage directory. A fatal compaction error is logged and disables
