@@ -601,17 +601,21 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
      * sleep. This test instead parks the scheduler with {@link PreApplyBoundary}, a test hook that
      * signals the pre-apply boundary and holds the scheduler there, issues the cancel under that
      * hold, and only then releases the scheduler so the pre-application of an already cancelled job
-     * runs. The cancel itself runs on a helper thread and is bounded by {@link
-     * #CANCEL_TIMEOUT_SECONDS}, so a hung cancel fails the test instead of blocking it; the seam
-     * and that executor are always released in {@code finally}.
+     * runs. The holder that occupies every slot is cancelled under the same hold, and its slots are
+     * confirmed returned before the seam opens, so the victim's in-flight pre-application evaluates
+     * free capacity instead of exhausted capacity: a pre-application that succeeds for a cancelled
+     * job is the zombie half of the race, and the engine's terminal-state fence is what has to stop
+     * it. Every cancel runs on a helper thread and is bounded by {@link #CANCEL_TIMEOUT_SECONDS},
+     * so a hung cancel fails the test instead of blocking it; the seam and that executor are always
+     * released in {@code finally}.
      *
      * <p><b>What this test asserts.</b> After the client cancel returns, the job is CANCELED (not
      * left CANCELING/PENDING), it is gone from the master's pending queue, and the cancel is
-     * idempotent. Then the holder is cancelled, and for a full {@code during} window with every
-     * slot free the cancelled job must stay CANCELED, must not appear in the pending queue again,
-     * and must own no slot in {@code engine_ownedSlotProfilesIMap}. Finally a replacement job that
-     * needs the same four slots must reach RUNNING: if the cancellation stranded even one slot, it
-     * stays PENDING and this test fails at the capacity assertion rather than silently leaking.
+     * idempotent. Then, for a full {@code during} window with every slot free, the cancelled job
+     * must stay CANCELED, must not appear in the pending queue again, and must own no slot in
+     * {@code engine_ownedSlotProfilesIMap}. Finally a replacement job that needs the same four
+     * slots must reach RUNNING: if the cancellation stranded even one slot, it stays PENDING and
+     * this test fails at the capacity assertion rather than silently leaking.
      */
     @Test
     public void testCancelPendingJobKeepsItTerminalAndDoesNotStrandCapacity() throws Exception {
@@ -693,8 +697,10 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
             assertPendingQueueState(activeMaster, pendingJobId, 1);
 
             // The scheduler is now held between reserving the job and pre-applying its resources.
-            // Cancel under that hold and only then let the pre-application run, which is the window
-            // where a cancel that only removes the queue entry leaves a zombie behind.
+            // Cancel under that hold, then free the holder's capacity while the hold is still in
+            // place, and only then let the pre-application run: the victim's in-flight
+            // pre-application therefore evaluates against free capacity, so the dangerous half of
+            // the race a queue-only cancel leaves behind is the one being exercised.
             try {
                 long cancelStartNanos = System.nanoTime();
                 cancelPendingJobWithin(cancelExecutor, pendingJob, CANCEL_TIMEOUT_SECONDS);
@@ -710,8 +716,26 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
                         "The cancellation must complete while the scheduler is still parked at the "
                                 + "pre-apply boundary, otherwise the cancel/pre-apply overlap is "
                                 + "not exercised");
+
+                // Free the four fixed slots the victim's pre-application will evaluate against
+                // while the scheduler is still parked. Cancelling the holder only after the seam
+                // opened would leave the victim's post-cancel pre-application observing exhausted
+                // capacity, so the pre-apply would deterministically fail and the advertised
+                // zombie window - a cancelled job whose in-flight pre-application succeeds
+                // against freed capacity - would stay unexercised.
+                cancelPendingJobWithin(cancelExecutor, holderJob, CANCEL_TIMEOUT_SECONDS);
+                assertJobStatusWithTimeout(holderJob, JobStatus.CANCELED, CANCEL_TIMEOUT_SECONDS);
+                // The holder's ownership entries are gone only after its release RPCs finished,
+                // so waiting here also guarantees the worker has really returned the slots
+                // before the victim's pre-application starts.
+                assertNoOwnedSlots(activeMaster, holderJob.getJobId());
+                Assertions.assertTrue(
+                        seam.isParkedAtPreApplyBoundary(),
+                        "The holder cancellation must complete while the scheduler is still "
+                                + "parked at the pre-apply boundary, otherwise the victim's "
+                                + "pre-application does not evaluate free capacity");
             } finally {
-                // Always let the parked scheduler continue, including when the cancel above fails.
+                // Always let the parked scheduler continue, including when a step above fails.
                 seam.release();
             }
 
@@ -727,7 +751,8 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
             cancelPendingJobWithin(cancelExecutor, pendingJob, CANCEL_TIMEOUT_SECONDS);
             Assertions.assertEquals(JobStatus.CANCELED, pendingJob.getJobStatus());
 
-            holderJob.cancelJob();
+            // The holder was already cancelled under the park above; this only waits for its
+            // terminal client-side result instead of issuing another unbounded cancel join.
             assertEventuallyCanceled(holderJob);
 
             // Every slot on the worker is now free. A cancelled pending job that was left in the
@@ -763,7 +788,7 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
                             "cancel_pending_replacement",
                             TestUtils.getResource(JOB_CONFIG_FILE));
             assertJobStatusWithTimeout(replacementJob, JobStatus.RUNNING, 120);
-            replacementJob.cancelJob();
+            cancelPendingJobWithin(cancelExecutor, replacementJob, CANCEL_TIMEOUT_SECONDS);
             assertJobStatusWithTimeout(replacementJob, JobStatus.CANCELED, 60);
         } finally {
             // Release the scheduler seam and the test hook before shutting the cluster down: a
