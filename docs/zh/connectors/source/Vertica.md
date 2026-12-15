@@ -79,6 +79,7 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 | partition_num | Int | 否 | 10 | 分割数量，仅支持正整数。默认值是 10。 |
 | fetch_size | Int | 否 | 0 | 对于返回大量对象的查询，您可以配置查询中使用的行提取大小，以通过减少满足选择条件所需的数据库命中次数来提高性能。零表示使用 jdbc 默认值。 |
 | properties | Map | 否 | - | 其他连接配置参数，当 properties 和 URL 具有相同参数时，优先级由驱动程序的具体实现确定。例如，在 MySQL 中，properties 优先于 URL。 |
+| common-options | | 否 | - | 源插件通用参数，请参考 [源通用选项](../common-options/source-common-options.md) 详见。 |
 | 其他 JDBC source 选项 | | 否 | - | 还支持 `where_condition`、`use_regex` 以及 `split.*` 等共享的 JDBC 分片调优选项，详见 [JDBC Source](Jdbc.md)。 |
 
 ### 提示
@@ -167,4 +168,3 @@ source {
 ## 变更日志
 
 <ChangeLog />
-

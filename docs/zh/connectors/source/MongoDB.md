@@ -55,8 +55,8 @@ enumerator 会先恢复这些待处理的 split，然后对整张集合重新执
 | ObjectId          | STRING            |
 | String            | STRING            |
 | Boolean           | BOOLEAN           |
-| Binary            | BYTES            |
-| Int32             | INT           |
+| Binary            | BYTES             |
+| Int32             | INT               |
 | Int64             | BIGINT            |
 | Double            | DOUBLE            |
 | Decimal128        | DECIMAL           |
