@@ -71,6 +71,8 @@ For the tree model, `key_device` is used as the IoTDB device path, and `key_meas
 
 For the table model, `storage_group` is the database, `key_device` is the target table name field, `key_tag_fields` are TAG columns, `key_attribute_fields` are ATTRIBUTE columns, and `key_measurement_fields` are FIELD columns. If `key_measurement_fields` is not set, all fields except the table name, time, TAG, and ATTRIBUTE fields are written as FIELD columns.
 
+In the table model, `batch_size` counts rows across all target tables in a writer. If a table's `Tablet` fills up, the writer buffers subsequent rows for that table in another `Tablet` in the same batch.
+
 ## Examples
 
 ### Example 1: Write data to IoTDB-tree

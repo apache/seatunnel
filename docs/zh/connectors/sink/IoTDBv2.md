@@ -71,6 +71,7 @@ import ChangeLog from '../changelog/connector-iotdb-v2.md';
 
 表模型下，`storage_group` 表示数据库，`key_device` 表示目标表名字段，`key_tag_fields` 表示 TAG 列，`key_attribute_fields` 表示 ATTRIBUTE 列，`key_measurement_fields` 表示 FIELD 列。未配置 `key_measurement_fields` 时，除表名、时间、TAG 和 ATTRIBUTE 字段之外的所有字段都会写成 FIELD 列。
 
+表模型下，`batch_size` 统计单个写入器中所有目标表的缓存总行数。某张表的 `Tablet` 写满后，写入器会在同一批次内为该表创建新的 `Tablet`，继续缓存后续数据。
 
 ## 示例
 
