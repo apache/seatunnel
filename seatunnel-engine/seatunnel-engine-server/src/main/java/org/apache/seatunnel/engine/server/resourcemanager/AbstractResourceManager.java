@@ -271,33 +271,40 @@ public abstract class AbstractResourceManager implements ResourceManager {
     public CompletableFuture<Void> releaseResources(long jobId, List<SlotProfile> profiles) {
         CompletableFuture<Void> completableFuture = new CompletableFuture<>();
         List<CompletableFuture<Void>> futures = new ArrayList<>();
-        Set<Address> releaseWorkers =
-                profiles.stream()
-                        .map(SlotProfile::getWorker)
-                        .filter(
-                                address ->
-                                        nodeEngine.getClusterService().getMember(address) != null)
-                        .collect(Collectors.toSet());
+        // Track the live workers whose slot releases completed successfully. Their
+        // post-release profile sync must still run when a different worker's release
+        // fails, so the master keeps an accurate free-slot view of the healthy
+        // workers while the original release error stays the propagated failure.
+        Set<Address> releasedWorkers = ConcurrentHashMap.newKeySet();
         for (SlotProfile profile : profiles) {
-            futures.add(releaseResource(jobId, profile, false));
+            futures.add(
+                    releaseResource(jobId, profile, false)
+                            .whenComplete(
+                                    (unused, error) -> {
+                                        if (error == null
+                                                && nodeEngine
+                                                                .getClusterService()
+                                                                .getMember(profile.getWorker())
+                                                        != null) {
+                                            releasedWorkers.add(profile.getWorker());
+                                        }
+                                    }));
         }
         CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]))
                 .whenComplete(
                         (r, e) -> {
-                            if (e != null) {
-                                completableFuture.completeExceptionally(e);
-                            } else {
-                                refreshWorkerProfiles(releaseWorkers)
-                                        .whenComplete(
-                                                (unused, refreshError) -> {
-                                                    if (refreshError != null) {
-                                                        completableFuture.completeExceptionally(
-                                                                refreshError);
-                                                    } else {
-                                                        completableFuture.complete(null);
-                                                    }
-                                                });
-                            }
+                            refreshWorkerProfiles(releasedWorkers)
+                                    .whenComplete(
+                                            (unused, refreshError) -> {
+                                                if (e != null) {
+                                                    completableFuture.completeExceptionally(e);
+                                                } else if (refreshError != null) {
+                                                    completableFuture.completeExceptionally(
+                                                            refreshError);
+                                                } else {
+                                                    completableFuture.complete(null);
+                                                }
+                                            });
                         });
         return completableFuture;
     }
@@ -314,6 +321,11 @@ public abstract class AbstractResourceManager implements ResourceManager {
      * already been released, so the master cache will be temporarily stale; surfacing the failure
      * lets the outer release future fail loudly rather than silently diverging from the worker
      * state until the next heartbeat corrects it.
+     *
+     * <p>The returned future is composed with the profile application: a synchronous dispatch
+     * failure or an exception thrown while applying a refreshed profile (for example {@link
+     * #heartbeat(WorkerProfile)} joining a reset of a worker that was just removed from the
+     * cluster) completes the returned future exceptionally instead of leaving it pending forever.
      */
     private CompletableFuture<Void> refreshWorkerProfiles(Collection<Address> workers) {
         CompletableFuture<Void> result = new CompletableFuture<>();
@@ -322,28 +334,36 @@ public abstract class AbstractResourceManager implements ResourceManager {
             return result;
         }
 
-        List<CompletableFuture<WorkerProfile>> futures =
-                workers.stream()
-                        .map(
-                                worker ->
-                                        this.<WorkerProfile>sendToMember(
-                                                new SyncWorkerProfileOperation(), worker))
-                        .collect(Collectors.toList());
+        List<CompletableFuture<WorkerProfile>> futures;
+        try {
+            futures =
+                    workers.stream()
+                            .map(
+                                    worker ->
+                                            this.<WorkerProfile>sendToMember(
+                                                    new SyncWorkerProfileOperation(), worker))
+                            .collect(Collectors.toList());
+        } catch (Throwable startError) {
+            result.completeExceptionally(startError);
+            return result;
+        }
         CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]))
+                .thenAccept(
+                        unused ->
+                                futures.forEach(
+                                        future -> {
+                                            WorkerProfile workerProfile = future.join();
+                                            if (workerProfile != null) {
+                                                heartbeat(workerProfile);
+                                            }
+                                        }))
                 .whenComplete(
                         (unused, error) -> {
                             if (error != null) {
                                 result.completeExceptionally(error);
-                                return;
+                            } else {
+                                result.complete(null);
                             }
-                            futures.forEach(
-                                    future -> {
-                                        WorkerProfile workerProfile = future.join();
-                                        if (workerProfile != null) {
-                                            heartbeat(workerProfile);
-                                        }
-                                    });
-                            result.complete(null);
                         });
         return result;
     }
