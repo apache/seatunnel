@@ -69,7 +69,9 @@
 
 如果 pipeline 恢复尝试无法申请到足够的 Worker slot，则不会使用上一轮执行的 slot 部署任务。资源申请失败也会消耗该重试次数；请确保替代 Worker 能在配置的重试窗口内就绪。
 
-恢复等待或资源申请期间取消的作业保持取消语义。Master 切换后，从未启动的 pipeline 直接使用调度器已预留的资源，不额外消耗 pipeline 重试次数。
+如果引擎无法确认上一轮的 slot 已释放，本次恢复尝试将失败，引擎不会申请替代 slot。作业在等待重试、释放 slot 或申请 slot 期间被取消后，会保持取消状态。
+
+Master 切换后，只有当 pipeline 本身、所有物理任务和所有协调任务均处于 `CREATED` 状态时，pipeline 才能直接使用调度器已预留的 slot，且不消耗重试次数。
 
 ### job.retry.interval.seconds
 

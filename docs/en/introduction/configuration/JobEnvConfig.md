@@ -69,7 +69,9 @@ This counter accumulates for the life of the pipeline; an intermediate successfu
 
 If a pipeline recovery attempt cannot allocate enough worker slots, it does not deploy tasks using slots from the previous execution. Resource-allocation failures consume this retry budget; ensure that replacement workers can become available within the configured retry period.
 
-A job canceled while waiting for recovery resources remains canceled. After a Master switch, a pipeline that has never started uses the resources reserved by the scheduler without consuming a pipeline retry.
+If the engine cannot confirm that the previous slots were released, the recovery attempt fails before the engine requests any replacement slots. A job canceled during the retry interval, slot release, or slot allocation remains canceled.
+
+After a Master switch, the pipeline can use the slots reserved by the scheduler without consuming a retry only if the pipeline, all physical tasks, and all coordinator tasks are in the `CREATED` state.
 
 ### job.retry.interval.seconds
 
