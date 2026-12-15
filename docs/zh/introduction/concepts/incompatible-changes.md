@@ -4,6 +4,19 @@
 
 ## dev
 
+### 文件源：Text 和 CSV 的显式时间格式
+
+使用 `file_format_type = "text"` 或 `"csv"` 的文件源，现在会在转换 DATE、TIMESTAMP 和 TIME 字段时，
+实际应用显式配置的 `date_format`、`datetime_format` 和 `time_format`。此前这些选项可以配置，
+但指定格式没有被一致地应用。显式格式现在按严格模式解析：不匹配的值会报告 `COMMON-32`、
+`COMMON-33` 或 `COMMON-39`，不再回退到自动格式检测。
+
+例如，输入为 `2026/01/01` 时，之前即使配置 `date_format = "yyyy-MM-dd"` 也能读取，现在会失败。
+升级前请核对这些选项与实际输入是否一致。删除对应选项可以启用自动格式检测；也可以选择与输入匹配的
+受支持格式，例如将上述选项改为 `date_format = "yyyy/MM/dd"`。如果需要严格校验，请将输入规范为
+配置的格式。同一列包含多种受支持格式时，应不配置对应选项；单个显式格式不会启用自动回退。
+选项名称和 Schema 类型保持不变。（#10486）
+
 ### HTTP Source 空响应与多行响应的分页
 
 - 成功的空响应（包括无响应体的 HTTP 200 和 HTTP 204）现在也会更新分页状态，即使 `enable_multi_lines = false`。此前空响应体会跳过分页状态更新，可能导致请求循环持续运行。现在，空响应会结束总页数未知（`pageing.total_page_size = 0`）的 `PageNumber` 分页，也会因缺少下一页游标而结束 `Cursor` 分页。配置正数 `pageing.total_page_size` 时，`PageNumber` 仍会越过中间空页，读取至配置的最后一页。

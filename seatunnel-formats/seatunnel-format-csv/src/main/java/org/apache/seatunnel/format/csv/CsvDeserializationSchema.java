@@ -19,6 +19,7 @@ package org.apache.seatunnel.format.csv;
 
 import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
+import org.apache.seatunnel.api.serialization.DeserializationSchema;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.Column;
 import org.apache.seatunnel.api.table.catalog.TablePath;
@@ -27,8 +28,10 @@ import org.apache.seatunnel.api.table.type.MapType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
+import org.apache.seatunnel.common.config.FormatterConfig;
 import org.apache.seatunnel.common.exception.CommonError;
 import org.apache.seatunnel.common.exception.CommonErrorCode;
+import org.apache.seatunnel.common.utils.DateTimeParseHelper;
 import org.apache.seatunnel.common.utils.DateTimeUtils;
 import org.apache.seatunnel.common.utils.DateUtils;
 import org.apache.seatunnel.common.utils.EncodingUtils;
@@ -42,7 +45,6 @@ import lombok.NonNull;
 
 import java.io.IOException;
 import java.io.ObjectInputStream;
-import java.io.Serializable;
 import java.lang.reflect.Array;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -63,8 +65,10 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 
-public class CsvDeserializationSchema implements Serializable {
+public class CsvDeserializationSchema
+        implements DeserializationSchema<SeaTunnelRow>, DateTimeParseHelper {
     private final SeaTunnelRowType seaTunnelRowType;
     private final String[] separators;
     private final String encoding;
@@ -72,6 +76,9 @@ public class CsvDeserializationSchema implements Serializable {
     private final CsvLineProcessor processor;
     private final CatalogTable catalogTable;
     private final Object[] defaultValues;
+    private final FormatterConfig<DateUtils.Formatter> dateFormatterConfig;
+    private final FormatterConfig<DateTimeUtils.Formatter> dateTimeFormatterConfig;
+    private final FormatterConfig<TimeUtils.Formatter> timeFormatterConfig;
 
     @SuppressWarnings("MagicNumber")
     public static final DateTimeFormatter TIME_FORMAT =
@@ -81,7 +88,7 @@ public class CsvDeserializationSchema implements Serializable {
                     .toFormatter();
 
     // Formatters are derived from file data and are not serializable.
-    public transient Map<String, DateTimeFormatter> fieldFormatterMap = new HashMap<>();
+    public transient Map<String, DateTimeFormatter> fieldFormatterMap = new ConcurrentHashMap<>();
 
     private CsvDeserializationSchema(
             @NonNull SeaTunnelRowType seaTunnelRowType,
@@ -89,13 +96,19 @@ public class CsvDeserializationSchema implements Serializable {
             String encoding,
             String nullFormat,
             CsvLineProcessor processor,
-            CatalogTable catalogTable) {
+            CatalogTable catalogTable,
+            FormatterConfig<DateUtils.Formatter> dateFormatterConfig,
+            FormatterConfig<DateTimeUtils.Formatter> dateTimeFormatterConfig,
+            FormatterConfig<TimeUtils.Formatter> timeFormatterConfig) {
         this.seaTunnelRowType = seaTunnelRowType;
         this.separators = separators;
         this.encoding = encoding;
         this.nullFormat = nullFormat;
         this.processor = processor;
         this.catalogTable = catalogTable;
+        this.dateFormatterConfig = dateFormatterConfig;
+        this.dateTimeFormatterConfig = dateTimeFormatterConfig;
+        this.timeFormatterConfig = timeFormatterConfig;
         Map<String, Column> columnsByName = new HashMap<>();
         if (catalogTable != null) {
             for (Column column : catalogTable.getTableSchema().getColumns()) {
@@ -119,7 +132,7 @@ public class CsvDeserializationSchema implements Serializable {
      */
     private void readObject(ObjectInputStream input) throws IOException, ClassNotFoundException {
         input.defaultReadObject();
-        fieldFormatterMap = new HashMap<>();
+        fieldFormatterMap = new ConcurrentHashMap<>();
     }
 
     public static Builder builder() {
@@ -130,10 +143,12 @@ public class CsvDeserializationSchema implements Serializable {
         private SeaTunnelRowType seaTunnelRowType;
         private CatalogTable catalogTable;
         private String[] separators = CsvFormatConstant.SEPARATOR.clone();
-        private DateUtils.Formatter dateFormatter = DateUtils.Formatter.YYYY_MM_DD;
-        private DateTimeUtils.Formatter dateTimeFormatter =
-                DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS;
-        private TimeUtils.Formatter timeFormatter = TimeUtils.Formatter.HH_MM_SS;
+        private FormatterConfig<DateUtils.Formatter> dateFormatterConfig =
+                FormatterConfig.ofDefault(DateUtils.Formatter.YYYY_MM_DD);
+        private FormatterConfig<DateTimeUtils.Formatter> dateTimeFormatterConfig =
+                FormatterConfig.ofDefault(DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS);
+        private FormatterConfig<TimeUtils.Formatter> timeFormatterConfig =
+                FormatterConfig.ofDefault(TimeUtils.Formatter.HH_MM_SS);
         private String encoding = StandardCharsets.UTF_8.name();
         private String nullFormat;
         private CsvLineProcessor csvLineProcessor = new DefaultCsvLineProcessor();
@@ -161,17 +176,17 @@ public class CsvDeserializationSchema implements Serializable {
         }
 
         public Builder dateFormatter(DateUtils.Formatter dateFormatter) {
-            this.dateFormatter = dateFormatter;
+            this.dateFormatterConfig = FormatterConfig.ofUserConfigured(dateFormatter);
             return this;
         }
 
         public Builder dateTimeFormatter(DateTimeUtils.Formatter dateTimeFormatter) {
-            this.dateTimeFormatter = dateTimeFormatter;
+            this.dateTimeFormatterConfig = FormatterConfig.ofUserConfigured(dateTimeFormatter);
             return this;
         }
 
         public Builder timeFormatter(TimeUtils.Formatter timeFormatter) {
-            this.timeFormatter = timeFormatter;
+            this.timeFormatterConfig = FormatterConfig.ofUserConfigured(timeFormatter);
             return this;
         }
 
@@ -197,11 +212,15 @@ public class CsvDeserializationSchema implements Serializable {
                     encoding,
                     nullFormat,
                     csvLineProcessor,
-                    catalogTable);
+                    catalogTable,
+                    dateFormatterConfig,
+                    dateTimeFormatterConfig,
+                    timeFormatterConfig);
         }
     }
 
-    protected SeaTunnelRow deserialize(byte[] message) throws IOException {
+    @Override
+    public SeaTunnelRow deserialize(byte[] message) throws IOException {
         if (message == null || message.length == 0) {
             return null;
         }
@@ -418,6 +437,7 @@ public class CsvDeserializationSchema implements Serializable {
         return converted;
     }
 
+    @Override
     public SeaTunnelDataType<SeaTunnelRow> getProducedType() {
         return seaTunnelRowType;
     }
@@ -505,16 +525,26 @@ public class CsvDeserializationSchema implements Serializable {
                     String[] splits = kv.split(separators[level + 2]);
                     if (splits.length < 2) {
                         objectMap.put(
-                                convert(splits[0], keyType, level + 1, fieldName, isDefaultValue),
+                                convert(
+                                        splits[0],
+                                        keyType,
+                                        level + 1,
+                                        fieldName + ".key",
+                                        isDefaultValue),
                                 null);
                     } else {
                         objectMap.put(
-                                convert(splits[0], keyType, level + 1, fieldName, isDefaultValue),
+                                convert(
+                                        splits[0],
+                                        keyType,
+                                        level + 1,
+                                        fieldName + ".key",
+                                        isDefaultValue),
                                 convert(
                                         splits[1],
                                         valueType,
                                         level + 1,
-                                        fieldName,
+                                        fieldName + ".value",
                                         isDefaultValue));
                     }
                 }
@@ -542,13 +572,18 @@ public class CsvDeserializationSchema implements Serializable {
             case BYTES:
                 return field.getBytes(StandardCharsets.UTF_8);
             case DATE:
-                return isDefaultValue ? DateUtils.parse(field) : parseDate(field, fieldName);
+                return isDefaultValue
+                        ? DateUtils.parse(field)
+                        : parseDate(field, fieldName, dateFormatterConfig, fieldFormatterMap);
             case TIME:
-                return parseTime(field);
+                return isDefaultValue
+                        ? parseTime(field)
+                        : parseTime(field, fieldName, timeFormatterConfig, fieldFormatterMap);
             case TIMESTAMP:
                 return isDefaultValue
                         ? DateTimeUtils.parse(field)
-                        : parseTimestamp(field, fieldName);
+                        : parseTimestamp(
+                                field, fieldName, dateTimeFormatterConfig, fieldFormatterMap);
             case TIMESTAMP_TZ:
                 return parseTimestampTz(field, fieldName);
             case ROW:
@@ -572,19 +607,6 @@ public class CsvDeserializationSchema implements Serializable {
         }
     }
 
-    private LocalDate parseDate(String field, String fieldName) {
-        DateTimeFormatter dateFormatter = fieldFormatterMap.get(fieldName);
-        if (dateFormatter == null) {
-            dateFormatter = DateUtils.matchDateFormatter(field);
-            fieldFormatterMap.put(fieldName, dateFormatter);
-        }
-        if (dateFormatter == null) {
-            throw CommonError.formatDateError(field, fieldName);
-        }
-
-        return dateFormatter.parse(field).query(TemporalQueries.localDate());
-    }
-
     private LocalTime parseTime(String field) {
         try {
             TemporalAccessor parsedTime = TIME_FORMAT.parse(field);
@@ -593,23 +615,6 @@ public class CsvDeserializationSchema implements Serializable {
             throw new SeaTunnelCsvFormatException(
                     CommonErrorCode.UNSUPPORTED_DATA_TYPE, "Invalid time format: " + field, e);
         }
-    }
-
-    private LocalDateTime parseTimestamp(String field, String fieldName) {
-        DateTimeFormatter dateTimeFormatter =
-                fieldFormatterMap.computeIfAbsent(
-                        fieldName, f -> DateTimeUtils.matchDateTimeFormatter(field));
-        if (dateTimeFormatter == null) {
-            throw new SeaTunnelCsvFormatException(
-                    CommonErrorCode.UNSUPPORTED_DATA_TYPE,
-                    String.format(
-                            "SeaTunnel can not parse this date format [%s] of field [%s]",
-                            field, fieldName));
-        }
-        TemporalAccessor parsedTimestamp = dateTimeFormatter.parse(field);
-        return LocalDateTime.of(
-                parsedTimestamp.query(TemporalQueries.localDate()),
-                parsedTimestamp.query(TemporalQueries.localTime()));
     }
 
     private OffsetDateTime parseTimestampTz(String field, String fieldName) {
