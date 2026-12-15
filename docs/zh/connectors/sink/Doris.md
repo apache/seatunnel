@@ -443,6 +443,8 @@ sink {
 
 ### 使用CSV格式导入数据
 
+CSV 未设置 `column_separator` 时使用制表符。需要其他列分隔符时，显式设置 `column_separator`。
+
 ```
 sink {
     Doris {
