@@ -52,11 +52,14 @@ import static org.mockito.Mockito.when;
  * {@code SubPlan} instance, so two pipelines of the same job can merge into this one map from their
  * own threads while {@code ResourceUtils} and {@code PendingDiagnosticsCollector} read it from
  * others. The whole-job pre-apply installs every pipeline's keys up front, so a restoring pipeline
- * only ever replaces an existing value -- it does not insert or resize the map. The field was a
- * plain {@code HashMap}, which gives a reader on another thread no happens-before guarantee for
- * that replacement: the reader can observe a stale future whose slot has already been released by
- * the restore that replaced it, or the unsynchronized structural state the copy constructor walks
- * can be left inconsistent by a concurrent {@code putAll}.
+ * normally only replaces an existing value rather than inserting or resizing. That is not absolute:
+ * after a master failover {@code preApplyResourcesForAll} skips the {@code FINISHED} groups of a
+ * {@code RUNNING} pipeline, and if that pipeline later restores it re-installs its full vertex set,
+ * so it can insert keys that were never there. The field was a plain {@code HashMap}, which gives a
+ * reader on another thread no happens-before guarantee for a replacement: the reader can observe a
+ * stale future whose slot has already been released by the restore that replaced it, or the
+ * unsynchronized structural state the copy constructor walks can be left inconsistent by a
+ * concurrent {@code putAll}.
  */
 class PhysicalPlanPreApplyFuturesTest {
 
@@ -183,6 +186,15 @@ class PhysicalPlanPreApplyFuturesTest {
         ExecutorService threads = Executors.newFixedThreadPool(pipelines + 1);
         CountDownLatch start = new CountDownLatch(1);
         CountDownLatch done = new CountDownLatch(pipelines);
+        // Released once the reader is demonstrably inside its copy loop. Without it the single
+        // start latch frees the writers and the reader together and nothing orders them: under an
+        // unfavourable schedule the reader could evaluate stopReader for the first time only after
+        // the writers had already finished, copy nothing, and the test would still pass with the
+        // concurrent branch never exercised. Making the writers wait for the reader's first copy
+        // puts the overlap in the structure rather than leaving it to chance -- note this is an
+        // ordering guarantee, not a claim about how many copies land inside the writes, which
+        // would depend on scheduling and is deliberately not asserted.
+        CountDownLatch readerCopying = new CountDownLatch(1);
         AtomicBoolean stopReader = new AtomicBoolean(false);
         AtomicReference<Throwable> readerFailure = new AtomicReference<>();
         List<Future<?>> writerFutures = new ArrayList<>();
@@ -194,6 +206,9 @@ class PhysicalPlanPreApplyFuturesTest {
                                 () -> {
                                     try {
                                         start.await();
+                                        Assertions.assertTrue(
+                                                readerCopying.await(10, TimeUnit.SECONDS),
+                                                "the diagnostics reader never started copying");
                                         plan.getPreApplyResourceFutures().putAll(batch);
                                     } catch (InterruptedException e) {
                                         Thread.currentThread().interrupt();
@@ -211,11 +226,16 @@ class PhysicalPlanPreApplyFuturesTest {
                                         // The diagnostics reader's copy must not blow up
                                         // while the restores are writing.
                                         new HashMap<>(plan.getPreApplyResourceFutures());
+                                        readerCopying.countDown();
                                     }
                                 } catch (InterruptedException e) {
                                     Thread.currentThread().interrupt();
                                 } catch (Throwable t) {
                                     readerFailure.set(t);
+                                } finally {
+                                    // A reader that died before its first copy must not leave the
+                                    // writers blocked on a latch that can no longer be released.
+                                    readerCopying.countDown();
                                 }
                             });
             start.countDown();
@@ -239,6 +259,15 @@ class PhysicalPlanPreApplyFuturesTest {
             stopReader.set(true);
             readerFuture.get(10, TimeUnit.SECONDS);
         } finally {
+            // Also set here, not only on the success path above: if the writer join rethrows --
+            // the very failure this test exists to surface -- control jumps straight to this
+            // block with the reader still looping. shutdownNow() interrupts, but neither the
+            // map copy nor AtomicBoolean.get() checks the interrupt flag, so the reader would
+            // never stop, awaitTermination would fail, and a plain finally replaces the
+            // original exception rather than suppressing it: the writer's error would be
+            // reported as "executor did not terminate" and a non-daemon thread would be left
+            // spinning for the rest of the fork.
+            stopReader.set(true);
             threads.shutdownNow();
             Assertions.assertTrue(
                     threads.awaitTermination(10, TimeUnit.SECONDS),
