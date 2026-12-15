@@ -5,6 +5,18 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Zeta managed Source runtime: checkpoints are bound to the selected lane
+
+- **Affected jobs**: jobs restored, failed over, or resubmitted from a savepoint after
+  `seatunnel.engine.managed-source-runtime.enabled` (or a connector's managed capability) changed.
+- **Behavior change**: the Source lane is selected again from the current configuration whenever the
+  physical plan is rebuilt. A checkpoint written by the managed lane cannot be restored into the
+  legacy lane and vice versa; the restore fails instead of switching lanes automatically.
+- **Migration**: keep the managed runtime configuration unchanged on every node while a job may
+  restore from its checkpoints. To change lanes, stop the job and start it from a fresh source
+  position, or restore an earlier checkpoint written by the target lane. See
+  [Managed Source Runtime](../../engines/zeta/managed-source-runtime.md).
+
 ### HTTP Source pagination with empty and multiline responses
 
 - Successful empty responses, including HTTP 200 with no body and HTTP 204, now update pagination even when `enable_multi_lines = false`. Previously, an empty body skipped the pagination state update and could keep the request loop running. An empty response now ends `PageNumber` pagination with an unknown total (`pageing.total_page_size = 0`) and ends `Cursor` pagination because it has no next cursor. A positive `pageing.total_page_size` still makes `PageNumber` continue through empty intermediate pages to the configured final page.

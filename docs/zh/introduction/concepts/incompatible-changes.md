@@ -4,6 +4,16 @@
 
 ## dev
 
+### Zeta 受管 Source 运行时：checkpoint 绑定所选通道
+
+- **影响范围**：修改 `seatunnel.engine.managed-source-runtime.enabled`（或连接器的受管 capability）后
+  发生恢复、failover 或从 savepoint 重新提交的作业。
+- **行为变化**：每次重建 physical plan 时都会按当前配置重新选择 Source 通道。受管通道写入的
+  checkpoint 不能恢复到 Legacy 通道，反之亦然；恢复会直接失败，不会自动切换通道。
+- **迁移方式**：只要作业还可能从其 checkpoint 恢复，所有节点的受管运行时配置就必须保持不变。
+  需要切换通道时，停止作业并从新的 source 位置启动，或恢复由目标通道写入的更早 checkpoint。详见
+  [受管 Source 运行时](../../engines/zeta/managed-source-runtime.md)。
+
 ### HTTP Source 空响应与多行响应的分页
 
 - 成功的空响应（包括无响应体的 HTTP 200 和 HTTP 204）现在也会更新分页状态，即使 `enable_multi_lines = false`。此前空响应体会跳过分页状态更新，可能导致请求循环持续运行。现在，空响应会结束总页数未知（`pageing.total_page_size = 0`）的 `PageNumber` 分页，也会因缺少下一页游标而结束 `Cursor` 分页。配置正数 `pageing.total_page_size` 时，`PageNumber` 仍会越过中间空页，读取至配置的最后一页。
