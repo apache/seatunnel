@@ -27,6 +27,7 @@ import org.apache.seatunnel.api.serialization.SerializationSchema;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.common.exception.CommonError;
+import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 
 import lombok.Getter;
 
@@ -112,6 +113,9 @@ public class JsonSerializationSchema implements SerializationSchema {
                 return mapper.writeValueAsBytes(node);
             }
             return mapper.writeValueAsString(node).getBytes(charset);
+        } catch (SeaTunnelRuntimeException failure) {
+            // Preserve the field diagnostic without embedding the entire input row.
+            throw failure;
         } catch (Throwable t) {
             throw CommonError.jsonOperationError(FORMAT, row.toString(), t);
         }
@@ -124,6 +128,9 @@ public class JsonSerializationSchema implements SerializationSchema {
 
         try {
             return runtimeConverter.convert(mapper, node, row);
+        } catch (SeaTunnelRuntimeException failure) {
+            // Preserve the field diagnostic without embedding the entire input row.
+            throw failure;
         } catch (Exception e) {
             throw CommonError.jsonOperationError(FORMAT, row.toString(), e);
         }
