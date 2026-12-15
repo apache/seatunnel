@@ -302,7 +302,7 @@ OptionRule rule = OptionRule.builder()
   - **变更说明**：`dynamic-slot` 的默认值由 `true` 改为 `false`。Zeta 现在默认使用静态 Slot：每个 Worker 在启动时预创建固定数量的 Slot（未设置 `slot-num` 时默认为 `2 × availableProcessors()`），而不再按需动态生成。随发行版附带的 `seatunnel.yaml` 模板（`seatunnel-engine-common`、`config/`、`deploy/kubernetes/`）已同步翻转为 `dynamic-slot: false`。
   - **影响**：
     - 以前依靠按需动态生成 Slot 即可运行的任务，现在在达到固定 Slot 上限时可能在提交阶段失败并抛出 `NoEnoughResourceException`。在默认的 `job-schedule-strategy: REJECT` 下，这类任务会立即失败而非运行。
-    - 配置 `job-schedule-strategy: WAIT` 后，容量不足的作业会排队并每 3 秒重试。动态和静态 Slot 模式均遵循此配置。
+    - 配置 `job-schedule-strategy: WAIT` 后，容量不足的作业会排队并每 3 秒重试——该行为现在在静态 Slot（新的默认模式）下生效。设置 `dynamic-slot: true` 时，引擎仍会将 `WAIT` 覆盖为 `REJECT`，行为与之前完全一致。
     - 滚动重启期间，动态/静态混部的 Worker 可能在心跳中上报不一致的 `dynamicSlot`，建议采用协调式（非滚动）重启。
     - `seatunnel.sh -e local` 会加载发行包自带的 `config/seatunnel.yaml`，因此单机内嵌的 master-worker 节点现在以固定 `2 × availableProcessors()` 个 Slot 启动。在默认的 `job-schedule-strategy: REJECT` 下，所需 Slot 数超过该上限（N = 2 + P > slot-num）的任务会在提交时抛出 `NoEnoughResourceException`，而不再无上限运行。本地如需更大并行度，请在 `config/seatunnel.yaml` 中调大 `slot-num`，或在该文件中设置 `dynamic-slot: true`。
     - 升级或 master active 切换后，从 `runningJobInfoIMap` 恢复的任务会与新提交的任务一样经过固定 Slot 上限的资源检查，而不会被无条件恢复。过去依靠动态生成 Slot 运行的任务可能在启用新默认值后的第一次重启时被标记为 `FAILED`（checkpoint 保持完好）。重启前请按需要持续运行的任务规模评估 `slot-num`，或设置 `dynamic-slot: true`。容量要按每个并发作业的协调组与物理任务组分别计数，而不是只看聚合并行度：在简单的单枚举器/单提交器场景下，每个作业约需 `2 + P_j` 个 Slot（两个独立的 P=1 作业约需 6 个而不是 4 个）；没有聚合提交器的作业可能需要更少的 Slot，多 Source 或多 Pipeline 的作业则可能需要更多。
