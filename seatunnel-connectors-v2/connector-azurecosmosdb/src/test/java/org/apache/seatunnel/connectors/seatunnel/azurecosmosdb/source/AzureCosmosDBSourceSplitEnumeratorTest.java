@@ -39,12 +39,18 @@ public class AzureCosmosDBSourceSplitEnumeratorTest {
 
     @Test
     public void testEnumeratorAssignsSingleSplit() throws Exception {
-        Set<Integer> readers = new HashSet<>(Arrays.asList(0, 1));
+        Set<Integer> readers = new HashSet<>();
         RecordingContext context = new RecordingContext(2, readers);
         AzureCosmosDBSourceSplitEnumerator enumerator =
                 new AzureCosmosDBSourceSplitEnumerator(context, null);
 
         try {
+            readers.add(0);
+            enumerator.registerReader(0);
+            readers.add(1);
+            enumerator.registerReader(1);
+            Assertions.assertTrue(context.assignedSplits.isEmpty());
+            Assertions.assertTrue(context.noMoreSplitReaders.isEmpty());
             enumerator.run();
         } finally {
             enumerator.close();
@@ -67,7 +73,8 @@ public class AzureCosmosDBSourceSplitEnumeratorTest {
                 new AzureCosmosDBSourceSplitEnumerator(context, null)) {
             Assertions.assertSame(
                     context.failure,
-                    Assertions.assertThrows(IllegalStateException.class, enumerator::run));
+                    Assertions.assertThrows(IllegalStateException.class, enumerator::run)
+                            .getCause());
             Assertions.assertTrue(context.noMoreSplitReaders.isEmpty());
             checkpoint = enumerator.snapshotState(1L);
             Assertions.assertFalse(checkpoint.isShouldEnumerate());
@@ -91,13 +98,16 @@ public class AzureCosmosDBSourceSplitEnumeratorTest {
         context.failNextAssignmentTo = 1;
         Map<Integer, List<AzureCosmosDBSourceSplit>> pending = new HashMap<>();
         pending.put(0, Collections.singletonList(new AzureCosmosDBSourceSplit(0)));
-        pending.put(1, Collections.singletonList(new AzureCosmosDBSourceSplit(1)));
+        pending.put(1, Collections.singletonList(new AzureCosmosDBSourceSplit(3, "token-1")));
         try (AzureCosmosDBSourceSplitEnumerator enumerator =
                 new AzureCosmosDBSourceSplitEnumerator(
                         context, new AzureCosmosDBSourceState(false, pending))) {
-            Assertions.assertSame(
-                    context.failure,
-                    Assertions.assertThrows(IllegalStateException.class, enumerator::run));
+            IllegalStateException failure =
+                    Assertions.assertThrows(IllegalStateException.class, enumerator::run);
+            Assertions.assertSame(context.failure, failure.getCause());
+            Assertions.assertTrue(failure.getMessage().contains("reader 1"));
+            Assertions.assertTrue(failure.getMessage().contains("splits [3]"));
+            Assertions.assertFalse(failure.getMessage().contains("token-1"));
             Assertions.assertEquals(Collections.singletonList(0), context.noMoreSplitReaders);
             AzureCosmosDBSourceState checkpoint = enumerator.snapshotState(1L);
             Assertions.assertEquals(
@@ -121,13 +131,17 @@ public class AzureCosmosDBSourceSplitEnumeratorTest {
             Assertions.assertSame(
                     context.failure,
                     Assertions.assertThrows(
-                            IllegalStateException.class,
-                            () -> enumerator.addSplitsBack(Collections.singletonList(split), 0)));
+                                    IllegalStateException.class,
+                                    () ->
+                                            enumerator.addSplitsBack(
+                                                    Collections.singletonList(split), 0))
+                            .getCause());
             context.failNextAssignmentTo = 0;
             Assertions.assertSame(
                     context.failure,
                     Assertions.assertThrows(
-                            IllegalStateException.class, () -> enumerator.registerReader(0)));
+                                    IllegalStateException.class, () -> enumerator.registerReader(0))
+                            .getCause());
             Assertions.assertTrue(context.noMoreSplitReaders.isEmpty());
             AzureCosmosDBSourceState checkpoint = enumerator.snapshotState(1L);
             Assertions.assertEquals(1, checkpoint.getPendingSplits().get(0).size());
@@ -146,14 +160,56 @@ public class AzureCosmosDBSourceSplitEnumeratorTest {
 
     @Test
     public void testReturnedSplitWaitsForReaderRegistration() throws Exception {
-        RecordingContext context = new RecordingContext(1, new HashSet<>());
+        RecordingContext context = new RecordingContext(2, new HashSet<>());
         try (AzureCosmosDBSourceSplitEnumerator enumerator =
-                new AzureCosmosDBSourceSplitEnumerator(context, null)) {
-            enumerator.addSplitsBack(Collections.singletonList(new AzureCosmosDBSourceSplit(0)), 0);
+                new AzureCosmosDBSourceSplitEnumerator(
+                        context, new AzureCosmosDBSourceState(false, Collections.emptyMap()))) {
+            AzureCosmosDBSourceSplit split = new AzureCosmosDBSourceSplit(0, "token-1");
+            enumerator.addSplitsBack(Collections.singletonList(split), 0);
+            context.registeredReaders.add(1);
+            enumerator.registerReader(1);
             Assertions.assertTrue(context.assignedSplits.isEmpty());
             Assertions.assertTrue(context.noMoreSplitReaders.isEmpty());
             context.registeredReaders.add(0);
             enumerator.registerReader(0);
+            Assertions.assertEquals(
+                    "token-1", context.assignedSplits.get(0).get(0).getContinuationToken());
+            Assertions.assertEquals(Collections.singletonList(0), context.noMoreSplitReaders);
+            enumerator.run();
+            Assertions.assertEquals(1, context.assignedSplits.get(0).size());
+            Assertions.assertEquals(Arrays.asList(0, 1), context.noMoreSplitReaders);
+        }
+    }
+
+    @Test
+    public void testRedeliveryToRegisteredReaderDoesNotRepeatCompletionSignal() throws Exception {
+        RecordingContext context = new RecordingContext(1, Collections.singleton(0));
+        try (AzureCosmosDBSourceSplitEnumerator enumerator =
+                new AzureCosmosDBSourceSplitEnumerator(context, null)) {
+            enumerator.registerReader(0);
+            enumerator.run();
+            Assertions.assertEquals(Collections.singletonList(0), context.noMoreSplitReaders);
+
+            AzureCosmosDBSourceSplit returned = new AzureCosmosDBSourceSplit(0, "token-1");
+            enumerator.addSplitsBack(Collections.singletonList(returned), 0);
+            Assertions.assertEquals(2, context.assignedSplits.get(0).size());
+            Assertions.assertEquals(
+                    "token-1", context.assignedSplits.get(0).get(1).getContinuationToken());
+            Assertions.assertEquals(0, enumerator.currentUnassignedSplitSize());
+            Assertions.assertEquals(Collections.singletonList(0), context.noMoreSplitReaders);
+        }
+    }
+
+    @Test
+    public void testRetryAfterFailedSignalDoesNotReassignSplit() throws Exception {
+        RecordingContext context = new RecordingContext(1, Collections.singleton(0));
+        try (AzureCosmosDBSourceSplitEnumerator enumerator =
+                new AzureCosmosDBSourceSplitEnumerator(context, null)) {
+            context.failNextSignal = true;
+            Assertions.assertThrows(IllegalStateException.class, enumerator::run);
+            Assertions.assertEquals(0, enumerator.currentUnassignedSplitSize());
+            Assertions.assertTrue(context.noMoreSplitReaders.isEmpty());
+
             enumerator.run();
             Assertions.assertEquals(1, context.assignedSplits.get(0).size());
             Assertions.assertEquals(Collections.singletonList(0), context.noMoreSplitReaders);
@@ -232,6 +288,7 @@ public class AzureCosmosDBSourceSplitEnumeratorTest {
         private final IllegalStateException failure =
                 new IllegalStateException("Assignment failed");
         private int failNextAssignmentTo = -1;
+        private boolean failNextSignal;
 
         private RecordingContext(int parallelism, Set<Integer> registeredReaders) {
             this.parallelism = parallelism;
@@ -250,6 +307,8 @@ public class AzureCosmosDBSourceSplitEnumeratorTest {
 
         @Override
         public void assignSplit(int subtaskId, List<AzureCosmosDBSourceSplit> splits) {
+            Assertions.assertTrue(
+                    Thread.holdsLock(this), "Assignment must share Zeta's barrier lock");
             if (subtaskId == failNextAssignmentTo) {
                 failNextAssignmentTo = -1;
                 throw failure;
@@ -259,6 +318,10 @@ public class AzureCosmosDBSourceSplitEnumeratorTest {
 
         @Override
         public void signalNoMoreSplits(int subtask) {
+            if (failNextSignal) {
+                failNextSignal = false;
+                throw new IllegalStateException("Completion signal failed");
+            }
             noMoreSplitReaders.add(subtask);
         }
 

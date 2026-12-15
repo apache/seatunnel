@@ -133,11 +133,12 @@ public class AzureCosmosDBSourceIT extends AbstractAzureCosmosDBIT {
         try (AzureCosmosDBSourceSplitEnumerator enumerator =
                 new AzureCosmosDBSourceSplitEnumerator(context, null)) {
             enumerator.open();
-            Assertions.assertSame(
-                    failure,
+            IllegalStateException assignmentError =
                     Assertions.assertThrows(
                             IllegalStateException.class,
-                            () -> enumerator.addSplitsBack(checkpoint, 0)));
+                            () -> enumerator.addSplitsBack(checkpoint, 0));
+            Assertions.assertSame(failure, assignmentError.getCause());
+            Mockito.verify(context, Mockito.never()).signalNoMoreSplits(0);
             restoredReader.pollNext(restoredCollector);
             Assertions.assertFalse(restoredContext.isNoMoreElement());
             Assertions.assertTrue(restoredCollector.getRows().isEmpty());
