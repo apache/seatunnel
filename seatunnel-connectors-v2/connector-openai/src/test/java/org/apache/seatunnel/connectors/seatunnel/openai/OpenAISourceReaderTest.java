@@ -1114,6 +1114,29 @@ class OpenAISourceReaderTest {
         Assertions.assertTrue(error.getMessage().contains("bytes"), error.getMessage());
     }
 
+    // 31. a fractional JSON number in a numeric column fails the page the same way as a
+    // non-numeric string: both malformed shapes share one contextual failure path, so a
+    // non-conforming gateway cannot push a silently truncated value into a BIGINT column.
+    @Test
+    void fractionalNumberColumnValueFailsThePage() throws Exception {
+        String fractionalBytes =
+                "{\"id\":\"file-bad\",\"object\":\"file\",\"bytes\":120000.5,"
+                        + "\"created_at\":1677610602,\"filename\":\"bad.jsonl\","
+                        + "\"purpose\":\"batch\"}";
+        server.enqueue(jsonResponse(listPage(null, false, fractionalBytes)));
+        OpenAISourceReader reader =
+                new OpenAISourceReader(
+                        new OpenAIConfig(ReadonlyConfig.fromMap(mockOptions(filesOptions()))),
+                        context());
+        reader.open();
+        IOException error =
+                Assertions.assertThrows(
+                        IOException.class,
+                        () -> reader.internalPollNext(collector(new ArrayList<>())));
+        Assertions.assertTrue(error.getMessage().contains("files"), error.getMessage());
+        Assertions.assertTrue(error.getMessage().contains("bytes"), error.getMessage());
+    }
+
     /** Returns once the header worker has left its task; bounded, so a stuck worker fails fast. */
     private static void assertHeaderWorkersIdle() throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);

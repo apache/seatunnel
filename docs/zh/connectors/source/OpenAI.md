@@ -15,8 +15,7 @@ OpenAI source 从 OpenAI API 读取 LLM 平台资产清单：已上传的 `files
 每个 source 实例读一种资源，一次作业完整读取一份清单，输出的列按资源固定。
 
 读取仅使用普通 API Key（`Authorization: Bearer` 认证）。已弃用的 Assistants API
-（assistants/threads/runs，日落日期 2026-08-26）与 `/organization/*` 管理端点不在覆盖范
-围内，详见设计说明。
+（assistants/threads/runs，日落日期 2026-08-26）与 `/organization/*` 管理端点不在覆盖范围内，范围有意保持在仅 Bearer 凭据模型下、每种资源一个有界清单端点。
 
 ## Source 选项
 

@@ -17,7 +17,7 @@ listing once, and every column it emits is fixed per resource.
 
 Reads use a plain API key with `Authorization: Bearer` authentication only. The deprecated
 Assistants API (assistants/threads/runs, sunset 2026-08-26) and the `/organization/*` admin
-endpoints are not covered; see the design note for the scope.
+endpoints are not covered - the scope stays one bounded listing surface per resource under the Bearer-only credential model.
 
 ## Source Options
 
