@@ -36,7 +36,15 @@ import org.apache.seatunnel.transform.exception.TransformException;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.ObjectInputStream;
+import java.io.ObjectStreamClass;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
@@ -196,6 +204,61 @@ class SplitTransformFactoryTest {
                 exception
                         .getMessage()
                         .contains("The input field 'name' of 'Split' transform not found"));
+    }
+
+    @Test
+    void testSplitTransformPreservesLegacySerializationIdentifier() {
+        Assertions.assertEquals(
+                1639310774856398916L,
+                ObjectStreamClass.lookup(SplitTransform.class).getSerialVersionUID());
+    }
+
+    @Test
+    void testLegacySerializedTransformSplitsAfterSchemaChange() throws Exception {
+        SplitMultiCatalogTransform transform = readLegacySplitTransform();
+        PhysicalColumn id = PhysicalColumn.of("id", BasicType.INT_TYPE, 0, false, null, null);
+        PhysicalColumn name =
+                PhysicalColumn.of("name", BasicType.STRING_TYPE, 32, true, null, null);
+
+        Assertions.assertArrayEquals(
+                new Object[] {1, "Ada Lovelace", "Ada", "Lovelace"},
+                transform.map(new SeaTunnelRow(new Object[] {1, "Ada Lovelace"})).getFields());
+
+        transform.mapSchemaChangeEvent(
+                AlterTableAddColumnEvent.addFirst(
+                        catalogTable(id, name).getTableId(),
+                        PhysicalColumn.of("prefix", BasicType.STRING_TYPE, 32, true, null, null)));
+
+        Assertions.assertArrayEquals(
+                new Object[] {"guard", 1, "Grace Hopper", "Grace", "Hopper"},
+                transform
+                        .map(new SeaTunnelRow(new Object[] {"guard", 1, "Grace Hopper"}))
+                        .getFields());
+    }
+
+    private static SplitMultiCatalogTransform readLegacySplitTransform() throws Exception {
+        try (InputStream resource =
+                SplitTransformFactoryTest.class.getResourceAsStream(
+                        "/serialization/legacy-split.base64")) {
+            Assertions.assertNotNull(resource);
+            BufferedReader reader =
+                    new BufferedReader(new InputStreamReader(resource, StandardCharsets.US_ASCII));
+            String line;
+            while ((line = reader.readLine()) != null && !"-----BEGIN BASE64-----".equals(line)) {
+                // Skip the license header.
+            }
+            Assertions.assertNotNull(line);
+            StringBuilder encoded = new StringBuilder();
+            while ((line = reader.readLine()) != null) {
+                encoded.append(line);
+            }
+            try (ObjectInputStream input =
+                    new ObjectInputStream(
+                            new ByteArrayInputStream(
+                                    Base64.getDecoder().decode(encoded.toString())))) {
+                return (SplitMultiCatalogTransform) input.readObject();
+            }
+        }
     }
 
     private static CatalogTable catalogTable(PhysicalColumn first, PhysicalColumn second) {

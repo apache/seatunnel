@@ -32,6 +32,7 @@ import lombok.NonNull;
 import java.util.Arrays;
 
 public class SplitTransform extends MultipleFieldOutputTransform {
+    private static final long serialVersionUID = 1639310774856398916L;
     public static String PLUGIN_NAME = "Split";
     private final SplitTransformConfig splitTransformConfig;
     private int splitFieldIndex;
