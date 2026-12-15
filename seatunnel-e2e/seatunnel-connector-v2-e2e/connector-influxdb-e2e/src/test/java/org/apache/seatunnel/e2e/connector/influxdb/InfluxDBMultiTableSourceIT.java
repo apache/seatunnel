@@ -38,6 +38,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.testcontainers.containers.GenericContainer;
@@ -143,8 +145,10 @@ class InfluxDBMultiTableSourceIT {
         Assertions.assertFalse(rows.stream().anyMatch(r -> "empty".equals(r.getTableId())));
     }
 
-    @Test
-    void restoresOnlyTheFailedAssignmentAndReadsEachRowOnce() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void restoresOnlyTheFailedAssignmentAndReadsEachRowOnce(boolean readerReceivedSplit)
+            throws Exception {
         InfluxDBSource source = source("tables_configs=[" + TEMPERATURE + "]");
         SourceSplitEnumerator.Context<InfluxDBSourceSplit> context =
                 Mockito.mock(SourceSplitEnumerator.Context.class);
@@ -167,6 +171,10 @@ class InfluxDBMultiTableSourceIT {
         try (SourceSplitEnumerator<InfluxDBSourceSplit, InfluxDBSourceState> restored =
                 source.restoreEnumerator(context, state)) {
             restored.open();
+            if (readerReceivedSplit) {
+                // Delivery succeeded but the acknowledgement was lost. Both sides saved the split.
+                restored.addSplitsBack(roundTrip(state.getPendingSplit().get(1)), 1);
+            }
             restored.run();
         }
         Mockito.verify(context).signalNoMoreSplits(0);

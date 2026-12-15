@@ -18,7 +18,8 @@ Use `tables_configs` to read multiple queries, databases, and output schemas thr
 
 If split assignment fails, the source keeps the affected splits pending and reports the failure
 to the engine before signaling completion. The engine can then retry or fail the job according to
-its retry policy.
+its retry policy. During recovery, if a reader returns a split that is still pending for that
+reader, the source uses the split ID to assign it only once.
 
 ## Key Features
 

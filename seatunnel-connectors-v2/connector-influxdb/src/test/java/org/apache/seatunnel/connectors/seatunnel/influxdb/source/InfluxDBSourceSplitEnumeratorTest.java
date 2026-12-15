@@ -32,6 +32,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -75,6 +76,48 @@ public class InfluxDBSourceSplitEnumeratorTest {
     }
 
     @Test
+    void shouldKeepSplitsPendingUntilDeliverySucceeds() {
+        TestingContext context = new TestingContext(1);
+        List<InfluxDBSourceSplit> pending = buildSplits(2);
+        InfluxDBSourceState state =
+                new InfluxDBSourceState(false, Collections.singletonMap(0, pending), 2);
+        InfluxDBSourceSplitEnumerator enumerator =
+                new InfluxDBSourceSplitEnumerator(context, state, null);
+        context.onAssignment =
+                () ->
+                        Assertions.assertEquals(
+                                pending, enumerator.snapshotState(1L).getPendingSplit().get(0));
+
+        enumerator.run();
+
+        Assertions.assertEquals(pending, context.assignments.get(0));
+        Assertions.assertTrue(enumerator.snapshotState(2L).getPendingSplit().isEmpty());
+    }
+
+    @Test
+    void shouldIsolateSnapshotsFromReturnedSplitsAndLaterAssignments() {
+        TestingContext context = new TestingContext(1);
+        context.readers.clear();
+        List<InfluxDBSourceSplit> original = buildSplits(1);
+        InfluxDBSourceState restored =
+                new InfluxDBSourceState(false, Collections.singletonMap(0, original), 1);
+        InfluxDBSourceSplitEnumerator enumerator =
+                new InfluxDBSourceSplitEnumerator(context, restored, null);
+        InfluxDBSourceState snapshot = enumerator.snapshotState(1L);
+        InfluxDBSourceSplit returned = new InfluxDBSourceSplit("1", "query-1");
+
+        enumerator.addSplitsBack(Collections.singletonList(returned), 0);
+        context.readers.add(0);
+        enumerator.registerReader(0);
+
+        Assertions.assertEquals(
+                Arrays.asList(original.get(0), returned), context.assignments.get(0));
+        Assertions.assertEquals(1, restored.getPendingSplit().get(0).size());
+        Assertions.assertEquals(restored.getPendingSplit(), snapshot.getPendingSplit());
+        Assertions.assertEquals(0, enumerator.currentUnassignedSplitSize());
+    }
+
+    @Test
     void shouldPropagateAssignmentFailureOnReaderRegistration() {
         TestingContext context = new TestingContext(1);
         context.failedReader = 0;
@@ -88,6 +131,10 @@ public class InfluxDBSourceSplitEnumeratorTest {
                 context.failure,
                 Assertions.assertThrows(
                         IllegalStateException.class, () -> enumerator.registerReader(0)));
+        Assertions.assertEquals(
+                "Failed to assign InfluxDB splits [0, 1] to reader 0",
+                context.failure.getSuppressed()[0].getMessage());
+        Assertions.assertTrue(context.finishedReaders.isEmpty());
         Assertions.assertEquals(pending, enumerator.snapshotState(1L).getPendingSplit().get(0));
     }
 
@@ -102,6 +149,7 @@ public class InfluxDBSourceSplitEnumeratorTest {
                 context.failure,
                 Assertions.assertThrows(
                         IllegalStateException.class, () -> enumerator.addSplitsBack(returned, 0)));
+        Assertions.assertTrue(context.finishedReaders.isEmpty());
         Assertions.assertEquals(returned, enumerator.snapshotState(1L).getPendingSplit().get(0));
     }
 
@@ -183,6 +231,7 @@ public class InfluxDBSourceSplitEnumeratorTest {
         private final IllegalStateException failure =
                 new IllegalStateException("Split delivery failed");
         private int failedReader = -1;
+        private Runnable onAssignment = () -> {};
 
         private TestingContext(int parallelism) {
             this.parallelism = parallelism;
@@ -204,6 +253,7 @@ public class InfluxDBSourceSplitEnumeratorTest {
 
         @Override
         public void assignSplit(int subtaskId, List<InfluxDBSourceSplit> splits) {
+            onAssignment.run();
             if (subtaskId == failedReader) {
                 throw failure;
             }
