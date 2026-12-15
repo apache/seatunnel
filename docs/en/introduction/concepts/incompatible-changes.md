@@ -5,6 +5,18 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Zeta: experimental dynamic lookup checkpoint compatibility
+
+Only jobs using `dynamic_lookup` write port-aware lookup plans and lookup-specific checkpoint
+state. Older runtimes cannot restore these lookup checkpoints. Restore them on a runtime that
+supports the same lookup state format, with the same source bindings, operator name and UID,
+topology, and parallelism of one. Changing parallelism across restore is not supported.
+
+Before adopting lookup, keep the original job configuration, engine artifacts, and a separately
+recoverable pre-lookup checkpoint or savepoint. To roll back, resume the original job from that
+recovery point and reconcile any writes made after it. Do not restore a lookup checkpoint on
+the older runtime. Ordinary jobs do not need to migrate their checkpoint format for this feature.
+
 ### HTTP Source pagination with empty and multiline responses
 
 - Successful empty responses, including HTTP 200 with no body and HTTP 204, now update pagination even when `enable_multi_lines = false`. Previously, an empty body skipped the pagination state update and could keep the request loop running. An empty response now ends `PageNumber` pagination with an unknown total (`pageing.total_page_size = 0`) and ends `Cursor` pagination because it has no next cursor. A positive `pageing.total_page_size` still makes `PageNumber` continue through empty intermediate pages to the configured final page.

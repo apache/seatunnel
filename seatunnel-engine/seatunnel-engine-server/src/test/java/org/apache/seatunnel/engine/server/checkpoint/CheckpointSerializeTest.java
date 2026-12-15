@@ -170,7 +170,7 @@ public class CheckpointSerializeTest {
                         .jobId(String.valueOf(679984510862884865L))
                         .pipelineId(1)
                         .checkpointId(1676885754364L)
-                        .states(serializer.serialize(completedCheckpoint))
+                        .states(CompletedCheckpointCodec.encode(completedCheckpoint, serializer))
                         .build();
         Path snapshot = Files.createFile(snapshotDir.resolve("1676885754364-316-1-2.ser"));
         Files.write(snapshot, serializer.serialize(pipelineState));
@@ -178,7 +178,7 @@ public class CheckpointSerializeTest {
         PipelineState restoredPipeline =
                 serializer.deserialize(Files.readAllBytes(snapshot), PipelineState.class);
         CompletedCheckpoint restoredCheckpoint =
-                serializer.deserialize(restoredPipeline.getStates(), CompletedCheckpoint.class);
+                CompletedCheckpointCodec.decode(restoredPipeline.getStates(), serializer);
 
         Assertions.assertEquals(String.valueOf(679984510862884865L), restoredPipeline.getJobId());
         Assertions.assertEquals(1, restoredPipeline.getPipelineId());
