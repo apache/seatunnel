@@ -191,7 +191,12 @@ public class ElasticsearchSourceSplitEnumerator
     public void addSplitsBack(List<ElasticsearchSourceSplit> splits, int subtaskId) {
         if (!splits.isEmpty()) {
             addPendingSplit(splits, subtaskId);
-            assignSplit(Collections.singletonList(subtaskId));
+            // During checkpoint recovery, splits may be returned before their reader registers.
+            if (context.registeredReaders().contains(subtaskId)) {
+                assignSplit(Collections.singletonList(subtaskId));
+            } else {
+                log.debug("Deferring split assignment until reader {} registers.", subtaskId);
+            }
         }
     }
 

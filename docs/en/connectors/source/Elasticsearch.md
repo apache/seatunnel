@@ -276,7 +276,9 @@ Source plugin common parameters, please refer to [Source Common Options](../comm
 
 ## Split assignment failures
 
-If split assignment fails, the source keeps the failed splits pending and reports the original error to the engine before signaling completion. The engine can retry the job or mark it as failed according to its retry policy. On recovery, the source assigns pending splits before notifying readers that no more splits are available.
+If split assignment fails, the source keeps the failed splits pending and reports the original error to the engine instead of signaling completion. The engine can retry the job or mark it as failed according to its retry policy.
+
+During checkpoint recovery, if a reader has not yet registered, the source holds its splits until it registers. The source assigns pending splits before notifying the corresponding reader that no more splits are available.
 
 ## Examples
 

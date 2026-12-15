@@ -130,6 +130,31 @@ public class ElasticsearchSourceSplitEnumeratorTest {
     }
 
     @Test
+    public void shouldDeferReturnedSplitsUntilReaderRegisters() throws Exception {
+        TestingContext context = new TestingContext(2);
+        context.readers.remove(1);
+        ElasticsearchSourceSplitEnumerator enumerator =
+                new ElasticsearchSourceSplitEnumerator(context, null, Collections.emptyList());
+        List<ElasticsearchSourceSplit> splits = buildSplits(2);
+
+        enumerator.addSplitsBack(splits, 1);
+        Assertions.assertTrue(context.assignments.isEmpty());
+        Assertions.assertEquals(
+                Collections.singletonMap(1, splits),
+                enumerator.snapshotState(1L).getPendingSplit());
+
+        context.readers.add(1);
+        enumerator.registerReader(1);
+        Assertions.assertEquals(Collections.singletonMap(1, splits), context.assignments);
+        Assertions.assertTrue(enumerator.snapshotState(2L).getPendingSplit().isEmpty());
+        Assertions.assertTrue(context.completedReaders.isEmpty());
+
+        enumerator.run();
+        Assertions.assertEquals(Collections.singletonMap(1, splits), context.assignments);
+        Assertions.assertEquals(Arrays.asList(0, 1), context.completedReaders);
+    }
+
+    @Test
     public void shouldKeepReturnedSplitsOnceAcrossFailedReaderRegistration() throws Exception {
         TestingContext context = new TestingContext(1);
         ElasticsearchSourceSplitEnumerator enumerator =
