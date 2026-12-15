@@ -122,7 +122,38 @@ public class JdbcOutputFormatBuilder {
                 connectionProvider,
                 jdbcSinkConfig.getJdbcConnectionConfig(),
                 statementExecutorFactory,
-                commitOnFlush);
+                commitOnFlush,
+                buildTableIdentifier(
+                        database,
+                        table,
+                        jdbcSinkConfig.isUseCopyStatement(),
+                        jdbcSinkConfig.getSimpleSql()));
+    }
+
+    /**
+     * Builds the {@code database.table} label used to identify the target table in sink failure
+     * messages for the executor selected by {@link #build()}.
+     *
+     * <p>COPY takes precedence over a custom query and writes into the bound table, so it keeps the
+     * table label even when {@code query} is also configured. Only the custom-query executor
+     * chooses its own destination; {@code JdbcSinkFactory} fills {@code database} and {@code table}
+     * from the upstream metadata when they are not configured, so labeling that executor would
+     * report the source table as the destination.
+     *
+     * <p>Returns {@code null} when no table is known, keeping the previous messages unchanged.
+     */
+    static String buildTableIdentifier(
+            String database, String table, boolean useCopyStatement, String simpleSql) {
+        if (!useCopyStatement && StringUtils.isNotBlank(simpleSql)) {
+            return null;
+        }
+        if (StringUtils.isBlank(table)) {
+            return StringUtils.isBlank(database) ? null : database;
+        }
+        if (StringUtils.isBlank(database)) {
+            return table;
+        }
+        return database + "." + table;
     }
 
     /**

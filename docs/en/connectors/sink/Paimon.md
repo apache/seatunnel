@@ -595,7 +595,7 @@ Please [reference](https://paimon.apache.org/docs/master/primary-key-table/data-
 
 |              name              | type | required | default values |                  Description                   |
 |--------------------------------|------|----------|----------------|------------------------------------------------|
-| dynamic-bucket.target-row-num  | long | yes      | 2000000L       | controls the target row number for one bucket. |
+| dynamic-bucket.target-row-num  | long | no       | 2000000L       | controls the target row number for one bucket. |
 | dynamic-bucket.initial-buckets | int  | no       |                | controls the number of initialized bucket.     |
 
 ```hocon
