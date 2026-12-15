@@ -713,10 +713,14 @@ public class SubPlan {
                 return;
             }
         }
+        // The loop falls through only on revocation: expiry and interruption return inside it.
+        // Log what is actually left of the interval, not the configured interval itself.
+        long remainingBackoffSeconds =
+                TimeUnit.NANOSECONDS.toSeconds(Math.max(0L, deadlineNanos - System.nanoTime()));
         log.info(
                 "Skip the remaining {}s restore backoff of {}, because the restore has been revoked"
                         + " (cancelRequested={}, needRestore={}, running={})",
-                pipelineRestoreIntervalSeconds,
+                remainingBackoffSeconds,
                 getPipelineFullName(),
                 cancelRequested,
                 jobMaster.isNeedRestore(),
