@@ -1320,11 +1320,11 @@ public class CoordinatorService {
             // the defensive pattern this class already applies to its other periodic task
             // (cleanupPendingPipelines).
             isActive = false;
-            logCheckNewActiveMasterFailure(e);
-            // The cleanup below runs inside the same fixed-rate task, so a Throwable escaping
-            // either step would cancel the schedule exactly like the activation failure above
-            // does. Each step is guarded on its own, so a failing metrics shutdown cannot skip
-            // the coordinator cleanup, and neither failure can kill the poll.
+            // The cleanup steps run inside the same fixed-rate task and BEFORE the failure is
+            // logged: a Throwable escaping either step would cancel the schedule exactly like
+            // the activation failure above does, and a logging failure must neither skip them
+            // nor kill the poll. Each step is guarded on its own, so a failing metrics shutdown
+            // cannot skip the coordinator cleanup, and neither failure can reach the poll.
             try {
                 seaTunnelServer.stopRealtimeMetricsService();
             } catch (Throwable ex) {
@@ -1334,6 +1334,15 @@ public class CoordinatorService {
                 clearCoordinatorService();
             } catch (Throwable ex) {
                 logger.warning("clear coordinator service failed.", ex);
+            }
+            // The dedup logger is the last leg of the handler: it formats a summary of a
+            // recurring failure, which itself can fail under the same Error it is reporting.
+            // A fixed-string line still reports the failure in that case, so the handler can
+            // no longer cancel the poll or skip any cleanup.
+            try {
+                logCheckNewActiveMasterFailure(e);
+            } catch (Throwable logFailure) {
+                logger.warning("check new active master error, will retry later.");
             }
         }
     }
