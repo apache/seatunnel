@@ -29,6 +29,8 @@ import org.apache.seatunnel.connectors.seatunnel.typesense.dto.SourceCollectionI
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -98,7 +100,7 @@ class TypesenseSourceSplitEnumeratorTest {
     @Test
     void runShouldRetryFailedAssignmentBeforeSignalingCompletion() throws Exception {
         TestingEnumeratorContext context = new TestingEnumeratorContext(1, Set.of(0));
-        ReadonlyConfig config = ReadonlyConfig.fromMap(Map.of("collection", "books", "query", "*"));
+        ReadonlyConfig config = booksConfig();
         TypesenseSourceSplitEnumerator enumerator =
                 new TypesenseSourceSplitEnumerator(context, config);
         RuntimeException failure = context.failNextAssignment(0);
@@ -131,31 +133,44 @@ class TypesenseSourceSplitEnumeratorTest {
 
         Assertions.assertSame(
                 failure, Assertions.assertThrows(RuntimeException.class, enumerator::run));
-        Assertions.assertEquals(List.of(first), context.getAssignedSplits(0));
+        assertSplits(List.of(first), context.getAssignedSplits(0));
         Assertions.assertTrue(context.completedReaders.isEmpty());
         TypesenseSourceState snapshot = enumerator.snapshotState(1L);
         Assertions.assertEquals(Set.of(1), snapshot.getPendingSplit().keySet());
         assertSplits(remaining, snapshot.getPendingSplit().get(1));
 
-        TypesenseSource source =
-                new TypesenseSource(
-                        ReadonlyConfig.fromMap(Map.of("collection", "books", "query", "*")));
+        TypesenseSource source = new TypesenseSource(booksConfig());
         SourceSplitEnumerator<TypesenseSourceSplit, TypesenseSourceState> restored =
                 source.restoreEnumerator(context, snapshot);
         restored.run();
 
-        Assertions.assertEquals(List.of(first), context.getAssignedSplits(0));
+        assertSplits(List.of(first), context.getAssignedSplits(0));
         assertSplits(remaining, context.getAssignedSplits(1));
         Assertions.assertEquals(0, restored.currentUnassignedSplitSize());
         Assertions.assertEquals(List.of(0, 1), context.completedReaders);
     }
 
     @Test
+    void restoreShouldReassignPendingSplitsWhenParallelismDecreases() throws Exception {
+        TestingEnumeratorContext context = new TestingEnumeratorContext(1, Set.of(0));
+        TypesenseSourceSplit split = newSplit("books");
+        split.getSourceCollectionInfo().setOffset(10);
+        TypesenseSourceState state = new TypesenseSourceState(false, Map.of(1, List.of(split)), 1);
+        TypesenseSourceSplitEnumerator restored =
+                new TypesenseSourceSplitEnumerator(context, state, null);
+
+        restored.registerReader(0);
+        restored.run();
+
+        assertSplits(List.of(split), context.getAssignedSplits(0));
+        Assertions.assertEquals(0, restored.currentUnassignedSplitSize());
+        Assertions.assertEquals(List.of(0), context.completedReaders);
+    }
+
+    @Test
     void checkpointShouldRetainFailedSplitsAcrossReturnsAndRetries() throws Exception {
         TestingEnumeratorContext context = new TestingEnumeratorContext(1, Set.of(0));
-        TypesenseSource source =
-                new TypesenseSource(
-                        ReadonlyConfig.fromMap(Map.of("collection", "books", "query", "*")));
+        TypesenseSource source = new TypesenseSource(booksConfig());
         SourceSplitEnumerator<TypesenseSourceSplit, TypesenseSourceState> enumerator =
                 source.createEnumerator(context);
         RuntimeException failure = context.failNextAssignment(0);
@@ -196,9 +211,7 @@ class TypesenseSourceSplitEnumeratorTest {
                                         + "b3VudFoAD3Nob3VsZEVudW1lcmF0ZUwADHBlbmRpbmdTcGxpdHQAD0xqYXZhL3V0aWwvTWFw"
                                         + "O3hwAAAAAQBzcgARamF2YS51dGlsLkhhc2hNYXAFB9rBwxZg0QMAAkYACmxvYWRGYWN0b3JJ"
                                         + "AAl0aHJlc2hvbGR4cD9AAAAAAAAAdwgAAAAQAAAAAHg=");
-        TypesenseSource source =
-                new TypesenseSource(
-                        ReadonlyConfig.fromMap(Map.of("collection", "books", "query", "*")));
+        TypesenseSource source = new TypesenseSource(booksConfig());
         Serializer<TypesenseSourceState> serializer = source.getEnumeratorStateSerializer();
         TestingEnumeratorContext context = new TestingEnumeratorContext(1, Set.of(0));
         SourceSplitEnumerator<TypesenseSourceSplit, TypesenseSourceState> restored =
@@ -232,11 +245,12 @@ class TypesenseSourceSplitEnumeratorTest {
         Assertions.assertEquals(List.of(0), next.completedReaders);
     }
 
-    @Test
-    void restoreShouldPreferReaderProgressWhenBothSnapshotsContainTheSplit() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void restoreShouldPreferReaderProgressWhenBothSnapshotsContainTheSplit(boolean registerFirst)
+            throws Exception {
         TestingEnumeratorContext context = new TestingEnumeratorContext(1, Set.of(0));
-        ReadonlyConfig config = ReadonlyConfig.fromMap(Map.of("collection", "books", "query", "*"));
-        TypesenseSource source = new TypesenseSource(config);
+        TypesenseSource source = new TypesenseSource(booksConfig());
         SourceSplitEnumerator<TypesenseSourceSplit, TypesenseSourceState> enumerator =
                 source.createEnumerator(context);
         context.failNextAssignment(0);
@@ -255,10 +269,16 @@ class TypesenseSourceSplitEnumeratorTest {
         TestingEnumeratorContext next = new TestingEnumeratorContext(1, readers);
         SourceSplitEnumerator<TypesenseSourceSplit, TypesenseSourceState> restored =
                 source.restoreEnumerator(next, snapshot);
-        restored.addSplitsBack(List.of(readerSplit), 0);
-        Assertions.assertEquals(1, restored.currentUnassignedSplitSize());
-        readers.add(0);
-        restored.registerReader(0);
+        if (registerFirst) {
+            readers.add(0);
+            restored.registerReader(0);
+            restored.addSplitsBack(List.of(readerSplit), 0);
+        } else {
+            restored.addSplitsBack(List.of(readerSplit), 0);
+            Assertions.assertEquals(1, restored.currentUnassignedSplitSize());
+            readers.add(0);
+            restored.registerReader(0);
+        }
         restored.run();
 
         Assertions.assertEquals(List.of(readerSplit), next.getAssignedSplits(0));
@@ -267,11 +287,13 @@ class TypesenseSourceSplitEnumeratorTest {
 
     @Test
     void registerReaderShouldKeepFailedAssignmentForRetry() throws Exception {
-        TestingEnumeratorContext context = new TestingEnumeratorContext(1, Set.of(0));
+        Set<Integer> readers = new HashSet<>();
+        TestingEnumeratorContext context = new TestingEnumeratorContext(1, readers);
         TypesenseSourceSplit split = newSplit("a");
-        TypesenseSourceState state = new TypesenseSourceState(false, Map.of(0, List.of(split)));
         TypesenseSourceSplitEnumerator enumerator =
-                new TypesenseSourceSplitEnumerator(context, state, null);
+                new TypesenseSourceSplitEnumerator(context, null);
+        enumerator.addSplitsBack(List.of(split), 0);
+        readers.add(0);
         RuntimeException failure = context.failNextAssignment(0);
 
         Assertions.assertSame(
@@ -307,10 +329,9 @@ class TypesenseSourceSplitEnumeratorTest {
         assertSplits(returned, snapshot.getPendingSplit().get(1));
         readers.add(1);
         enumerator.registerReader(1);
-        Assertions.assertEquals(returned, context.getAssignedSplits(1));
         enumerator.run();
 
-        Assertions.assertEquals(pending, context.getAssignedSplits(0));
+        assertSplits(pending, context.getAssignedSplits(0));
         Assertions.assertEquals(returned, context.getAssignedSplits(1));
         Assertions.assertEquals(0, enumerator.currentUnassignedSplitSize());
     }
@@ -337,6 +358,10 @@ class TypesenseSourceSplitEnumeratorTest {
         Assertions.assertEquals(0, enumerator.currentUnassignedSplitSize());
         Assertions.assertEquals(2, context.completedReaders.size());
         Assertions.assertTrue(context.completedReaders.containsAll(context.registeredReaders()));
+    }
+
+    private static ReadonlyConfig booksConfig() {
+        return ReadonlyConfig.fromMap(Map.of("collection", "books", "query", "*"));
     }
 
     private static void assertSplits(

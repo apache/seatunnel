@@ -289,6 +289,7 @@ public class TypesenseIT extends TestSuiteBase implements TestResource {
                 serializer.deserialize(serializer.serialize(checkpoint));
         SourceSplitEnumerator.Context<TypesenseSourceSplit> restoredContext =
                 mock(SourceSplitEnumerator.Context.class);
+        when(restoredContext.currentParallelism()).thenReturn(1);
         when(restoredContext.registeredReaders()).thenReturn(Collections.singleton(0));
         SourceReader.Context readerContext = mock(SourceReader.Context.class);
         try (SourceReader<SeaTunnelRow, TypesenseSourceSplit> reader =

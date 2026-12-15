@@ -51,6 +51,8 @@ public class TypesenseSourceSplitEnumerator
 
     private boolean shouldEnumerate;
 
+    private boolean restoringPendingSplits;
+
     public TypesenseSourceSplitEnumerator(
             SourceSplitEnumerator.Context<TypesenseSourceSplit> context, ReadonlyConfig config) {
         this(context, null, config);
@@ -65,10 +67,21 @@ public class TypesenseSourceSplitEnumerator
         this.pendingSplit = new HashMap<>();
         this.shouldEnumerate = sourceState == null;
         if (sourceState != null) {
-            sourceState.getPendingSplit().forEach(this::addPendingSplitForReader);
+            // A checkpoint may refer to readers removed by a decrease in parallelism.
+            int parallelism = context.currentParallelism();
+            sourceState
+                    .getPendingSplit()
+                    .forEach(
+                            (reader, splits) -> {
+                                int owner = reader % parallelism;
+                                pendingSplit
+                                        .computeIfAbsent(owner, ignored -> new ArrayList<>())
+                                        .addAll(copySplits(splits));
+                            });
             // Legacy snapshots could capture the flag before the live pending map was populated.
             this.shouldEnumerate = sourceState.isShouldEnumerate() && pendingSplit.isEmpty();
             this.assignCount = sourceState.getAssignCount();
+            this.restoringPendingSplits = !pendingSplit.isEmpty();
         }
     }
 
@@ -79,17 +92,17 @@ public class TypesenseSourceSplitEnumerator
 
     @Override
     public void run() throws Exception {
-        Set<Integer> readers = context.registeredReaders();
-        // Keep enumeration and delivery together while Zeta snapshots the enumerator.
+        Set<Integer> readers;
+        // Zeta also holds the context monitor when dispatching checkpoint barriers.
         synchronized (context) {
+            readers = context.registeredReaders();
+            restoringPendingSplits = false;
             if (shouldEnumerate) {
                 addPendingSplit(getTypesenseSplit());
                 shouldEnumerate = false;
             }
             readers.forEach(this::assignSplit);
         }
-        log.debug(
-                "No more splits to assign." + " Sending NoMoreSplitsEvent to reader {}.", readers);
         readers.forEach(context::signalNoMoreSplits);
     }
 
@@ -105,11 +118,6 @@ public class TypesenseSourceSplitEnumerator
                                     .computeIfAbsent(ownerReader, r -> new ArrayList<>())
                                     .add(split);
                         });
-    }
-
-    private void addPendingSplitForReader(
-            int ownerReader, Collection<TypesenseSourceSplit> splits) {
-        pendingSplit.computeIfAbsent(ownerReader, r -> new ArrayList<>()).addAll(splits);
     }
 
     private void assignSplit(int reader) {
@@ -170,7 +178,7 @@ public class TypesenseSourceSplitEnumerator
                     .values()
                     .forEach(list -> list.removeIf(split -> returnedIds.contains(split.splitId())));
             pendingSplit.values().removeIf(List::isEmpty);
-            addPendingSplitForReader(subtaskId, splits);
+            pendingSplit.computeIfAbsent(subtaskId, ignored -> new ArrayList<>()).addAll(splits);
             if (context.registeredReaders().contains(subtaskId)) {
                 assignSplit(subtaskId);
             } else {
@@ -200,7 +208,11 @@ public class TypesenseSourceSplitEnumerator
     public void registerReader(int subtaskId) {
         log.debug("Register reader {} to TypesenseSourceSplitEnumerator.", subtaskId);
         synchronized (context) {
-            assignSplit(subtaskId);
+            // A reader may register before returning its own copy of a checkpointed split.
+            // Let run() assign restored work once the startup callbacks have been processed.
+            if (!restoringPendingSplits) {
+                assignSplit(subtaskId);
+            }
         }
     }
 
@@ -208,28 +220,27 @@ public class TypesenseSourceSplitEnumerator
     public TypesenseSourceState snapshotState(long checkpointId) throws Exception {
         synchronized (context) {
             Map<Integer, List<TypesenseSourceSplit>> snapshot = new HashMap<>();
-            pendingSplit.forEach(
-                    (reader, splits) ->
-                            snapshot.put(
-                                    reader,
-                                    splits.stream()
-                                            .map(TypesenseSourceSplitEnumerator::copySplit)
-                                            .collect(Collectors.toList())));
+            pendingSplit.forEach((reader, splits) -> snapshot.put(reader, copySplits(splits)));
             return new TypesenseSourceState(shouldEnumerate, snapshot, assignCount);
         }
     }
 
     // In-process readers can advance the offset before the checkpoint is serialized.
-    private static TypesenseSourceSplit copySplit(TypesenseSourceSplit split) {
-        SourceCollectionInfo info = split.getSourceCollectionInfo();
-        return new TypesenseSourceSplit(
-                split.splitId(),
-                new SourceCollectionInfo(
-                        info.getCollection(),
-                        info.getQuery(),
-                        info.getFound(),
-                        info.getOffset(),
-                        info.getQueryBatchSize()));
+    private static List<TypesenseSourceSplit> copySplits(List<TypesenseSourceSplit> splits) {
+        List<TypesenseSourceSplit> copy = new ArrayList<>(splits.size());
+        for (TypesenseSourceSplit split : splits) {
+            SourceCollectionInfo info = split.getSourceCollectionInfo();
+            copy.add(
+                    new TypesenseSourceSplit(
+                            split.splitId(),
+                            new SourceCollectionInfo(
+                                    info.getCollection(),
+                                    info.getQuery(),
+                                    info.getFound(),
+                                    info.getOffset(),
+                                    info.getQueryBatchSize())));
+        }
+        return copy;
     }
 
     @Override
