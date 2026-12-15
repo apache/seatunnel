@@ -785,8 +785,27 @@ public class JobMaster {
 
     public void run() {
         try {
-            JobStatus jobStatus = physicalPlan.getJobStatus();
-            if (jobStatus != null && jobStatus.isEndState()) {
+            // The terminal-state check and the dispatch must be atomic with respect to the
+            // PhysicalPlan monitor. A cancel that lands between an unsynchronized status read
+            // and startJob() takes PhysicalPlan#cancelJob's <=PENDING branch, which publishes
+            // the terminal state without releasing undeployed pre-applied resources, and the
+            // dispatch then trips the terminal-state fence with those slots still applied -
+            // the same stranding the guard below exists to prevent. Holding the monitor that
+            // startJob() already acquires closes that window: the cancel either lands before
+            // the decision (the check observes the terminal state and the guard releases the
+            // pre-application) or after SCHEDULED (the normal cancellation flow releases the
+            // deployed pipelines' resources). The release itself stays outside the monitor
+            // because terminal states are immutable.
+            JobStatus terminalStatusBeforeDispatch;
+            synchronized (physicalPlan) {
+                JobStatus jobStatus = physicalPlan.getJobStatus();
+                boolean terminal = jobStatus != null && jobStatus.isEndState();
+                if (!terminal) {
+                    physicalPlan.startJob();
+                }
+                terminalStatusBeforeDispatch = terminal ? jobStatus : null;
+            }
+            if (terminalStatusBeforeDispatch != null) {
                 // The job reached a terminal state (for example through a client cancel) while
                 // its pre-application was in flight and acquired the resources. The
                 // terminal-state fence in PhysicalPlan#updateJobState refuses the late
@@ -794,16 +813,14 @@ public class JobMaster {
                 // cleanup already ran before the application completed - so it has to be
                 // returned here: leaving it allocated strands inelastic fixed slots for every
                 // later job until the worker restarts.
-                LOGGER.severe(
+                LOGGER.info(
                         String.format(
                                 "Job %s (%s) is in terminal state %s before it is dispatched, release the pre-applied resources instead of deploying it",
                                 physicalPlan.getJobImmutableInformation().getJobConfig().getName(),
                                 physicalPlan.getJobImmutableInformation().getJobId(),
-                                jobStatus));
+                                terminalStatusBeforeDispatch));
                 releasePreAppliedResources();
-                return;
             }
-            physicalPlan.startJob();
         } catch (Throwable e) {
             LOGGER.severe(
                     String.format(
