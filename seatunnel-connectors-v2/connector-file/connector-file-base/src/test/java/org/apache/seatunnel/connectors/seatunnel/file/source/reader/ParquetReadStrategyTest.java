@@ -26,6 +26,7 @@ import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
 import org.apache.seatunnel.api.table.type.ArrayType;
 import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.DecimalType;
 import org.apache.seatunnel.api.table.type.MapType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
@@ -103,6 +104,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import static org.apache.hadoop.fs.CommonConfigurationKeysPublic.FS_DEFAULT_NAME_DEFAULT;
 import static org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName.BINARY;
 import static org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName.INT32;
+import static org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName.INT64;
 
 @Slf4j
 public class ParquetReadStrategyTest {
@@ -803,6 +805,51 @@ public class ParquetReadStrategyTest {
         Assertions.assertEquals(seaTunnelRowTypeInfo.getFieldType(0).getTypeClass(), Integer.class);
         TestCollector testCollector = new TestCollector();
         parquetReadStrategy.read(NativeParquetWriter.DATA_FILE_PATH, "", testCollector);
+    }
+
+    @DisabledOnOs(OS.WINDOWS)
+    @Test
+    public void testParquetReadInt32AndInt64Decimal() throws Exception {
+        // DECIMAL(8,2) is stored as INT32 and DECIMAL(18,2) as INT64; both must be
+        // inferred as DecimalType and read back as scaled BigDecimal values instead of
+        // failing schema inference (INT32) or being silently typed as BIGINT (INT64).
+        MessageType schema =
+                Types.buildMessage()
+                        .optional(INT32)
+                        .as(LogicalTypeAnnotation.decimalType(2, 8))
+                        .named("dec_to_percentage")
+                        .optional(INT64)
+                        .as(LogicalTypeAnnotation.decimalType(2, 18))
+                        .named("amount")
+                        .named("DecimalRecord");
+        java.nio.file.Path file = projectionDirectory.resolve("int-decimal.parquet");
+        Configuration conf = new Configuration();
+        GroupWriteSupport.setSchema(schema, conf);
+        try (ParquetWriter<Group> writer =
+                ExampleParquetWriter.builder(new Path(file.toUri()))
+                        .withConf(conf)
+                        .withCompressionCodec(CompressionCodecName.SNAPPY)
+                        .build()) {
+            Group record = new SimpleGroup(schema);
+            record.add("dec_to_percentage", 12345);
+            record.add("amount", 1234567890123456L);
+            writer.write(record);
+        }
+
+        ParquetReadStrategy parquetReadStrategy = new ParquetReadStrategy();
+        LocalFileSystemConf.LocalConf localConf =
+                new LocalFileSystemConf.LocalConf(FS_DEFAULT_NAME_DEFAULT);
+        parquetReadStrategy.init(localConf);
+        SeaTunnelRowType rowType = parquetReadStrategy.getSeaTunnelRowTypeInfo(file.toString());
+        Assertions.assertEquals(new DecimalType(8, 2), rowType.getFieldType(0));
+        Assertions.assertEquals(new DecimalType(18, 2), rowType.getFieldType(1));
+
+        TestCollector testCollector = new TestCollector();
+        parquetReadStrategy.read(file.toString(), "", testCollector);
+        Assertions.assertEquals(1, testCollector.getRows().size());
+        SeaTunnelRow row = testCollector.getRows().get(0);
+        Assertions.assertEquals(new BigDecimal("123.45"), row.getField(0));
+        Assertions.assertEquals(new BigDecimal("12345678901234.56"), row.getField(1));
     }
 
     @DisabledOnOs(OS.WINDOWS)

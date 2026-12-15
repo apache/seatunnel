@@ -491,8 +491,18 @@ public class ParquetReadStrategy extends AbstractReadStrategy {
                 if (parquetType.getOriginalType() == OriginalType.DATE) {
                     return LocalDate.ofEpochDay(group.getInteger(fieldIndex, repetitionIndex));
                 }
+                DecimalType int32Decimal = getDecimalType(parquetType);
+                if (int32Decimal != null) {
+                    return BigDecimal.valueOf(
+                            group.getInteger(fieldIndex, repetitionIndex), int32Decimal.getScale());
+                }
                 return group.getInteger(fieldIndex, repetitionIndex);
             case INT64:
+                DecimalType int64Decimal = getDecimalType(parquetType);
+                if (int64Decimal != null) {
+                    return BigDecimal.valueOf(
+                            group.getLong(fieldIndex, repetitionIndex), int64Decimal.getScale());
+                }
                 return group.getLong(fieldIndex, repetitionIndex);
             case INT96:
                 return int96ToLocalDateTime(group.getInt96(fieldIndex, repetitionIndex));
@@ -556,8 +566,18 @@ public class ParquetReadStrategy extends AbstractReadStrategy {
                 if (parquetType.getOriginalType() == OriginalType.DATE) {
                     return LocalDate.ofEpochDay(group.getInteger(fieldIndex, 0));
                 }
+                DecimalType int32Decimal = getDecimalType(parquetType);
+                if (int32Decimal != null) {
+                    return BigDecimal.valueOf(
+                            group.getInteger(fieldIndex, 0), int32Decimal.getScale());
+                }
                 return group.getInteger(fieldIndex, 0);
             case INT64:
+                DecimalType int64Decimal = getDecimalType(parquetType);
+                if (int64Decimal != null) {
+                    return BigDecimal.valueOf(
+                            group.getLong(fieldIndex, 0), int64Decimal.getScale());
+                }
                 return group.getLong(fieldIndex, 0);
             case INT96:
                 return int96ToLocalDateTime(group.getInt96(fieldIndex, 0));
@@ -592,6 +612,29 @@ public class ParquetReadStrategy extends AbstractReadStrategy {
             return binaryToDecimal(binary, parquetType);
         }
         return binary.toByteBuffer();
+    }
+
+    /**
+     * Returns the decimal type declared by a primitive Parquet type, or {@code null} when the type
+     * is not a decimal. Parquet stores {@code DECIMAL(p, s)} with {@code p <= 9} as INT32 and with
+     * {@code p <= 18} as INT64, carrying the precision and scale in the logical type annotation
+     * (or, in older files, in the decimal metadata of the original type).
+     */
+    private static DecimalType getDecimalType(PrimitiveType parquetType) {
+        if (parquetType.getLogicalTypeAnnotation()
+                instanceof LogicalTypeAnnotation.DecimalLogicalTypeAnnotation) {
+            LogicalTypeAnnotation.DecimalLogicalTypeAnnotation decimal =
+                    (LogicalTypeAnnotation.DecimalLogicalTypeAnnotation)
+                            parquetType.getLogicalTypeAnnotation();
+            return new DecimalType(decimal.getPrecision(), decimal.getScale());
+        }
+        if (parquetType.getOriginalType() == OriginalType.DECIMAL
+                && parquetType.getDecimalMetadata() != null) {
+            return new DecimalType(
+                    parquetType.getDecimalMetadata().getPrecision(),
+                    parquetType.getDecimalMetadata().getScale());
+        }
+        return null;
     }
 
     private BigDecimal binaryToDecimal(Binary binary, PrimitiveType parquetType) {
@@ -706,10 +749,15 @@ public class ParquetReadStrategy extends AbstractReadStrategy {
             case DOUBLE:
                 return Double.parseDouble(field.toString());
             case DECIMAL:
+                DecimalType decimalType = (DecimalType) fieldType;
                 if (field instanceof Float || field instanceof Double) {
-                    DecimalType decimalType = (DecimalType) fieldType;
                     return new BigDecimal(field.toString())
                             .setScale(decimalType.getScale(), RoundingMode.HALF_UP);
+                }
+                if (field instanceof Number && !(field instanceof BigDecimal)) {
+                    // INT32/INT64-backed decimals arrive as the unscaled Integer/Long
+                    // (e.g. through the Avro reader); apply the declared scale.
+                    return BigDecimal.valueOf(((Number) field).longValue(), decimalType.getScale());
                 }
                 return field;
             case DATE:
@@ -830,6 +878,10 @@ public class ParquetReadStrategy extends AbstractReadStrategy {
         if (type.isPrimitive()) {
             switch (type.asPrimitiveType().getPrimitiveTypeName()) {
                 case INT32:
+                    DecimalType int32DecimalType = getDecimalType(type.asPrimitiveType());
+                    if (int32DecimalType != null) {
+                        return getFinalType(int32DecimalType, configType);
+                    }
                     OriginalType originalType = type.asPrimitiveType().getOriginalType();
                     if (originalType == null) {
                         return getFinalType(BasicType.INT_TYPE, configType);
@@ -848,6 +900,10 @@ public class ParquetReadStrategy extends AbstractReadStrategy {
                                     PARQUET, type.toString(), name);
                     }
                 case INT64:
+                    DecimalType int64DecimalType = getDecimalType(type.asPrimitiveType());
+                    if (int64DecimalType != null) {
+                        return getFinalType(int64DecimalType, configType);
+                    }
                     if (type.asPrimitiveType().getOriginalType() == OriginalType.TIMESTAMP_MILLIS) {
                         return getFinalType(LocalTimeType.LOCAL_DATE_TIME_TYPE, configType);
                     }
