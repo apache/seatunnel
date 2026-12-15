@@ -137,7 +137,7 @@ schema {
 
 ### 文本或CSV文件类型
 
-如果您将`file_format_type`设置为`text`、`excel`、`csv`、`xml`。那么需要设置`schema`字段来告诉连接器如何将数据解析为行。
+如果将 `file_format_type` 设置为 `json`、`excel` 或 `xml`，则必须设置 `schema` 字段来告诉连接器如何将数据解析为行。对于 `text`，`schema` 字段是可选的：不配置时，连接器会把每行输入读取为一个 `content` 字符串列。对于 `csv`，`schema` 字段同样是可选的，但读取器仍会按 CSV 解析该行并把各个字段映射到输出列，因此整行原始内容不会写入 `content`：不配置 schema 时，每行只有第一个字段会进入 `content`（存在表头行时按列名与 `content` 匹配）。需要 CSV 的所有字段时请显式配置 `schema`。
 
 如果您设置了`schema`字段，您还应该设置选项`field_delimiter`，除非`file_format_type`是`csv`、`xml`、`excel`
 
@@ -244,6 +244,7 @@ schema {
 | csv_use_header_line             | boolean | 否    | false                                                 | 是否使用标题行来解析文件，仅在file_format为`csv`且文件包含符合RFC 4180的标题行时使用                                                                                                                                                                                                                                                                |
 | schema                          | config  | 否    | -                                                     | 上游数据的schema。更多详情请参考 [Schema 特性](../../introduction/concepts/schema-feature.md)。                                                                                                                                                                                                                                                                                                          |
 | sheet_name                      | string  | 否    | -                                                     | 读取工作簿的工作表，仅在file_format为excel时使用。                                                                                                                                                                                                                                                                                     |
+| excel_use_header_line | boolean | 否 | false | 使用 Excel 第一行作为表头按列名映射字段，仅在 file_format_type 为 excel 时使用。 |
 | excel_engine                    | string  | 否    | POI                                                   | 仅在 `file_format` 为 excel 时使用。支持的引擎包括 `POI` 和 `EasyExcel`。                                                                                                                                                                                                                                                                                       |
 | poi_excel_max_file_size         | long    | 否    | 52428800                                              | 仅在 `file_format` 为 excel 且 `excel_engine` 为 POI 时使用。POI 引擎允许读取的最大 Excel 文件大小（默认 50 MB）。                                                                                                                                                                                                                                                                                       |
 | xml_row_tag                     | string  | 否    | -                                                     | 指定XML文件中数据行的标签名称，仅对XML文件有效。                                                                                                                                                                                                                                                                                           |
@@ -253,7 +254,7 @@ schema {
 | enable_file_split               | boolean | 否    | false                                                 | 开启大文件拆分以提升并行度。仅支持 `text`/`csv`/`json`/`parquet` 且非压缩格式（`compress_codec=none` 且 `archive_compress_codec=none`）。                                                                                 |
 | file_split_size                 | long    | 否    | 134217728                                             | `enable_file_split=true` 时生效，单位字节。`text`/`csv`/`json` 按 `file_split_size` 拆分并对齐到下一个 `row_delimiter`；`parquet` 以 RowGroup 为拆分单位，不会切开 RowGroup。                                                |
 | encoding                        | string  | 否    | UTF-8                                                 |                                                                                                                                                                                                                                                                                                                       |
-| null_format                     | string  | 否    | -                                                     | 仅在file_format_type为text时使用。null_format用于定义哪些字符串可以表示为null。例如：`\N`                                                                                                                                                                                                                                                      |
+| null_format                     | string  | 否    | -                                                     | 当 `file_format_type` 为 `text` 或 `csv` 时使用。指定表示 null 的字段值。 对于配置了 `schema.columns[].defaultValue` 的 CSV，如果字段值匹配 `null_format`，或文件表头缺少该列，则使用配置的默认值。空 CSV 字段仍为 null，除非它与 `null_format` 匹配；未配置默认值的列保持原有行为。 CSV 默认值在创建读取器时转换为列类型。无法转换的默认值会导致作业失败，即使没有字段需要使用该默认值。DATE 和 TIMESTAMP 默认值可以使用与文件数据不同的受支持格式。 例如：`\N` |
 | binary_chunk_size               | int     | 否    | 1024                                                  | 仅在file_format_type为binary时使用。读取二进制文件的块大小（以字节为单位）。默认为1024字节。较大的值可能会提高大文件的性能，但会使用更多内存。                                                                                                                                                                                                                                  |
 | binary_complete_file_mode       | boolean | 否    | false                                                 | 仅在file_format_type为binary时使用。是否将完整文件作为单个块读取，而不是分割成块。启用时，整个文件内容将一次性读入内存。默认为false。                                                                                                                                                                                                                                      |
 | discovery_mode                  | string  | 否    | once                                                  | 文件发现模式，支持 `once`（默认）和 `continuous`。continuous 模式会定期扫描路径并处理新增或变更对象，目前需要同时配置 `sync_mode=update` 和 `file_format_type=binary`。 |
@@ -407,10 +408,10 @@ abc.*
 
 | archive_compress_codec | file_format | archive_compress_suffix |
 |------------------------|------------|-------------------------|
-| ZIP                    | txt,json,excel,xml | .zip                    |
-| TAR                    | txt,json,excel,xml | .tar                    |
-| TAR_GZ                 | txt,json,excel,xml | .tar.gz                 |
-| GZ                     | txt,json,excel,xml | .gz                     |
+| ZIP                    | txt,json,csv,excel,xml | .zip                    |
+| TAR                    | txt,json,csv,excel,xml | .tar                    |
+| TAR_GZ                 | txt,json,csv,excel,xml | .tar.gz                 |
+| GZ                     | txt,json,csv,excel,xml | .gz                     |
 | NONE                   | all                | .*                      |
 
 注意：gz压缩的excel文件需要压缩原始文件或指定文件后缀，例如e2e.xls ->e2e_test.xls.gz
@@ -496,7 +497,7 @@ PDF 特有的解析行为如下：
 
 ### schema [config]
 
-仅在文件格式类型为 text、json、excel、xml 或 csv（或其他无法从元数据中读取 schema 的格式）时需要配置。
+文件格式类型为 `json`、`excel` 或 `xml` 时必须配置；`text` 可选，未配置时每个输入行会被读取为一个 string 类型的 `content` 字段；`csv` 同样可选，但读取器仍按 CSV 解析该行并把各字段映射到输出列，未配置 schema 时只有该行的第一个字段会写入 `content` 字段，需要全部字段时请显式配置 schema。`parquet`、`orc` 和 `binary` 格式不支持自定义 schema，schema 会从文件元数据中读取。
 
 上游数据的 schema 信息。更多详情请参考 [Schema 特性](../../introduction/concepts/schema-feature.md)。
 

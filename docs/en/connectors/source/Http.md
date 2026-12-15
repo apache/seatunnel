@@ -52,7 +52,7 @@ They can be downloaded via install-plugin.sh or from the Maven central repositor
 | pageing.cursor_response_field | String  | No       | -           | This parameter specifies the field in the response from which the cursor is retrieved.                                                                                        |
 | content_field                  | String  | No       | -           | This parameter can get some json data.If you only need the data in the 'book' section, configure `content_field = "$.store.book.*"`.                                          |
 | format                        | String  | No       | text        | The format of upstream data, supports `json` `text` `binary`, default `text`. When set to `binary`, the response body is treated as raw bytes for downloading files (PDF, images, ZIP, etc.). |
-| binary_chunk_size             | Long    | No       | 10485760    | Chunk size in bytes when `format = binary`. Large files are split into multiple rows. Default 10MB. Only effective in BATCH mode.                                             |
+| binary_chunk_size             | Long    | No       | 10485760    | Chunk size in bytes when `format = binary`. Large files are split into multiple rows. Default 10MB. Only effective in BATCH mode. Must be between `1` and `2147483647`; invalid values fail during initialization. Choose a size that fits the worker heap. |
 | method                        | String  | No       | get         | Http request method, only supports GET, POST method.                                                                                                                          |
 | headers                       | Map     | No       | -           | Http headers.                                                                                                                                                                 |
 | params                        | Map     | No       | -           | Http params.                                                                                                                                                                  |
@@ -218,7 +218,7 @@ source {
 sink {
   LocalFile {
     path = "/tmp/download"
-    file_format = "binary"
+    file_format_type = "binary"
   }
 }
 ```
@@ -504,11 +504,33 @@ source {
 - See this link for task configuration [http_jsonpath_to_assert.conf](../../../../seatunnel-e2e/seatunnel-connector-v2-e2e/connector-http-e2e/src/test/resources/http_jsonpath_to_assert.conf).
 
 ### pageing
+
+A successful response with an empty body (including HTTP 204) emits no rows and still updates pagination. With a positive `total_page_size`, `PageNumber` pagination continues through empty intermediate pages and stops at the configured final page. With an unknown total (`total_page_size = 0`), an empty response ends pagination. In `Cursor` mode, an empty response has no next cursor and ends pagination.
+
 The current supported pagination type are `PageNumber` and `Cursor`.
 if you need to use pagination, you need to configure `pageing`. the default pagination type is `PageNumber`.
 
 
+#### Multiline pagination
+
+With `enable_multi_lines = true`, page-number pagination without
+`pageing.total_page_size` compares `pageing.batch_size` with the total number of
+records emitted from the entire HTTP response, after `content_field` or
+`json_field` extraction. Blank separator lines are ignored for paginated
+responses. A full page continues; a shorter or empty page stops. An explicit
+total page count remains authoritative even for short or empty pages.
+For cursor pagination, the cursor from the last nonblank response line is
+compared with the cursor used for the request, once per response. Repeated
+cursor values within one response do not stop pagination. A missing, empty,
+or unchanged final cursor ends pagination. For non-multiline responses, the
+existing JSON-size calculation is retained for non-empty bodies. Empty-body pagination handling also applies when
+`enable_multi_lines = false`.
+
+
 #### 1. PageNumber
+
+For `PageNumber` pagination, omitting `page_field` uses `page`. Configure that field in `params`, `headers`, or `body`, or set `keep_page_param_as_http_param = true` to add it to `params` automatically. An explicit `page_field` overrides this default. `Cursor` pagination does not add a page-number field by default.
+
 When using `PageNumber` pagination, you can include page parameters in different parts of your HTTP request:
 
 - **In URL parameters**: Add the page parameter to the `params` section
@@ -722,6 +744,77 @@ source {
 }
 
 ```
+
+## Streaming Mode
+
+In `STREAMING` jobs, the connector polls the configured URL on a fixed interval so the source behaves like a long
+running pull job. `poll_interval_millis` controls the interval between requests; `retry`, `retry_backoff_multiplier_ms`,
+and `retry_backoff_max_ms` together tune the retry behaviour on `IOException`.
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "STREAMING"
+  checkpoint.interval = 60000
+}
+
+source {
+  Http {
+    url = "https://api.example.com/events"
+    method = "GET"
+    format = "json"
+    poll_interval_millis = 5000
+    retry = 3
+    retry_backoff_multiplier_ms = 200
+    retry_backoff_max_ms = 5000
+    schema = {
+      fields {
+        id = string
+        type = string
+        timestamp = string
+      }
+    }
+  }
+}
+
+sink {
+  Console {}
+}
+```
+
+## FAQ
+
+### How do I download a binary file (PDF, image, ZIP) through Http?
+
+Set `format = binary`. The response body is split into chunks of `binary_chunk_size` bytes (default 10 MiB) and
+emitted as `(data: bytes, relativePath: string, partIndex: long)` rows. Combine this with a `LocalFile` sink in
+BATCH mode to write the chunks to disk.
+
+### How do I keep the page number as a URL parameter?
+
+Set `keep_page_param_as_http_param = true`. The connector copies the paging field into `params` so it travels as
+a query string parameter on every request. When `false`, the connector only updates existing keys or `${page}`
+placeholders in `headers`, `params`, or `body`.
+
+### What does `use_placeholder_replacement` actually do?
+
+When `true`, the connector recognises `${page}` and `${cursor}` placeholders in headers, params, and body, and
+replaces them with the actual page/cursor value. Prefixed or suffixed forms such as `"10${page}"` (becomes
+`"105"` when `page=5`) are also supported. When `false`, only key-based replacement is applied: the paging field
+must already exist as a key in the target map.
+
+### Why does the request body look empty when `method = POST` and I did not set `body`?
+
+With `keep_params_as_form = false`, the default non-form branch serialises `body` as JSON. When no `body` is
+configured the connector still sends a JSON object `{}` as the request body, so HTTP servers see a well-formed
+JSON payload. Switch to `keep_params_as_form = true` (and optionally set `Content-Type: application/x-www-form-urlencoded`)
+to use the form-body branch instead.
+
+### How do I limit retries and slow down reconnect attempts?
+
+Use `retry` for the maximum retry count on `IOException`. `retry_backoff_multiplier_ms` (default `100`) is the
+base backoff in milliseconds; `retry_backoff_max_ms` (default `10000`) caps the backoff so a misconfigured value
+does not stall the job.
 
 ## Changelog
 

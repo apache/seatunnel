@@ -22,6 +22,7 @@ import org.apache.seatunnel.common.config.DeployMode;
 import org.apache.seatunnel.common.constants.JobMode;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.FileUtils;
+import org.apache.seatunnel.e2e.sink.inmemory.InMemoryAggregatedCommitter;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobExecutionEnvironment;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
@@ -29,8 +30,17 @@ import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.server.AllocateStrategy;
+import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.core.checkpoint.CheckpointInfo;
+import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
+import org.apache.seatunnel.engine.core.checkpoint.PipelineCheckpointOverview;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
+import org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames;
+import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
+import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
@@ -39,18 +49,22 @@ import org.junit.jupiter.api.Test;
 import org.testcontainers.shaded.org.apache.commons.lang3.tuple.ImmutablePair;
 
 import com.hazelcast.client.config.ClientConfig;
+import com.hazelcast.cluster.Address;
 import com.hazelcast.config.Config;
 import com.hazelcast.core.EntryView;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
+import com.hazelcast.map.IMap;
 import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.File;
 import java.io.IOException;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.checkArgument;
 
@@ -518,6 +532,188 @@ public class ClusterFaultToleranceIT {
         }
     }
 
+    /**
+     * Regression guard for apache/seatunnel#12805, fixed by #12807: after a failover, the restored
+     * aggregated commit infos must reach each table's {@code restoreCommit}, not its {@code
+     * commit}.
+     *
+     * <p>Zeta's {@code SinkAggregatedCommitterTask#restoreState} calls {@code restoreCommit} on the
+     * job's aggregated committer. {@code InMemorySink} implements {@code SupportMultiTableSink}, so
+     * {@code MultiTableJobConfigParser#tryGenerateMultiTableSink} wraps even this single-table sink
+     * in {@code MultiTableSink}, making that committer a {@code MultiTableSinkAggregatedCommitter}.
+     * Before #12807 the wrapper did not override {@code restoreCommit} and fell through to its own
+     * {@code commit}, which committed restored transactions as new ones (JDBC XA then failed with
+     * XAER_NOTA). Existing fault-tolerance tests miss this because their sinks keep the default
+     * {@code restoreCommit -> commit}, so both routes produce the same output; this test uses the
+     * InMemory committer's recording {@code restoreCommit} override to tell them apart.
+     *
+     * <p>The fresh-start {@code restoreState} also calls {@code restoreCommit}, but with no state,
+     * so only a non-empty {@code restoreCommit:<n>} event proves the restored checkpoint reached
+     * it.
+     */
+    @Test
+    public void testStreamJobRestoreCommitIn2NodeWorkerDown() throws Exception {
+        String testCaseName = "testStreamJobRestoreCommitIn2NodeWorkerDown";
+        String testClusterName =
+                "ClusterFaultToleranceIT_testStreamJobRestoreCommitIn2NodeWorkerDown";
+        HazelcastInstanceImpl node1 = null;
+        HazelcastInstanceImpl node2 = null;
+        SeaTunnelClient engineClient = null;
+        ClientJobProxy clientJobProxy = null;
+        // The event store is a static list shared by every job in this JVM; reset it so events
+        // left behind by earlier tests cannot satisfy or confuse the assertions below.
+        List<String> commitEvents = InMemoryAggregatedCommitter.getCommitEvents();
+        commitEvents.clear();
+
+        SeaTunnelConfig seaTunnelConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
+        seaTunnelConfig
+                .getHazelcastConfig()
+                .setClusterName(TestUtils.getClusterName(testClusterName));
+        seaTunnelConfig.getEngineConfig().getHttpConfig().setEnabled(false);
+        // Static slots with SLOT_RATIO spread the job's slots over both nodes, so shutting down
+        // node2 deterministically kills running tasks and forces a pipeline restore.
+        SlotServiceConfig slotServiceConfig =
+                seaTunnelConfig.getEngineConfig().getSlotServiceConfig();
+        slotServiceConfig.setSlotNum(10);
+        slotServiceConfig.setDynamicSlot(false);
+        slotServiceConfig.setAllocateStrategy(AllocateStrategy.SLOT_RATIO);
+        try {
+            node1 = SeaTunnelServerStarter.createHazelcastInstance(seaTunnelConfig);
+            node2 = SeaTunnelServerStarter.createHazelcastInstance(seaTunnelConfig);
+
+            HazelcastInstanceImpl finalNode = node1;
+            Awaitility.await()
+                    .atMost(10000, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            2, finalNode.getCluster().getMembers().size()));
+
+            Address node1Address = node1.node.address;
+            Address node2Address = node2.node.address;
+            SeaTunnelServer server = node1.node.nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
+            ResourceManager resourceManager = server.getCoordinatorService().getResourceManager();
+            // Slot allocation only sees a worker after its first heartbeat.
+            Awaitility.await()
+                    .atMost(60, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertTrue(
+                                        resourceManager
+                                                .getRegisterWorker()
+                                                .containsKey(node1Address));
+                                Assertions.assertTrue(
+                                        resourceManager
+                                                .getRegisterWorker()
+                                                .containsKey(node2Address));
+                            });
+
+            Common.setDeployMode(DeployMode.CLIENT);
+            JobConfig jobConfig = new JobConfig();
+            jobConfig.setName(testCaseName);
+            ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+            clientConfig.setClusterName(TestUtils.getClusterName(testClusterName));
+            engineClient = new SeaTunnelClient(clientConfig);
+            ClientJobExecutionEnvironment jobExecutionEnv =
+                    engineClient.createExecutionContext(
+                            TestUtils.getResource("stream_fake_to_inmemory_restore_commit.conf"),
+                            jobConfig,
+                            seaTunnelConfig);
+            ClientJobProxy finalJobProxy = jobExecutionEnv.execute();
+            clientJobProxy = finalJobProxy;
+
+            // Each completed checkpoint commits the writers' commit info, so two non-empty
+            // commits mean the coordinator holds a completed checkpoint with committer state.
+            Awaitility.await()
+                    .atMost(120, TimeUnit.SECONDS)
+                    .pollInterval(1, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertEquals(
+                                        JobStatus.RUNNING, finalJobProxy.getJobStatus());
+                                Assertions.assertTrue(
+                                        countNonEmpty(commitEvents, "commit:") >= 2,
+                                        "expected >= 2 non-empty commits, got " + commitEvents);
+                            });
+            Assertions.assertEquals(
+                    0L,
+                    countNonEmpty(commitEvents, "restoreCommit:"),
+                    "no checkpoint may be restored before a node goes down: " + commitEvents);
+            // Precondition: node2 must host part of the job, otherwise its shutdown restores
+            // nothing and the assertion below could not fail for the right reason.
+            Awaitility.await()
+                    .atMost(60, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                WorkerProfile node2Profile =
+                                        resourceManager.getRegisterWorker().get(node2Address);
+                                Assertions.assertNotNull(node2Profile);
+                                Assertions.assertTrue(node2Profile.getAssignedSlots().length > 0);
+                            });
+
+            node2.shutdown();
+
+            // The failover restores the pipeline from the latest completed checkpoint; that
+            // checkpoint's aggregated commit info must reach the per-table restoreCommit.
+            Awaitility.await()
+                    .atMost(180, TimeUnit.SECONDS)
+                    .pollInterval(1, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertTrue(
+                                            countNonEmpty(commitEvents, "restoreCommit:") >= 1,
+                                            "restored commit info must be routed to "
+                                                    + "restoreCommit, not commit: "
+                                                    + commitEvents));
+            Awaitility.await()
+                    .atMost(180, TimeUnit.SECONDS)
+                    .pollInterval(1, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            JobStatus.RUNNING, finalJobProxy.getJobStatus()));
+            clientJobProxy.cancelJob();
+            Awaitility.await()
+                    .atMost(180, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            JobStatus.CANCELED, finalJobProxy.getJobStatus()));
+        } finally {
+            if (clientJobProxy != null) {
+                try {
+                    if (!clientJobProxy.getJobStatus().isEndState()) {
+                        clientJobProxy.cancelJob();
+                    }
+                } catch (Exception e) {
+                    log.warn("Failed to cancel job of {} during cleanup", testCaseName, e);
+                }
+            }
+            if (engineClient != null) {
+                engineClient.close();
+            }
+            if (node1 != null) {
+                node1.shutdown();
+            }
+            if (node2 != null) {
+                node2.shutdown();
+            }
+        }
+    }
+
+    /**
+     * Counts recorded {@code "<prefix><size>"} commit events whose size is greater than zero.
+     *
+     * <p>Empty calls are ignored: every fresh task start and every checkpoint without commit info
+     * produce them, and they say nothing about restored state.
+     */
+    private static long countNonEmpty(List<String> commitEvents, String prefix) {
+        return commitEvents.stream()
+                .filter(event -> event.startsWith(prefix))
+                .filter(event -> Integer.parseInt(event.substring(prefix.length())) > 0)
+                .count();
+    }
+
     @Test
     public void testBatchJobRestoreIn2NodeMasterDown() throws Exception {
         String testCaseName = "testBatchJobRestoreIn2NodeMasterDown";
@@ -740,6 +936,180 @@ public class ClusterFaultToleranceIT {
         }
     }
 
+    /**
+     * Regression test for <a href="https://github.com/apache/seatunnel/issues/12385">#12385</a>,
+     * fixed by <a href="https://github.com/apache/seatunnel/pull/12387">#12387</a>: after a master
+     * switch, a normally submitted streaming job must restore its pipeline from its own latest
+     * completed checkpoint. Before the fix {@code CheckpointManager} loaded a checkpoint only when
+     * {@code restoreSourceJobId != null}, so the new master's {@code CheckpointCoordinator} started
+     * without state and the restored pipeline re-read every source split from the beginning.
+     *
+     * <p>{@link #testStreamJobRestoreIn2NodeMasterDown()} cannot catch this because it only asserts
+     * a lower bound on the output, which a full replay also satisfies, and the checkpoint id checks
+     * in {@code CheckpointCoordinatorFailoverIT} still pass because the id counter lives in an
+     * IMap.
+     *
+     * <p>The job is submitted while the master is the only member, so every task runs on it and the
+     * whole pipeline must be redeployed and restored on the second node. The master is shut down
+     * after at least half of the rows have been committed, which also proves that a checkpoint has
+     * completed. Restoring from that checkpoint keeps the output within one FakeSource split per
+     * reader of the total, while a replay from zero adds all rows again and exceeds that bound.
+     */
+    @Test
+    public void testStreamJobRestoreFromOwnCheckpointAfterMasterDown() throws Exception {
+        String testCaseName = "testStreamJobRestoreFromOwnCheckpointAfterMasterDown";
+        String testClusterName =
+                "ClusterFaultToleranceIT_testStreamJobRestoreFromOwnCheckpointAfterMasterDown";
+        long testRowNumber = 1000;
+        int testParallelism = 6;
+        long totalRows = testRowNumber * testParallelism;
+        // cluster_batch_fake_to_localfile_template.conf uses split.num = 5, so a split holds
+        // row.num / 5 rows. Allow at most one replayed split per reader after the restore.
+        long maxRowsAfterCheckpointRestore = totalRows + (testRowNumber / 5) * testParallelism;
+        // Each reader reads its 5 splits with split.read-interval = 3000 ms and the job
+        // checkpoints every 5000 ms, so a full replay is committed well within this window.
+        long replayWindowMillis = 40_000L;
+        HazelcastInstanceImpl node1 = null;
+        HazelcastInstanceImpl node2 = null;
+        SeaTunnelClient engineClient = null;
+
+        SeaTunnelConfig seaTunnelConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
+        seaTunnelConfig
+                .getHazelcastConfig()
+                .setClusterName(TestUtils.getClusterName(testClusterName));
+        seaTunnelConfig.getEngineConfig().getHttpConfig().setEnabled(false);
+        try {
+            node1 = SeaTunnelServerStarter.createHazelcastInstance(seaTunnelConfig);
+
+            Common.setDeployMode(DeployMode.CLIENT);
+            ImmutablePair<String, String> testResources =
+                    createTestResources(
+                            testCaseName, JobMode.STREAMING, testRowNumber, testParallelism);
+            JobConfig jobConfig = new JobConfig();
+            jobConfig.setName(testCaseName);
+
+            ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+            clientConfig.setClusterName(TestUtils.getClusterName(testClusterName));
+            engineClient = new SeaTunnelClient(clientConfig);
+            ClientJobExecutionEnvironment jobExecutionEnv =
+                    engineClient.createExecutionContext(
+                            testResources.getRight(), jobConfig, seaTunnelConfig);
+            ClientJobProxy clientJobProxy = jobExecutionEnv.execute();
+            long jobId = clientJobProxy.getJobId();
+
+            // Deploy every task on the master before the second node joins.
+            Awaitility.await()
+                    .atMost(60000, TimeUnit.MILLISECONDS)
+                    .pollInterval(1000, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            JobStatus.RUNNING, clientJobProxy.getJobStatus()));
+
+            node2 = SeaTunnelServerStarter.createHazelcastInstance(seaTunnelConfig);
+            HazelcastInstanceImpl finalNode = node1;
+            Awaitility.await()
+                    .atMost(10000, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            2, finalNode.getCluster().getMembers().size()));
+
+            Awaitility.await()
+                    .atMost(120000, TimeUnit.MILLISECONDS)
+                    .pollInterval(1000, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertEquals(
+                                        JobStatus.RUNNING, clientJobProxy.getJobStatus());
+                                Assertions.assertTrue(
+                                        FileUtils.getFileLineNumberFromDir(testResources.getLeft())
+                                                >= totalRows / 2);
+                                Assertions.assertNotNull(
+                                        latestCompletedCheckpoint(finalNode, jobId),
+                                        "A checkpoint must complete before the master is shut"
+                                                + " down");
+                            });
+            CompletableFuture<JobStatus> waitForCompletableFuture =
+                    CompletableFuture.supplyAsync(clientJobProxy::waitForJobComplete);
+
+            // shutdown master node, which runs all tasks of the job
+            node1.shutdown();
+            node1 = null;
+            long masterDownMillis = System.currentTimeMillis();
+
+            // A checkpoint completed after the master is gone can only come from the pipeline
+            // restored on node2, because a checkpoint needs the acknowledgement of every task.
+            HazelcastInstanceImpl newMaster = node2;
+            AtomicLong firstRestoredCheckpointMillis = new AtomicLong();
+            Awaitility.await()
+                    .atMost(300000, TimeUnit.MILLISECONDS)
+                    .pollInterval(1000, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () -> {
+                                CheckpointInfo checkpoint =
+                                        latestCompletedCheckpoint(newMaster, jobId);
+                                Assertions.assertNotNull(checkpoint);
+                                Assertions.assertNotNull(checkpoint.getCompletedTimestamp());
+                                Assertions.assertTrue(
+                                        checkpoint.getCompletedTimestamp() >= masterDownMillis);
+                                firstRestoredCheckpointMillis.set(
+                                        checkpoint.getCompletedTimestamp());
+                            });
+            // Keep the restored job running long enough for a replay from zero to be committed.
+            Awaitility.await()
+                    .atMost(300000, TimeUnit.MILLISECONDS)
+                    .pollInterval(1000, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertEquals(
+                                        JobStatus.RUNNING, clientJobProxy.getJobStatus());
+                                CheckpointInfo checkpoint =
+                                        latestCompletedCheckpoint(newMaster, jobId);
+                                Assertions.assertNotNull(checkpoint);
+                                Assertions.assertNotNull(checkpoint.getCompletedTimestamp());
+                                Assertions.assertTrue(
+                                        checkpoint.getCompletedTimestamp()
+                                                >= firstRestoredCheckpointMillis.get()
+                                                        + replayWindowMillis);
+                            });
+
+            FaultToleranceFakeSourceAssertions.assertOutputRecoveredAndStable(
+                    testResources.getLeft(), totalRows, testRowNumber, 300_000L);
+            long lineNumberFromDir = FileUtils.getFileLineNumberFromDir(testResources.getLeft());
+            Assertions.assertTrue(
+                    lineNumberFromDir <= maxRowsAfterCheckpointRestore,
+                    String.format(
+                            "Expected the job to resume from its latest checkpoint after the"
+                                    + " master switch with at most %d rows, but found %d rows,"
+                                    + " which means the sources were replayed from the beginning",
+                            maxRowsAfterCheckpointRestore, lineNumberFromDir));
+
+            clientJobProxy.cancelJob();
+            Awaitility.await()
+                    .atMost(300000, TimeUnit.MILLISECONDS)
+                    .pollInterval(2000, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertTrue(waitForCompletableFuture.isDone());
+                                Assertions.assertEquals(
+                                        JobStatus.CANCELED, waitForCompletableFuture.get());
+                            });
+        } finally {
+            if (engineClient != null) {
+                engineClient.close();
+            }
+
+            if (node1 != null) {
+                node1.shutdown();
+            }
+
+            if (node2 != null) {
+                node2.shutdown();
+            }
+        }
+    }
+
     @Test
     @Disabled
     public void testFor() throws Exception {
@@ -848,6 +1218,22 @@ public class ClusterFaultToleranceIT {
                                         JobStatus.RUNNING, clientJobProxy.getJobStatus());
                                 Assertions.assertTrue(lineNumberFromDir > 1);
                             });
+
+            // engine_checkpoint_monitor matches the engine* map-store config, but it only holds
+            // observability state: it keeps the job's checkpoint overview in memory and writes
+            // nothing to the IMap storage, next to the engine maps that are persisted.
+            IMap<Long, Object> checkpointMonitor =
+                    finalNode.getMap(EngineStateStoreNames.CHECKPOINT_MONITOR);
+            Awaitility.await()
+                    .atMost(60, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> Assertions.assertTrue(checkpointMonitor.containsKey(jobId)));
+            File imapStorageRoot =
+                    new File("/tmp/seatunnel/imap", TestUtils.getClusterName(testClusterName));
+            Assertions.assertTrue(
+                    new File(imapStorageRoot, Constant.IMAP_RUNNING_JOB_STATE).isDirectory());
+            Assertions.assertFalse(
+                    new File(imapStorageRoot, EngineStateStoreNames.CHECKPOINT_MONITOR).exists());
 
             Thread.sleep(5000);
             // shutdown all node
@@ -1267,5 +1653,23 @@ public class ClusterFaultToleranceIT {
                 node2.shutdown();
             }
         }
+    }
+
+    /**
+     * Reads the latest completed checkpoint of pipeline 1 from the checkpoint overview, which the
+     * active master publishes only after the checkpoint has been written to checkpoint storage.
+     */
+    private static CheckpointInfo latestCompletedCheckpoint(
+            HazelcastInstanceImpl node, long jobId) {
+        SeaTunnelServer server = node.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+        CheckpointOverview overview =
+                server.getEngineContext()
+                        .getStateStores()
+                        .auxiliary()
+                        .checkpointOverviewStateStore()
+                        .get(jobId);
+        PipelineCheckpointOverview pipeline =
+                overview == null ? null : overview.getPipelines().get(1);
+        return pipeline == null ? null : pipeline.getLatestCompleted();
     }
 }
