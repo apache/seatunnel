@@ -17,16 +17,21 @@
 
 package org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.duckdb;
 
+import org.apache.seatunnel.api.common.JobContext;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.sink.DataSaveMode;
+import org.apache.seatunnel.api.sink.DefaultSinkWriterContext;
 import org.apache.seatunnel.api.sink.SaveModeHandler;
 import org.apache.seatunnel.api.sink.SchemaSaveMode;
+import org.apache.seatunnel.api.sink.SeaTunnelSink;
+import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.Column;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.factory.TableSinkFactoryContext;
 import org.apache.seatunnel.api.table.factory.TableSourceFactoryContext;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.LocalTimeType;
@@ -35,9 +40,11 @@ import org.apache.seatunnel.api.table.type.RowKind;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
+import org.apache.seatunnel.common.constants.JobMode;
 import org.apache.seatunnel.common.utils.JdbcUrlUtil;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.duckdb.DuckDBCatalog;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.duckdb.DuckDBURLParser;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.exception.JdbcConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.sink.JdbcSinkFactory;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.sink.savemode.JdbcSaveModeHandler;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.source.JdbcSourceFactory;
@@ -122,28 +129,85 @@ public class DuckDBSourceAndSinkTest {
     @Test
     void rollsBackFailedAppenderBatchWithoutDiscardingEarlierCommit() throws Exception {
         requireNativeAppender();
+        String tableName = "appender_transactions";
         try (Connection connection = DriverManager.getConnection(jdbcUrl);
                 Statement statement = connection.createStatement()) {
             statement.execute(
                     "CREATE TABLE main.appender_transactions (id INTEGER PRIMARY KEY, value VARCHAR)");
-            connection.setAutoCommit(false);
-            DuckDBAppenderBatchStatementExecutor appender = appender("appender_transactions");
-            appender.prepareStatements(connection);
-            appender.addToBatch(new SeaTunnelRow(new Object[] {1, null}));
-            appender.executeBatch();
-            connection.commit();
-            appender.addToBatch(new SeaTunnelRow(new Object[] {2, "é中"}));
-            appender.addToBatch(new SeaTunnelRow(new Object[] {1, "duplicate"}));
-            Assertions.assertThrows(SQLException.class, appender::executeBatch);
-            appender.closeStatements();
-            connection.commit();
-            try (ResultSet rows =
-                    statement.executeQuery("SELECT id, value FROM main.appender_transactions")) {
-                Assertions.assertTrue(rows.next());
-                Assertions.assertEquals(1, rows.getInt(1));
-                Assertions.assertNull(rows.getString(2));
-                Assertions.assertFalse(rows.next());
-            }
+        }
+
+        CatalogTable input =
+                CatalogTable.of(
+                        TableIdentifier.of(CATALOG_NAME, DATABASE_NAME, SCHEMA_NAME, tableName),
+                        TableSchema.builder()
+                                .column(
+                                        PhysicalColumn.builder()
+                                                .name("id")
+                                                .dataType(BasicType.INT_TYPE)
+                                                .build())
+                                .column(
+                                        PhysicalColumn.builder()
+                                                .name("value")
+                                                .dataType(BasicType.STRING_TYPE)
+                                                .build())
+                                .build(),
+                        new HashMap<>(),
+                        new ArrayList<>(),
+                        null);
+        Map<String, Object> options = new HashMap<>();
+        options.put("url", jdbcUrl);
+        options.put("driver", "org.duckdb.DuckDBDriver");
+        options.put("database", DATABASE_NAME);
+        options.put("table", SCHEMA_NAME + "." + tableName);
+        options.put("generate_sink_sql", true);
+        options.put("duckdb_use_appender", true);
+        options.put("auto_commit", false);
+        options.put("enable_upsert", false);
+        options.put("max_retries", 0);
+        options.put("batch_size", 2);
+        options.put("schema_save_mode", SchemaSaveMode.IGNORE);
+        options.put("data_save_mode", DataSaveMode.APPEND_DATA);
+        SeaTunnelSink<SeaTunnelRow, ?, ?> sink =
+                new JdbcSinkFactory()
+                        .createSink(
+                                new TableSinkFactoryContext(
+                                        input,
+                                        ReadonlyConfig.fromMap(options),
+                                        getClass().getClassLoader()))
+                        .createSink();
+        JobContext context = new JobContext(1L);
+        context.setJobMode(JobMode.BATCH);
+        context.setEnableCheckpoint(false);
+        sink.setJobContext(context);
+        SinkWriter<SeaTunnelRow, ?, ?> writer =
+                sink.createWriter(new DefaultSinkWriterContext(0, 1));
+
+        try (AutoCloseable closeWriter =
+                () -> Assertions.assertThrows(JdbcConnectorException.class, writer::close)) {
+            writer.write(new SeaTunnelRow(new Object[] {1, null}));
+            writer.write(new SeaTunnelRow(new Object[] {2, "é中"}));
+            assertCommittedAppenderRows();
+            writer.write(new SeaTunnelRow(new Object[] {3, "partial"}));
+            Assertions.assertThrows(
+                    JdbcConnectorException.class,
+                    () -> writer.write(new SeaTunnelRow(new Object[] {1, "duplicate"})));
+        }
+        assertCommittedAppenderRows();
+    }
+
+    private void assertCommittedAppenderRows() throws SQLException {
+        try (Connection connection = DriverManager.getConnection(jdbcUrl);
+                Statement statement = connection.createStatement();
+                ResultSet rows =
+                        statement.executeQuery(
+                                "SELECT id, value FROM main.appender_transactions ORDER BY id")) {
+            Assertions.assertTrue(rows.next());
+            Assertions.assertEquals(1, rows.getInt(1));
+            Assertions.assertNull(rows.getString(2));
+            Assertions.assertTrue(rows.next());
+            Assertions.assertEquals(2, rows.getInt(1));
+            Assertions.assertEquals("é中", rows.getString(2));
+            Assertions.assertFalse(rows.next());
         }
     }
 
