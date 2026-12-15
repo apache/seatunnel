@@ -120,8 +120,13 @@ public class WorkerResourceSnapshotRestIT {
     /** A fixed slot pool of this size is exactly the footprint of one fixture pipeline. */
     private static final int FIXED_SLOT_NUM = 2;
 
-    /** Poll interval of the failover probe that records every response of the standby node. */
-    private static final long FAILOVER_PROBE_INTERVAL_MILLIS = 100;
+    /**
+     * Poll interval of the failover probe, and pacing of the decisive degraded read loop between
+     * two reads. The master transition window is a scheduling window rather than a guarantee, so
+     * both loops sample it densely: a coarse poll grid can step over the window and turn a healthy
+     * switch into a false test failure.
+     */
+    private static final long FAILOVER_PROBE_INTERVAL_MILLIS = 25;
 
     /**
      * Bound for observing the degraded snapshot while the standby has no coordinator to read from.
@@ -883,9 +888,10 @@ public class WorkerResourceSnapshotRestIT {
 
         /**
          * Parses one snapshot strictly: the documented payload always carries the boolean {@code
-         * available} flag and the {@code workers} array, so a body that omits either field is a
-         * contract violation rather than a degraded answer. Treating a missing flag as {@code
-         * false} would let a bare {@code {}} pass as proof of the degraded contract.
+         * available} flag, the {@code collectedAt} timestamp and the {@code workers} array, so a
+         * body that omits any of them is a contract violation rather than a degraded answer.
+         * Treating a missing flag as {@code false} would let a bare {@code {}} pass as proof of the
+         * degraded contract.
          */
         private static WorkerResourceView parse(String body) {
             JsonObject root = Json.parse(body).asObject();
@@ -905,18 +911,15 @@ public class WorkerResourceSnapshotRestIT {
                 workers.add(WorkerView.parse(value.asObject()));
             }
             JsonValue collectedAtValue = root.get("collectedAt");
-            if (collectedAtValue != null
-                    && !collectedAtValue.isNull()
-                    && !collectedAtValue.isNumber()) {
+            if (collectedAtValue == null
+                    || collectedAtValue.isNull()
+                    || !collectedAtValue.isNumber()) {
                 throw new IllegalArgumentException(
-                        "collectedAt must be a millisecond timestamp, but the body was " + body);
+                        "the snapshot must carry a numeric 'collectedAt' field, but the body was "
+                                + body);
             }
             return new WorkerResourceView(
-                    availableValue.asBoolean(),
-                    collectedAtValue == null || collectedAtValue.isNull()
-                            ? -1L
-                            : collectedAtValue.asLong(),
-                    workers);
+                    availableValue.asBoolean(), collectedAtValue.asLong(), workers);
         }
     }
 
@@ -995,20 +998,19 @@ public class WorkerResourceSnapshotRestIT {
     }
 
     /**
-     * Records every response the standby node serves while it is promoted, so the test can assert
-     * that the endpoint never turns a master transition into a failed request or into a misleading
-     * "available, but with workers" answer when it claims the snapshot is unreadable.
-     */
-    /**
      * Holds the standby's coordinator activation with a fixture-owned latch.
      *
      * <p>{@code CoordinatorService#checkNewActiveMaster()} is {@code synchronized} on the
      * coordinator instance, so holding that monitor from a fixture thread keeps the promoted member
-     * between the Hazelcast master election and {@code isActive = true}. While it is held, a
-     * forwarded worker read reaches the promoted member before its coordinator is active, where
-     * {@code SeaTunnelServer#getCoordinatorService()} answers with a retryable failure that the
-     * worker maps to the documented degraded payload. Releasing the latch lets the promotion finish
-     * so the test can verify convergence.
+     * between the Hazelcast master election and {@code isActive = true}. That is the gate's whole
+     * job: the promotion cannot outrun the observation, and the convergence assertions after the
+     * release run against a real active coordinator.
+     *
+     * <p>The gate is not the source of the degraded payload. A read forwarded to the gated member
+     * blocks rather than answering, because {@code SeaTunnelServer#getCoordinatorService()} throws
+     * a retryable failure there and Hazelcast keeps re-invoking the operation instead of completing
+     * it. The degraded payload is served while a read still targets the leaving master or falls
+     * into the masterless election window, as the comment above the decisive read call documents.
      */
     private static final class CoordinatorActivationGate {
         private final Thread holder;
@@ -1077,6 +1079,11 @@ public class WorkerResourceSnapshotRestIT {
         return (CoordinatorService) field.get(server);
     }
 
+    /**
+     * Records every response the standby node serves while it is promoted, so the test can assert
+     * that the endpoint never turns a master transition into a failed request or into a misleading
+     * "available, but with workers" answer when it claims the snapshot is unreadable.
+     */
     private static final class FailoverProbe {
         private final int httpPort;
         private final List<String> anomalies = new CopyOnWriteArrayList<>();
