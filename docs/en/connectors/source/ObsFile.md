@@ -83,9 +83,9 @@ It only supports hadoop version **2.9.X+**.
 | datetime_format            | string  | no       | yyyy-MM-dd HH:mm:ss | Datetime type format, used to tell the connector how to convert string to datetime.[Tips](#datetime_format)                                                                          |
 | time_format                | string  | no       | HH:mm:ss            | Time type format, used to tell the connector how to convert string to time.[Tips](#time_format)                                                                                      |
 | filename_extension         | string  | no       | -                   | Filter filename extension, which used for filtering files with specific extension. Example: `csv` `.txt` `json` `.xml`.                                                              |
-| schema                     | config  | no       | -                   | [Tips](#schema)                                                                                                                                                                      |
-| xml_row_tag | string | no | - | Specifies the tag name of the data rows within the XML file, only used when file_format is xml. |
-| xml_use_attr_format | boolean | no | - | Specifies whether to process data using the tag attribute format, only used when file_format is xml. |
+| schema                     | config  | conditional | -                | Required when `file_format_type` is `text`, `json`, `excel` or `csv`; for other formats such as `parquet` and `orc` the connector infers the schema automatically. [Tips](#schema)    |
+| xml_row_tag | string | conditional | - | Specifies the tag name of the data rows within the XML file, only used when file_format is xml. Required when reading `xml` files. |
+| xml_use_attr_format | boolean | conditional | - | Specifies whether to process data using the tag attribute format, only used when file_format is xml. Required when reading `xml` files. |
 | csv_use_header_line | boolean | no | false | Whether to use the header line to parse the file, only used when the file_format is `csv` and the file contains the header line that match RFC 4180 |
 | compress_codec | string | no | none | Which compress codec the files used. |
 | archive_compress_codec | string | no | none | Which archive compress codec the files used. Supported: `none` `zip` `tar` `tar.gz` `gz`. |
@@ -219,7 +219,7 @@ schema {
 
 > If you assign file type to `parquet` `orc`, schema option not required, connector can find the schema of upstream data automatically.
 >
-> If you assign file type to `text` `csv`, you can choose to specify the schema information or not.
+> If you assign file type to `text` `csv`, you must specify the schema information: this connector requires `schema` for the `text`, `json`, `excel` and `csv` formats, and job initialization fails without it.
 >
 > For example, upstream data is the following:
 
@@ -228,12 +228,6 @@ schema {
 tyrantlucifer#26#male
 
 ```
-
-> If you do not assign data schema connector will treat the upstream data as the following:
-
-|        content        |
-|-----------------------|
-| tyrantlucifer#26#male |
 
 > If you assign data schema, you should also assign the option `field_delimiter` too except CSV file type
 >

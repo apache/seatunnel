@@ -51,7 +51,7 @@ UPDATE and DELETE changes after the initial snapshot is finished.
 | DB2 Data Type | SeaTunnel Data Type |
 |---------------|---------------------|
 | BOOLEAN | BOOLEAN |
-| SMALLINT | SHORT |
+| SMALLINT | SMALLINT |
 | INT<br/>INTEGER | INT |
 | BIGINT | BIGINT |
 | DECIMAL<br/>DEC<br/>NUMERIC<br/>NUM | DECIMAL |
@@ -72,7 +72,7 @@ UPDATE and DELETE changes after the initial snapshot is finished.
 | url | String | Yes | - | DB2 JDBC URL. The value must not be empty or whitespace-only. The URL must include a database name, for example `jdbc:db2://127.0.0.1:50000/testdb`. |
 | database-names | List | No | The database parsed from `url` | Database name to monitor. DB2 CDC captures one database in one source. |
 | table-names | List | Yes when `table-pattern` is not set | - | Table names to monitor, using `databaseName.schemaName.tableName`, for example `testdb.DB2INST1.CUSTOMERS`. |
-| table-pattern | String | Yes when `table-names` is not set | - | Regular expression used to discover captured tables. Note: only `table-names` is applied to the Debezium capture list; `table-pattern` is currently used for snapshot table discovery only, so capture is not restricted by it. |
+| table-pattern | String | Yes when `table-names` is not set | - | Regular expression used to discover captured tables. Note: `table-pattern` is currently parsed but not applied for DB2 CDC (it restricts neither snapshot table discovery nor capture); only `table-names` takes effect. |
 | table-names-config | List | No | - | Table config list. For example: `[{"table": "testdb.DB2INST1.CUSTOMERS","primaryKeys": ["ID"],"snapshotSplitColumn": "ID"}]`. |
 | startup.mode | Enum | No | INITIAL | Optional startup mode for DB2 CDC source. Valid values are `initial`, `earliest` and `latest`. |
 | stop.mode | Enum | No | NEVER | Optional stop mode for DB2 CDC source. Valid value is `never`. |
