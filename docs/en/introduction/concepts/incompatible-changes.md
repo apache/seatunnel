@@ -5,6 +5,12 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### HTTP Source pagination with empty and multiline responses
+
+- Successful empty responses, including HTTP 200 with no body and HTTP 204, now update pagination even when `enable_multi_lines = false`. Previously, an empty body skipped the pagination state update and could keep the request loop running. An empty response now ends `PageNumber` pagination with an unknown total (`pageing.total_page_size = 0`) and ends `Cursor` pagination because it has no next cursor. A positive `pageing.total_page_size` still makes `PageNumber` continue through empty intermediate pages to the configured final page.
+- With `enable_multi_lines = true`, pagination now advances once per complete response. Unknown-total `PageNumber` pagination compares `pageing.batch_size` with the number of rows emitted from the whole response after field extraction, so a full page continues and a short or empty page stops. Cursor pagination uses the last nonblank line's cursor and stops when it is missing, empty or equal to the request cursor. Previously, updating progress per line could stop pagination prematurely. Non-multiline, non-empty responses retain the existing JSON-size calculation.
+- For APIs that return empty intermediate pages, configure a known positive `pageing.total_page_size` in `PageNumber` mode. For unknown-total or cursor pagination, adjust the API to return a non-empty page while more data is available, including a usable next cursor for `Cursor` mode. For multiline responses, set `pageing.batch_size` to the expected number of emitted rows per full response, including rows expanded by field extraction, and ensure the final nonblank line carries the next cursor when using `Cursor` mode.
+
 ### File connectors: ORC ZSTD output requires compatible readers
 
 - **Affected component**: `connector-file-base` and file connectors using its ORC reader/writer.
@@ -107,6 +113,13 @@ for connector requirements and the restrictions on shared physical destinations.
   - **Description**: When the Lance sink created a dataset, it declared `BIGINT` columns as Arrow `int32` and wrote each value with `Number.intValue()`, so a value outside the signed 32-bit range was silently wrapped. For example, `3000000000` was stored as `-1294967296`, and the epoch millisecond `1739586083123` as `124328243`. The sink, and the catalog's `createTable`, now declare `BIGINT` as `int64` and store the value unchanged.
   - **Impact**: A dataset created by this version has an `int64` column where an earlier version created `int32`. A dataset that already exists keeps its column types, because the sink writes to the schema it finds, so its `int32` column still wraps large values.
   - **Migration Guide**: No configuration change is needed. If a consumer expects `int32` for these columns, update it to read `int64`. To store large values in a dataset created by an earlier version, recreate the dataset and write the rows again from the source.
+
+### Databend: BINARY and VARBINARY columns are read and written as bytes
+
+- **Behavior change: a Databend `BINARY` or `VARBINARY` column is `BYTES` in the job, and the sink writes a `BYTES` value as its bytes**
+  - **Description**: `DatabendCatalog` mapped `BINARY` and `VARBINARY` columns to `TINYINT`, while the source passed on the hex text that databend-jdbc 0.3.7 returns for them, such as `00FF10`. The column is now `BYTES`, and the source decodes that text into the bytes. The sink bound a `BYTES` value with `setObject`, which the driver sends as the raw bytes and a `BINARY` column then parses as hex: the insert failed with `Illegal hex string` unless the bytes happened to be an even number of hex digits, and then they were stored as other bytes (the four bytes of the text `CAFE` became the two bytes `CA FE`). The sink now writes the hex text of the value.
+  - **Impact**: A job that reads a Databend `BINARY` or `VARBINARY` column now emits `byte[]` values instead of hex strings in a `TINYINT` field. A sink table that SeaTunnel creates from such a source through `schema_save_mode` gets a bytes column, such as `VARBINARY` in Databend, instead of a `TINYINT` column. The sink writes an empty byte array as `NULL`, because the driver's batch insert loads an empty value as `NULL`. CDC mode is not changed. When the server setting `binary_output_format` is not `hex`, a job that reads such a column now stops with an error before reading any row. Outside CDC mode, a sink job that writes `BYTES` values with a `binary_format` other than `hex` in its `url` now stops when it starts.
+  - **Migration Guide**: No configuration change is needed while the server setting `binary_output_format` is `hex`, the default. If the job stops because it is another value, add `session_settings=binary_output_format=hex` to the `url`. If a sink job stops because of `binary_format`, remove it from the `url` or set it to `hex`. If a downstream step expected the hex text, convert the bytes explicitly. A sink table that an earlier run already created with a `TINYINT` column keeps that type. Rows that an earlier version wrote from bytes that were hex digits hold other bytes; write them again from the source.
 
 ### Databend source: a DECIMAL column is read as DECIMAL instead of STRING
 
@@ -473,6 +486,22 @@ The Zeta SQL ARRAY function now declares TINYINT elements as `ARRAY<TINYINT>`, m
     put it first instead, as in `COALESCE(decimal_col, bigint_col)`. Reordering is not a drop-in
     change though: it also changes which argument wins when both are non-null.
 
+### DuckDB timestamp source values
+
+DuckDB `TIMESTAMP_S`, `TIMESTAMP_MS` and `TIMESTAMP_NS` source values now map to SeaTunnel `TIMESTAMP` instead of falling back to `STRING`. All four DuckDB timestamp types report their native fractional-second precision (`TIMESTAMP` 6, `TIMESTAMP_S` 0, `TIMESTAMP_MS` 3, `TIMESTAMP_NS` 9). MySQL automatic DDL uses this precision up to its 6-digit limit, so a `TIMESTAMP_NS` source column becomes `DATETIME(6)` and cannot retain all 9 source digits. Review downstream schemas and remove any time-zone compensation previously applied to these values.
+
+When the DuckDB sink creates a table, SeaTunnel `TIMESTAMP` columns with scales 0, 3, 6 and 9 become `TIMESTAMP_S`, `TIMESTAMP_MS`, `TIMESTAMP` and `TIMESTAMP_NS`, respectively. Intermediate positive scales use the next wider native precision; an unspecified scale retains the default `TIMESTAMP` mapping. An explicit scale 0 means whole seconds: automatic DDL now creates `TIMESTAMP_S` where it previously created a microsecond `TIMESTAMP`. Existing target tables are not migrated; check the declared source scale and target type before relying on fractional seconds.
+
+The writer binds local `TIMESTAMP` values as timestamp text, preserving the wall clock of `LocalDateTime` and every fractional digit the target column supports. This avoids the tested DuckDB JDBC driver (1.3.1.0) shifting DST-gap values and Gregorian-cutover dates through its typed timestamp binding, or dropping sub-microsecond digits. SQL `NULL` remains `NULL`; other data types retain their existing JDBC binding.
+
+A standard DuckDB `TIMESTAMP` source now reports scale 6. Generated DDL can therefore explicitly declare fractional precision, such as MySQL `DATETIME(6)`, PostgreSQL `timestamp(6)`, SQL Server `DATETIME2(6)` and Oracle `TIMESTAMP(6)`, where it previously relied on the target default. For scale 0, the current MySQL, PostgreSQL, SQL Server and Oracle converters omit the precision; this is their mapping policy, not a restriction of those databases. Existing target tables are not resized automatically; review generated DDL and existing column definitions during upgrade.
+
+Standard `TIMESTAMP` values are read as `LocalDateTime`, avoiding JVM time-zone and Gregorian-cutover normalization. With SeaTunnel's tested DuckDB JDBC version (1.3.1.0), the three aliases reconcile UTC-calendar and plain timestamp reads across DST boundaries, preferring the UTC value only when it falls in a spring-forward gap in the JVM default zone. Earlier alias values before 1970-01-01 retain the previous timestamp-getter behavior: a pre-epoch wall clock inside a spring-forward gap of the JVM default zone is still moved forward by the transition and pre-cutover dates still come back shifted. Reconciling those pre-epoch values is deferred and is not covered by the writer change above, which affects writes only. This applies to `table_path`, `table_list` and `query` reads. Errors reading a standard `TIMESTAMP` are reported instead of silently switching to a lossy fallback.
+
+Historical alias dates, pre-1970 fractional-second values and `infinity` remain subject to driver limitations. The typed path does not make these edge cases lossless. In the tested driver, `getString` renders a `java.sql.Timestamp`, so reading text and parsing it does not recover the original value.
+
+If you project a timestamp as a string in the source query and keep it a `STRING` downstream, validate that conversion on your DuckDB version first. With the tested engine v1.3.1, `CAST(TIMESTAMP_NS AS VARCHAR)` can emit NUL bytes in place of leading fractional zeros; for example, `2024-06-15 12:34:56.000000001` produces six NUL bytes before `001`. Do not assume this cast is lossless.
+
 ### DuckDB BIT and ENUM automatic DDL
 
 - Scalar `BIT` and `ENUM` columns with no catalog length now retain an unspecified STRING length
@@ -816,6 +845,16 @@ or state format migration is required.
     of the exact text.
 
 ### Dependency Upgrades
+
+### HTTP binary chunk size validation
+
+For `Http` sources with `format = binary`, `binary_chunk_size` must be between
+`1` and `2147483647` bytes. Previously, nonpositive or overflowing values could
+be accepted and fail during reading or silently emit no data. They now fail
+initialization. Replace such values with a positive size that fits the worker
+heap, or remove the option to use the unchanged 10 MiB default. This does not
+change text/JSON sources or the buffered binary collector API.
+
 
 ## 3.0.0
 
