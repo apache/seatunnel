@@ -139,6 +139,43 @@ public class KuduSourceSplitEnumeratorTest {
     }
 
     @Test
+    void shouldAssignRestoredSplitsBeforeContinuingRoundRobinForPendingTables() throws Exception {
+        TestingContext context = new TestingContext(2);
+        KuduSourceSplit pending =
+                new KuduSourceSplit(TablePath.of("db", null, "previous_table"), 0, new byte[0]);
+        List<KuduSourceSplit> discovered = buildSplits(2);
+        KuduSourceTableConfig table = Mockito.mock(KuduSourceTableConfig.class);
+        Mockito.when(table.getTablePath()).thenReturn(discovered.get(0).getTablePath());
+        KuduSourceState state =
+                new KuduSourceState(List.of(table.getTablePath()), Map.of(0, List.of(pending)), 1);
+
+        try (MockedConstruction<KuduInputFormat> formats =
+                Mockito.mockConstruction(KuduInputFormat.class)) {
+            KuduSourceSplitEnumerator restored =
+                    new KuduSourceSplitEnumerator(context, mockSourceConfig(table), state);
+            Mockito.when(formats.constructed().get(0).createInputSplits(table))
+                    .thenAnswer(
+                            invocation -> {
+                                Assertions.assertEquals(
+                                        state.getPendingSplits(), context.getAssignments());
+                                Assertions.assertTrue(context.completedReaders.isEmpty());
+                                return Set.copyOf(discovered);
+                            });
+            restored.open();
+            restored.run();
+
+            Assertions.assertEquals(
+                    Map.of(0, List.of(pending, discovered.get(1)), 1, List.of(discovered.get(0))),
+                    context.getAssignments());
+            KuduSourceState result = restored.snapshotState(1L);
+            Assertions.assertEquals(3, result.getAssignCount());
+            Assertions.assertTrue(result.getPendingSplits().isEmpty());
+            Assertions.assertTrue(result.getPendingTables().isEmpty());
+            Assertions.assertEquals(List.of(0, 1), context.completedReaders);
+        }
+    }
+
+    @Test
     void shouldPreserveAssignmentFailureWhenClosingTheClientAlsoFails() throws Exception {
         TestingContext context = new TestingContext(1);
         context.failingReader = 0;
