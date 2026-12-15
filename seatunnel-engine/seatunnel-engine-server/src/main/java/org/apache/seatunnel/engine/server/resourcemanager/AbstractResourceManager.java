@@ -55,9 +55,9 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
@@ -471,13 +471,20 @@ public abstract class AbstractResourceManager implements ResourceManager {
     }
 
     private ScheduledExecutorService createRetryScheduler() {
-        return Executors.newSingleThreadScheduledExecutor(
-                runnable -> {
-                    Thread thread =
-                            new Thread(runnable, "seatunnel-resource-manager-retry-scheduler");
-                    thread.setDaemon(true);
-                    return thread;
-                });
+        ScheduledThreadPoolExecutor scheduler =
+                new ScheduledThreadPoolExecutor(
+                        1,
+                        runnable -> {
+                            Thread thread =
+                                    new Thread(
+                                            runnable, "seatunnel-resource-manager-retry-scheduler");
+                            thread.setDaemon(true);
+                            thread.setContextClassLoader(
+                                    AbstractResourceManager.class.getClassLoader());
+                            return thread;
+                        });
+        scheduler.setRemoveOnCancelPolicy(true);
+        return scheduler;
     }
 
     private static final class PendingSlotRequestRetry {
