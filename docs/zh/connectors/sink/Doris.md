@@ -700,8 +700,8 @@ Doris 通过 Stream Load label 去重，防止重复提交。连接器会为每�
 ### Doris 列名是否区分大小写？
 
 具体行为请以上面的大小写敏感示例为准。默认情况下（`case_sensitive = true`），连接器会保留
-`database` 和 `table` 的原始大小写；设置 `case_sensitive = false` 时，两者会在到达 Doris 之前
-统一转换为小写。如果上游字段名仍然与 Doris 目标 schema 对不上，应在 sink 之前（例如使用
+`database` 和 `table` 的原始大小写；设置 `case_sensitive = false` 时，只有表名和列名会在到达
+Doris 之前统一转换为小写，`database` 名称保持原始大小写不变。如果上游字段名仍然与 Doris 目标 schema 对不上，应在 sink 之前（例如使用
 `Rename` 转换）做字段规范化，或显式调整目标 schema，而不要依赖未经文档支持的选项。
 
 ### Doris Stream Load 使用什么数据格式？

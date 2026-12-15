@@ -152,7 +152,7 @@ flowchart LR
 | Source 入口 | `[Name]Source.java`、`[Name]SourceReader.java`、`[Name]SourceSplitEnumerator.java`、`[Name]SourceSplit.java` | 读取数据、切分任务并暴露统一的 Source 契约 |
 | Sink 入口 | `[Name]Sink.java`、`[Name]SinkWriter.java` | 缓冲、写入并向目标系统提交数据 |
 | 配置定义 | `config/[Name]Config.java` | 定义连接器参数、校验规则和默认值 |
-| SPI 注册 | `META-INF/services/TableSourceFactory`、`META-INF/services/TableSinkFactory` | 注册工厂，供运行时发现和装载 |
+| SPI 注册 | `META-INF/services/org.apache.seatunnel.api.table.factory.Factory` | 注册工厂，供运行时发现和装载（`ServiceLoader` 发现所有 `Factory` 实现，再按 `TableSourceFactory`/`TableSinkFactory` 过滤） |
 
 **发现机制**：Java SPI（服务提供者接口）用于动态连接器加载。
 
