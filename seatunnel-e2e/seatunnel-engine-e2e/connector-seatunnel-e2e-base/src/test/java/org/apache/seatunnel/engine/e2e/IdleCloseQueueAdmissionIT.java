@@ -355,6 +355,11 @@ public class IdleCloseQueueAdmissionIT {
                     finalHolderJobId,
                     CLOSED_READERS,
                     SLOT_NUM);
+            // The wall-clock moment the closes are known complete. Step 5 compares the trigger
+            // timestamp of the holder's next checkpoint against it, so a checkpoint that was
+            // already in flight before the first reader closed cannot satisfy the progress
+            // assertion.
+            final long idleClosesCompletedAt = System.currentTimeMillis();
 
             // 4. The three freed slots must admit the queued waiter. It is a batch job, so it must
             //    run to FINISHED with its full output, while the holder keeps its three remaining
@@ -393,17 +398,26 @@ public class IdleCloseQueueAdmissionIT {
                     "the holder must still be running after the waiter ran in its freed slots");
 
             // 5. The holder must keep checkpointing on its reduced task set while and after the
-            //    waiter used the freed capacity.
+            //    waiter used the freed capacity. The trigger timestamp of the awaited checkpoint
+            //    must postdate the completed closes, so a checkpoint that was already in flight
+            //    before the first reader closed cannot satisfy the progress assertion.
             Awaitility.await()
                     .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .pollInterval(POLL_INTERVAL_MILLIS, TimeUnit.MILLISECONDS)
                     .untilAsserted(
-                            () ->
-                                    Assertions.assertTrue(
-                                            latestCheckpointId(finalClient, finalHolderJobId)
-                                                    > holderBaselineCheckpointId,
-                                            "the holder must complete new checkpoints after its"
-                                                    + " readers were idle-closed"));
+                            () -> {
+                                Assertions.assertTrue(
+                                        latestCheckpointId(finalClient, finalHolderJobId)
+                                                > holderBaselineCheckpointId,
+                                        "the holder must complete new checkpoints after its"
+                                                + " readers were idle-closed");
+                                Assertions.assertTrue(
+                                        latestCheckpointTriggerTimestamp(
+                                                        finalClient, finalHolderJobId)
+                                                > idleClosesCompletedAt,
+                                        "the holder must trigger a new checkpoint after its"
+                                                + " readers were idle-closed");
+                            });
 
             // 6. Cancelling the holder must return the last slots to the pool.
             cancelJobBounded(engineClient, finalHolderJobId);
@@ -521,7 +535,25 @@ public class IdleCloseQueueAdmissionIT {
                     ? 0L
                     : checkpoints.get(0).getCheckpointId();
         } catch (Exception e) {
-            log.debug("Checkpoint data is not available yet: {}", e.getMessage());
+            log.warn("Checkpoint data of job {} is not readable yet: {}", jobId, e.getMessage());
+            return 0L;
+        }
+    }
+
+    /**
+     * Returns the trigger timestamp of the latest restore-eligible checkpoint of the job's single
+     * pipeline, or {@code 0} while none is visible yet, so a progress assertion can compare it
+     * against the wall-clock moment an event completed.
+     */
+    private static long latestCheckpointTriggerTimestamp(SeaTunnelClient client, long jobId) {
+        try {
+            List<JobPipelineCheckpointData> checkpoints =
+                    client.getJobClient().getCheckpointData(jobId, RestoreMode.CHECKPOINT);
+            return checkpoints == null || checkpoints.isEmpty()
+                    ? 0L
+                    : checkpoints.get(0).getTriggerTimestamp();
+        } catch (Exception e) {
+            log.warn("Checkpoint data of job {} is not readable yet: {}", jobId, e.getMessage());
             return 0L;
         }
     }
