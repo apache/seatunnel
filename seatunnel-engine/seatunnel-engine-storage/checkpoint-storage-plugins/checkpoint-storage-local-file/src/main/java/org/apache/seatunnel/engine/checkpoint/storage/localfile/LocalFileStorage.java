@@ -147,12 +147,15 @@ public class LocalFileStorage extends AbstractCheckpointStorage {
         } catch (FileAlreadyExistsException e) {
             throw new CheckpointStorageException("Checkpoint file already exists: " + fileName, e);
         } catch (IOException | UnsupportedOperationException e) {
-            // UnsupportedOperationException is part of the publication contract: an {@link
-            // java.nio.file.AtomicMoveNotSupportedException} extends it and leaves a namespace
-            // that supports neither hard links nor atomic moves, for example certain SMB or FUSE
-            // mounts. It has to leave this method wrapped in the declared {@link
-            // CheckpointStorageException} with the publication context instead of escaping as a
-            // raw RuntimeException that a caller catching the storage exception would miss.
+            // This branch covers two distinct publication outcomes. Any IOException already
+            // includes {@link java.nio.file.AtomicMoveNotSupportedException} (a
+            // FileSystemException raised when a namespace supports neither hard links nor
+            // atomic moves, for example certain SMB or FUSE mounts), while a bare
+            // UnsupportedOperationException is reported by a filesystem that rejects the
+            // fallback link/move operations outright. Both must leave this method wrapped in
+            // the declared {@link CheckpointStorageException} with the publication context
+            // instead of escaping as a raw RuntimeException that a caller catching the
+            // storage exception would miss.
             throw new CheckpointStorageException(
                     "Failed to publish checkpoint data to file " + fileName, e);
         } finally {
