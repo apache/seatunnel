@@ -113,6 +113,7 @@ public class AmazonDynamoDBSourceSplitEnumerator
                             reader,
                             e);
                     pendingSplits.put(reader, assignmentForReader);
+                    throw e;
                 }
             }
             enumeratorContext.signalNoMoreSplits(reader);
