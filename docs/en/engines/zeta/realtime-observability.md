@@ -243,13 +243,13 @@ Implementation points:
 
 Statistics method:
 
-- First try non-blocking sequence request: `ringBuffer.tryNext()`
+- For data records, first try a non-blocking sequence request with `ringBuffer.tryNext()`.
 - If fails (`InsufficientCapacityException`, queue full), call blocking `ringBuffer.next()`, and accumulate wait time to `IntermediateQueuePutBlockedNs#{queueId}`
 
 Queue length:
 
-- On publish: `IntermediateQueueSize` and `IntermediateQueueSize#{queueId}` `inc()`
-- On event handler consume and dispatch: `dec()`
+- Publishing a data record, checkpoint barrier, or signal increments `IntermediateQueueSize` and, when observability is enabled, `IntermediateQueueSize#{queueId}`. Dispatching the record decrements the same counters.
+- Barriers and signals do not contribute to blocked time. If the queue is full, a signal is rejected without blocking and only the signal failure counter increments.
 
 Capacity:
 

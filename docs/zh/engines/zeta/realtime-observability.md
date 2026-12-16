@@ -242,13 +242,13 @@ UpstreamFlow
 
 统计方式：
 
-- 先尝试非阻塞申请序号：`ringBuffer.tryNext()`
+- 普通数据记录先通过 `ringBuffer.tryNext()` 非阻塞地申请序号。
 - 若失败（`InsufficientCapacityException`，表示队列满），再调用会阻塞的 `ringBuffer.next()`，并把等待时间累加到 `IntermediateQueuePutBlockedNs#{queueId}`
 
 队列长度：
 
-- publish 时 `IntermediateQueueSize` 与 `IntermediateQueueSize#{queueId}` `inc()`
-- event handler 消费并下发时 `dec()`
+- 数据记录、检查点屏障或信号成功入队时，`IntermediateQueueSize` 加一。开启可观测性后，`IntermediateQueueSize#{queueId}` 也加一。消费并下发后，相应计数器减一。
+- 检查点屏障和信号不计入阻塞时间。队列已满时，信号非阻塞地返回失败，只有信号入队失败计数器加一。
 
 容量：
 
