@@ -77,7 +77,11 @@ public class ElasticsearchSourceSplitEnumerator
         this.shouldEnumerate = sourceState == null;
         if (sourceState != null) {
             this.shouldEnumerate = sourceState.isShouldEnumerate();
-            this.pendingSplit.putAll(sourceState.getPendingSplit());
+            sourceState
+                    .getPendingSplit()
+                    .forEach(
+                            (reader, splits) ->
+                                    this.pendingSplit.put(reader, new ArrayList<>(splits)));
         }
         this.elasticsearchConfigs = elasticsearchConfigs;
     }
@@ -90,14 +94,16 @@ public class ElasticsearchSourceSplitEnumerator
     @Override
     public void run() {
         Set<Integer> readers = context.registeredReaders();
+        List<ElasticsearchSourceSplit> newSplits = null;
         if (shouldEnumerate) {
-            List<ElasticsearchSourceSplit> newSplits = getElasticsearchSplit();
+            newSplits = getElasticsearchSplit();
+        }
 
-            synchronized (stateLock) {
+        synchronized (stateLock) {
+            if (shouldEnumerate && newSplits != null) {
                 addPendingSplit(newSplits);
                 shouldEnumerate = false;
             }
-
             assignSplit(readers);
         }
 
@@ -107,22 +113,26 @@ public class ElasticsearchSourceSplitEnumerator
     }
 
     private void addPendingSplit(Collection<ElasticsearchSourceSplit> splits) {
-        int readerCount = context.currentParallelism();
+        synchronized (stateLock) {
+            int readerCount = context.currentParallelism();
 
-        List<ElasticsearchSourceSplit> sortedSplits =
-                splits.stream()
-                        .sorted(Comparator.comparing(ElasticsearchSourceSplit::splitId))
-                        .collect(Collectors.toList());
+            List<ElasticsearchSourceSplit> sortedSplits =
+                    splits.stream()
+                            .sorted(Comparator.comparing(ElasticsearchSourceSplit::splitId))
+                            .collect(Collectors.toList());
 
-        for (ElasticsearchSourceSplit split : sortedSplits) {
-            int ownerReader = getSplitOwner(assignCount.getAndIncrement(), readerCount);
-            log.info("Assigning {} to {} reader.", split, ownerReader);
-            pendingSplit.computeIfAbsent(ownerReader, r -> new ArrayList<>()).add(split);
+            for (ElasticsearchSourceSplit split : sortedSplits) {
+                int ownerReader = getSplitOwner(assignCount.getAndIncrement(), readerCount);
+                log.info("Assigning {} to {} reader.", split, ownerReader);
+                pendingSplit.computeIfAbsent(ownerReader, r -> new ArrayList<>()).add(split);
+            }
         }
     }
 
     private void addPendingSplit(Collection<ElasticsearchSourceSplit> splits, int ownerReader) {
-        pendingSplit.computeIfAbsent(ownerReader, r -> new ArrayList<>()).addAll(splits);
+        synchronized (stateLock) {
+            pendingSplit.computeIfAbsent(ownerReader, r -> new ArrayList<>()).addAll(splits);
+        }
     }
 
     private static int getSplitOwner(int assignCount, int numReaders) {
@@ -132,19 +142,24 @@ public class ElasticsearchSourceSplitEnumerator
     private void assignSplit(Collection<Integer> readers) {
         log.debug("Assign pendingSplits to readers {}", readers);
 
-        for (int reader : readers) {
-            List<ElasticsearchSourceSplit> assignmentForReader = pendingSplit.remove(reader);
-            if (assignmentForReader != null && !assignmentForReader.isEmpty()) {
-                log.info("Assign splits {} to reader {}", assignmentForReader, reader);
-                try {
-                    context.assignSplit(reader, assignmentForReader);
-                } catch (Exception e) {
-                    log.error(
-                            "Failed to assign splits {} to reader {}",
-                            assignmentForReader,
-                            reader,
-                            e);
-                    pendingSplit.put(reader, assignmentForReader);
+        synchronized (stateLock) {
+            for (int reader : readers) {
+                List<ElasticsearchSourceSplit> assignmentForReader = pendingSplit.get(reader);
+                if (assignmentForReader != null && !assignmentForReader.isEmpty()) {
+                    List<ElasticsearchSourceSplit> splitsToAssign =
+                            new ArrayList<>(assignmentForReader);
+                    log.info("Assign splits {} to reader {}", splitsToAssign, reader);
+                    try {
+                        context.assignSplit(reader, splitsToAssign);
+                        pendingSplit.remove(reader);
+                    } catch (Exception e) {
+                        log.error(
+                                "Failed to assign splits {} to reader {}",
+                                splitsToAssign,
+                                reader,
+                                e);
+                        throw e;
+                    }
                 }
             }
         }
@@ -189,14 +204,25 @@ public class ElasticsearchSourceSplitEnumerator
     @Override
     public void addSplitsBack(List<ElasticsearchSourceSplit> splits, int subtaskId) {
         if (!splits.isEmpty()) {
-            addPendingSplit(splits, subtaskId);
-            assignSplit(Collections.singletonList(subtaskId));
+            synchronized (stateLock) {
+                addPendingSplit(splits, subtaskId);
+                if (context.registeredReaders().contains(subtaskId)) {
+                    assignSplit(Collections.singletonList(subtaskId));
+                } else {
+                    log.warn(
+                            "Reader {} is not registered. Pending splits {} are not assigned.",
+                            subtaskId,
+                            splits);
+                }
+            }
         }
     }
 
     @Override
     public int currentUnassignedSplitSize() {
-        return pendingSplit.size();
+        synchronized (stateLock) {
+            return pendingSplit.values().stream().mapToInt(List::size).sum();
+        }
     }
 
     @Override
@@ -209,8 +235,10 @@ public class ElasticsearchSourceSplitEnumerator
     @Override
     public void registerReader(int subtaskId) {
         log.debug("Register reader {} to ElasticsearchSourceSplitEnumerator.", subtaskId);
-        if (!pendingSplit.isEmpty()) {
-            assignSplit(Collections.singletonList(subtaskId));
+        synchronized (stateLock) {
+            if (!pendingSplit.isEmpty()) {
+                assignSplit(Collections.singletonList(subtaskId));
+            }
         }
     }
 

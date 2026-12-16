@@ -20,6 +20,9 @@ package org.apache.seatunnel.connectors.seatunnel.easysearch.source;
 import lombok.Getter;
 
 import java.io.Serializable;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -40,7 +43,22 @@ public class EasysearchSourceState implements Serializable {
             Map<Integer, List<EasysearchSourceSplit>> pendingSplit,
             int assignCount) {
         this.shouldEnumerate = shouldEnumerate;
-        this.pendingSplit = pendingSplit;
+        this.pendingSplit = copyPendingSplits(pendingSplit);
         this.assignCount = assignCount;
+    }
+
+    private static Map<Integer, List<EasysearchSourceSplit>> copyPendingSplits(
+            Map<Integer, List<EasysearchSourceSplit>> pendingSplit) {
+        if (pendingSplit == null || pendingSplit.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<Integer, List<EasysearchSourceSplit>> copy = new HashMap<>(pendingSplit.size());
+        for (Map.Entry<Integer, List<EasysearchSourceSplit>> entry : pendingSplit.entrySet()) {
+            List<EasysearchSourceSplit> splits = entry.getValue();
+            if (splits != null) {
+                copy.put(entry.getKey(), Collections.unmodifiableList(new ArrayList<>(splits)));
+            }
+        }
+        return Collections.unmodifiableMap(copy);
     }
 }

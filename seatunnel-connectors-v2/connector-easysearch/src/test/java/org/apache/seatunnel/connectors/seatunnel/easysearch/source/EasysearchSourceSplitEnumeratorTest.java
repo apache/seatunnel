@@ -22,6 +22,7 @@ import org.apache.seatunnel.api.common.metrics.MetricsContext;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.event.Event;
 import org.apache.seatunnel.api.event.EventListener;
+import org.apache.seatunnel.api.serialization.DefaultSerializer;
 import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import org.apache.seatunnel.connectors.seatunnel.easysearch.client.EasysearchClient;
@@ -44,6 +45,12 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 class EasysearchSourceSplitEnumeratorTest {
 
@@ -219,6 +226,244 @@ class EasysearchSourceSplitEnumeratorTest {
         Assertions.assertEquals(4, restoredSnapshot.getAssignCount());
     }
 
+    @Test
+    void concurrentSnapshotWaitsForSuccessfulAssignSplitAndSeesEmptyPendingState()
+            throws Exception {
+        TestingEnumeratorContext context =
+                new TestingEnumeratorContext(1, Collections.singleton(0));
+        CountDownLatch assignmentEntered = new CountDownLatch(1);
+        CountDownLatch releaseAssignment = new CountDownLatch(1);
+        context.setAssignLatch(assignmentEntered, releaseAssignment);
+
+        EasysearchSourceState initialState =
+                new EasysearchSourceState(
+                        false,
+                        Collections.singletonMap(0, Collections.singletonList(newSplit("s0"))),
+                        1);
+        EasysearchSourceSplitEnumerator enumerator =
+                new EasysearchSourceSplitEnumerator(
+                        context, initialState, null, Collections.singletonList("field"));
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> assignFuture = executor.submit(enumerator::run);
+            Assertions.assertTrue(assignmentEntered.await(5, TimeUnit.SECONDS));
+
+            CountDownLatch snapshotDone = new CountDownLatch(1);
+            Future<EasysearchSourceState> snapshotFuture =
+                    executor.submit(
+                            () -> {
+                                EasysearchSourceState state = enumerator.snapshotState(1L);
+                                snapshotDone.countDown();
+                                return state;
+                            });
+
+            Assertions.assertFalse(snapshotDone.await(150, TimeUnit.MILLISECONDS));
+            releaseAssignment.countDown();
+            assignFuture.get(5, TimeUnit.SECONDS);
+
+            EasysearchSourceState snapshot = snapshotFuture.get(5, TimeUnit.SECONDS);
+            Assertions.assertTrue(snapshot.getPendingSplit().isEmpty());
+            Assertions.assertEquals(
+                    Collections.singletonList("s0"),
+                    toSplitIds(context.getAssignedSplits(0)));
+            Assertions.assertEquals(Collections.singletonList(0), context.getCompletedReaders());
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void concurrentSnapshotPreservesPendingBatchAndPropagatesErrorOnFailure() throws Exception {
+        TestingEnumeratorContext context =
+                new TestingEnumeratorContext(1, Collections.singleton(0));
+        CountDownLatch assignmentEntered = new CountDownLatch(1);
+        CountDownLatch releaseAssignment = new CountDownLatch(1);
+        context.setAssignLatch(assignmentEntered, releaseAssignment);
+        context.setFailingReader(0);
+
+        EasysearchSourceState initialState =
+                new EasysearchSourceState(
+                        false,
+                        Collections.singletonMap(0, Collections.singletonList(newSplit("s0"))),
+                        1);
+        EasysearchSourceSplitEnumerator enumerator =
+                new EasysearchSourceSplitEnumerator(
+                        context, initialState, null, Collections.singletonList("field"));
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<Throwable> runFailure =
+                    executor.submit(
+                            () -> {
+                                try {
+                                    enumerator.run();
+                                    return null;
+                                } catch (Throwable t) {
+                                    return t;
+                                }
+                            });
+            Assertions.assertTrue(assignmentEntered.await(5, TimeUnit.SECONDS));
+
+            CountDownLatch snapshotDone = new CountDownLatch(1);
+            Future<EasysearchSourceState> snapshotFuture =
+                    executor.submit(
+                            () -> {
+                                EasysearchSourceState state = enumerator.snapshotState(1L);
+                                snapshotDone.countDown();
+                                return state;
+                            });
+
+            Assertions.assertFalse(snapshotDone.await(150, TimeUnit.MILLISECONDS));
+            releaseAssignment.countDown();
+
+            Assertions.assertSame(context.getFailure(), runFailure.get(5, TimeUnit.SECONDS));
+            Assertions.assertTrue(context.getCompletedReaders().isEmpty());
+
+            EasysearchSourceState snapshot = snapshotFuture.get(5, TimeUnit.SECONDS);
+            Assertions.assertEquals(
+                    Collections.singletonMap(0, Collections.singletonList("s0")),
+                    toSplitIdMap(snapshot.getPendingSplit()));
+            Assertions.assertEquals(1, enumerator.currentUnassignedSplitSize());
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void propagateErrorsAcrossRegisterReaderAndAddSplitsBackWithoutDuplicatingPending()
+            throws Exception {
+        TestingEnumeratorContext context =
+                new TestingEnumeratorContext(1, Collections.singleton(0));
+        context.setFailingReader(0);
+        EasysearchSourceSplitEnumerator enumerator =
+                new EasysearchSourceSplitEnumerator(
+                        context,
+                        new EasysearchSourceState(false, Collections.emptyMap(), 0),
+                        null,
+                        Collections.singletonList("field"));
+
+        List<EasysearchSourceSplit> returnedSplits = Arrays.asList(newSplit("a"), newSplit("b"));
+        Assertions.assertSame(
+                context.getFailure(),
+                Assertions.assertThrows(
+                        RuntimeException.class,
+                        () -> enumerator.addSplitsBack(returnedSplits, 0)));
+        Assertions.assertEquals(
+                Collections.singletonMap(0, Arrays.asList("a", "b")),
+                toSplitIdMap(enumerator.snapshotState(1L).getPendingSplit()));
+
+        Assertions.assertSame(
+                context.getFailure(),
+                Assertions.assertThrows(
+                        RuntimeException.class, () -> enumerator.registerReader(0)));
+        Assertions.assertEquals(
+                Collections.singletonMap(0, Arrays.asList("a", "b")),
+                toSplitIdMap(enumerator.snapshotState(2L).getPendingSplit()));
+        Assertions.assertTrue(context.getCompletedReaders().isEmpty());
+
+        context.setFailingReader(-1);
+        enumerator.registerReader(0);
+        enumerator.run();
+        Assertions.assertEquals(
+                Arrays.asList("a", "b"), toSplitIds(context.getAssignedSplits(0)));
+        Assertions.assertTrue(enumerator.snapshotState(3L).getPendingSplit().isEmpty());
+        Assertions.assertEquals(Collections.singletonList(0), context.getCompletedReaders());
+    }
+
+    @Test
+    void restoreAfterPartialReaderFailureShouldAccountForEverySplitOnce() throws Exception {
+        TestingEnumeratorContext initialContext =
+                new TestingEnumeratorContext(2, new HashSet<>(Arrays.asList(0, 1)));
+        initialContext.setFailingReader(1);
+
+        Map<Integer, List<EasysearchSourceSplit>> pending = new HashMap<>();
+        pending.put(0, Collections.singletonList(newSplit("s0")));
+        pending.put(1, Collections.singletonList(newSplit("s1")));
+        EasysearchSourceState initialState = new EasysearchSourceState(false, pending, 2);
+
+        EasysearchSourceSplitEnumerator enumerator =
+                new EasysearchSourceSplitEnumerator(
+                        initialContext, initialState, null, Collections.singletonList("field"));
+
+        Assertions.assertSame(
+                initialContext.getFailure(),
+                Assertions.assertThrows(RuntimeException.class, enumerator::run));
+        Assertions.assertTrue(initialContext.getCompletedReaders().isEmpty());
+        Assertions.assertEquals(
+                Collections.singletonList("s0"), toSplitIds(initialContext.getAssignedSplits(0)));
+        Assertions.assertTrue(initialContext.getAssignedSplits(1).isEmpty());
+
+        EasysearchSourceState checkpoint = enumerator.snapshotState(1L);
+        Assertions.assertEquals(
+                Collections.singletonMap(1, Collections.singletonList("s1")),
+                toSplitIdMap(checkpoint.getPendingSplit()));
+
+        DefaultSerializer<EasysearchSourceState> serializer = new DefaultSerializer<>();
+        EasysearchSourceState restoredState =
+                serializer.deserialize(serializer.serialize(checkpoint));
+
+        TestingEnumeratorContext restoredContext =
+                new TestingEnumeratorContext(2, new HashSet<>(Arrays.asList(0, 1)));
+        EasysearchSourceSplitEnumerator restoredEnumerator =
+                new EasysearchSourceSplitEnumerator(
+                        restoredContext, restoredState, null, Collections.singletonList("field"));
+
+        restoredEnumerator.registerReader(1);
+        restoredEnumerator.run();
+
+        List<String> deliveredAcrossRunAndRestore = new ArrayList<>();
+        deliveredAcrossRunAndRestore.addAll(toSplitIds(initialContext.getAssignedSplits(0)));
+        deliveredAcrossRunAndRestore.addAll(toSplitIds(restoredContext.getAssignedSplits(0)));
+        deliveredAcrossRunAndRestore.addAll(toSplitIds(restoredContext.getAssignedSplits(1)));
+
+        Assertions.assertEquals(Arrays.asList("s0", "s1"), deliveredAcrossRunAndRestore);
+        Assertions.assertTrue(restoredEnumerator.snapshotState(2L).getPendingSplit().isEmpty());
+        Assertions.assertEquals(
+                new HashSet<>(Arrays.asList(0, 1)),
+                new HashSet<>(restoredContext.getCompletedReaders()));
+    }
+
+    @Test
+    void snapshotShouldStayImmutableAcrossLaterMutationsAndDelayedSerialization() throws Exception {
+        TestingEnumeratorContext context =
+                new TestingEnumeratorContext(2, Collections.singleton(1));
+        EasysearchSourceSplitEnumerator enumerator =
+                new EasysearchSourceSplitEnumerator(
+                        context, null, null, Collections.singletonList("field"));
+
+        invokeAddPendingSplit(enumerator, Arrays.asList(newSplit("a"), newSplit("b")));
+        EasysearchSourceState snapshot = enumerator.snapshotState(1L);
+        Map<Integer, List<String>> expectedSnapshotIds =
+                toSplitIdMap(snapshot.getPendingSplit());
+
+        Assertions.assertThrows(
+                UnsupportedOperationException.class, () -> snapshot.getPendingSplit().clear());
+        Assertions.assertThrows(
+                UnsupportedOperationException.class,
+                () -> snapshot.getPendingSplit().get(0).add(newSplit("x")));
+
+        enumerator.addSplitsBack(Collections.singletonList(newSplit("c")), 0);
+        enumerator.registerReader(1);
+
+        Assertions.assertEquals(expectedSnapshotIds, toSplitIdMap(snapshot.getPendingSplit()));
+
+        DefaultSerializer<EasysearchSourceState> serializer = new DefaultSerializer<>();
+        EasysearchSourceState deserialized = serializer.deserialize(serializer.serialize(snapshot));
+        Assertions.assertEquals(expectedSnapshotIds, toSplitIdMap(deserialized.getPendingSplit()));
+    }
+
+    private static List<String> toSplitIds(List<EasysearchSourceSplit> splits) {
+        return splits.stream().map(EasysearchSourceSplit::splitId).collect(Collectors.toList());
+    }
+
+    private static Map<Integer, List<String>> toSplitIdMap(
+            Map<Integer, List<EasysearchSourceSplit>> pendingSplit) {
+        Map<Integer, List<String>> result = new HashMap<>();
+        pendingSplit.forEach((reader, splits) -> result.put(reader, toSplitIds(splits)));
+        return result;
+    }
+
     private static EasysearchSourceSplit newSplit(String splitId) {
         return new EasysearchSourceSplit(
                 splitId,
@@ -250,6 +495,9 @@ class EasysearchSourceSplitEnumeratorTest {
         private final IllegalStateException failure =
                 new IllegalStateException("injected assignment failure");
         private int failingReader = -1;
+        private boolean resetFailureAfterThrow = true;
+        private CountDownLatch assignmentEntered;
+        private CountDownLatch releaseAssignment;
         private final MetricsContext metricsContext = new AbstractMetricsContext() {};
         private final EventListener eventListener =
                 new EventListener() {
@@ -262,6 +510,25 @@ class EasysearchSourceSplitEnumeratorTest {
         private TestingEnumeratorContext(int parallelism, Set<Integer> registeredReaders) {
             this.parallelism = parallelism;
             this.registeredReaders = registeredReaders;
+        }
+
+        private void setAssignLatch(
+                CountDownLatch assignmentEntered, CountDownLatch releaseAssignment) {
+            this.assignmentEntered = assignmentEntered;
+            this.releaseAssignment = releaseAssignment;
+        }
+
+        private void setFailingReader(int failingReader) {
+            this.failingReader = failingReader;
+            this.resetFailureAfterThrow = false;
+        }
+
+        private RuntimeException getFailure() {
+            return failure;
+        }
+
+        private List<Integer> getCompletedReaders() {
+            return finishedReaders;
         }
 
         @Override
@@ -278,8 +545,21 @@ class EasysearchSourceSplitEnumeratorTest {
         public void assignSplit(int subtaskId, List<EasysearchSourceSplit> splits) {
             Assertions.assertFalse(
                     finishedReaders.contains(subtaskId), "Assignment after completion");
-            if (subtaskId == failingReader) {
-                failingReader = -1;
+            if (assignmentEntered != null && releaseAssignment != null && !splits.isEmpty()) {
+                assignmentEntered.countDown();
+                try {
+                    if (!releaseAssignment.await(5, TimeUnit.SECONDS)) {
+                        throw new AssertionError("Timed out waiting for assignSplit release");
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new RuntimeException(e);
+                }
+            }
+            if (subtaskId == failingReader && !splits.isEmpty()) {
+                if (resetFailureAfterThrow) {
+                    failingReader = -1;
+                }
                 throw failure;
             }
             assignedSplitsByReader
