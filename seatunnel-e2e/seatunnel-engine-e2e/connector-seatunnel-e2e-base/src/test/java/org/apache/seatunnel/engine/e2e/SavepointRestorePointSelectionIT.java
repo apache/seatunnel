@@ -217,6 +217,7 @@ public class SavepointRestorePointSelectionIT {
                     latestStoredCheckpoint(clientCalls, jobClient, 17L, RestoreMode.CHECKPOINT);
             Assertions.assertNotNull(preflight);
             Assertions.assertEquals(2000L, preflight.getCompletedTimestamp());
+            assertOlderCheckpointListedFirst(node);
             ClientJobProxy restored =
                     client.restoreFromCheckpointExecutionContext(
                                     conf.toString(),
@@ -244,6 +245,28 @@ public class SavepointRestorePointSelectionIT {
             clientCalls.shutdownNow();
             node.shutdown();
         }
+    }
+
+    private static void assertOlderCheckpointListedFirst(HazelcastInstanceImpl node)
+            throws Exception {
+        // The original ID-only selection kept the first candidate in the coordinator's listing.
+        List<PipelineState> candidates =
+                seaTunnelServer(node)
+                        .getCheckpointService()
+                        .getCheckpointStorage()
+                        .getCheckpointsByJobIdAndPipelineId("17", "1");
+        ProtoStuffSerializer serializer = new ProtoStuffSerializer();
+        List<Long> completionTimes = new ArrayList<>();
+        for (PipelineState candidate : candidates) {
+            CompletedCheckpoint checkpoint =
+                    serializer.deserialize(candidate.getStates(), CompletedCheckpoint.class);
+            Assertions.assertEquals(3L, checkpoint.getCheckpointId());
+            completionTimes.add(checkpoint.getCompletedTimestamp());
+        }
+        Assertions.assertEquals(
+                List.of(1000L, 2000L),
+                completionTimes,
+                "The coordinator must see the older snapshot first to exercise the ID tie");
     }
 
     private static byte[] sequenceCheckpoint(long completed, long nextOffset) throws IOException {

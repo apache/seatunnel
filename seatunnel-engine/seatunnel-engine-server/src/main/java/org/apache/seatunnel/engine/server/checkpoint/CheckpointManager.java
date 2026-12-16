@@ -125,9 +125,11 @@ public class CheckpointManager {
 
     /**
      * @param masterFailoverRestore true when the job is being restored after a master node
-     *     switch/restart. The latest completed checkpoint of this job itself is preferred in that
-     *     case, falling back to {@code restoreSourceJobId}/{@code restoreMode} only when this job
-     *     has not completed any checkpoint yet.
+     *     switch/restart. Failover first asks storage for this job's latest checkpoint per
+     *     pipeline. Local file storage uses write order, so an asynchronous write can make an
+     *     earlier checkpoint with the same ID appear latest. If storage returns no checkpoint for
+     *     the pipeline, the lookup falls back to {@code restoreSourceJobId} and {@code
+     *     restoreMode}.
      */
     public CheckpointManager(
             long jobId,
