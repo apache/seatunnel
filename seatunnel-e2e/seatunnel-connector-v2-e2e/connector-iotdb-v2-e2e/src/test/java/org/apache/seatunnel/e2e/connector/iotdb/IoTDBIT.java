@@ -152,7 +152,7 @@ public class IoTDBIT extends TestSuiteBase implements TestResource {
             }
 
             for (int rowCount = 0; rowCount < 100; rowCount++) {
-                long timestamp = System.currentTimeMillis() - TimeUnit.MINUTES.toMillis(rowCount);
+                long timestamp = rowRecords.size() + 1L;
                 RowRecord record = new RowRecord(timestamp);
                 record.addField(new Binary(deviceId.getBytes()), TSDataType.TEXT);
                 record.addField(Boolean.FALSE, TSDataType.BOOLEAN);
