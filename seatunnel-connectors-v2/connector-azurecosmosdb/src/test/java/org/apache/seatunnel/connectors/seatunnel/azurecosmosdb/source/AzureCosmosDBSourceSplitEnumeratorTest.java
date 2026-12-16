@@ -25,6 +25,9 @@ import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import lombok.SneakyThrows;
+
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -96,6 +99,8 @@ public class AzureCosmosDBSourceSplitEnumeratorTest {
         RecordingContext context =
                 new RecordingContext(2, new LinkedHashSet<>(Arrays.asList(0, 1)));
         context.failNextAssignmentTo = 1;
+        // Zeta can rethrow a checked exception from the split serializer.
+        context.failure = new IOException("Split serialization failed");
         Map<Integer, List<AzureCosmosDBSourceSplit>> pending = new HashMap<>();
         pending.put(0, Collections.singletonList(new AzureCosmosDBSourceSplit(0)));
         pending.put(1, Collections.singletonList(new AzureCosmosDBSourceSplit(3, "token-1")));
@@ -206,7 +211,11 @@ public class AzureCosmosDBSourceSplitEnumeratorTest {
         try (AzureCosmosDBSourceSplitEnumerator enumerator =
                 new AzureCosmosDBSourceSplitEnumerator(context, null)) {
             context.failNextSignal = true;
-            Assertions.assertThrows(IllegalStateException.class, enumerator::run);
+            IllegalStateException failure =
+                    Assertions.assertThrows(IllegalStateException.class, enumerator::run);
+            Assertions.assertSame(context.signalFailure, failure.getCause());
+            Assertions.assertTrue(failure.getMessage().contains("no more splits"));
+            Assertions.assertTrue(failure.getMessage().contains("reader 0"));
             Assertions.assertEquals(0, enumerator.currentUnassignedSplitSize());
             Assertions.assertTrue(context.noMoreSplitReaders.isEmpty());
 
@@ -285,8 +294,8 @@ public class AzureCosmosDBSourceSplitEnumeratorTest {
         private final Set<Integer> registeredReaders;
         private final Map<Integer, List<AzureCosmosDBSourceSplit>> assignedSplits = new HashMap<>();
         private final List<Integer> noMoreSplitReaders = new ArrayList<>();
-        private final IllegalStateException failure =
-                new IllegalStateException("Assignment failed");
+        private Exception failure = new IllegalStateException("Assignment failed");
+        private final IOException signalFailure = new IOException("Completion signal failed");
         private int failNextAssignmentTo = -1;
         private boolean failNextSignal;
 
@@ -306,6 +315,7 @@ public class AzureCosmosDBSourceSplitEnumeratorTest {
         }
 
         @Override
+        @SneakyThrows
         public void assignSplit(int subtaskId, List<AzureCosmosDBSourceSplit> splits) {
             Assertions.assertTrue(
                     Thread.holdsLock(this), "Assignment must share Zeta's barrier lock");
@@ -317,10 +327,11 @@ public class AzureCosmosDBSourceSplitEnumeratorTest {
         }
 
         @Override
+        @SneakyThrows
         public void signalNoMoreSplits(int subtask) {
             if (failNextSignal) {
                 failNextSignal = false;
-                throw new IllegalStateException("Completion signal failed");
+                throw signalFailure;
             }
             noMoreSplitReaders.add(subtask);
         }

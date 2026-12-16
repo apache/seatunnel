@@ -160,7 +160,7 @@ public class AzureCosmosDBSourceSplitEnumerator
             LOG.info("Assign splits {} to reader {}", splitIds, reader);
             try {
                 enumeratorContext.assignSplit(reader, assignment);
-            } catch (RuntimeException e) {
+            } catch (Exception e) {
                 throw new IllegalStateException(
                         String.format(
                                 "Failed to assign Azure Cosmos DB splits %s to reader %d",
@@ -170,7 +170,15 @@ public class AzureCosmosDBSourceSplitEnumerator
             pendingSplits.remove(reader);
         }
         if (!signaledReaders.contains(reader)) {
-            enumeratorContext.signalNoMoreSplits(reader);
+            try {
+                enumeratorContext.signalNoMoreSplits(reader);
+            } catch (Exception e) {
+                throw new IllegalStateException(
+                        String.format(
+                                "Failed to signal no more splits to Azure Cosmos DB reader %d",
+                                reader),
+                        e);
+            }
             signaledReaders.add(reader);
         }
     }

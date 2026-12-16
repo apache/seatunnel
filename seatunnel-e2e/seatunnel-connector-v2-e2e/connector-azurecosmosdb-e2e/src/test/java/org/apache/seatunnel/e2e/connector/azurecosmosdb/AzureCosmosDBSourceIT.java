@@ -138,6 +138,10 @@ public class AzureCosmosDBSourceIT extends AbstractAzureCosmosDBIT {
                             IllegalStateException.class,
                             () -> enumerator.addSplitsBack(checkpoint, 0));
             Assertions.assertSame(failure, assignmentError.getCause());
+            Assertions.assertFalse(
+                    assignmentError
+                            .getMessage()
+                            .contains(checkpoint.get(0).getContinuationToken()));
             Mockito.verify(context, Mockito.never()).signalNoMoreSplits(0);
             restoredReader.pollNext(restoredCollector);
             Assertions.assertFalse(restoredContext.isNoMoreElement());
