@@ -42,7 +42,8 @@ import {
   NRadioButton,
   NRadioGroup,
   NSpace,
-  NTag
+  NTag,
+  useThemeVars
 } from 'naive-ui'
 import type { DataTableColumns } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
@@ -65,6 +66,8 @@ import type { NodeMetric, NodeResources, NodeRole } from './resources'
 export default defineComponent({
   setup() {
     const { t, locale } = useI18n()
+    const themeVars = useThemeVars()
+    const secondaryText = computed(() => ({ color: themeVars.value.textColor2 }))
     const route = useRoute()
     const router = useRouter()
     const role = computed<NodeRole>(() => {
@@ -471,7 +474,9 @@ export default defineComponent({
               <span class="break-all text-left">{row.address}</span>
             </NButton>
             {row.monitor?.localMember && (
-              <span class="block text-xs text-gray-600">{t('managers.tagEditor.local')}</span>
+              <span class="block text-xs" style={secondaryText.value}>
+                {t('managers.tagEditor.local')}
+              </span>
             )}
           </>
         )
@@ -626,7 +631,7 @@ export default defineComponent({
             <h1 class="text-2xl font-bold">{t('managers.managers')}</h1>
             <NSpace align="center">
               {refreshedAt.value !== undefined && (
-                <span role="status" class="text-sm text-gray-600">
+                <span role="status" class="text-sm" style={secondaryText.value}>
                   {t('managers.lastRefresh')}:{' '}
                   {new Date(refreshedAt.value).toLocaleTimeString(locale.value.replace('_', '-'))}
                 </span>
@@ -652,10 +657,18 @@ export default defineComponent({
               </NButton>
             </NSpace>
           </NSpace>
-          <dl class="mb-4 grid grid-cols-2 gap-px overflow-hidden rounded-md border border-gray-200 bg-gray-200 xl:grid-cols-4">
+          <dl
+            class="mb-4 grid grid-cols-2 gap-px overflow-hidden rounded-md border xl:grid-cols-4"
+            style={{
+              borderColor: themeVars.value.dividerColor,
+              backgroundColor: themeVars.value.dividerColor
+            }}
+          >
             {summary.value.map(({ key, value, node }) => (
               <div key={key} class="min-w-0 bg-white p-3">
-                <dt class="text-xs text-gray-600">{t(`managers.${key}`)}</dt>
+                <dt class="text-xs" style={secondaryText.value}>
+                  {t(`managers.${key}`)}
+                </dt>
                 <dd
                   class={`break-all font-semibold tabular-nums ${key === 'master' ? 'text-base' : 'text-xl'}`}
                 >
@@ -675,7 +688,10 @@ export default defineComponent({
               </div>
             ))}
           </dl>
-          <div class="w-full bg-white rounded-md border border-gray-200">
+          <div
+            class="w-full bg-white rounded-md border"
+            style={{ borderColor: themeVars.value.dividerColor }}
+          >
             <div class="p-3">
               <h2 class="mb-3 text-base font-semibold">{t('managers.nodes')}</h2>
               <NSpace justify="space-between" align="center">
@@ -748,7 +764,11 @@ export default defineComponent({
               </NAlert>
             )}
             {collectedAt.value !== undefined && (
-              <p class="px-3 pb-2 text-xs text-gray-600" title={t('managers.snapshot_hint')}>
+              <p
+                class="px-3 pb-2 text-xs"
+                style={secondaryText.value}
+                title={t('managers.snapshot_hint')}
+              >
                 {t('managers.collected_at')}:{' '}
                 {new Date(collectedAt.value).toLocaleString(locale.value.replace('_', '-'))}
               </p>

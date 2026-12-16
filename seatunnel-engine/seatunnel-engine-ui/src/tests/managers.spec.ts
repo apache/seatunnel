@@ -17,8 +17,17 @@
 
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { h } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { NButton, NCheckbox, NDataTable, NDrawer, NPopconfirm } from 'naive-ui'
+import {
+  darkTheme,
+  NButton,
+  NCheckbox,
+  NConfigProvider,
+  NDataTable,
+  NDrawer,
+  NPopconfirm
+} from 'naive-ui'
 import i18n from '@/locales'
 import type { Monitor, WorkerResource, WorkerResourceSnapshot } from '@/service/manager/types'
 import { managerService } from '@/service/manager'
@@ -190,6 +199,31 @@ describe('managers', () => {
       .getComponent(NDataTable)
       .props('data')
       ?.map((row) => row.address)
+  test('updates the summary label color when the UI switches themes', async () => {
+    const router = createRouter({ history: createMemoryHistory(), routes })
+    await router.push('/operations')
+    await router.isReady()
+    const wrapper = mount(NConfigProvider, {
+      props: { theme: null },
+      slots: { default: () => h(managers) },
+      global: { plugins: [i18n, router], stubs: { teleport: true } }
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    const labelColor = () => (wrapper.get('dl dt').element as HTMLElement).style.color
+    const lightColor = labelColor()
+    expect(lightColor).not.toBe('')
+
+    await wrapper.setProps({ theme: darkTheme })
+    const darkColor = labelColor()
+    expect(darkColor).not.toBe('')
+    expect(darkColor).not.toBe(lightColor)
+
+    await wrapper.setProps({ theme: null })
+    expect(labelColor()).toBe(lightColor)
+  })
+
   test('renders fixed slots, monitoring and resource details without lossy job IDs', async () => {
     const { wrapper } = await setup()
     await flushPromises()
