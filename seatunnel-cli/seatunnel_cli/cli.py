@@ -1274,8 +1274,24 @@ class SeaTunnelCLI:
         elif phase2 == "PASS":
             self.console.print("  [2] Engine --check:   [bold green]PASS[/bold green]", style="info")
         else:
-            self.console.print("  [2] Engine --check:   [bold red]FAIL[/bold red]", style="error")
-            self.console.print(f"      {phase2}", style="error")
+            # Label by what the verdict actually is. Only "FAIL:" is the engine
+            # rejecting the config; a TIMEOUT or an ERROR means the check never
+            # produced a verdict, and calling those FAIL is the exact confusion
+            # `_engine_rejection` exists to avoid.
+            engine_rejected = phase2.startswith("FAIL:")
+            if engine_rejected:
+                label = "[bold red]FAIL[/bold red]"
+            elif phase2.startswith("TIMEOUT"):
+                label = "[bold yellow]TIMEOUT[/bold yellow] (no verdict)"
+            else:
+                label = "[bold yellow]ERROR[/bold yellow] (did not run)"
+            self.console.print(f"  [2] Engine --check:   {label}", style="info")
+            # Text(), not a plain str: this is engine stderr, and Console parses
+            # a bare string as Rich markup. A diagnostic holding [endpoint]
+            # loses that text and one holding [/opt/seatunnel/conf] raises
+            # MarkupError -- and command dispatch has no try/except around it,
+            # so that would take down the REPL.
+            self.console.print(Text(f"      {phase2}"), style="error")
 
         # Overall
         self.console.print()
@@ -1283,11 +1299,35 @@ class SeaTunnelCLI:
             self.console.print(
                 Panel("Config is ready to execute.", title="Dry-run PASSED", border_style="green")
             )
-        else:
-            self.console.print(
-                Panel(result["summary"], title="Dry-run Issues Found", border_style="red")
+            return
+
+        # Something is only worth diagnosing if a gate actually produced an
+        # error to work from: local validation finding real problems, or the
+        # engine rejecting the config. A TIMEOUT or an ERROR means no gate
+        # reached a verdict, so there is nothing to repair from.
+        local_failed = not phase1.startswith("VALID")
+        engine_rejected = phase2 is not None and phase2.startswith("FAIL:")
+        diagnosable = local_failed or engine_rejected
+
+        self.console.print(
+            Panel(
+                Text(result["summary"]),
+                title=("Dry-run Issues Found" if diagnosable
+                       else "Dry-run Incomplete"),
+                border_style="red" if diagnosable else "yellow",
             )
-            self._show_error_and_diagnose(result["summary"])
+        )
+        if not diagnosable:
+            # Nothing evaluated this config, so there is no error text to
+            # repair from. Diagnosing anyway spends an LLM round on empty
+            # input and can hand back a gratuitously rewritten config -- the
+            # same invariant the generation path already honours.
+            self.console.print(
+                "  No gate reached a verdict, so the config was not diagnosed.",
+                style="warning",
+            )
+            return
+        self._show_error_and_diagnose(result["summary"])
 
     def _run_config(self):
         """Execute config with SeaTunnel engine (REST API or CLI fallback).

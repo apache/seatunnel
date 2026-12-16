@@ -360,5 +360,100 @@ class LauncherFailureIsNotAnEngineVerdictTest(unittest.TestCase):
         self.assertIn("option [url] is required", _engine_rejection(result))
 
 
+class CheckCommandHonoursTheVerdictTaxonomyTest(unittest.TestCase):
+    """`/check` consumes the same verdict and had none of the same handling.
+
+    It labelled every non-PASS phase-2 result as `FAIL` in red, so a TIMEOUT or
+    an ERROR -- neither of which is a verdict -- was shown as an engine
+    rejection. It rendered the engine's stderr as a bare string, the same
+    markup hazard already fixed on the config-result path, and command
+    dispatch has no try/except so an unmatched bracket would take down the
+    REPL. And once this PR added ERROR early-returns with an empty `summary`,
+    it printed an empty panel and then spent an LLM diagnose round on that
+    empty string -- breaking, in this sibling path, the invariant the
+    generation path now keeps.
+    """
+
+    def _check(self, dryrun):
+        from rich.console import Console
+
+        from seatunnel_cli import cli as cli_module
+
+        console = Console(theme=cli_module.THEME, width=200, record=True, no_color=True)
+        cli = cli_module.SeaTunnelCLI(console)
+        cli.last_config = CONFIG_A
+        diagnosed: list[str] = []
+        cli._show_error_and_diagnose = lambda text: diagnosed.append(text)
+
+        with mock.patch("seatunnel_cli.agents.dry_run_config", return_value=dryrun):
+            cli._check_config()
+        return console.export_text(), diagnosed
+
+    def test_a_check_that_could_not_run_is_not_labelled_fail(self):
+        out, diagnosed = self._check({
+            "valid": False,
+            "phase1_local": "VALID",
+            "phase2_check": "ERROR: could not run /opt/seatunnel/bin/seatunnel.sh",
+            "phase3_api": None,
+            "summary": "Dry-run INCOMPLETE (engine --check did not run)",
+        })
+
+        self.assertIn("ERROR", out)
+        self.assertIn("did not run", out)
+        self.assertNotIn("FAIL", out)
+        # The decisive part: no repair round on a config nothing evaluated.
+        self.assertEqual(diagnosed, [])
+
+    def test_a_timeout_is_not_labelled_fail_either(self):
+        out, diagnosed = self._check({
+            "valid": False,
+            "phase1_local": "VALID",
+            "phase2_check": "TIMEOUT (30s)",
+            "phase3_api": None,
+            "summary": "Dry-run COMPLETED (partial)",
+        })
+
+        self.assertIn("TIMEOUT", out)
+        self.assertNotIn("FAIL", out)
+        self.assertEqual(diagnosed, [])
+
+    def test_a_real_engine_rejection_is_still_diagnosed(self):
+        _out, diagnosed = self._check({
+            "valid": False,
+            "phase1_local": "VALID",
+            "phase2_check": "FAIL: ConfigRuntimeException: bad option",
+            "phase3_api": None,
+            "summary": "Dry-run FAILED (engine --check)\nEngine: bad option",
+        })
+
+        self.assertEqual(len(diagnosed), 1)
+        self.assertIn("bad option", diagnosed[0])
+
+    def test_a_local_validation_failure_is_still_diagnosed(self):
+        # phase2 is None here, so a naive "did the engine check run" test would
+        # wrongly skip this -- local validation found real, repairable errors.
+        _out, diagnosed = self._check({
+            "valid": False,
+            "phase1_local": "INVALID\nERROR: sink section is missing",
+            "phase2_check": None,
+            "summary": "Dry-run FAILED (local validation)\nERROR: sink section is missing",
+        })
+
+        self.assertEqual(len(diagnosed), 1)
+        self.assertIn("sink section is missing", diagnosed[0])
+
+    def test_a_bracketed_engine_diagnostic_does_not_crash_the_repl(self):
+        out, _diagnosed = self._check({
+            "valid": False,
+            "phase1_local": "VALID",
+            "phase2_check": "FAIL: cannot read [/opt/seatunnel/conf], option [endpoint] required",
+            "phase3_api": None,
+            "summary": "Dry-run FAILED (engine --check)\ncannot read [/opt/seatunnel/conf]",
+        })
+
+        self.assertIn("[/opt/seatunnel/conf]", out)
+        self.assertIn("[endpoint]", out)
+
+
 if __name__ == "__main__":
     unittest.main()

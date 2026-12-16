@@ -755,6 +755,11 @@ def dry_run_config(config_str: str) -> dict:
                 # cannot run, and reporting a rejection here would send a config
                 # the engine never saw into the repair loop.
                 result["phase2_check"] = "ERROR: bash is required to run seatunnel.sh"
+                result["summary"] = (
+                    f"Dry-run INCOMPLETE (engine --check did not run)\n"
+                    f"Local: {local_result}\n"
+                    f"Engine: {result['phase2_check']}"
+                )
                 return result
 
             cmd = [interpreter, sh_path, "--check", "--config", tmp_path]
@@ -776,6 +781,11 @@ def dry_run_config(config_str: str) -> dict:
                 # config the engine never saw is the wrong answer to a broken
                 # install.
                 result["phase2_check"] = f"ERROR: could not run {sh_path}: {stderr[-500:]}"
+                result["summary"] = (
+                    f"Dry-run INCOMPLETE (engine --check did not run)\n"
+                    f"Local: {local_result}\n"
+                    f"Engine: {result['phase2_check']}"
+                )
                 return result
             else:
                 result["phase2_check"] = f"FAIL: {stderr[-500:]}"
