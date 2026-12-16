@@ -19,6 +19,11 @@ checkpoint/savepoint 恢复及扩缩容，再执行升级。此修改仍要求�
 - 当 `enable_multi_lines = true` 时，分页现在会在完整响应处理后推进一次。总页数未知的 `PageNumber` 分页会将 `pageing.batch_size` 与整份响应经过字段提取后实际输出的行数比较，满页继续，短页或空页结束。游标分页使用最后一个非空白行中的游标，当其缺失、为空或等于请求游标时结束。此前逐行更新进度可能导致分页提前终止。非多行的非空响应仍使用原有的 JSON 大小计算方式。
 - 如果 API 会返回中间空页，请在 `PageNumber` 模式下将 `pageing.total_page_size` 配置为已知的正数总页数。对于总页数未知或游标分页的接口，请调整 API，使其在仍有数据时返回非空页，并在 `Cursor` 模式下提供可用的下一页游标。对于多行响应，请将 `pageing.batch_size` 设置为每个完整响应预期输出的行数，包括字段提取展开的行，并在使用 `Cursor` 模式时确保最后一个非空白行包含下一页游标。
 
+### IoTDBv2 写入端启用默认批次大小
+
+省略 `batch_size` 时，IoTDBv2 的树模型和表模型现在都会在每个写入器缓存满 1,024 条记录时写入数据。
+如果作业需要沿用仅在 checkpoint 提交前和写入器关闭时刷新数据的行为，请显式设置 `batch_size = 0`。
+
 ### IoTDB 数据源拒绝无效的根级时间分区配置
 
 使用根级配置读取单表时，如果 `lower_bound > upper_bound` 或 `num_partitions <= 0`，`IoTDB` 和 `IoTDBv2` 数据源现在会在划分分区时抛出 `IotdbConnectorException`。此前，上下界颠倒或分区数为负数时可能读不到任何数据，分区数为零时会抛出 `ArithmeticException`。
