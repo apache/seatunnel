@@ -21,6 +21,7 @@ import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.exception.CheckpointStorageException;
 import org.apache.seatunnel.engine.checkpoint.storage.localfile.LocalFileStorage;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -32,12 +33,12 @@ import java.util.concurrent.atomic.AtomicInteger;
  * Local-file checkpoint storage that records every successful write and every retention delete, and
  * can reject a configurable number of writes.
  *
- * <p>The ledger answers the only question the retention contract cares about: was the checkpoint id
- * that the coordinator asks storage to delete ever durably written? The engine records completed
- * checkpoint ids in the coordinator's retention queue; if an id is recorded before -- or instead of
- * -- a successful {@link #storeCheckPoint(PipelineState)}, a later retention block will ask storage
- * to delete a checkpoint that never existed. LocalFileStorage tolerates that silently (it skips the
- * unknown id without logging, as long as the job directory still holds checkpoint files), so
+ * <p>The ledger answers the only question the retention contract cares about: was the storage name
+ * that the coordinator asks storage to delete ever durably written? The engine records the storage
+ * names {@code storeCheckPoint} returned in the coordinator's retention queue; if a name is
+ * recorded before -- or instead of -- a successful {@link #storeCheckPoint(PipelineState)}, a later
+ * retention block will ask storage to delete a file that never existed. The name-based delete
+ * tolerates that silently ({@code Files.deleteIfExists} reports success for a missing file), so
  * nothing but a storage-level ledger can observe the drift.
  *
  * <p>This fixture is kept separate from {@code storagefail.FailingCheckpointStorage}, which shares
@@ -67,12 +68,21 @@ public class RetentionLedgerStorage extends LocalFileStorage {
      */
     private static final List<Long> STORED_CHECKPOINT_IDS = new CopyOnWriteArrayList<>();
 
+    /**
+     * Storage names the delegate actually wrote, in completion order. Appended only after the
+     * delegate returns, so this list never contains a name of a rejected write. The retention
+     * ledger under test is name-indexed, so the phantom-name invariant compares delete requests
+     * against this list.
+     */
+    private static final List<String> STORED_STORAGE_NAMES = new CopyOnWriteArrayList<>();
+
     /** Checkpoint ids rejected before the delegate was called. Diagnostic only. */
     private static final List<Long> REJECTED_CHECKPOINT_IDS = new CopyOnWriteArrayList<>();
 
     /**
-     * Retention blocks handed to {@link #deleteCheckpoint(String, String, List)}, in request order.
-     * A block is recorded before the delegate deletes, so an entry states intent, not completion.
+     * Retention blocks handed to {@link #deleteCheckpointByStorageNames(String, String, List)}, in
+     * request order. A block is recorded before the delegate deletes, so an entry states intent,
+     * not completion.
      */
     private static final List<DeleteRequest> DELETE_REQUESTS = new CopyOnWriteArrayList<>();
 
@@ -94,6 +104,7 @@ public class RetentionLedgerStorage extends LocalFileStorage {
         REMAINING_FAILURES.set(failuresToInject);
         STORE_ATTEMPTS.set(0);
         STORED_CHECKPOINT_IDS.clear();
+        STORED_STORAGE_NAMES.clear();
         REJECTED_CHECKPOINT_IDS.clear();
         DELETE_REQUESTS.clear();
     }
@@ -104,6 +115,10 @@ public class RetentionLedgerStorage extends LocalFileStorage {
 
     public static List<Long> storedCheckpointIds() {
         return Collections.unmodifiableList(STORED_CHECKPOINT_IDS);
+    }
+
+    public static List<String> storedStorageNames() {
+        return Collections.unmodifiableList(STORED_STORAGE_NAMES);
     }
 
     public static List<Long> rejectedCheckpointIds() {
@@ -139,6 +154,7 @@ public class RetentionLedgerStorage extends LocalFileStorage {
         }
         String location = super.storeCheckPoint(state);
         STORED_CHECKPOINT_IDS.add(state.getCheckpointId());
+        STORED_STORAGE_NAMES.add(location);
         return location;
     }
 
@@ -151,25 +167,36 @@ public class RetentionLedgerStorage extends LocalFileStorage {
      * deliberately not rolled back so a failed delete stays observable.
      */
     @Override
-    public void deleteCheckpoint(String jobId, String pipelineId, List<String> checkpointIdList)
+    public void deleteCheckpointByStorageNames(
+            String jobId, String pipelineId, List<String> storageNames)
             throws CheckpointStorageException {
-        List<Long> ids = new ArrayList<>(checkpointIdList.size());
-        for (String checkpointId : checkpointIdList) {
-            ids.add(Long.parseLong(checkpointId));
+        // The checkpoint ids are derived with the same file-name parsing the id-based storage
+        // API relies on, so id-ordered assertions keep their meaning on the name-based path.
+        List<Long> checkpointIds = new ArrayList<>(storageNames.size());
+        for (String storageName : storageNames) {
+            checkpointIds.add(
+                    Long.parseLong(getCheckpointIdByFileName(new File(storageName).getName())));
         }
-        DELETE_REQUESTS.add(new DeleteRequest(pipelineId, ids));
-        super.deleteCheckpoint(jobId, pipelineId, checkpointIdList);
+        DELETE_REQUESTS.add(new DeleteRequest(pipelineId, storageNames, checkpointIds));
+        super.deleteCheckpointByStorageNames(jobId, pipelineId, storageNames);
     }
 
-    /** One retention block handed to {@link #deleteCheckpoint(String, String, List)}. */
+    /**
+     * One retention block handed to {@link #deleteCheckpointByStorageNames(String, String, List)}.
+     */
     public static final class DeleteRequest {
 
         private final String pipelineId;
 
+        private final List<String> storageNames;
+
+        /** The checkpoint ids derived from the recorded names when the block was intercepted. */
         private final List<Long> checkpointIds;
 
-        public DeleteRequest(String pipelineId, List<Long> checkpointIds) {
+        public DeleteRequest(
+                String pipelineId, List<String> storageNames, List<Long> checkpointIds) {
             this.pipelineId = pipelineId;
+            this.storageNames = Collections.unmodifiableList(new ArrayList<>(storageNames));
             this.checkpointIds = Collections.unmodifiableList(new ArrayList<>(checkpointIds));
         }
 
@@ -177,6 +204,14 @@ public class RetentionLedgerStorage extends LocalFileStorage {
             return pipelineId;
         }
 
+        public List<String> getStorageNames() {
+            return storageNames;
+        }
+
+        /**
+         * The checkpoint ids of the recorded names, derived with the storage's own file-name
+         * parsing, so id-ordered assertions keep their meaning on the name-based path.
+         */
         public List<Long> getCheckpointIds() {
             return checkpointIds;
         }
@@ -185,6 +220,8 @@ public class RetentionLedgerStorage extends LocalFileStorage {
         public String toString() {
             return "DeleteRequest{pipelineId="
                     + pipelineId
+                    + ", storageNames="
+                    + storageNames
                     + ", checkpointIds="
                     + checkpointIds
                     + '}';

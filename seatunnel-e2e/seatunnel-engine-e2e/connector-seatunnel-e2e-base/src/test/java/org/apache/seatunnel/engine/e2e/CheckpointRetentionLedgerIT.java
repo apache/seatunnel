@@ -68,15 +68,16 @@ import java.util.stream.Stream;
  * pipeline that has to recover from a checkpoint storage write failure.
  *
  * <p><b>Contract under test.</b> {@code CheckpointCoordinator#completePendingCheckpoint} records
- * every checkpoint id in the coordinator's retention queue, and later rotation blocks hand exactly
- * {@code checkpoint.storage.max-retained} of those ids to {@code
- * CheckpointStorage#deleteCheckpoint(jobId, pipelineId, ids)}. That queue is therefore the engine's
- * only record of which checkpoint ids are durably stored: an id may only enter it <em>after</em>
- * {@link CheckpointStorage#storeCheckPoint(PipelineState)} returned successfully. A checkpoint that
- * every task acknowledged but storage rejected must not be tracked as retained, because (a) the
- * following retention blocks would ask storage to delete a checkpoint id that never existed and (b)
- * the queue would drift away from the set of files that actually exist, which is exactly the
- * storage-growth failure mode retention exists to prevent.
+ * the storage name {@code storeCheckPoint} returned for every durably stored checkpoint in the
+ * coordinator's retention queue, and later rotation blocks hand exactly {@code
+ * checkpoint.storage.max-retained} of those names to {@code
+ * CheckpointStorage#deleteCheckpointByStorageNames(jobId, pipelineId, names)}. That queue is
+ * therefore the engine's only record of which checkpoint files exist: a name may only enter it
+ * <em>after</em> {@link CheckpointStorage#storeCheckPoint(PipelineState)} returned successfully. A
+ * checkpoint that every task acknowledged but storage rejected must not be tracked as retained,
+ * because (a) the following retention blocks would ask storage to delete a file that never existed
+ * and (b) the queue would drift away from the set of files that actually exist, which is exactly
+ * the storage-growth failure mode retention exists to prevent.
  *
  * <p>The fixture is a single in-process Zeta node with fixed slots ({@code dynamic-slot: false},
  * {@code slot-num: 6}) running one STREAMING {@code FakeSource -> Console} pipeline with {@code
@@ -87,11 +88,12 @@ import java.util.stream.Stream;
  * pipeline, so the observed sequence crosses a generation boundary:
  *
  * <ol>
- *   <li>the rejected id must never appear in any retention delete block, i.e. every id handed to
- *       {@code deleteCheckpoint} must have been successfully persisted first;
+ *   <li>the rejected write must never appear in any retention delete block, i.e. every name handed
+ *       to {@code deleteCheckpointByStorageNames} must be a name a successful {@code
+ *       storeCheckPoint} returned;
  *   <li>retention must keep working after the failure - at least two delete requests are made, no
- *       request deletes more than {@code max-retained} ids, the requests are strictly oldest-first
- *       and no id is deleted twice;
+ *       request deletes more than {@code max-retained} names, the requests are strictly
+ *       oldest-first and no name is deleted twice;
  *   <li>the delete blocks must match the backing store: a deleted id is no longer readable through
  *       the storage API, every still-retained id is, and the job namespace never holds more than
  *       one in-flight retention block's worth of extra files;
@@ -99,13 +101,12 @@ import java.util.stream.Stream;
  *       job must still cancel cleanly into CANCELED with its checkpoint data deleted.
  * </ol>
  *
- * <p><b>Why this is a boundary with real regression risk.</b> Appending the id to the retention
+ * <p><b>Why this is a boundary with real regression risk.</b> Appending the name to the retention
  * queue before the storage write returns, as the coordinator did, lets the queue entry survive the
  * failure and be treated as a real recovery point by every later rotation. Nothing about the job's
- * status or the checkpoint overview shows the drift, and {@code LocalFileStorage} skips a delete of
- * an unknown id silently while the job directory still holds checkpoint files. Only a storage-side
- * ledger that compares every delete request against the writes that actually succeeded can catch
- * the divergence.
+ * status or the checkpoint overview shows the drift, and the name-based delete skips a missing file
+ * silently ({@code Files.deleteIfExists}). Only a storage-side ledger that compares every delete
+ * request against the writes that actually succeeded can catch the divergence.
  *
  * <p><b>Why the existing coverage does not reach it.</b> {@code
  * CheckpointStorageRetentionPruneTest} observes on-disk pruning while checkpoints are healthy, and
@@ -248,28 +249,28 @@ public class CheckpointRetentionLedgerIT {
                                         "a single storage write failure must not fail the job");
                             });
 
-            // Retention must only ever delete checkpoints that storage durably wrote. If the
-            // coordinator records an id before storeCheckPoint() returns, a rejected write leaves
-            // a phantom id that a later block hands to deleteCheckpoint().
+            // Retention must only ever delete checkpoint files that storage durably wrote. If
+            // the coordinator records a name before storeCheckPoint() returns, a rejected write
+            // leaves a phantom name that a later block hands to deleteCheckpointByStorageNames().
             // Both ledgers are cumulative and the coordinator keeps writing, so the two snapshots
             // cannot be taken atomically. Read the deletions first: every recorded delete is
-            // causally after its own successful write, so a valid id present in the earlier
+            // causally after its own successful write, so a valid name present in the earlier
             // deletion snapshot must still be present in the later persisted snapshot. Reading the
             // writes first would let a later valid delete arrive without its write.
             List<RetentionLedgerStorage.DeleteRequest> deleteRequests =
                     new ArrayList<>(RetentionLedgerStorage.deleteRequests());
             List<Long> rejectedIds =
                     new ArrayList<>(RetentionLedgerStorage.rejectedCheckpointIds());
-            Set<Long> persistedIds =
-                    new LinkedHashSet<>(RetentionLedgerStorage.storedCheckpointIds());
+            Set<String> persistedNames =
+                    new LinkedHashSet<>(RetentionLedgerStorage.storedStorageNames());
             for (RetentionLedgerStorage.DeleteRequest request : deleteRequests) {
-                for (Long checkpointId : request.getCheckpointIds()) {
+                for (String storageName : request.getStorageNames()) {
                     Assertions.assertTrue(
-                            persistedIds.contains(checkpointId),
-                            "retention asked storage to delete checkpoint "
-                                    + checkpointId
+                            persistedNames.contains(storageName),
+                            "retention asked storage to delete the checkpoint file "
+                                    + storageName
                                     + " which was never successfully persisted; persisted="
-                                    + persistedIds
+                                    + persistedNames
                                     + ", rejected="
                                     + rejectedIds
                                     + ", deleteRequests="
@@ -278,7 +279,7 @@ public class CheckpointRetentionLedgerIT {
             }
             assertDeleteBlocksAreOldestFirstAndUnique(deleteRequests);
             Assertions.assertTrue(
-                    RetentionLedgerStorage.storeAttempts() > persistedIds.size(),
+                    RetentionLedgerStorage.storeAttempts() > persistedNames.size(),
                     "the rejected write must still be visible as a store attempt");
 
             // ---- Phase 2: the delete blocks agree with what is actually readable in storage.
@@ -354,10 +355,12 @@ public class CheckpointRetentionLedgerIT {
 
     /**
      * A retention request must be non-empty and must never delete more than one configured block,
-     * requests must be made oldest-first, and no checkpoint id may be deleted twice. This is
-     * asserted next to the persisted-id invariant so a "fix" that simply stops pruning cannot pass
-     * the test. The exact cadence is deliberately not pinned: deleting one id as soon as the queue
-     * exceeds the bound and deleting a full block at once are both valid retention policies.
+     * requests must be made oldest-first, and no storage name may be deleted twice. This is
+     * asserted next to the persisted-name invariant so a "fix" that simply stops pruning cannot
+     * pass the test. The exact cadence is deliberately not pinned: deleting one name as soon as the
+     * queue exceeds the bound and deleting a full block at once are both valid retention policies.
+     * The oldest-first and uniqueness checks compare the checkpoint ids derived from the recorded
+     * names, because the queue order the coordinator maintains is completion order.
      */
     private static void assertDeleteBlocksAreOldestFirstAndUnique(
             List<RetentionLedgerStorage.DeleteRequest> deletes) {
@@ -369,29 +372,35 @@ public class CheckpointRetentionLedgerIT {
                     request.getPipelineId(),
                     "retention must only delete checkpoints of the reporting pipeline");
             Assertions.assertFalse(
-                    request.getCheckpointIds().isEmpty(),
+                    request.getStorageNames().isEmpty(),
                     "a retention request must delete at least one checkpoint: " + request);
             Assertions.assertTrue(
-                    request.getCheckpointIds().size() <= MAX_RETAINED,
+                    request.getStorageNames().size() <= MAX_RETAINED,
                     "retention must never delete more than one configured block at a time: "
                             + request);
-            for (Long checkpointId : request.getCheckpointIds()) {
+            List<Long> checkpointIds = request.getCheckpointIds();
+            for (int i = 0; i < checkpointIds.size(); i++) {
+                long checkpointId = checkpointIds.get(i);
                 Assertions.assertTrue(
                         seen.add(checkpointId),
-                        "checkpoint "
+                        "the checkpoint file of "
                                 + checkpointId
-                                + " was deleted twice; deleteRequests="
+                                + " ("
+                                + request.getStorageNames().get(i)
+                                + ") was deleted twice; deleteRequests="
                                 + deletes);
                 Assertions.assertTrue(
                         checkpointId > previousBlockMax,
                         "retention must delete the oldest block first; checkpoint "
                                 + checkpointId
-                                + " is not newer than the previous block's maximum "
+                                + " ("
+                                + request.getStorageNames().get(i)
+                                + ") is not newer than the previous block's maximum "
                                 + previousBlockMax
                                 + "; deleteRequests="
                                 + deletes);
             }
-            previousBlockMax = Collections.max(request.getCheckpointIds());
+            previousBlockMax = Collections.max(checkpointIds);
         }
     }
 
