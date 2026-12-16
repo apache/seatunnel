@@ -798,7 +798,9 @@ public class RestApiIT {
                                         }));
     }
 
-    /** Both the member and Jetty listeners must omit expensive details on every node. */
+    /**
+     * Verifies the launcher's capability probe and the terminal status response on both listeners.
+     */
     @Test
     public void testJobStatusOnly() {
         String path = RestConstant.REST_URL_JOB_INFO + "/" + batchJobProxy.getJobId();
@@ -808,6 +810,12 @@ public class RestApiIT {
                             Arrays.asList(
                                     HOST + memberPort + CONTEXT_PATH,
                                     buildHttpBaseUrl(jettyPort))) {
+                        given().get(base + RestConstant.REST_URL_JOB_INFO + "/0?statusOnly=true")
+                                .then()
+                                .statusCode(200)
+                                .body("jobId", equalTo("0"))
+                                .body("found", equalTo(false))
+                                .body("jobStatus", equalTo("UNKNOWABLE"));
                         Map<String, Object> status =
                                 given().get(base + path + "?statusOnly=true")
                                         .then()

@@ -29,6 +29,10 @@ import time
 from urllib.parse import urlencode, urlsplit
 
 
+STATUS_UNAVAILABLE_TIMEOUT_SECONDS = 300
+STATUS_ONLY_UNSUPPORTED = (400, 404, 405, 501)
+
+
 class HttpError(Exception):
     def __init__(self, status):
         self.status = status
@@ -131,39 +135,58 @@ def parse_submission(argv):
     return options, config
 
 
+def supports_status_only(client):
+    """Probe the status-only response using ID zero, outside the launcher's job ID range."""
+    try:
+        info = client.request("GET", "/job-info/0?statusOnly=true")
+    except HttpError as exc:
+        if exc.status in STATUS_ONLY_UNSUPPORTED:
+            return False
+        raise
+    # Older Jetty servers can ignore the query and return only the ID and found flag.
+    return (
+        info.get("jobId") == "0"
+        and info.get("found") is False
+        and info.get("jobStatus") == "UNKNOWABLE"
+    )
+
+
 def wait_for_result(client, submitted_id):
-    """Wait without a job deadline while keeping each status request bounded."""
+    """Bound continuous loss of status without imposing a deadline on a running job."""
     delay = 0.25
-    interrupted = False
+    unavailable_since = None
     while True:
         try:
             info = client.request("GET", f"/job-info/{submitted_id}?statusOnly=true")
         except HttpError as exc:
-            if exc.status not in (408, 429, 500, 502, 503, 504):
+            # A reconnect can reach an older member during a rolling upgrade.
+            if exc.status not in STATUS_ONLY_UNSUPPORTED and exc.status not in (408, 429, 500, 502, 503, 504):
                 raise
             info = None
         except (OSError, http.client.HTTPException):
             info = None
-        if info is None:
-            if not interrupted:
-                print(f"Cannot reach job {submitted_id}; reconnecting.", file=sys.stderr, flush=True)
-            interrupted = True
-            time.sleep(delay)
-            delay = min(delay * 2, 5)
-            continue
-
-        status = info.get("jobStatus")
-        if info.get("found") is False or status in (None, "", "UNKNOWABLE"):
+        status = None if info is None or info.get("found") is False else info.get("jobStatus")
+        if status in (None, "", "UNKNOWABLE"):
             # The coordinator may be recovering or moving this job to history.
-            if not interrupted:
-                print(f"Waiting for status of job {submitted_id}.", file=sys.stderr, flush=True)
-            interrupted = True
-            time.sleep(delay)
+            now = time.monotonic()
+            if unavailable_since is None:
+                unavailable_since = now
+                message = f"Waiting for status of job {submitted_id}."
+                if info is None:
+                    message = f"Cannot reach job {submitted_id}; reconnecting."
+                print(message, file=sys.stderr, flush=True)
+            remaining = STATUS_UNAVAILABLE_TIMEOUT_SECONDS - (now - unavailable_since)
+            if remaining <= 0:
+                raise ValueError(
+                    f"status was unavailable for {STATUS_UNAVAILABLE_TIMEOUT_SECONDS} seconds; "
+                    "check the cluster before retrying"
+                )
+            time.sleep(min(delay, remaining))
             delay = min(delay * 2, 5)
             continue
 
-        if interrupted:
-            interrupted = False
+        if unavailable_since is not None:
+            unavailable_since = None
             delay = 0.25
         if status in ("FINISHED", "FAILED", "CANCELED", "SAVEPOINT_DONE"):
             error = info.get("errorMsg")
@@ -178,12 +201,17 @@ def wait_for_result(client, submitted_id):
 def submit(endpoint, options, config):
     client = RestClient(endpoint)
     submitted_id = None
+    submission_attempted = False
     params = {"format": "hocon"}
     if options.name and options.name != "SeaTunnel":
         params["jobName"] = options.name
     if options.set_job_id is not None:
         params["jobId"] = options.set_job_id
     try:
+        if not options.run_async and not supports_status_only(client):
+            print("Zeta status-only polling is unavailable; using the Java launcher.", file=sys.stderr)
+            return None
+        submission_attempted = True
         response = client.request(
             "POST", f"/submit-job?{urlencode(params)}", config, "text/plain; charset=utf-8"
         )
@@ -203,6 +231,8 @@ def submit(endpoint, options, config):
                 print(f"Could not cancel job {submitted_id}: {exc}", file=sys.stderr)
         raise
     except (HttpError, OSError, ValueError, http.client.HTTPException) as exc:
+        if not submission_attempted:
+            raise ValueError(f"Could not verify Zeta job-status support: {exc}") from exc
         if submitted_id is None:
             submitted_id_hint = (
                 f" Check job ID {options.set_job_id} before retrying." if options.set_job_id else ""
@@ -220,11 +250,13 @@ def interrupt(signum, frame):
 def main(launcher, argv):
     try:
         submission = parse_submission(argv)
-        if submission is None:
-            env = dict(os.environ, _SEATUNNEL_FORCE_JAVA="1")
-            os.execvpe("bash", ["bash", launcher, *argv], env)
-        signal.signal(signal.SIGTERM, interrupt)
-        return submit(os.environ["SEATUNNEL_REST_URL"], *submission)
+        if submission is not None:
+            signal.signal(signal.SIGTERM, interrupt)
+            result = submit(os.environ["SEATUNNEL_REST_URL"], *submission)
+            if result is not None:
+                return result
+        env = dict(os.environ, _SEATUNNEL_FORCE_JAVA="1")
+        os.execvpe("bash", ["bash", launcher, *argv], env)
     except Terminated:
         return 143
     except KeyboardInterrupt:

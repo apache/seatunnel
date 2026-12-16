@@ -70,10 +70,13 @@ def launch(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def endpoint():
+def endpoint(request):
     calls = []
     status = {"jobStatus": "FINISHED"}
     submit_status = [200]
+    probe_code, probe_body = getattr(
+        request, "param", (200, {"jobId": "0", "found": False, "jobStatus": "UNKNOWABLE"})
+    )
 
     class Handler(BaseHTTPRequestHandler):
         def send_json(self, body, code=200):
@@ -90,7 +93,10 @@ def endpoint():
 
         def do_GET(self):
             calls.append(("GET", self.path, b""))
-            self.send_json(status)
+            if self.path == "/zeta/job-info/0?statusOnly=true":
+                self.send_json(probe_body, probe_code)
+            else:
+                self.send_json(status)
 
     class TestServer(ThreadingMixIn, HTTPServer):
         daemon_threads = True
@@ -129,8 +135,33 @@ def test_sync_waits_for_terminal_status(launch, endpoint, status, error, code):
     if error:
         assert error in result.stderr
     assert [(method, path) for method, path, _ in calls] == [
-        ("POST", "/zeta/submit-job?format=hocon"), ("GET", "/zeta/job-info/123?statusOnly=true")
+        ("GET", "/zeta/job-info/0?statusOnly=true"),
+        ("POST", "/zeta/submit-job?format=hocon"),
+        ("GET", "/zeta/job-info/123?statusOnly=true"),
     ]
+
+
+@pytest.mark.parametrize("endpoint", [
+    (400, {}), (200, {"jobId": "0", "found": False}),
+], indirect=True)
+def test_sync_uses_java_before_submitting_to_older_server(launch, endpoint):
+    run, _ = launch
+    url, calls, _, _ = endpoint
+    result = run(url)
+    assert result.returncode == 0
+    assert "JAVA org.apache.seatunnel.core.starter.seatunnel.SeaTunnelClient" in result.stdout
+    assert calls == [("GET", "/zeta/job-info/0?statusOnly=true", b"")]
+
+
+@pytest.mark.parametrize("endpoint", [(401, {})], indirect=True)
+def test_failed_preflight_does_not_submit(launch, endpoint):
+    run, _ = launch
+    url, calls, _, _ = endpoint
+    result = run(url)
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert "Could not verify Zeta job-status support: HTTP 401" in result.stderr
+    assert calls == [("GET", "/zeta/job-info/0?statusOnly=true", b"")]
 
 
 @pytest.mark.parametrize("args", [
@@ -174,8 +205,14 @@ def test_wait_continues_past_previous_cli_poll_limit(monkeypatch):
     client.request.side_effect = [
         {"jobStatus": "RUNNING"}
     ] * 310 + [rest.HttpError(503), {"jobStatus": "FINISHED"}]
-    sleep = Mock()
+    elapsed = [0]
+
+    def advance(seconds):
+        elapsed[0] += seconds
+
+    sleep = Mock(side_effect=advance)
     monkeypatch.setattr(rest.time, "sleep", sleep)
+    monkeypatch.setattr(rest.time, "monotonic", lambda: elapsed[0])
     assert rest.wait_for_result(client, "123") == 0
     assert sum(call[0][0] for call in sleep.call_args_list) > 300
     assert client.request.call_count == 312
@@ -186,26 +223,52 @@ def test_wait_survives_missing_status_after_confirmation(monkeypatch, capsys, te
     client = Mock()
     client.request.side_effect = [
         {"found": False}, {"found": False}, {}, {"jobStatus": "UNKNOWABLE"},
-        {"jobStatus": "RUNNING"}, {"jobStatus": terminal},
+        {"jobStatus": "RUNNING"}, rest.HttpError(400), {"jobStatus": terminal},
     ]
     sleep = Mock()
     monkeypatch.setattr(rest.time, "sleep", sleep)
+    monkeypatch.setattr(rest.time, "monotonic", Mock(side_effect=[0, 1, 2, 3, 304]))
     assert rest.wait_for_result(client, "123") == code
-    assert client.request.call_count == 6
+    assert client.request.call_count == 7
     assert all(call[0] == ("GET", "/job-info/123?statusOnly=true")
                for call in client.request.call_args_list)
-    assert [call[0][0] for call in sleep.call_args_list] == [0.25, 0.5, 1, 2, 0.25]
-    assert capsys.readouterr().err.count("Waiting for status of job 123") == 1
+    assert [call[0][0] for call in sleep.call_args_list] == [0.25, 0.5, 1, 2, 0.25, 0.5]
+    error = capsys.readouterr().err
+    assert error.count("Waiting for status of job 123") == 1
+    assert error.count("Cannot reach job 123; reconnecting.") == 1
+
+
+def test_lost_status_reports_confirmed_id_without_submitting_again(monkeypatch, capsys):
+    client = Mock()
+    client.request.side_effect = [
+        {"jobId": "0", "found": False, "jobStatus": "UNKNOWABLE"},
+        {"jobId": "123"},
+        {"found": False},
+        rest.HttpError(503),
+        {"jobStatus": "UNKNOWABLE"},
+    ]
+    monkeypatch.setattr(rest, "RestClient", lambda url: client)
+    monkeypatch.setattr(rest.time, "sleep", Mock())
+    monkeypatch.setattr(rest.time, "monotonic", Mock(side_effect=[10, 309, 310]))
+    options = rest.argparse.Namespace(name=None, set_job_id=None, run_async=False)
+    with pytest.raises(ValueError, match="Could not wait for job 123: status was unavailable"):
+        rest.submit("http://test", options, b"config")
+    assert capsys.readouterr().out == "123\n"
+    assert [call[0][0] for call in client.request.call_args_list] == ["GET", "POST", "GET", "GET", "GET"]
 
 
 def test_cancel_is_sent_once_for_interrupt(monkeypatch):
     client = Mock()
-    client.request.return_value = {"jobId": "123"}
+    client.request.side_effect = [
+        {"jobId": "0", "found": False, "jobStatus": "UNKNOWABLE"},
+        {"jobId": "123"},
+        {},
+    ]
     monkeypatch.setattr(rest, "RestClient", lambda url: client)
     monkeypatch.setattr(rest, "wait_for_result", Mock(side_effect=KeyboardInterrupt))
     options = rest.argparse.Namespace(name=None, set_job_id=None, run_async=False)
     with pytest.raises(KeyboardInterrupt):
         rest.submit("http://test", options, b"config")
-    assert [call[0][0] for call in client.request.call_args_list] == ["POST", "POST"]
+    assert [call[0][0] for call in client.request.call_args_list] == ["GET", "POST", "POST"]
     assert client.request.call_args[0][1] == "/stop-job"
     assert json.loads(client.request.call_args[0][2]) == {"jobId": 123}

@@ -96,10 +96,11 @@ after confirmation requests cancellation. With `--async`, the client exits after
 the ID. If a submission response is lost, check the cluster before submitting again. Set
 `--set-job-id` when the caller needs to know the ID before submission.
 
-Use a server that supports `GET /job-info/{id}?statusOnly=true` for synchronous submissions.
-The launcher backs off to one request every five seconds. If the job is temporarily missing,
-it keeps waiting for the confirmed ID. If history has expired, check the job before interrupting
-the launcher. The ordinary job detail response is unchanged.
+Before synchronous REST submission, the launcher checks whether the server supports
+`GET /job-info/{id}?statusOnly=true`. It uses the Java launcher when the server lacks this
+capability. After REST submission, it backs off to one status request every five seconds.
+If status remains unavailable for five minutes, the launcher exits with a nonzero code and
+reports the confirmed job ID. Check that job on the cluster before retrying.
 
 For Basic authentication over HTTPS, set `SEATUNNEL_REST_USERNAME` and
 `SEATUNNEL_REST_PASSWORD` in the calling environment. The client uses normal HTTPS certificate
