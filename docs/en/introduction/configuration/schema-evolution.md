@@ -91,6 +91,18 @@ transaction is not a committed transaction.
 Earlier Flink schema-evolution checkpoints are not migrated to this keyed protocol. See
 [incompatible changes](../concepts/incompatible-changes.md) before upgrading an existing job.
 
+## Checkpoint restore compatibility
+
+For Zeta jobs with CDC schema evolution enabled, a checkpoint records the evolved source schema.
+After restore, Zeta applies that schema to the CDC deserializer and source collector before it
+emits records. JDBC Sink also records its evolved writer schema after it has processed a schema
+change; exactly-once JDBC Sink continues to record XA recovery state on every checkpoint.
+
+Checkpoints from earlier SeaTunnel versions that do not contain the schema record fall back to
+their legacy row-type state or the job's configured schema. A checkpoint written with evolved JDBC
+writer schema is not downgrade-compatible with an earlier SeaTunnel release. Flink and Spark do
+not currently restore this collector schema state.
+
 ## Multi-database and multi-table routing
 
 Schema evolution can work with multi-table jobs as long as each upstream table can be mapped to a
