@@ -31,10 +31,12 @@ import org.apache.seatunnel.engine.core.checkpoint.CheckpointInfo;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointStatus;
 import org.apache.seatunnel.engine.core.checkpoint.PipelineCheckpointOverview;
+import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
+import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
@@ -64,7 +66,7 @@ import java.util.stream.Collectors;
  * the first pipeline is the test {@code InMemory} sink with {@code checkpoint_sleep = true}, whose
  * {@code prepareCommit()} sleeps 5 s, so every one of its checkpoints is guaranteed to expire
  * instead of completing; the second pipeline's sink is fast and keeps completing checkpoints. The
- * job raises {@code job.retry.times} well above the two restore cycles observed here, so the
+ * job raises {@code job.retry.times} well above the few restore cycles observed here, so the
  * per-pipeline restore budget cannot run out while the assertions run.
  *
  * <p>Contract asserted here:
@@ -404,6 +406,35 @@ public class CheckpointExpiryPipelineScopeIT {
                             });
 
             // ---- Phase 6: the job still cancels cleanly.
+            // Cancel while a fresh run of the expiring pipeline has its checkpoint in progress. The
+            // phases above end about 2 s after an expiry, which is also when the expiring run ends
+            // (its sink sleeps 5 s against a 3 s timeout). A cancel just before that run's restore
+            // leaves it FAILED, and the job with it; one just after cancels the restored run. The
+            // restore count is raised after the previous run's checkpoint failed and the pipeline
+            // was reset to CREATED, so a higher count with a checkpoint in progress is the new run,
+            // at most one checkpoint timeout (3 s) before that checkpoint expires.
+            long restoredBeforeCancel =
+                    pipelines(checkpointMonitor, jobId).get(expiringId).getCounts().getRestored();
+            SubPlan expiringPipeline = pipeline(coordinatorService, jobId, expiringId);
+            Awaitility.await()
+                    .atMost(60, TimeUnit.SECONDS)
+                    .pollInterval(50, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () -> {
+                                PipelineCheckpointOverview current =
+                                        pipelines(checkpointMonitor, jobId).get(expiringId);
+                                Assertions.assertTrue(
+                                        current.getCounts().getRestored() > restoredBeforeCancel,
+                                        "the expiring pipeline should restore again: "
+                                                + describe(pipelines(checkpointMonitor, jobId)));
+                                Assertions.assertFalse(
+                                        current.getInProgress().isEmpty(),
+                                        "the restored run should have a checkpoint in progress");
+                                Assertions.assertEquals(
+                                        PipelineStatus.RUNNING,
+                                        expiringPipeline.getPipelineState(),
+                                        "the restored expiring pipeline should be RUNNING");
+                            });
             job.cancelJob();
             awaitStatus(coordinatorService, jobId, JobStatus.CANCELED);
         } finally {
@@ -428,12 +459,40 @@ public class CheckpointExpiryPipelineScopeIT {
         Awaitility.await()
                 .atMost(120, TimeUnit.SECONDS)
                 .pollInterval(200, TimeUnit.MILLISECONDS)
+                // Stop as soon as the job ends in another state. This node keeps a finished job's
+                // state for one minute only (history-job-expire-minutes), after which the status
+                // reads UNKNOWABLE and hides the real end state.
+                .failFast(
+                        () -> {
+                            JobStatus status = coordinatorService.getJobStatus(jobId);
+                            Assertions.assertFalse(
+                                    status.isEndState()
+                                            && status != JobStatus.UNKNOWABLE
+                                            && status != expected,
+                                    "job "
+                                            + jobId
+                                            + " ended "
+                                            + status
+                                            + " instead of "
+                                            + expected);
+                        })
                 .untilAsserted(
                         () ->
                                 Assertions.assertEquals(
                                         expected,
                                         coordinatorService.getJobStatus(jobId),
                                         "status of job " + jobId));
+    }
+
+    private static SubPlan pipeline(
+            CoordinatorService coordinatorService, long jobId, int pipelineId) {
+        return coordinatorService.getJobMaster(jobId).getPhysicalPlan().getPipelineList().stream()
+                .filter(subPlan -> subPlan.getPipelineId() == pipelineId)
+                .findFirst()
+                .orElseThrow(
+                        () ->
+                                new AssertionError(
+                                        "job " + jobId + " has no pipeline " + pipelineId));
     }
 
     private static void assertRunning(CoordinatorService coordinatorService, long jobId) {
