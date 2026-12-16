@@ -19,6 +19,7 @@ package org.apache.seatunnel.connectors.seatunnel.tablestore.source;
 
 import org.apache.seatunnel.api.common.metrics.MetricsContext;
 import org.apache.seatunnel.api.event.EventListener;
+import org.apache.seatunnel.api.serialization.DefaultSerializer;
 import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import org.apache.seatunnel.connectors.seatunnel.tablestore.config.TableStoreConfig;
@@ -27,6 +28,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -40,8 +42,21 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class TableStoreSourceSplitEnumeratorTest {
 
+    // Serialized at 1f151817 before completion markers were added. Only customers is pending.
+    private static final String LEGACY_CHECKPOINT =
+            "rO0ABXNyAFFvcmcuYXBhY2hlLnNlYXR1bm5lbC5jb25uZWN0b3JzLnNlYXR1bm5lbC50YWJsZXN0b3JlLnNvdXJj"
+                    + "ZS5UYWJsZVN0b3JlU291cmNlU3RhdGXXK2TbdSrGwgIAAloAD3Nob3VsZEVudW1lcmF0ZUwADXBlbmRpbmdTcGxp"
+                    + "dHN0AA9MamF2YS91dGlsL01hcDt4cABzcgARamF2YS51dGlsLkhhc2hNYXAFB9rBwxZg0QMAAkYACmxvYWRGYWN0"
+                    + "b3JJAAl0aHJlc2hvbGR4cD9AAAAAAAAMdwgAAAAQAAAAAXNyABFqYXZhLmxhbmcuSW50ZWdlchLioKT3gYc4AgAB"
+                    + "SQAFdmFsdWV4cgAQamF2YS5sYW5nLk51bWJlcoaslR0LlOCLAgAAeHAAAAABc3IAE2phdmEudXRpbC5BcnJheUxp"
+                    + "c3R4gdIdmcdhnQMAAUkABHNpemV4cAAAAAF3BAAAAAFzcgBRb3JnLmFwYWNoZS5zZWF0dW5uZWwuY29ubmVjdG9y"
+                    + "cy5zZWF0dW5uZWwudGFibGVzdG9yZS5zb3VyY2UuVGFibGVTdG9yZVNvdXJjZVNwbGl0WdCRhy5YthwCAANMAApw"
+                    + "cmltYXJ5S2V5dAASTGphdmEvbGFuZy9TdHJpbmc7TAAHc3BsaXRJZHQAE0xqYXZhL2xhbmcvSW50ZWdlcjtMAAl0"
+                    + "YWJsZU5hbWVxAH4AC3hwdAALY3VzdG9tZXJfaWRxAH4AB3QACWN1c3RvbWVyc3h4";
+
     private final TestingContext context = new TestingContext();
     private final TableStoreConfig config = new TableStoreConfig();
+    private final DefaultSerializer<TableStoreSourceState> serializer = new DefaultSerializer<>();
 
     @BeforeEach
     void setUp() {
@@ -85,6 +100,19 @@ class TableStoreSourceSplitEnumeratorTest {
     }
 
     @Test
+    void restoreReadsCheckpointWrittenBeforeCompletionMarkers() throws Exception {
+        TableStoreSourceState checkpoint =
+                serializer.deserialize(Base64.getDecoder().decode(LEGACY_CHECKPOINT));
+        assertTrue(checkpoint.getPendingNoMoreSplits().isEmpty());
+
+        TableStoreSourceSplitEnumerator restored =
+                new TableStoreSourceSplitEnumerator(context, config, checkpoint);
+        restored.run();
+        assertEquals(List.of("1:customers"), context.events);
+        assertEquals(0, restored.currentUnassignedSplitSize());
+    }
+
+    @Test
     void registerReaderKeepsFailedAssignmentPending() throws Exception {
         TableStoreSourceSplit split = new TableStoreSourceSplit(1, "customers", "customer_id");
         TableStoreSourceState state = new TableStoreSourceState(false, Map.of(1, List.of(split)));
@@ -124,6 +152,35 @@ class TableStoreSourceSplitEnumeratorTest {
         assertEquals(List.of("0:orders", "0:finished"), context.events);
         assertEquals(0, enumerator.currentUnassignedSplitSize());
         assertEquals(Map.of(0, List.of(split)), checkpoint.getPendingSplits());
+    }
+
+    @Test
+    void restoreRetriesOnlyTheFailedCompletionSignal() throws Exception {
+        TableStoreSourceSplitEnumerator enumerator =
+                new TableStoreSourceSplitEnumerator(
+                        context, config, new TableStoreSourceState(false, Map.of()));
+        enumerator.run();
+        TableStoreSourceSplit split = new TableStoreSourceSplit(0, "orders", "order_id");
+        context.completionFailure = new IllegalStateException("Completion failed");
+        assertSame(
+                context.completionFailure,
+                assertThrows(
+                        IllegalStateException.class,
+                        () -> enumerator.addSplitsBack(List.of(split), 0)));
+        assertEquals(List.of("0:orders"), context.events);
+
+        TableStoreSourceState checkpoint =
+                serializer.deserialize(serializer.serialize(enumerator.snapshotState(1L)));
+        assertTrue(checkpoint.getPendingSplits().isEmpty());
+        assertEquals(Set.of(0), checkpoint.getPendingNoMoreSplits());
+
+        TestingContext restarted = new TestingContext();
+        TableStoreSourceSplitEnumerator restored =
+                new TableStoreSourceSplitEnumerator(restarted, config, checkpoint);
+        restored.run();
+        restored.run();
+        assertEquals(List.of("0:finished"), restarted.events);
+        assertTrue(restored.snapshotState(2L).getPendingNoMoreSplits().isEmpty());
     }
 
     @Test
@@ -173,6 +230,23 @@ class TableStoreSourceSplitEnumeratorTest {
         assertEquals(List.of("0:customers", "0:finished"), context.events);
         assertEquals(0, restored.currentUnassignedSplitSize());
         assertEquals(Map.of(1, List.of(split)), checkpoint.getPendingSplits());
+    }
+
+    @Test
+    void restoreRoutesCompletionToBothNewOwnersAfterScaleUp() throws Exception {
+        // At parallelism one, both returned splits shared a single completion marker.
+        TableStoreSourceSplit orders = new TableStoreSourceSplit(0, "orders", "order_id");
+        TableStoreSourceSplit customers = new TableStoreSourceSplit(1, "customers", "customer_id");
+        TableStoreSourceState checkpoint =
+                new TableStoreSourceState(false, Map.of(0, List.of(orders, customers)), Set.of(0));
+
+        TableStoreSourceSplitEnumerator restored =
+                new TableStoreSourceSplitEnumerator(context, config, checkpoint);
+        restored.run();
+        restored.run();
+        assertEquals(
+                List.of("0:orders", "1:customers", "0:finished", "1:finished"), context.events);
+        assertEquals(0, restored.currentUnassignedSplitSize());
     }
 
     @Test
@@ -257,6 +331,7 @@ class TableStoreSourceSplitEnumeratorTest {
         private final List<String> events = new ArrayList<>();
         private final IllegalStateException failure =
                 new IllegalStateException("Assignment failed");
+        private IllegalStateException completionFailure;
         private int failOnSplitId = -1;
         private int parallelism = 2;
 
@@ -283,6 +358,9 @@ class TableStoreSourceSplitEnumeratorTest {
 
         @Override
         public void signalNoMoreSplits(int subtaskId) {
+            if (completionFailure != null) {
+                throw completionFailure;
+            }
             events.add(subtaskId + ":finished");
         }
 

@@ -33,6 +33,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+/**
+ * Keeps each table split pending until delivery succeeds. Returned splits mark their current owners
+ * for completion after reassignment. Checkpoints retain both pending splits and completion markers
+ * so a failed completion signal can be retried without resending delivered splits.
+ *
+ * <p>Delivery and completion calls hold the same context lock as checkpointing. A slow call can
+ * delay a checkpoint, but the snapshot always sees the result of the call and its state update
+ * together.
+ */
 @Slf4j
 public class TableStoreSourceSplitEnumerator
         implements SourceSplitEnumerator<TableStoreSourceSplit, TableStoreSourceState> {
@@ -40,10 +49,12 @@ public class TableStoreSourceSplitEnumerator
     private final SourceSplitEnumerator.Context<TableStoreSourceSplit> enumeratorContext;
     // Key each reader's pending splits by ID so a retried return queues each split only once.
     private final Map<Integer, Map<Integer, TableStoreSourceSplit>> pendingSplits = new HashMap<>();
+    // Remove a reader's marker only after signalNoMoreSplits returns successfully.
     private final Set<Integer> pendingNoMoreSplits = new HashSet<>();
     private final TableStoreConfig tableStoreConfig;
 
     private boolean shouldEnumerate;
+    // Defer completion until the first run so all readers can return splits during restore.
     private boolean started;
 
     public TableStoreSourceSplitEnumerator(
@@ -116,11 +127,16 @@ public class TableStoreSourceSplitEnumerator
             if (splits == null) {
                 continue;
             }
-            log.info("Assign splits {} to reader {}", splits.keySet(), reader);
             // Some engines deliver a list one split at a time. Only retire successful calls.
             Iterator<TableStoreSourceSplit> pending = splits.values().iterator();
             while (pending.hasNext()) {
-                enumeratorContext.assignSplit(reader, pending.next());
+                TableStoreSourceSplit split = pending.next();
+                log.info(
+                        "Assign split {} for table {} to reader {}",
+                        split.getSplitId(),
+                        split.getTableName(),
+                        reader);
+                enumeratorContext.assignSplit(reader, split);
                 pending.remove();
             }
             pendingSplits.remove(reader);
