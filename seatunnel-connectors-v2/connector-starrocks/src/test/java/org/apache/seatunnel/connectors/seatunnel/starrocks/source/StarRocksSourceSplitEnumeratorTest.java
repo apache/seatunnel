@@ -236,6 +236,30 @@ public class StarRocksSourceSplitEnumeratorTest {
         verify(context).signalNoMoreSplits(1);
     }
 
+    @Test
+    public void shouldDeferReturnedSplitsUntilReaderRegisters() {
+        Map<Integer, List<StarRocksSourceSplit>> assignments = new HashMap<>();
+        SourceSplitEnumerator.Context<StarRocksSourceSplit> context = createContext(2, assignments);
+        when(context.registeredReaders()).thenReturn(Set.of(0));
+        StartRocksSourceSplitEnumerator enumerator =
+                new StartRocksSourceSplitEnumerator(
+                        context, new SourceConfig(ReadonlyConfig.fromMap(configMap())));
+        List<StarRocksSourceSplit> returned = buildSplits(2);
+
+        enumerator.addSplitsBack(returned, 1);
+
+        verify(context, never()).assignSplit(anyInt(), anyList());
+        Assertions.assertEquals(
+                Map.of(1, returned), enumerator.snapshotState(1L).getPendingSplit());
+
+        when(context.registeredReaders()).thenReturn(createReaders(2));
+        enumerator.registerReader(1);
+
+        verify(context).assignSplit(1, returned);
+        Assertions.assertEquals(Map.of(1, returned), assignments);
+        Assertions.assertTrue(enumerator.snapshotState(2L).getPendingSplit().isEmpty());
+    }
+
     private Map<String, Object> configMap() {
         Map<String, Object> config = new HashMap<>();
         config.put("nodeUrls", Collections.singletonList("localhost:8030"));

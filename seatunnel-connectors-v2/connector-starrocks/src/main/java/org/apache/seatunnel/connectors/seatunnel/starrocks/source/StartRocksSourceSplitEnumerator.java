@@ -104,7 +104,11 @@ public class StartRocksSourceSplitEnumerator
         log.debug("Add back splits {} to StartRocksSourceSplitEnumerator.", splits);
         if (!splits.isEmpty()) {
             addPendingSplit(splits, subtaskId);
-            assignSplit(Collections.singletonList(subtaskId));
+            if (context.registeredReaders().contains(subtaskId)) {
+                assignSplit(Collections.singletonList(subtaskId));
+            } else {
+                log.warn("Reader {} is not registered; returned splits remain pending.", subtaskId);
+            }
         }
     }
 
