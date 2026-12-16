@@ -183,11 +183,23 @@ seatunnel
 
 | 命令 | 说明 |
 |------|------|
-| `/check` | 校验最近生成的配置；失败时自动诊断修复 |
+| `/check` | 校验最近生成的配置；确实被拒绝时自动诊断修复 |
 | `/run` | 通过 REST API 或 `seatunnel.sh` 执行；失败时自动修复 |
 | `/connectors` | 列出可用的 source、sink 和 transform |
 | `/remember <内容>` | 记住非敏感信息（主机、端口、库名等） |
 | `/sessions`、`/resume` | 查看和恢复历史会话 |
+
+### 校验结果的三种状态
+
+生成的配置会以三种状态之一返回，含义各不相同：
+
+| 你会看到 | 含义 |
+|---------|------|
+| `📋 Generated SeaTunnel Config`（绿色）并带 `Dry-run: PASSED` | 本地检查和引擎自身的 `--check` 都已通过。 |
+| `⚠ Generated SeaTunnel Config (did not pass validation)`（黄色），并附 `⚠ Unresolved validation failure` 面板 | 某个关卡拒绝了它，且修复次数已用尽。配置仍会返回并保存——只差一处修改的配置好过没有——但它并未完成。面板中是原样的错误信息。 |
+| 说明中出现 `**Dry-run note:**`，或 `/check` 输出 `Dry-run Incomplete` | 检查**没有跑起来**——没有安装引擎、launcher 启动失败，或检查超时。这不是对你配置的判定，因此不会触发任何重写。请修复环境后重新执行 `/check`。 |
+
+第三种情况被刻意与「被拒绝」区分开：引擎从未评估过的配置不会被修复，因为根本没有可供修复的错误。
 
 ## 提问技巧
 
