@@ -975,6 +975,78 @@ public class SchemaOperatorTest {
         assertTrue((Long) gauges.get(SchemaOperator.METRIC_LAST_APPLY_LATENCY_MS).getValue() >= 0L);
     }
 
+    @Test
+    void testRestoreEmitsRuntimeSchemaRestoreBeforePendingDdlAndData() throws Exception {
+        OperatorStateStoreStub stateStore = new OperatorStateStoreStub();
+        OperatorTestContext original = createOperator(stateStore, false);
+
+        TableIdentifier tableA = TableIdentifier.of("catalog", "database", "table_a");
+        TableIdentifier tableB = TableIdentifier.of("catalog", "database", "table_b");
+        CatalogTable schemaA1 = createRestoredTable("table_a");
+        CatalogTable schemaA2 = createRestoredTable("table_a");
+        CatalogTable schemaB1 = createRestoredTable("table_b");
+
+        AlterTableAddColumnEvent ddlA1 = createSchemaChangeEvent(tableA, "col_a1", 100L);
+        ddlA1.setChangeAfter(schemaA1);
+        AlterTableAddColumnEvent ddlB1 = createSchemaChangeEvent(tableB, "col_b1", 100L);
+        ddlB1.setChangeAfter(schemaB1);
+
+        original.operator.processElement(new StreamRecord<>(createSchemaRow(ddlA1), 100L));
+        original.operator.processElement(new StreamRecord<>(createSchemaRow(ddlB1), 101L));
+        original.operator.snapshotState(snapshotContext(10L));
+        original.operator.notifyCheckpointComplete(10L);
+        original.operator.notifyCheckpointComplete(11L);
+
+        // Queue a second DDL + row for table A before taking the checkpoint used for recovery.
+        AlterTableAddColumnEvent ddlA2 = createSchemaChangeEvent(tableA, "col_a2", 200L);
+        ddlA2.setChangeAfter(schemaA2);
+        SeaTunnelRow rowA2 = createDataRow("database.table_a", "row-a2");
+        original.operator.processElement(new StreamRecord<>(createSchemaRow(ddlA2), 200L));
+        original.operator.processElement(new StreamRecord<>(rowA2, 201L));
+        original.operator.snapshotState(snapshotContext(12L));
+
+        OperatorTestContext restored = createOperator(stateStore, true);
+
+        // Table B has no pending DDL; its first post-restore data row triggers
+        // RestoreTableSchemaEvent first.
+        SeaTunnelRow rowB = createDataRow("database.table_b", "row-b-after-restore");
+        restored.operator.processElement(new StreamRecord<>(rowB, 202L));
+        assertEquals(2, restored.output.records.size());
+        Object restoredBEvent =
+                SchemaEvolutionControlMessage.schemaChangeEvent(
+                        restored.output.records.get(0).getValue());
+        assertInstanceOf(RestoreTableSchemaEvent.class, restoredBEvent);
+        CatalogTable actualB = ((RestoreTableSchemaEvent) restoredBEvent).getRestoredTable();
+        assertEquals(schemaB1.getTableId(), actualB.getTableId());
+        assertEquals(schemaB1.getTableSchema(), actualB.getTableSchema());
+        assertEquals(rowB, restored.output.records.get(1).getValue());
+        assertEquals(
+                SchemaEvolutionControlMessage.schemaChangeId(
+                        restored.output.records.get(0).getValue()),
+                SchemaEvolutionControlMessage.requiredSchemaChangeId(rowB));
+
+        // Table A's pending DDL2 must be preceded by RestoreTableSchemaEvent(schemaA1) so
+        // stateless transforms rebuild S1 before applying DDL2 (S1 -> S2).
+        restored.operator.snapshotState(snapshotContext(13L));
+        restored.operator.notifyCheckpointComplete(13L);
+        restored.operator.notifyCheckpointComplete(14L);
+
+        assertEquals(5, restored.output.records.size());
+        Object restoredAEvent =
+                SchemaEvolutionControlMessage.schemaChangeEvent(
+                        restored.output.records.get(2).getValue());
+        assertInstanceOf(RestoreTableSchemaEvent.class, restoredAEvent);
+        CatalogTable actualA = ((RestoreTableSchemaEvent) restoredAEvent).getRestoredTable();
+        assertEquals(schemaA1.getTableId(), actualA.getTableId());
+        assertEquals(schemaA1.getTableSchema(), actualA.getTableSchema());
+        assertSchemaBroadcast(restored.output.records.get(3), ddlA2);
+        assertEquals(rowA2, restored.output.records.get(4).getValue());
+        assertEquals(
+                SchemaEvolutionControlMessage.schemaChangeId(
+                        restored.output.records.get(3).getValue()),
+                SchemaEvolutionControlMessage.requiredSchemaChangeId(rowA2));
+    }
+
     private static OperatorTestContext createOperator(boolean restored) throws Exception {
         return createOperator(new OperatorStateStoreStub(), restored);
     }

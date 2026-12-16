@@ -66,7 +66,9 @@ public class SinkExecuteProcessor extends AbstractSinkExecuteProcessor {
                 envConfig.hasPath("job.mode")
                         && STREAMING.toString().equalsIgnoreCase(envConfig.getString("job.mode"));
         DataStream<SeaTunnelRow> ds = stream.getDataStream();
-        if (SchemaEvolutionRouting.isRequired(isStreaming, stream, sink)) {
+        boolean schemaEvolutionRouting =
+                SchemaEvolutionRouting.isRequired(isStreaming, stream, sink);
+        if (schemaEvolutionRouting) {
             ds =
                     SchemaEvolutionStreamUtils.routeSchemaChanges(
                                     ds,
@@ -76,13 +78,18 @@ public class SinkExecuteProcessor extends AbstractSinkExecuteProcessor {
                                     SchemaOperator.resolveBufferMaxBytes(sinkConfig, envConfig))
                             .forward();
         }
-        return ds.sinkTo(
-                        RecoveryAwareSink.wrap(
-                                new FlinkSink<>(
-                                        sink,
-                                        stream.getCatalogTables(),
-                                        parallelism,
-                                        dirtyCollector)))
-                .name(String.format("%s-Sink", sink.getPluginName()));
+        DataStreamSink<SeaTunnelRow> dataStreamSink =
+                ds.sinkTo(
+                                RecoveryAwareSink.wrap(
+                                        new FlinkSink<>(
+                                                sink,
+                                                stream.getCatalogTables(),
+                                                parallelism,
+                                                dirtyCollector)))
+                        .name(String.format("%s-Sink", sink.getPluginName()));
+        if (schemaEvolutionRouting) {
+            dataStreamSink.setParallelism(parallelism);
+        }
+        return dataStreamSink;
     }
 }

@@ -22,10 +22,12 @@ import org.apache.seatunnel.shade.com.typesafe.config.Config;
 import org.apache.seatunnel.api.configuration.Option;
 import org.apache.seatunnel.api.configuration.Options;
 import org.apache.seatunnel.api.source.SupportSchemaEvolution;
+import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.schema.SchemaChangeBehavior;
 import org.apache.seatunnel.api.table.schema.SchemaChangePolicy;
 import org.apache.seatunnel.api.table.schema.SchemaChangeType;
+import org.apache.seatunnel.api.table.schema.event.RestoreTableSchemaEvent;
 import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
 import org.apache.seatunnel.api.table.schema.event.TableEvent;
 import org.apache.seatunnel.api.table.schema.exception.SchemaChangePolicyException;
@@ -256,33 +258,45 @@ public class SchemaOperator extends AbstractStreamOperator<SeaTunnelRow>
         // while a schema change is pending for this table, buffer only this table's records
         String tableKey = resolveTableKey(element);
         TablePendingState tableState = tableStates.get(tableKey);
-        if (tableState != null && tableState.hasPendingSchemaChange()) {
+        if (tableState != null && tableState.hasPendingRecords()) {
             enqueueDataRecord(tableState, element, streamRecord.getTimestamp());
             return;
         }
 
-        emitDataRecord(element, streamRecord.getTimestamp(), tableState);
+        emitDataRecord(tableKey, element, streamRecord.getTimestamp(), tableState);
+    }
+
+    /**
+     * Returns whether the Flink policy gate will drop {@code event} without enqueueing or failing.
+     * Shared with {@code FlinkRowCollector} so source flow control stays aligned with operator
+     * fencing.
+     */
+    public static boolean isDroppedByPolicy(
+            SchemaChangeBehavior behavior,
+            SchemaChangeEvent event,
+            List<SchemaChangeType> supportedTypes) {
+        if (event == null || !SchemaChangePolicy.isSafeToIgnore(event)) {
+            return false;
+        }
+        if (SchemaChangePolicy.shouldIgnore(behavior, event)) {
+            return true;
+        }
+        return behavior == SchemaChangeBehavior.EVOLVE
+                && !SchemaChangePolicy.isSupported(event, supportedTypes);
     }
 
     private void handleSchemaChangeDetected(SchemaChangeEvent event) {
         try {
             SchemaChangePolicy.validateStrict(schemaChangeBehavior, event, jobId);
             SchemaChangePolicy.validateIgnore(schemaChangeBehavior, event, jobId);
-            if (SchemaChangePolicy.shouldIgnore(schemaChangeBehavior, event)) {
-                log.info(
-                        "Drop schema change event {} for table {} because schema change behavior is IGNORE.",
-                        event.getEventType(),
-                        event.tableIdentifier());
-                return;
-            }
             List<SchemaChangeType> supportedTypes = source.supports();
-            if (!SchemaChangePolicy.isSupported(event, supportedTypes)
-                    && SchemaChangePolicy.isSafeToIgnore(event)) {
-                log.warn(
-                        "Drop unsupported comment-only schema change event {} for table {} "
-                                + "at the Flink policy gate before schema coordination.",
+            if (isDroppedByPolicy(schemaChangeBehavior, event, supportedTypes)) {
+                log.info(
+                        "Drop schema change event {} for table {} at the Flink policy gate "
+                                + "(behavior={}).",
                         event.getEventType(),
-                        event.tableIdentifier());
+                        event.tableIdentifier(),
+                        schemaChangeBehavior);
                 return;
             }
             SchemaChangePolicy.validateSupported(event, supportedTypes, jobId);
@@ -423,11 +437,11 @@ public class SchemaOperator extends AbstractStreamOperator<SeaTunnelRow>
         for (Map.Entry<String, TablePendingState> entry : tableStates.entrySet()) {
             String tableKey = entry.getKey();
             TablePendingState tableState = entry.getValue();
-            if (!tableState.hasPendingSchemaChange()) {
+            if (!tableState.hasPendingRecords()) {
                 continue;
             }
 
-            BufferedRecord head = advancePastDataRecords(tableState);
+            BufferedRecord head = advancePastDataRecords(tableKey, tableState);
             if (head == null) {
                 continue;
             }
@@ -516,11 +530,11 @@ public class SchemaOperator extends AbstractStreamOperator<SeaTunnelRow>
         for (Map.Entry<String, TablePendingState> entry : tableStates.entrySet()) {
             String tableKey = entry.getKey();
             TablePendingState tableState = entry.getValue();
-            if (!tableState.hasPendingSchemaChange()) {
+            if (!tableState.hasPendingRecords()) {
                 continue;
             }
 
-            BufferedRecord head = advancePastDataRecords(tableState);
+            BufferedRecord head = advancePastDataRecords(tableKey, tableState);
             if (head == null) {
                 continue;
             }
@@ -560,7 +574,7 @@ public class SchemaOperator extends AbstractStreamOperator<SeaTunnelRow>
                     head.schemaEvent.getCreatedTime());
 
             applyNextPendingSchemaChange(tableKey, tableState);
-            if (tableState.hasPendingSchemaChange()) {
+            if (tableState.hasPendingRecords()) {
                 needsReschedule = true;
             }
         }
@@ -583,10 +597,10 @@ public class SchemaOperator extends AbstractStreamOperator<SeaTunnelRow>
         // no-op by default; overridden in version-specific subclasses
     }
 
-    private BufferedRecord advancePastDataRecords(TablePendingState tableState) {
+    private BufferedRecord advancePastDataRecords(String tableKey, TablePendingState tableState) {
         BufferedRecord head = tableState.pendingQueue.peek();
         while (head != null && !head.isSchemaChange) {
-            emitDataRecord(head.row, head.timestamp, tableState);
+            emitDataRecord(tableKey, head.row, head.timestamp, tableState);
             pollPendingRecord(tableState);
             head = tableState.pendingQueue.peek();
         }
@@ -608,22 +622,25 @@ public class SchemaOperator extends AbstractStreamOperator<SeaTunnelRow>
         TableIdentifier tableId = event.tableIdentifier();
         long eventTime = event.getCreatedTime();
 
-        long nextSequence = tableState.schemaChangeSequence + 1;
-        tableState.schemaChangeSequence = nextSequence;
-        String tableProducerId =
-                SchemaEvolutionControlMessage.tableScopedProducerId(
-                        schemaChangeProducerId, tableKey);
-        String schemaChangeId =
-                SchemaEvolutionControlMessage.schemaChangeId(tableProducerId, nextSequence);
+        if (event instanceof RestoreTableSchemaEvent) {
+            tableState.needsRuntimeSchemaRestore = false;
+        } else {
+            emitRuntimeSchemaRestoreIfNeeded(tableKey, tableState);
+        }
+
+        String schemaChangeId = nextTableSchemaChangeId(tableKey, tableState);
         sendSchemaChangeEventToDownstream(event, schemaChangeId);
         lastSchemaChangeApplyLatencyMs =
                 Math.max(0L, System.currentTimeMillis() - head.enqueuedAtMs);
         tableState.lastEmittedSchemaChangeId = schemaChangeId;
+        if (event.getChangeAfter() != null) {
+            tableState.lastEmittedSchema = event.getChangeAfter().copy();
+        }
         pollPendingRecord(tableState);
         tableState.firstSeenCheckpointId = -1L;
         tableState.fenceSnapshotCheckpointId = -1L;
 
-        drainDataUntilNextSchemaChange(tableState);
+        drainDataUntilNextSchemaChange(tableKey, tableState);
 
         log.info(
                 "Schema change for table {} (epoch {}) processing complete. tablePending remaining: {}, totalPending: {}",
@@ -633,7 +650,7 @@ public class SchemaOperator extends AbstractStreamOperator<SeaTunnelRow>
                 totalPendingRecords);
     }
 
-    private void drainDataUntilNextSchemaChange(TablePendingState tableState) {
+    private void drainDataUntilNextSchemaChange(String tableKey, TablePendingState tableState) {
         int released = 0;
         while (!tableState.pendingQueue.isEmpty()) {
             BufferedRecord record = tableState.pendingQueue.peek();
@@ -647,7 +664,7 @@ public class SchemaOperator extends AbstractStreamOperator<SeaTunnelRow>
                 return;
             }
             pollPendingRecord(tableState);
-            emitDataRecord(record.row, record.timestamp, tableState);
+            emitDataRecord(tableKey, record.row, record.timestamp, tableState);
             released++;
         }
 
@@ -662,12 +679,13 @@ public class SchemaOperator extends AbstractStreamOperator<SeaTunnelRow>
         Map<String, TableProtocolState> persistedTableStates = new LinkedHashMap<>();
         for (Map.Entry<String, TablePendingState> entry : tableStates.entrySet()) {
             TablePendingState tableState = entry.getValue();
-            if (tableState.hasPendingSchemaChange() && tableState.fenceSnapshotCheckpointId < 0) {
+            if (tableState.hasPendingRecords() && tableState.fenceSnapshotCheckpointId < 0) {
                 tableState.fenceSnapshotCheckpointId = checkpointId;
             }
             if (tableState.pendingQueue.isEmpty()
                     && tableState.schemaChangeSequence <= 0
-                    && tableState.lastEmittedSchemaChangeId == null) {
+                    && tableState.lastEmittedSchemaChangeId == null
+                    && tableState.lastEmittedSchema == null) {
                 continue;
             }
             List<BufferedRecordEntry> tableBufferedRecords =
@@ -685,7 +703,8 @@ public class SchemaOperator extends AbstractStreamOperator<SeaTunnelRow>
                     new TableProtocolState(
                             tableBufferedRecords,
                             tableState.schemaChangeSequence,
-                            tableState.lastEmittedSchemaChangeId));
+                            tableState.lastEmittedSchemaChangeId,
+                            tableState.lastEmittedSchema));
         }
 
         // Flink redistributes each operator ListState independently during rescale. Persist only
@@ -815,6 +834,8 @@ public class SchemaOperator extends AbstractStreamOperator<SeaTunnelRow>
                         tableStates.computeIfAbsent(entry.getKey(), key -> new TablePendingState());
                 tableState.schemaChangeSequence = persisted.schemaChangeSequence;
                 tableState.lastEmittedSchemaChangeId = persisted.lastEmittedSchemaChangeId;
+                tableState.lastEmittedSchema = persisted.lastEmittedSchema;
+                tableState.needsRuntimeSchemaRestore = persisted.lastEmittedSchema != null;
                 // A checkpoint completed before the failure cannot fence a sink transaction
                 // restored from that checkpoint. Wait for a fresh post-restore snapshot and two
                 // completed checkpoints.
@@ -947,7 +968,34 @@ public class SchemaOperator extends AbstractStreamOperator<SeaTunnelRow>
         output.collect(new StreamRecord<>(broadcastRow));
     }
 
-    private void emitDataRecord(SeaTunnelRow row, long timestamp, TablePendingState tableState) {
+    private String nextTableSchemaChangeId(String tableKey, TablePendingState tableState) {
+        long nextSequence = tableState.schemaChangeSequence + 1;
+        tableState.schemaChangeSequence = nextSequence;
+        String tableProducerId =
+                SchemaEvolutionControlMessage.tableScopedProducerId(
+                        schemaChangeProducerId, tableKey);
+        return SchemaEvolutionControlMessage.schemaChangeId(tableProducerId, nextSequence);
+    }
+
+    private void emitRuntimeSchemaRestoreIfNeeded(String tableKey, TablePendingState tableState) {
+        if (tableState == null || !tableState.needsRuntimeSchemaRestore) {
+            return;
+        }
+        tableState.needsRuntimeSchemaRestore = false;
+        if (tableState.lastEmittedSchema == null) {
+            return;
+        }
+        RestoreTableSchemaEvent restoreEvent =
+                new RestoreTableSchemaEvent(tableState.lastEmittedSchema.copy());
+        restoreEvent.setJobId(jobId);
+        String restoreChangeId = nextTableSchemaChangeId(tableKey, tableState);
+        sendSchemaChangeEventToDownstream(restoreEvent, restoreChangeId);
+        tableState.lastEmittedSchemaChangeId = restoreChangeId;
+    }
+
+    private void emitDataRecord(
+            String tableKey, SeaTunnelRow row, long timestamp, TablePendingState tableState) {
+        emitRuntimeSchemaRestoreIfNeeded(tableKey, tableState);
         String requiredSchemaChangeId =
                 tableState != null && tableState.lastEmittedSchemaChangeId != null
                         ? tableState.lastEmittedSchemaChangeId
@@ -962,8 +1010,10 @@ public class SchemaOperator extends AbstractStreamOperator<SeaTunnelRow>
         long firstSeenCheckpointId = -1L;
         long schemaChangeSequence = 0L;
         String lastEmittedSchemaChangeId = null;
+        CatalogTable lastEmittedSchema = null;
+        boolean needsRuntimeSchemaRestore = false;
 
-        boolean hasPendingSchemaChange() {
+        boolean hasPendingRecords() {
             return !pendingQueue.isEmpty();
         }
     }
@@ -1046,6 +1096,8 @@ public class SchemaOperator extends AbstractStreamOperator<SeaTunnelRow>
         private long schemaChangeSequence;
         /** Most recent table-scoped schema change ID emitted for this table, or null if none */
         private String lastEmittedSchemaChangeId;
+        /** Most recent emitted table schema for refreshing stateless transforms after restore */
+        private CatalogTable lastEmittedSchema;
 
         public TableProtocolState() {}
 
@@ -1053,9 +1105,18 @@ public class SchemaOperator extends AbstractStreamOperator<SeaTunnelRow>
                 List<BufferedRecordEntry> bufferedRecords,
                 long schemaChangeSequence,
                 String lastEmittedSchemaChangeId) {
+            this(bufferedRecords, schemaChangeSequence, lastEmittedSchemaChangeId, null);
+        }
+
+        public TableProtocolState(
+                List<BufferedRecordEntry> bufferedRecords,
+                long schemaChangeSequence,
+                String lastEmittedSchemaChangeId,
+                CatalogTable lastEmittedSchema) {
             this.bufferedRecords = bufferedRecords;
             this.schemaChangeSequence = schemaChangeSequence;
             this.lastEmittedSchemaChangeId = lastEmittedSchemaChangeId;
+            this.lastEmittedSchema = lastEmittedSchema;
         }
     }
 
@@ -1121,7 +1182,8 @@ public class SchemaOperator extends AbstractStreamOperator<SeaTunnelRow>
                             && ((tableState.bufferedRecords != null
                                             && !tableState.bufferedRecords.isEmpty())
                                     || tableState.schemaChangeSequence > 0
-                                    || tableState.lastEmittedSchemaChangeId != null)) {
+                                    || tableState.lastEmittedSchemaChangeId != null
+                                    || tableState.lastEmittedSchema != null)) {
                         return true;
                     }
                 }

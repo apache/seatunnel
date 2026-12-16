@@ -32,6 +32,7 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.core.starter.flowcontrol.FlowControlGate;
 import org.apache.seatunnel.core.starter.flowcontrol.FlowControlStrategy;
 import org.apache.seatunnel.translation.flink.schema.SchemaEvolutionControlMessage;
+import org.apache.seatunnel.translation.flink.schema.SchemaOperator;
 
 import org.apache.flink.api.connector.source.ReaderOutput;
 
@@ -104,7 +105,9 @@ public class FlinkRowCollector implements Collector<SeaTunnelRow> {
         options.put(SchemaEvolutionControlMessage.SCHEMA_CHANGE_EVENT, event);
         eventRow.setOptions(options);
         readerOutput.collect(eventRow);
-        if (!willBeDroppedByPolicy(event)) {
+        if (schemaEvolutionSource == null
+                || !SchemaOperator.isDroppedByPolicy(
+                        schemaChangeBehavior, event, schemaEvolutionSource.supports())) {
             String tableKey = "";
             if (event != null) {
                 if (event.tablePath() != null) {
@@ -119,19 +122,6 @@ public class FlinkRowCollector implements Collector<SeaTunnelRow> {
             }
         }
         emptyThisPollNext = false;
-    }
-
-    private boolean willBeDroppedByPolicy(SchemaChangeEvent event) {
-        if (event == null
-                || schemaEvolutionSource == null
-                || !SchemaChangePolicy.isSafeToIgnore(event)) {
-            return false;
-        }
-        if (SchemaChangePolicy.shouldIgnore(schemaChangeBehavior, event)) {
-            return true;
-        }
-        return schemaChangeBehavior == SchemaChangeBehavior.EVOLVE
-                && !SchemaChangePolicy.isSupported(event, schemaEvolutionSource.supports());
     }
 
     @Override

@@ -17,6 +17,9 @@
 
 package org.apache.seatunnel.core.starter.flink.execution;
 
+import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
+
+import org.apache.seatunnel.api.common.JobContext;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
@@ -29,10 +32,17 @@ import org.apache.seatunnel.api.transform.SeaTunnelMapTransform;
 import org.apache.seatunnel.translation.flink.schema.SchemaEvolutionControlMessage;
 
 import org.apache.flink.api.common.functions.util.ListCollector;
+import org.apache.flink.api.common.typeinfo.TypeInformation;
 import org.apache.flink.configuration.Configuration;
+import org.apache.flink.streaming.api.datastream.DataStream;
+import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
+import org.apache.flink.streaming.api.functions.sink.SinkFunction;
+import org.apache.flink.streaming.api.graph.StreamGraph;
+import org.apache.flink.streaming.api.graph.StreamNode;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -198,6 +208,63 @@ class TransformExecuteProcessorTest {
 
         assertTrue(SchemaEvolutionControlMessage.isFilteredSchemaChange(result));
         assertEquals(SECOND_SCHEMA_CHANGE_ID, SchemaEvolutionControlMessage.schemaChangeId(result));
+    }
+
+    @Test
+    void testSchemaEvolutionPreservesUpstreamParallelismForMapAndFlatMapTransforms() {
+        StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
+        env.setParallelism(4);
+        FlinkRuntimeEnvironment runtimeEnvironment = Mockito.mock(FlinkRuntimeEnvironment.class);
+        Mockito.when(runtimeEnvironment.getStreamExecutionEnvironment()).thenReturn(env);
+
+        TransformExecuteProcessor processor =
+                new TransformExecuteProcessor(
+                        Collections.emptyList(),
+                        ConfigFactory.empty(),
+                        Collections.emptyList(),
+                        Mockito.mock(JobContext.class));
+        processor.setRuntimeEnvironment(runtimeEnvironment);
+
+        DataStream<SeaTunnelRow> upstream =
+                env.fromCollection(
+                                Collections.singletonList(new SeaTunnelRow(0)),
+                                TypeInformation.of(SeaTunnelRow.class))
+                        .setParallelism(1);
+
+        DataStream<SeaTunnelRow> mapOutput =
+                processor.flinkTransform(new TestingMapTransform(false), upstream, true);
+        DataStream<SeaTunnelRow> flatMapOutput =
+                processor.flinkTransform(new TestingFlatMapTransform(), mapOutput, true);
+        flatMapOutput.addSink(new SinkFunction<SeaTunnelRow>() {}).setParallelism(1);
+
+        StreamGraph graph = env.getStreamGraph();
+        for (StreamNode node : graph.getStreamNodes()) {
+            assertEquals(1, node.getParallelism(), "Unexpected parallelism on " + node);
+        }
+    }
+
+    private static final class TestingFlatMapTransform
+            implements SeaTunnelFlatMapTransform<SeaTunnelRow> {
+
+        @Override
+        public List<SeaTunnelRow> flatMap(SeaTunnelRow row) {
+            return Collections.singletonList(row);
+        }
+
+        @Override
+        public CatalogTable getProducedCatalogTable() {
+            return null;
+        }
+
+        @Override
+        public List<CatalogTable> getProducedCatalogTables() {
+            return Collections.emptyList();
+        }
+
+        @Override
+        public String getPluginName() {
+            return "test-flatmap";
+        }
     }
 
     private static final class TestingMapTransform implements SeaTunnelMapTransform<SeaTunnelRow> {

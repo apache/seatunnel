@@ -267,6 +267,8 @@ public class FlinkSourceReader<SplitT extends SourceSplit>
             pendingSchemaCheckpoints--;
             if (pendingSchemaCheckpoints == 0) {
                 completeAvailabilityFuture();
+            } else if (pendingSchemaCheckpoints % CHECKPOINTS_PER_SCHEMA_CHANGE == 0) {
+                schemaSnapshotId = -1L;
             }
         }
     }

@@ -317,8 +317,8 @@ class FlinkSourceReaderTest {
             assertEquals(
                     InputStatus.NOTHING_AVAILABLE,
                     restoredMidFirstFence.reader.pollNext(Mockito.mock(ReaderOutput.class)));
-            restoredMidFirstFence.reader.snapshotState(20L);
             for (long id = 20L; id <= 22L; id++) {
+                restoredMidFirstFence.reader.snapshotState(id);
                 restoredMidFirstFence.reader.notifyCheckpointComplete(id);
                 assertFalse(restoredMidFirstFence.reader.isAvailable().isDone());
                 assertEquals(
@@ -327,6 +327,7 @@ class FlinkSourceReaderTest {
             }
             Mockito.verify(restoredMidFirstFence.sourceReader, Mockito.never())
                     .pollNext(Mockito.any());
+            restoredMidFirstFence.reader.snapshotState(23L);
             restoredMidFirstFence.reader.notifyCheckpointComplete(23L);
             assertTrue(restoredMidFirstFence.reader.isAvailable().isDone());
             restoredMidFirstFence.reader.pollNext(Mockito.mock(ReaderOutput.class));
@@ -421,6 +422,54 @@ class FlinkSourceReaderTest {
 
             context.reader.notifyCheckpointComplete(11L);
             assertEquals(0, pendingGauge.getValue());
+        } finally {
+            context.reader.close();
+        }
+    }
+
+    @Test
+    void testStackedSameTableDdlsStaySynchronizedAcrossConcurrentCheckpoints() throws Exception {
+        ReaderTestContext context = createReader(false, true);
+        try {
+            SchemaChangeEvent ddl1 = Mockito.mock(SchemaChangeEvent.class);
+            Mockito.when(ddl1.tablePath()).thenReturn(TablePath.of("db", "t1"));
+            SchemaChangeEvent ddl2 = Mockito.mock(SchemaChangeEvent.class);
+            Mockito.when(ddl2.tablePath()).thenReturn(TablePath.of("db", "t1"));
+            Mockito.doAnswer(
+                            invocation -> {
+                                Collector<SeaTunnelRow> collector = invocation.getArgument(0);
+                                collector.collect(ddl1);
+                                collector.collect(ddl2);
+                                return null;
+                            })
+                    .when(context.sourceReader)
+                    .pollNext(Mockito.any());
+
+            assertEquals(
+                    InputStatus.NOTHING_AVAILABLE,
+                    context.reader.pollNext(Mockito.mock(ReaderOutput.class)));
+
+            // Overlapping checkpoints 10, 11, 12 all start before DDL1 finishes at notify(11).
+            context.reader.snapshotState(10L);
+            context.reader.snapshotState(11L);
+            context.reader.notifyCheckpointComplete(10L);
+            context.reader.snapshotState(12L);
+            context.reader.notifyCheckpointComplete(11L);
+
+            // Checkpoint 12 was snapshotted before DDL2 became the head fence, so notify(12) must
+            // not advance DDL2's fence.
+            context.reader.notifyCheckpointComplete(12L);
+            assertFalse(context.reader.isAvailable().isDone());
+            assertEquals(
+                    InputStatus.NOTHING_AVAILABLE,
+                    context.reader.pollNext(Mockito.mock(ReaderOutput.class)));
+
+            // Fresh snapshot 13 captures DDL2; two subsequent completions release the reader.
+            context.reader.snapshotState(13L);
+            context.reader.notifyCheckpointComplete(13L);
+            assertFalse(context.reader.isAvailable().isDone());
+            context.reader.notifyCheckpointComplete(14L);
+            assertTrue(context.reader.isAvailable().isDone());
         } finally {
             context.reader.close();
         }

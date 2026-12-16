@@ -26,7 +26,10 @@ import org.apache.flink.api.common.state.ListState;
 import org.apache.flink.api.common.state.ListStateDescriptor;
 import org.apache.flink.api.common.state.ValueState;
 import org.apache.flink.api.common.state.ValueStateDescriptor;
+import org.apache.flink.runtime.state.KeyedStateBackend;
 import org.apache.flink.runtime.state.StateInitializationContext;
+import org.apache.flink.runtime.state.VoidNamespace;
+import org.apache.flink.runtime.state.VoidNamespaceSerializer;
 import org.apache.flink.streaming.api.operators.AbstractStreamOperator;
 import org.apache.flink.streaming.api.operators.OneInputStreamOperator;
 import org.apache.flink.streaming.runtime.streamrecord.StreamRecord;
@@ -37,33 +40,50 @@ import lombok.Setter;
 import java.io.Serializable;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 public class BroadcastSchemaSinkOperator extends AbstractStreamOperator<SeaTunnelRow>
         implements OneInputStreamOperator<SeaTunnelRow, SeaTunnelRow> {
 
     public static final String METRIC_SINK_PENDING_ROWS = "schemaEvolutionSinkPendingRows";
+    static final int DEFAULT_MAX_CACHED_TABLES = 1024;
     private static final int MAX_PENDING_CONTROLS = 10_000;
     private static final long MAX_PENDING_CONTROL_BYTES = 16L * 1024 * 1024;
 
     private final Map<String, CatalogTable> initialTables = new HashMap<>();
     private final int maxPendingRows;
     private final long maxPendingBytes;
+    private final int maxCachedTables;
     private transient ValueState<TableState> tableState;
     private transient ListState<PendingRow> pendingRows;
+    private transient Set<String> initializedWriters;
     private transient Map<String, TableRuntimeEntry> tableCache;
+    private transient boolean restoredPendingCountsLoaded;
     private transient volatile int totalPendingRows;
 
     public BroadcastSchemaSinkOperator(List<CatalogTable> tables) {
         this(
                 tables,
                 SchemaOperator.SCHEMA_CHANGE_BUFFER_MAX_RECORDS.defaultValue(),
-                SchemaOperator.SCHEMA_CHANGE_BUFFER_MAX_BYTES.defaultValue());
+                SchemaOperator.SCHEMA_CHANGE_BUFFER_MAX_BYTES.defaultValue(),
+                DEFAULT_MAX_CACHED_TABLES);
     }
 
     public BroadcastSchemaSinkOperator(
             List<CatalogTable> tables, int maxPendingRows, long maxPendingBytes) {
+        this(tables, maxPendingRows, maxPendingBytes, DEFAULT_MAX_CACHED_TABLES);
+    }
+
+    BroadcastSchemaSinkOperator(
+            List<CatalogTable> tables,
+            int maxPendingRows,
+            long maxPendingBytes,
+            int maxCachedTables) {
         if (maxPendingRows <= 0) {
             throw new IllegalArgumentException(
                     SchemaOperator.SCHEMA_CHANGE_BUFFER_MAX_RECORDS.key()
@@ -76,8 +96,13 @@ public class BroadcastSchemaSinkOperator extends AbstractStreamOperator<SeaTunne
                             + " must be greater than 0, but was "
                             + maxPendingBytes);
         }
+        if (maxCachedTables <= 0) {
+            throw new IllegalArgumentException(
+                    "maxCachedTables must be greater than 0, but was " + maxCachedTables);
+        }
         this.maxPendingRows = maxPendingRows;
         this.maxPendingBytes = maxPendingBytes;
+        this.maxCachedTables = maxCachedTables;
         for (CatalogTable table : tables) {
             initialTables.put(table.getTablePath().toString(), table.copy());
         }
@@ -142,14 +167,31 @@ public class BroadcastSchemaSinkOperator extends AbstractStreamOperator<SeaTunne
     @Override
     public void initializeState(StateInitializationContext context) throws Exception {
         super.initializeState(context);
-        tableState =
-                getPartitionedState(
-                        new ValueStateDescriptor<>("table-schema-progress", TableState.class));
+        ValueStateDescriptor<TableState> tableStateDescriptor =
+                new ValueStateDescriptor<>("table-schema-progress", TableState.class);
+        tableState = getPartitionedState(tableStateDescriptor);
         pendingRows =
                 getPartitionedState(
                         new ListStateDescriptor<>("table-schema-pending-rows", PendingRow.class));
-        tableCache = new HashMap<>();
+        initializedWriters = new HashSet<>();
+        tableCache = new LinkedHashMap<>(16, 0.75f, true);
         totalPendingRows = 0;
+        restoredPendingCountsLoaded = false;
+
+        KeyedStateBackend<String> keyedStateBackend = getKeyedStateBackend();
+        if (context.isRestored() && keyedStateBackend != null) {
+            keyedStateBackend.applyToAllKeys(
+                    VoidNamespace.INSTANCE,
+                    VoidNamespaceSerializer.INSTANCE,
+                    tableStateDescriptor,
+                    (key, state) -> {
+                        TableState value = state.value();
+                        if (value != null && value.pendingCount > 0) {
+                            totalPendingRows += value.pendingCount;
+                        }
+                    });
+            restoredPendingCountsLoaded = true;
+        }
     }
 
     @Override
@@ -163,12 +205,27 @@ public class BroadcastSchemaSinkOperator extends AbstractStreamOperator<SeaTunne
             }
             entry = new TableRuntimeEntry(loaded);
             tableCache.put(table, entry);
-            totalPendingRows += loaded.pendingCount;
-            if (loaded.latestSchema != null) {
-                RestoreTableSchemaEvent restore =
-                        new RestoreTableSchemaEvent(loaded.latestSchema.getChangeAfter().copy());
-                restore.setJobId(loaded.latestSchema.getJobId());
-                emitSchema(restore, loaded.latestSchemaId);
+            if (tableCache.size() > maxCachedTables) {
+                Iterator<Map.Entry<String, TableRuntimeEntry>> iterator =
+                        tableCache.entrySet().iterator();
+                while (tableCache.size() > maxCachedTables && iterator.hasNext()) {
+                    TableState candidate = iterator.next().getValue().state;
+                    if (candidate.pendingCount == 0 && candidate.controls.isEmpty()) {
+                        iterator.remove();
+                    }
+                }
+            }
+            if (initializedWriters.add(table)) {
+                if (!restoredPendingCountsLoaded) {
+                    totalPendingRows += loaded.pendingCount;
+                }
+                if (loaded.latestSchema != null) {
+                    RestoreTableSchemaEvent restore =
+                            new RestoreTableSchemaEvent(
+                                    loaded.latestSchema.getChangeAfter().copy());
+                    restore.setJobId(loaded.latestSchema.getJobId());
+                    emitSchema(restore, loaded.latestSchemaId);
+                }
             }
         }
 

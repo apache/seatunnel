@@ -37,6 +37,8 @@ import org.apache.flink.core.memory.DataInputDeserializer;
 import org.apache.flink.core.memory.DataOutputSerializer;
 import org.apache.flink.metrics.Gauge;
 import org.apache.flink.metrics.groups.OperatorMetricGroup;
+import org.apache.flink.runtime.state.KeyedStateBackend;
+import org.apache.flink.runtime.state.KeyedStateFunction;
 import org.apache.flink.runtime.state.StateInitializationContext;
 import org.apache.flink.streaming.api.operators.AbstractStreamOperator;
 import org.apache.flink.streaming.api.operators.Output;
@@ -386,6 +388,52 @@ class BroadcastSchemaSinkOperatorTest {
         assertEquals(3, restored.output.size());
     }
 
+    @Test
+    void testTableCacheEvictsIdleTablesWithoutReemittingRestoreSchema() throws Exception {
+        Context context = new Context(tables(), 100_000, 64L * 1024 * 1024, 1);
+        context.process(TABLE_A, control(TABLE_A, 1));
+        context.process(TABLE_A, row(TABLE_A, 1));
+
+        // TABLE_B fills the 1-entry cache and evicts idle TABLE_A.
+        context.process(TABLE_B, new SeaTunnelRow(new Object[] {1}));
+
+        // Reloading TABLE_A reads from keyed state again, but must not re-emit
+        // RestoreTableSchemaEvent.
+        context.process(TABLE_A, row(TABLE_A, 1));
+        verify(context.tableState, times(3)).value();
+        long restoreEvents =
+                context.output.stream()
+                        .map(BroadcastSchemaSinkOperatorTest::schema)
+                        .filter(RestoreTableSchemaEvent.class::isInstance)
+                        .count();
+        assertEquals(0L, restoreEvents);
+
+        // An active table with pending rows must not be evicted when another table arrives.
+        Context activePending = new Context(tables(), 100_000, 64L * 1024 * 1024, 1);
+        activePending.process(TABLE_A, row(TABLE_A, 1));
+        activePending.process(TABLE_B, new SeaTunnelRow(new Object[] {1}));
+        activePending.process(TABLE_A, row(TABLE_A, 1));
+        verify(activePending.tableState, times(2)).value();
+    }
+
+    @Test
+    void testSinkPendingRowsGaugeRestoredImmediatelyFromKeyedStateBackend() throws Exception {
+        Context first = new Context();
+        first.process(TABLE_A, row(TABLE_A, 1));
+        first.process(TABLE_A, row(TABLE_A, 1));
+        first.process(TABLE_B, row(TABLE_B, 1));
+
+        Context restored = first.restoreWithKeyedBackend();
+        Gauge<?> restoredGauge =
+                restored.gauges.get(BroadcastSchemaSinkOperator.METRIC_SINK_PENDING_ROWS);
+
+        // Gauge reflects all buffered rows immediately after restore before any element arrives.
+        assertEquals(3, restoredGauge.getValue());
+
+        restored.process(TABLE_A, control(TABLE_A, 1));
+        assertEquals(1, restoredGauge.getValue());
+    }
+
     private static SeaTunnelRow tableScopedControl(
             TableIdentifier id, String baseProducerId, long sequence) {
         SeaTunnelRow row = control(id, sequence);
@@ -495,8 +543,43 @@ class BroadcastSchemaSinkOperatorTest {
 
         Context(List<CatalogTable> sinkTables, int maxPendingRows, long maxPendingBytes)
                 throws Exception {
+            this(
+                    sinkTables,
+                    maxPendingRows,
+                    maxPendingBytes,
+                    BroadcastSchemaSinkOperator.DEFAULT_MAX_CACHED_TABLES);
+        }
+
+        Context(
+                List<CatalogTable> sinkTables,
+                int maxPendingRows,
+                long maxPendingBytes,
+                int maxCachedTables)
+                throws Exception {
+            this(
+                    sinkTables,
+                    maxPendingRows,
+                    maxPendingBytes,
+                    maxCachedTables,
+                    Collections.emptyMap(),
+                    Collections.emptyMap(),
+                    false);
+        }
+
+        Context(
+                List<CatalogTable> sinkTables,
+                int maxPendingRows,
+                long maxPendingBytes,
+                int maxCachedTables,
+                Map<String, BroadcastSchemaSinkOperator.TableState> initialStates,
+                Map<String, List<BroadcastSchemaSinkOperator.PendingRow>> initialRows,
+                boolean restoredFromKeyedBackend)
+                throws Exception {
+            states.putAll(initialStates);
+            rows.putAll(initialRows);
             this.operator =
-                    new BroadcastSchemaSinkOperator(sinkTables, maxPendingRows, maxPendingBytes) {
+                    new BroadcastSchemaSinkOperator(
+                            sinkTables, maxPendingRows, maxPendingBytes, maxCachedTables) {
                         @Override
                         public Object getCurrentKey() {
                             return currentKey;
@@ -558,10 +641,33 @@ class BroadcastSchemaSinkOperatorTest {
                                 return gauge;
                             });
             when(runtimeContext.getMetricGroup()).thenReturn(metricGroup);
+            StreamOperatorStateHandler stateHandler = mock(StreamOperatorStateHandler.class);
+            StateInitializationContext initContext = mock(StateInitializationContext.class);
+            if (restoredFromKeyedBackend) {
+                when(initContext.isRestored()).thenReturn(true);
+                KeyedStateBackend<String> keyedBackend = mock(KeyedStateBackend.class);
+                doAnswer(
+                                invocation -> {
+                                    KeyedStateFunction<
+                                                    String,
+                                                    ValueState<
+                                                            BroadcastSchemaSinkOperator.TableState>>
+                                            function = invocation.getArgument(3);
+                                    for (String key : new ArrayList<>(states.keySet())) {
+                                        currentKey = key;
+                                        function.process(key, tableState);
+                                    }
+                                    return null;
+                                })
+                        .when(keyedBackend)
+                        .applyToAllKeys(any(), any(), any(), any());
+                when(stateHandler.getKeyedStateBackend())
+                        .thenReturn((KeyedStateBackend) keyedBackend);
+            }
             setField("output", collector);
             setField("runtimeContext", runtimeContext);
-            setField("stateHandler", mock(StreamOperatorStateHandler.class));
-            operator.initializeState(mock(StateInitializationContext.class));
+            setField("stateHandler", stateHandler);
+            operator.initializeState(initContext);
             operator.open();
         }
 
@@ -594,6 +700,34 @@ class BroadcastSchemaSinkOperatorTest {
                 result.rows.put(entry.getKey(), restored);
             }
             return result;
+        }
+
+        Context restoreWithKeyedBackend() throws Exception {
+            Map<String, BroadcastSchemaSinkOperator.TableState> copiedStates = new HashMap<>();
+            for (Map.Entry<String, BroadcastSchemaSinkOperator.TableState> entry :
+                    states.entrySet()) {
+                copiedStates.put(
+                        entry.getKey(),
+                        checkpointCopy(
+                                entry.getValue(), BroadcastSchemaSinkOperator.TableState.class));
+            }
+            Map<String, List<BroadcastSchemaSinkOperator.PendingRow>> copiedRows = new HashMap<>();
+            for (Map.Entry<String, List<BroadcastSchemaSinkOperator.PendingRow>> entry :
+                    rows.entrySet()) {
+                List<BroadcastSchemaSinkOperator.PendingRow> restored = new ArrayList<>();
+                for (BroadcastSchemaSinkOperator.PendingRow row : entry.getValue()) {
+                    restored.add(checkpointCopy(row, BroadcastSchemaSinkOperator.PendingRow.class));
+                }
+                copiedRows.put(entry.getKey(), restored);
+            }
+            return new Context(
+                    tables(),
+                    SchemaOperator.SCHEMA_CHANGE_BUFFER_MAX_RECORDS.defaultValue(),
+                    SchemaOperator.SCHEMA_CHANGE_BUFFER_MAX_BYTES.defaultValue(),
+                    BroadcastSchemaSinkOperator.DEFAULT_MAX_CACHED_TABLES,
+                    copiedStates,
+                    copiedRows,
+                    true);
         }
     }
 }
