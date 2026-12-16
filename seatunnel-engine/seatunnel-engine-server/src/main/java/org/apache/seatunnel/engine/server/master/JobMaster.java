@@ -791,11 +791,12 @@ public class JobMaster {
             // the terminal state without releasing undeployed pre-applied resources, and the
             // dispatch then trips the terminal-state fence with those slots still applied -
             // the same stranding the guard below exists to prevent. Holding the monitor that
-            // startJob() already acquires closes that window: the cancel either lands before
-            // the decision (the check observes the terminal state and the guard releases the
-            // pre-application) or after SCHEDULED (the normal cancellation flow releases the
-            // deployed pipelines' resources). The release itself stays outside the monitor
-            // because terminal states are immutable.
+            // startJob() already acquires closes that window, and PhysicalPlan#cancelJob takes
+            // the same monitor for its pending/active decision, so the cancel either lands
+            // before the decision (the check observes the terminal state and the guard
+            // releases the pre-application) or after SCHEDULED (the normal cancellation flow
+            // releases the deployed pipelines' resources). The release itself stays outside
+            // the monitor because terminal states are immutable.
             JobStatus terminalStatusBeforeDispatch;
             synchronized (physicalPlan) {
                 JobStatus jobStatus = physicalPlan.getJobStatus();
