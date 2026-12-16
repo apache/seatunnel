@@ -188,6 +188,49 @@ public class ResourceReleaseRefreshTest {
                 resourceManager.registerWorker.get(healthyWorker));
     }
 
+    @Test
+    public void testFailedProfileRefreshStillAppliesHealthyWorkerProfile() throws Exception {
+        Address healthyWorker = new Address("localhost", 5801);
+        Address refreshFailedWorker = new Address("localhost", 5803);
+        SlotProfile healthySlot =
+                new SlotProfile(healthyWorker, 1, new ResourceProfile(), "sequence");
+        SlotProfile refreshFailedSlot =
+                new SlotProfile(refreshFailedWorker, 2, new ResourceProfile(), "sequence");
+        TestResourceManager resourceManager =
+                new TestResourceManager(
+                        nodeEngineWithMember(healthyWorker, refreshFailedWorker),
+                        workerProfile(healthyWorker, new SlotProfile[] {healthySlot}),
+                        workerProfile(healthyWorker, new SlotProfile[] {}));
+        resourceManager.failRefreshFor(refreshFailedWorker);
+
+        // Both releases succeed; only the later profile refresh of one worker fails.
+        CompletableFuture<Void> release =
+                resourceManager.releaseResources(
+                        JOB_ID, Arrays.asList(healthySlot, refreshFailedSlot));
+
+        // The aggregate still fails loudly with the refresh failure...
+        ExecutionException failure =
+                Assertions.assertThrows(
+                        ExecutionException.class, () -> release.get(10, TimeUnit.SECONDS));
+        Assertions.assertTrue(
+                failure.getCause().getMessage().contains("simulated profile refresh failure"),
+                "the refresh failure must be propagated to the release caller");
+        // ...each worker is synchronized exactly once...
+        Assertions.assertEquals(2, resourceManager.releaseCalls);
+        Assertions.assertEquals(
+                Arrays.asList(healthyWorker, refreshFailedWorker).size(),
+                resourceManager.refreshAddresses.size());
+        Assertions.assertEquals(
+                1, Collections.frequency(resourceManager.refreshAddresses, healthyWorker));
+        Assertions.assertEquals(
+                1, Collections.frequency(resourceManager.refreshAddresses, refreshFailedWorker));
+        // ...and the healthy worker's fresh profile is applied despite the sibling failure.
+        Assertions.assertSame(
+                resourceManager.refreshedWorkerProfile,
+                resourceManager.registerWorker.get(healthyWorker));
+        Assertions.assertFalse(resourceManager.slotActiveCheck(healthySlot));
+    }
+
     private static NodeEngine nodeEngineWithMember(Address... workers) {
         NodeEngine nodeEngine = Mockito.mock(NodeEngine.class, Mockito.RETURNS_DEEP_STUBS);
         for (Address worker : workers) {
@@ -214,6 +257,7 @@ public class ResourceReleaseRefreshTest {
         private final WorkerProfile refreshedWorkerProfile;
         private final WorkerProfile staleReleaseResponse;
         private final Set<Address> releaseFailures = ConcurrentHashMap.newKeySet();
+        private final Set<Address> refreshFailures = ConcurrentHashMap.newKeySet();
         private final List<Address> refreshAddresses = new CopyOnWriteArrayList<>();
         private final boolean resetOperationFails;
         private int releaseCalls;
@@ -256,6 +300,10 @@ public class ResourceReleaseRefreshTest {
             releaseFailures.add(worker);
         }
 
+        private void failRefreshFor(Address worker) {
+            refreshFailures.add(worker);
+        }
+
         @SuppressWarnings("unchecked")
         @Override
         protected <E> CompletableFuture<E> sendToMember(Operation operation, Address address) {
@@ -273,6 +321,13 @@ public class ResourceReleaseRefreshTest {
             if (operation instanceof SyncWorkerProfileOperation) {
                 refreshCalls++;
                 refreshAddresses.add(address);
+                if (refreshFailures.contains(address)) {
+                    CompletableFuture<Object> failed = new CompletableFuture<>();
+                    failed.completeExceptionally(
+                            new IllegalStateException(
+                                    "simulated profile refresh failure for " + address));
+                    return (CompletableFuture<E>) failed;
+                }
                 return (CompletableFuture<E>)
                         CompletableFuture.completedFuture(refreshedWorkerProfile);
             }

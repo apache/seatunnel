@@ -322,10 +322,14 @@ public abstract class AbstractResourceManager implements ResourceManager {
      * lets the outer release future fail loudly rather than silently diverging from the worker
      * state until the next heartbeat corrects it.
      *
-     * <p>The returned future is composed with the profile application: a synchronous dispatch
-     * failure or an exception thrown while applying a refreshed profile (for example {@link
-     * #heartbeat(WorkerProfile)} joining a reset of a worker that was just removed from the
-     * cluster) completes the returned future exceptionally instead of leaving it pending forever.
+     * <p>The returned future is composed with the profile application: application is chained on
+     * each worker's own refresh future, and the aggregate of those application futures settles the
+     * returned future. A synchronous dispatch failure, a failed refresh or an exception thrown
+     * while applying a refreshed profile (for example {@link #heartbeat(WorkerProfile)} joining a
+     * reset of a worker that was just removed from the cluster) completes the returned future
+     * exceptionally instead of leaving it pending forever, while the workers whose refresh and
+     * application succeed still have their fresh profiles applied - one worker's failure must not
+     * discard another worker's already-returned snapshot.
      */
     private CompletableFuture<Void> refreshWorkerProfiles(Collection<Address> workers) {
         CompletableFuture<Void> result = new CompletableFuture<>();
@@ -334,29 +338,31 @@ public abstract class AbstractResourceManager implements ResourceManager {
             return result;
         }
 
-        List<CompletableFuture<WorkerProfile>> futures;
-        try {
-            futures =
-                    workers.stream()
-                            .map(
-                                    worker ->
-                                            this.<WorkerProfile>sendToMember(
-                                                    new SyncWorkerProfileOperation(), worker))
-                            .collect(Collectors.toList());
-        } catch (Throwable startError) {
-            result.completeExceptionally(startError);
-            return result;
+        // Profile application is composed on each worker's own refresh future instead of one
+        // shared stage, so a failed refresh - or an exception thrown while applying one
+        // worker's profile - cannot suppress the application of the other workers' fresh
+        // profiles. The aggregate below still fails when any worker failed, so the release
+        // caller keeps the loud-failure contract.
+        List<CompletableFuture<Void>> applications = new ArrayList<>(workers.size());
+        for (Address worker : workers) {
+            CompletableFuture<WorkerProfile> refresh;
+            try {
+                refresh = this.sendToMember(new SyncWorkerProfileOperation(), worker);
+            } catch (Throwable startError) {
+                // A synchronous dispatch failure becomes this worker's failed future so the
+                // loop still starts the other workers' refreshes.
+                refresh = new CompletableFuture<>();
+                refresh.completeExceptionally(startError);
+            }
+            applications.add(
+                    refresh.thenAccept(
+                            workerProfile -> {
+                                if (workerProfile != null) {
+                                    heartbeat(workerProfile);
+                                }
+                            }));
         }
-        CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]))
-                .thenAccept(
-                        unused ->
-                                futures.forEach(
-                                        future -> {
-                                            WorkerProfile workerProfile = future.join();
-                                            if (workerProfile != null) {
-                                                heartbeat(workerProfile);
-                                            }
-                                        }))
+        CompletableFuture.allOf(applications.toArray(new CompletableFuture[0]))
                 .whenComplete(
                         (unused, error) -> {
                             if (error != null) {
