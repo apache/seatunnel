@@ -247,7 +247,8 @@ UpstreamFlow
 
 队列长度：
 
-- 数据记录、检查点屏障或信号成功入队时，`IntermediateQueueSize` 加一。开启可观测性后，`IntermediateQueueSize#{queueId}` 也加一。消费并下发后，相应计数器减一。
+- 数据记录、检查点屏障或信号成功入队时，`IntermediateQueueSize` 加一，消费并下发后减一。
+- 仅在开启可观测性时，`IntermediateQueueSize#{queueId}` 才会在成功入队时加一、消费并下发后减一。
 - 检查点屏障和信号不计入阻塞时间。队列已满时，信号非阻塞地返回失败，只有信号入队失败计数器加一。
 
 容量：

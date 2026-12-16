@@ -248,7 +248,8 @@ Statistics method:
 
 Queue length:
 
-- Publishing a data record, checkpoint barrier, or signal increments `IntermediateQueueSize` and, when observability is enabled, `IntermediateQueueSize#{queueId}`. Dispatching the record decrements the same counters.
+- Publishing a data record, checkpoint barrier, or signal increments `IntermediateQueueSize`. Dispatching it decrements `IntermediateQueueSize`.
+- When observability is enabled, publishing also increments `IntermediateQueueSize#{queueId}` and dispatching decrements it.
 - Barriers and signals do not contribute to blocked time. If the queue is full, a signal is rejected without blocking and only the signal failure counter increments.
 
 Capacity:
