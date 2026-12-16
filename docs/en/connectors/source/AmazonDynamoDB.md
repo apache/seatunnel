@@ -138,6 +138,7 @@ Source plugin common parameters, please refer to [Source Common Options](../comm
 - The source uses DynamoDB scan requests, so it reads the current table snapshot rather than change events.
 - `access_key_id` and `secret_access_key` are required by this connector. For DynamoDB Local, use dummy values accepted by the local service.
 - `parallel_scan_threads` controls the number of DynamoDB scan segments. Increase it together with job parallelism for larger tables.
+- If the source fails to assign scan segments to a reader, it keeps those segments pending and reports the failure to the engine. The affected reader receives no completion signal for that attempt.
 - `scan_item_limit` is the page limit used on each scan request, not the total number of rows in the job.
 
 ## Data Type Mapping
