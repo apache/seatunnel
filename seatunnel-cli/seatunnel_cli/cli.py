@@ -1615,6 +1615,12 @@ _SEVERITY_STYLE = {"error": "error", "warning": "warning", "info": "info"}
 # id pasted with the newline still got interpolated into the URL path.
 _JOB_ID_RE = re.compile(r"-?\d+\Z")
 
+# States in which a job is waiting to start rather than running, so the
+# scheduler queue is worth a look. A RUNNING job has already been given its
+# slots and is not in the pending queue, and a finished one never will be, so
+# asking about either is a request that cannot tell us anything.
+_WAITING_TO_START = frozenset({"INITIALIZING", "CREATED", "PENDING", "SCHEDULED"})
+
 # An engine error body is bounded only by rest.MAX_RESPONSE_BYTES (8 MiB).
 # That is the right limit for a response being parsed; it is the wrong amount
 # of text to print into someone's terminal, so the printed form is clipped.
@@ -1640,6 +1646,7 @@ def run_diagnose(job_id: str, console: Console) -> int:
     from .connectors import _ENGINE_API_BASE
     from .diagnostics.checkpoints import diagnose_checkpoints
     from .diagnostics.jobs import as_int, diagnose_job, is_non_terminal, sort_findings
+    from .diagnostics.pending import diagnose_pending
     from .diagnostics.realtime import diagnose_realtime
     from .memory import redact_credentials
 
@@ -1746,6 +1753,36 @@ def run_diagnose(job_id: str, console: Console) -> int:
         )
 
     findings = diagnose_job(job_info)
+
+    # job-info can say a job has been PENDING for twenty minutes but not why.
+    # /pending-jobs holds the answer -- cluster slots, who is holding them,
+    # which task groups went unsatisfied -- so it is worth one extra request
+    # for exactly the states where a job is waiting to start. Fetched
+    # best-effort for the same reason as the checkpoint overview: an older
+    # engine has no such endpoint, and that must not turn a working diagnosis
+    # into a failure.
+    if status.upper() in _WAITING_TO_START:
+        try:
+            pending = rest.request_json(
+                f"{_ENGINE_API_BASE}/pending-jobs?jobId={job_id}", timeout=10
+            )
+        except Exception as e:
+            pending = None
+            logger.debug("Pending-job diagnostics for job %s unavailable: %s", job_id, e)
+        pending_findings = diagnose_pending(pending, job_id)
+        if pending_findings:
+            findings = sort_findings(findings + pending_findings)
+        else:
+            # A job can leave the queue between the two requests, which is the
+            # good outcome, not a gap. Only say something when the endpoint
+            # gave us nothing usable at all.
+            if not isinstance(pending, dict):
+                console.print(
+                    "  Could not read the scheduler queue, so the reason this job has "
+                    "not started was not determined (the cluster may predate the "
+                    "/pending-jobs endpoint).",
+                    style="info",
+                )
 
     # Checkpoint history answers "why did it get slower", which job-info alone
     # cannot. It is fetched best-effort on purpose: an older engine has no

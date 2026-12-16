@@ -508,14 +508,18 @@ def test_credentials_in_the_error_message_are_redacted(engine):
     assert "sup3rs3cret" not in out
 
 
-def _routed(job_info, checkpoints=None, checkpoint_status=200):
-    """Serve job-info and the checkpoint overview from one fake engine."""
+def _routed(job_info, checkpoints=None, checkpoint_status=200, pending=None):
+    """Serve job-info, the checkpoint overview and the queue from one fake engine."""
 
     def script(handler):
         if handler.path.startswith("/jobs/checkpoints/"):
             if checkpoints is None:
                 return checkpoint_status, "no checkpoint data"
             return checkpoint_status, json.dumps(checkpoints)
+        if handler.path.startswith("/pending-jobs"):
+            if pending is None:
+                return 404, "no such endpoint"
+            return 200, json.dumps(pending)
         return 200, json.dumps(job_info)
 
     return script
@@ -843,5 +847,88 @@ def test_a_pre_running_job_does_not_fetch_running_only_metrics(engine):
     engine.script = _routed({"jobId": "852", "jobStatus": "PENDING"}, {"pipelines": []})
     code, out = _run()
     assert code == 0
-    assert engine.paths == ["/job-info/852", "/jobs/checkpoints/852"]
+    # The scheduler queue is asked about because the job has not started; the
+    # realtime metric stores are not, because they only exist once it has.
+    assert engine.paths == [
+        "/job-info/852",
+        "/pending-jobs?jobId=852",
+        "/jobs/checkpoints/852",
+    ]
     assert "Realtime pressure checks unavailable" not in out
+
+
+def _pending_payload(job=None, cluster=None, queue=None):
+    entry = {
+        "jobId": 852,
+        "jobStatus": "PENDING",
+        "totalTaskGroups": 6,
+        "allocatedTaskGroups": 3,
+        "lackingTaskGroups": 3,
+    }
+    entry.update(job or {})
+    snapshot = {"totalSlots": 10, "freeSlots": 0, "assignedSlots": 10, "workerCount": 2}
+    snapshot.update(cluster or {})
+    summary = {"size": 1, "scheduleStrategy": "WAIT"}
+    summary.update(queue or {})
+    return {
+        "pendingJobs": [entry],
+        "clusterSnapshot": snapshot,
+        "queueSummary": summary,
+    }
+
+
+def test_a_pending_job_is_told_why_it_has_not_started(engine):
+    # The point of the whole feature: before this the diagnosis ended at
+    # "check free slots and worker count on the cluster".
+    engine.script = _routed(
+        {"jobId": "852", "jobStatus": "PENDING"},
+        {"pipelines": []},
+        pending=_pending_payload(job={"blockingJobIds": [7788]}),
+    )
+
+    code, out = _run()
+
+    assert code == 0
+    assert "/pending-jobs?jobId=852" in engine.paths
+    assert "10 slots" in out
+    assert "7788" in out
+    assert "3 of this job's 6 task groups" in out
+
+
+def test_a_cluster_without_the_endpoint_still_diagnoses_the_job(engine):
+    # An older engine 404s here. The job-info diagnosis must survive it.
+    engine.script = _routed(
+        {
+            "jobId": "852",
+            "jobStatus": "PENDING",
+            "diagnostics": {
+                "generatedAt": _NOW,
+                "stateTimestamps": {"PENDING": _NOW - 3_600_000},
+            },
+        },
+        {"pipelines": []},
+        pending=None,
+    )
+
+    code, out = _run()
+
+    assert code == 0
+    assert "has been PENDING" in out
+    assert "Could not read the scheduler queue" in out
+
+
+def test_a_running_job_does_not_ask_about_the_queue(engine):
+    # A RUNNING job already has its slots, so the request could tell us
+    # nothing and is not made.
+    engine.script = _routed(
+        {
+            "jobId": "852",
+            "jobStatus": "RUNNING",
+            "diagnostics": {"generatedAt": _NOW, "stateTimestamps": {"RUNNING": _NOW - 5_000}},
+        },
+        {"pipelines": []},
+    )
+
+    _run()
+
+    assert not any(p.startswith("/pending-jobs") for p in engine.paths)
