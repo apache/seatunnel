@@ -58,6 +58,7 @@ The Web UI combines visual inspection with common operational actions. It suppor
 | Jobs       | Submit jobs from configuration text or uploaded files, restore jobs from checkpoint or savepoint state, view running and finished jobs, paginate job lists, and open job details |
 | Job Detail | View DAG, job metrics, exception text, job configuration, checkpoint overview and history, logs, and realtime observability data                                   |
 | Monitoring | Inspect live node and slot metrics, filter by role, and update tags on the current Worker                                                                        |
+| Theme      | Switch between light and dark mode                                                                                                                                |
 
 ## Jobs
 
@@ -140,6 +141,12 @@ out of tags.
 
 Connector configuration rules and HTTP service status are available via the
 [REST API](./rest-api-v2.md), not the Monitoring page.
+
+## Light and Dark Mode
+
+The Web UI has a light and a dark mode. The sun/moon button in the header, next to the language selector, switches between them. It is a toggle button: its accessible name is "Dark mode" (localized with the interface language) and its pressed state tells screen readers whether dark mode is on.
+
+The choice is remembered in the browser (`localStorage`) and applies after a reload. The default is light mode. The theme applies to the overview, jobs, job detail, and monitoring pages, including the job graph and the metrics panels.
 
 ## Next Steps
 
