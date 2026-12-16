@@ -156,6 +156,17 @@ public class SubPlan {
         return restoreBackoffEntryNanos.get();
     }
 
+    /**
+     * Whether this pipeline currently waits out its restore backoff.
+     *
+     * <p>Reads and writes happen only while holding the SubPlan monitor: the waiter sets it before
+     * entering {@link Object#wait()} and clears it after regaining the monitor, and every reader
+     * runs inside synchronized {@link #stateProcess()}. The flag is what tells a re-entrant
+     * stateProcess - a vertex-end callback that lands while the waiter released the monitor - that
+     * a backoff-then-restore cycle is already in flight.
+     */
+    private boolean restoreBackoffInFlight = false;
+
     private volatile PipelineStatus currPipelineStatus;
 
     /**
@@ -657,8 +668,6 @@ public class SubPlan {
                         "Wait {}s and then restore the pipeline {}",
                         pipelineRestoreIntervalSeconds,
                         getPipelineFullName());
-                awaitRestoreBackoff();
-                return true;
             } catch (Throwable e) {
                 if (this.currPipelineStatus.isEndState()) {
                     // restore failed
@@ -668,6 +677,20 @@ public class SubPlan {
                 return true;
             }
         }
+        // The backoff must be waited out holding neither lock. wait() releases the SubPlan
+        // monitor (so cancelPipeline() is not blocked for the whole interval), but restoreLock
+        // would stay held: a stateProcess that re-enters the FAILED/CANCELED case while this
+        // waiter sleeps would then block acquiring restoreLock, while this waiter needs the
+        // SubPlan monitor to return from wait(). That lock-order inversion deadlocked
+        // ClusterFaultToleranceTwoPipelineIT (job stuck RUNNING), so the wait runs outside
+        // restoreLock and re-entrant prepares are refused by restoreBackoffInFlight instead.
+        restoreBackoffInFlight = true;
+        try {
+            awaitRestoreBackoff();
+        } finally {
+            restoreBackoffInFlight = false;
+        }
+        return true;
     }
 
     /**
@@ -688,7 +711,9 @@ public class SubPlan {
      * #cancelPipeline()} wakes this wait through {@link Object#notifyAll()} so a cancellation does
      * not have to wait for the pause to expire, and the wait is bounded anyway so a revocation
      * coming from a path that does not touch the pipeline monitor (force stop or a checkpoint
-     * error) is noticed within {@link #RESTORE_BACKOFF_POLL_MILLIS}.
+     * error) is noticed within {@link #RESTORE_BACKOFF_POLL_MILLIS}. The caller must NOT hold
+     * {@code restoreLock}: the wait releases only the SubPlan monitor, and holding restoreLock
+     * across it re-introduces a lock-order inversion against the re-entrant stateProcess paths.
      *
      * <p>Returns normally whether the pause expired or the restore was revoked; the caller decides
      * what to do with {@link #isRestoreRevoked()}.
@@ -978,6 +1003,21 @@ public class SubPlan {
                 break;
             case FAILED:
             case CANCELED:
+                if (restoreBackoffInFlight) {
+                    // A backoff-then-restore cycle is already in flight for this pipeline: its
+                    // waiter released the SubPlan monitor inside wait(), so this re-entrant
+                    // stateProcess (typically a vertex-end callback computing the previous
+                    // attempt's terminal state) can observe FAILED/CANCELED again. Preparing a
+                    // second restore here would consume the retry budget twice, register a
+                    // second pipeline-end callback, and block this thread on restoreLock while
+                    // the waiter needs this monitor to return from its wait(). The in-flight
+                    // cycle owns this restore.
+                    log.info(
+                            "{} waits out its restore backoff; skip the re-entrant restore"
+                                    + " prepare",
+                            getPipelineFullName());
+                    return;
+                }
                 if (checkNeedRestore(state) && prepareRestorePipeline()) {
                     if (isRestoreRevoked()) {
                         // The backoff was cut short by a cancel or a stop: do not allocate slots
