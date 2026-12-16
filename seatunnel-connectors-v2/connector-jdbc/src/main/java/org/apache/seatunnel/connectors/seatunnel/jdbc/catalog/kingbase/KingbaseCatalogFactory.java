@@ -57,7 +57,8 @@ public class KingbaseCatalogFactory implements CatalogFactory {
                     options.get(JdbcCommonOptions.USERNAME),
                     options.get(JdbcCommonOptions.PASSWORD),
                     urlInfo,
-                    options.get(JdbcCommonOptions.DRIVER));
+                    options.get(JdbcCommonOptions.DRIVER),
+                    options.get(JdbcCommonOptions.INT_TYPE_NARROWING));
         }
         return createKingbaseCatalog(
                 catalogName,
@@ -89,8 +90,9 @@ public class KingbaseCatalogFactory implements CatalogFactory {
             String username,
             String pwd,
             JdbcUrlUtil.UrlInfo urlInfo,
-            String driverClass) {
-        return new MySqlCatalog(catalogName, username, pwd, urlInfo, driverClass);
+            String driverClass,
+            boolean intTypeNarrowing) {
+        return new MySqlCatalog(catalogName, username, pwd, urlInfo, driverClass, intTypeNarrowing);
     }
 
     KingbaseCatalog createKingbaseCatalog(

@@ -47,6 +47,7 @@ public class KingbaseCatalogFactoryTest {
     private static final class RecordingFactory extends KingbaseCatalogFactory {
         private String selected;
         private String compatibleModeSeen;
+        private Boolean intTypeNarrowingSeen;
 
         @Override
         MySqlCatalog createMySqlCatalog(
@@ -54,8 +55,10 @@ public class KingbaseCatalogFactoryTest {
                 String username,
                 String pwd,
                 JdbcUrlUtil.UrlInfo urlInfo,
-                String driverClass) {
+                String driverClass,
+                boolean intTypeNarrowing) {
             this.selected = "mysql";
+            this.intTypeNarrowingSeen = intTypeNarrowing;
             return null;
         }
 
@@ -122,6 +125,15 @@ public class KingbaseCatalogFactoryTest {
     }
 
     @Test
+    public void testIntTypeNarrowingIsForwardedToMySqlCatalog() {
+        RecordingFactory factory = new RecordingFactory();
+        factory.createCatalog("kingbase", config("mysql", false));
+
+        Assertions.assertEquals("mysql", factory.selected);
+        Assertions.assertEquals(Boolean.FALSE, factory.intTypeNarrowingSeen);
+    }
+
+    @Test
     public void testSelectionHelperIsPure() {
         Assertions.assertTrue(KingbaseCatalogFactory.resolvesToMySqlCatalog("mysql"));
         Assertions.assertTrue(KingbaseCatalogFactory.resolvesToMySqlCatalog(" MySQL "));
@@ -149,6 +161,10 @@ public class KingbaseCatalogFactoryTest {
      * end-to-end test.
      */
     private static ReadonlyConfig config(String compatibleMode) {
+        return config(compatibleMode, null);
+    }
+
+    private static ReadonlyConfig config(String compatibleMode, Boolean intTypeNarrowing) {
         Map<String, Object> options = new HashMap<>();
         options.put(JdbcCommonOptions.URL.key(), "jdbc:kingbase8://192.0.2.1:54321/test");
         options.put(JdbcCommonOptions.USERNAME.key(), "kingbase");
@@ -156,6 +172,9 @@ public class KingbaseCatalogFactoryTest {
         options.put(JdbcCommonOptions.DRIVER.key(), "com.kingbase8.Driver");
         if (compatibleMode != null) {
             options.put(JdbcCommonOptions.COMPATIBLE_MODE.key(), compatibleMode);
+        }
+        if (intTypeNarrowing != null) {
+            options.put(JdbcCommonOptions.INT_TYPE_NARROWING.key(), intTypeNarrowing);
         }
         return ReadonlyConfig.fromMap(options);
     }

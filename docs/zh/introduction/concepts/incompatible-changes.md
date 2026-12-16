@@ -20,6 +20,7 @@ Paimon source 改用已有生成 ID，而非底层 Paimon split 的字符串表�
 同一作业内不要混用新旧 connector。升级前先完成有界作业；有状态作业应单独验证
 checkpoint/savepoint 恢复及扩缩容，再执行升级。此修改仍要求独立枚举的分片计划顺序一致。
 
+
 ### HTTP Source 空响应与多行响应的分页
 
 - 成功的空响应（包括无响应体的 HTTP 200 和 HTTP 204）现在也会更新分页状态，即使 `enable_multi_lines = false`。此前空响应体会跳过分页状态更新，可能导致请求循环持续运行。现在，空响应会结束总页数未知（`pageing.total_page_size = 0`）的 `PageNumber` 分页，也会因缺少下一页游标而结束 `Cursor` 分页。配置正数 `pageing.total_page_size` 时，`PageNumber` 仍会越过中间空页，读取至配置的最后一页。
