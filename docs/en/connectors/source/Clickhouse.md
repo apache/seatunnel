@@ -100,7 +100,7 @@ If both the `table_path` and `sql` parameters are set, it will be executed in sq
 ## Tips
 In query table mode, if you don't want to read the entire table, you can specify the `partition_list` or `filter_query` parameter. 
 * `partition_list`: filter the data of the specified partition
-* `filter_query`: filter the data based on the specified conditions. It can also be used together with `sql` when the reader takes the batch SQL path; SeaTunnel applies it as an additional ClickHouse-side filter. When the reader takes the streaming SQL path (complex SQL, a table without a sorting key, or a projection that omits a sorting-key column), `filter_query` is not applied, so put the predicate directly into the `sql` query.
+* `filter_query`: filter the data based on the specified conditions. It can also be used together with `sql` when the reader takes the batch SQL path; SeaTunnel applies it as an additional ClickHouse-side filter. When the reader takes the streaming SQL path (complex SQL, a table without a sorting key, a projection that omits a sorting-key column, or a nullable explicitly zoned `DateTime64` sorting-key column when `read_timestamp_tz = true`), `filter_query` is not applied, so put the predicate directly into the `sql` query. The nullable zoned sort-key case is the exception: there `filter_query` is wrapped around the query.
 * `split.size`: control how many ClickHouse parts are grouped into one SeaTunnel split when reading by `table_path`
 
 The `batch_size` parameter can be used to control the amount of data read each time to avoid OOM exception when reading a large amount of data. Appropriately increasing this value will help to improve the performance of the reading process.
@@ -262,8 +262,10 @@ Prefer `partition_list` to filter partitions or `filter_query` to apply a server
 scans when the upstream table is large. `partition_list` only takes effect in query table mode (`table_path`);
 if you also need to project specific columns, set `sql` and combine it with `filter_query`, which the batch SQL
 reader applies as an additional server-side filter to the user query. When the connector takes the streaming SQL path
-(a complex query, a table without a sorting key, or a projection that omits a sorting-key column),
-`filter_query` is not applied, so put the predicate directly into the `sql` query. In SQL mode `partition_list` is ignored.
+(a complex query, a table without a sorting key, a projection that omits a sorting-key column, or a nullable
+explicitly zoned `DateTime64` sorting-key column when `read_timestamp_tz = true`),
+`filter_query` is not applied, so put the predicate directly into the `sql` query; in that last case,
+`filter_query` is wrapped around the query. In SQL mode `partition_list` is ignored.
 
 ### When should I use SQL mode vs query table mode?
 
