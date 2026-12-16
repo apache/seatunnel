@@ -118,6 +118,18 @@ public class IcebergSourceIT extends TestSuiteBase implements TestResource {
     private static final String WAREHOUSE = "file://" + CATALOG_DIR;
     private static Catalog CATALOG;
 
+    private static final int ROWS_PER_SNAPSHOT = 10;
+    private static final int SNAPSHOT_COUNT = 10;
+
+    /** Snapshot ids of the seeded appends, captured in commit order. */
+    private static final List<Long> APPEND_SNAPSHOT_IDS = new ArrayList<>();
+
+    /** Prefix of every row printed by the {@code Console} sink of the two snapshot jobs. */
+    private static final String ROW_MARKER = "SeaTunnelRow#kind=INSERT : ";
+
+    /** Number of trailing container-log lines used to locate the snapshot taken before the job. */
+    private static final int LOG_ANCHOR_LINES = 20;
+
     @TestContainerExtension
     private final ContainerExtendedFactory extendedFactory =
             container -> {
@@ -187,6 +199,157 @@ public class IcebergSourceIT extends TestSuiteBase implements TestResource {
         Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
     }
 
+    /**
+     * Reads the table through the snapshot-locating options. The seed routine appends one snapshot
+     * per ten rows in ascending {@code f1} order, so each snapshot holds a known row range (0..9,
+     * 10..19, 20..29, ...) and the ids are the ones returned by the real commits rather than a
+     * position in the table's snapshot iteration.
+     *
+     * <p>Both jobs are checked-in templates: the snapshot ids are runtime values, so they are
+     * passed as {@code -i} variables instead of being written into a classpath resource. Each job
+     * prints its rows through the {@code Console} sink and the emitted {@code f1} values are
+     * compared with the exact expected list. A duplicate id in place of a missing one keeps the row
+     * count and the minimum and maximum inside the expected range, so only an exact multiset
+     * comparison proves that the time travel and incremental bounds return the intended rows. The
+     * rows are attributed to the job that printed them: the container log is read before the submit
+     * and only the lines appended afterwards are asserted, because the wrappers return the whole
+     * container log and both jobs run in the same container.
+     */
+    @TestTemplate
+    public void testIcebergSourceSnapshotOptions(TestContainer container)
+            throws IOException, InterruptedException {
+        Assertions.assertTrue(
+                APPEND_SNAPSHOT_IDS.size() >= 3,
+                "expected the seed routine to commit at least three append snapshots");
+        long firstId = APPEND_SNAPSHOT_IDS.get(0);
+        long thirdId = APPEND_SNAPSHOT_IDS.get(2);
+
+        // use_snapshot_id: reading as of the first snapshot returns exactly f1 0..9.
+        String logsBeforeSnapshotJob = container.getServerLogs();
+        Container.ExecResult useSnapshotIdResult =
+                container.executeJob(
+                        "/iceberg/iceberg_snapshot_use_snapshot_id.conf",
+                        Collections.singletonList("snapshot_id=" + firstId));
+        assertEmittedRowIds(
+                container,
+                logsBeforeSnapshotJob,
+                useSnapshotIdResult,
+                range(0, ROWS_PER_SNAPSHOT),
+                "use_snapshot_id must return every f1 id 0..9 exactly once");
+
+        // start_snapshot_id (exclusive) + end_snapshot_id (inclusive): the appends of the second
+        // and third snapshots, i.e. f1 10..29.
+        String logsBeforeIncrementalJob = container.getServerLogs();
+        Container.ExecResult incrementalRangeResult =
+                container.executeJob(
+                        "/iceberg/iceberg_snapshot_incremental_range.conf",
+                        Arrays.asList("start_id=" + firstId, "end_id=" + thirdId));
+        assertEmittedRowIds(
+                container,
+                logsBeforeIncrementalJob,
+                incrementalRangeResult,
+                range(ROWS_PER_SNAPSHOT, 3 * ROWS_PER_SNAPSHOT),
+                "the incremental range must return every f1 id 10..29 exactly once");
+    }
+
+    /** The seeded {@code f1} ids of a contiguous row range, in ascending order. */
+    private static List<Long> range(long fromInclusive, long toExclusive) {
+        List<Long> ids = new ArrayList<>();
+        for (long id = fromInclusive; id < toExclusive; id++) {
+            ids.add(id);
+        }
+        return ids;
+    }
+
+    /**
+     * Asserts that the job emitted exactly the expected {@code f1} ids, each exactly once.
+     *
+     * <p>The rows are printed by the {@code Console} sink. Depending on the engine the lines land
+     * in the job output or in the container log, so both are checked. Only the container-log lines
+     * appended while this job ran are considered, because the wrappers return container-wide logs
+     * (the Flink wrapper concatenates the JobManager and TaskManager logs) and both jobs share the
+     * container; {@code logsBefore} was read before the submit. Comparing lists instead of sets
+     * keeps a duplicated id from replacing a missing one.
+     */
+    private static void assertEmittedRowIds(
+            TestContainer container,
+            String logsBefore,
+            Container.ExecResult result,
+            List<Long> expected,
+            String message) {
+        Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
+        List<Long> fromJobOutput = parseRowIds(result.getStdout() + result.getStderr());
+        List<Long> fromJobLogs =
+                parseRowIds(logsAppendedSince(logsBefore, container.getServerLogs()));
+        Assertions.assertTrue(
+                expected.equals(fromJobOutput) || expected.equals(fromJobLogs),
+                () ->
+                        message
+                                + ", but the job output returned "
+                                + fromJobOutput
+                                + " and this job's container-log lines returned "
+                                + fromJobLogs);
+    }
+
+    /**
+     * Returns the container-log tail appended after {@code logsBefore}, or an empty string when the
+     * earlier snapshot cannot be located in the current log.
+     *
+     * <p>The Flink wrapper concatenates the JobManager log, then the TaskManager log, so a
+     * JobManager line appended while the job runs is inserted before the previous TaskManager
+     * portion instead of at the end. The complete old snapshot is therefore not necessarily a
+     * prefix of the current log. The last lines of the snapshot are stable (the JobManager keeps
+     * appending after its own tail, while the TaskManager tail stays where it was), so they are
+     * used as an anchor and everything after the anchor is the content this job added. An empty
+     * result means the anchor was not found, and the assertion then relies on the job output
+     * instead of matching rows that this job did not print.
+     */
+    private static String logsAppendedSince(String logsBefore, String currentLogs) {
+        if (logsBefore == null || logsBefore.isEmpty()) {
+            return currentLogs;
+        }
+        String anchor = lastLines(logsBefore, LOG_ANCHOR_LINES);
+        int anchorStart = currentLogs.lastIndexOf(anchor);
+        if (anchorStart < 0) {
+            return "";
+        }
+        return currentLogs.substring(anchorStart + anchor.length());
+    }
+
+    /** Returns the last {@code lineCount} lines of {@code logs}, or the whole text when shorter. */
+    private static String lastLines(String logs, int lineCount) {
+        int start = logs.length();
+        for (int i = 0; i < lineCount; i++) {
+            start = logs.lastIndexOf('\n', start - 1);
+            if (start < 0) {
+                return logs;
+            }
+        }
+        return logs.substring(start + 1);
+    }
+
+    /**
+     * Collects and sorts the {@code f1} values printed by the {@code Console} sink.
+     *
+     * <p>The rows are printed in the configured source order, where the boolean {@code f2} precedes
+     * the {@code f1} id, so the id is the second field of the row text.
+     */
+    private static List<Long> parseRowIds(String output) {
+        List<Long> ids = new ArrayList<>();
+        for (String line : output.split("\\R")) {
+            int marker = line.indexOf(ROW_MARKER);
+            if (marker < 0) {
+                continue;
+            }
+            String row = line.substring(marker + ROW_MARKER.length());
+            String[] fields = row.split(", ");
+            Assertions.assertTrue(fields.length > 1, "unexpected Console row layout: " + row);
+            ids.add(Long.parseLong(fields[1]));
+        }
+        Collections.sort(ids);
+        return ids;
+    }
+
     private void initializeIcebergTable() {
 
         Map<String, Object> configs = new HashMap<>();
@@ -232,30 +395,44 @@ public class IcebergSourceIT extends TestSuiteBase implements TestResource {
         Table table = CATALOG.loadTable(TABLE);
         FileAppenderFactory appenderFactory = new GenericAppenderFactory(SCHEMA);
         List<Record> records = new ArrayList<>();
-        for (int i = 0; i < 100; i++) {
+        APPEND_SNAPSHOT_IDS.clear();
+        for (int i = 0; i < ROWS_PER_SNAPSHOT * SNAPSHOT_COUNT; i++) {
             records.add(record.copy("f1", Long.valueOf(i)));
-            if (i % 10 == 0) {
-                String externalFilePath =
-                        String.format(CATALOG_DIR + "external_file/datafile_%s.avro", i);
-                FileAppender<Record> fileAppender =
-                        appenderFactory.newAppender(
-                                Files.localOutput(externalFilePath),
-                                FileFormat.fromFileName(externalFilePath));
-                try (FileAppender<Record> fileAppenderCloseable = fileAppender) {
-                    fileAppenderCloseable.addAll(records);
-                    records.clear();
-                } catch (IOException e) {
-                    throw new RuntimeException(e);
-                }
-                DataFile datafile =
-                        DataFiles.builder(PartitionSpec.unpartitioned())
-                                .withInputFile(
-                                        HadoopInputFile.fromLocation(
-                                                externalFilePath, new Configuration()))
-                                .withMetrics(fileAppender.metrics())
-                                .build();
-                table.newAppend().appendFile(datafile).commit();
+            if (records.size() == ROWS_PER_SNAPSHOT) {
+                appendSnapshot(table, appenderFactory, records, i + 1 - ROWS_PER_SNAPSHOT);
+                records.clear();
             }
         }
+        Assertions.assertEquals(
+                SNAPSHOT_COUNT,
+                APPEND_SNAPSHOT_IDS.size(),
+                "expected one append snapshot per seeded batch");
+    }
+
+    /** Appends one data file and records the snapshot id returned by the real commit. */
+    private void appendSnapshot(
+            Table table,
+            FileAppenderFactory appenderFactory,
+            List<Record> records,
+            int firstRowId) {
+        String externalFilePath =
+                String.format(CATALOG_DIR + "external_file/datafile_%s.avro", firstRowId);
+        FileAppender<Record> fileAppender =
+                appenderFactory.newAppender(
+                        Files.localOutput(externalFilePath),
+                        FileFormat.fromFileName(externalFilePath));
+        try (FileAppender<Record> fileAppenderCloseable = fileAppender) {
+            fileAppenderCloseable.addAll(records);
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+        DataFile datafile =
+                DataFiles.builder(PartitionSpec.unpartitioned())
+                        .withInputFile(
+                                HadoopInputFile.fromLocation(externalFilePath, new Configuration()))
+                        .withMetrics(fileAppender.metrics())
+                        .build();
+        table.newAppend().appendFile(datafile).commit();
+        APPEND_SNAPSHOT_IDS.add(table.currentSnapshot().snapshotId());
     }
 }
