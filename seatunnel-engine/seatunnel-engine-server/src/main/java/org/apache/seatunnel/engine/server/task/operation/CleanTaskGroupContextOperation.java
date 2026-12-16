@@ -31,6 +31,11 @@ public class CleanTaskGroupContextOperation extends TracingOperation
         implements IdentifiedDataSerializable {
 
     private TaskGroupLocation taskGroupLocation;
+    private String jobRunId;
+    private int attemptSeq;
+    private long executionId;
+    private boolean canFreeClaim;
+    private transient Object response;
 
     public CleanTaskGroupContextOperation() {}
 
@@ -38,12 +43,40 @@ public class CleanTaskGroupContextOperation extends TracingOperation
         this.taskGroupLocation = taskGroupLocation;
     }
 
+    public CleanTaskGroupContextOperation(
+            TaskGroupLocation taskGroupLocation,
+            String jobRunId,
+            int attemptSeq,
+            long executionId,
+            boolean canFreeClaim) {
+        this.taskGroupLocation = taskGroupLocation;
+        this.jobRunId = jobRunId;
+        this.attemptSeq = attemptSeq;
+        this.executionId = executionId;
+        this.canFreeClaim = canFreeClaim;
+    }
+
     @Override
     public void runInternal() {
-
-        // remove TaskGroupContext for TaskExecutionService
         SeaTunnelServer service = getService();
-        service.getTaskExecutionService().notifyCleanTaskGroupContext(taskGroupLocation);
+        if (jobRunId != null && attemptSeq > 0) {
+            this.response =
+                    service.getTaskExecutionService()
+                            .notifyCleanTaskGroupExecution(
+                                    taskGroupLocation,
+                                    jobRunId,
+                                    attemptSeq,
+                                    executionId,
+                                    canFreeClaim);
+        } else {
+            service.getTaskExecutionService().notifyCleanTaskGroupContext(taskGroupLocation);
+            this.response = Boolean.TRUE;
+        }
+    }
+
+    @Override
+    public Object getResponse() {
+        return response;
     }
 
     @Override
@@ -60,11 +93,25 @@ public class CleanTaskGroupContextOperation extends TracingOperation
     protected void writeInternal(ObjectDataOutput out) throws IOException {
         super.writeInternal(out);
         out.writeObject(taskGroupLocation);
+        boolean hasIdentity = jobRunId != null && attemptSeq > 0;
+        out.writeBoolean(hasIdentity);
+        if (hasIdentity) {
+            out.writeString(jobRunId);
+            out.writeInt(attemptSeq);
+            out.writeLong(executionId);
+            out.writeBoolean(canFreeClaim);
+        }
     }
 
     @Override
     protected void readInternal(ObjectDataInput in) throws IOException {
         super.readInternal(in);
         taskGroupLocation = in.readObject();
+        if (in.readBoolean()) {
+            jobRunId = in.readString();
+            attemptSeq = in.readInt();
+            executionId = in.readLong();
+            canFreeClaim = in.readBoolean();
+        }
     }
 }

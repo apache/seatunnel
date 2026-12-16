@@ -80,6 +80,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
 
@@ -146,6 +148,10 @@ public abstract class SeaTunnelTask extends AbstractTask {
     private SeaTunnelMetricsContext metricsContext;
 
     private transient boolean observabilityEnabled;
+
+    private transient volatile AtomicBoolean closeEntered;
+
+    private transient volatile AtomicReference<String> closeFailureDetail;
 
     public SeaTunnelTask(
             long jobID,
@@ -473,27 +479,90 @@ public abstract class SeaTunnelTask extends AbstractTask {
      * @throws IOException if the parent {@link AbstractTask#close()} or any lifecycle close fails
      */
     @Override
+    public boolean hasEnteredClose() {
+        AtomicBoolean entered = closeEntered;
+        return entered != null && entered.get();
+    }
+
+    @Override
+    public String getCloseFailureDetail() {
+        AtomicReference<String> detail = closeFailureDetail;
+        return detail == null ? null : detail.get();
+    }
+
+    private AtomicBoolean ensureCloseEnteredFlag() {
+        if (closeEntered == null) {
+            synchronized (this) {
+                if (closeEntered == null) {
+                    closeEntered = new AtomicBoolean(false);
+                }
+            }
+        }
+        return closeEntered;
+    }
+
+    private AtomicReference<String> ensureCloseFailureDetailRef() {
+        if (closeFailureDetail == null) {
+            synchronized (this) {
+                if (closeFailureDetail == null) {
+                    closeFailureDetail = new AtomicReference<>();
+                }
+            }
+        }
+        return closeFailureDetail;
+    }
+
+    @Override
     public void close() throws IOException {
+        if (!ensureCloseEnteredFlag().compareAndSet(false, true)) {
+            return;
+        }
+        AtomicReference<String> failureRef = ensureCloseFailureDetailRef();
         IOException[] closeException = {null};
+        AtomicReference<RuntimeException> runtimeError = new AtomicReference<>();
         try {
             super.close();
         } catch (IOException e) {
+            failureRef.compareAndSet(null, "super_close_failed:" + e.getClass().getSimpleName());
             closeException[0] = e;
+        } catch (RuntimeException e) {
+            failureRef.compareAndSet(null, "super_close_failed:" + e.getClass().getSimpleName());
+            throw e;
         }
-        MDCTracer.tracing(allCycles.stream())
-                .forEach(
-                        flowLifeCycle -> {
-                            try {
-                                flowLifeCycle.close();
-                            } catch (IOException e) {
-                                log.error("Close FlowLifeCycle error.", e);
-                                if (closeException[0] == null) {
-                                    closeException[0] = e;
-                                } else {
-                                    closeException[0].addSuppressed(e);
+        if (allCycles != null) {
+            MDCTracer.tracing(allCycles.stream())
+                    .forEach(
+                            flowLifeCycle -> {
+                                try {
+                                    flowLifeCycle.close();
+                                } catch (IOException e) {
+                                    failureRef.compareAndSet(
+                                            null,
+                                            "lifecycle_close_failed:"
+                                                    + flowLifeCycle.getClass().getSimpleName()
+                                                    + ":"
+                                                    + e.getClass().getSimpleName());
+                                    log.error("Close FlowLifeCycle error.", e);
+                                    if (closeException[0] == null) {
+                                        closeException[0] = e;
+                                    } else {
+                                        closeException[0].addSuppressed(e);
+                                    }
+                                } catch (RuntimeException e) {
+                                    failureRef.compareAndSet(
+                                            null,
+                                            "lifecycle_close_failed:"
+                                                    + flowLifeCycle.getClass().getSimpleName()
+                                                    + ":"
+                                                    + e.getClass().getSimpleName());
+                                    runtimeError.compareAndSet(null, e);
+                                    log.error("Close FlowLifeCycle runtime error.", e);
                                 }
-                            }
-                        });
+                            });
+        }
+        if (runtimeError.get() != null) {
+            throw runtimeError.get();
+        }
         if (closeException[0] != null) {
             throw closeException[0];
         }

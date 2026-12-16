@@ -36,6 +36,7 @@ import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.PendingJobInfo;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.telemetry.log.operation.CleanLogOperation;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
@@ -43,13 +44,18 @@ import com.hazelcast.cluster.Address;
 import com.hazelcast.core.EntryEvent;
 import com.hazelcast.core.HazelcastInstanceNotActiveException;
 import com.hazelcast.logging.ILogger;
+import com.hazelcast.map.EntryProcessor;
 import com.hazelcast.map.IMap;
 import com.hazelcast.map.listener.EntryExpiredListener;
+import com.hazelcast.nio.ObjectDataInput;
+import com.hazelcast.nio.ObjectDataOutput;
+import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 import com.hazelcast.spi.impl.NodeEngine;
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.Getter;
 
+import java.io.IOException;
 import java.io.Serializable;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
@@ -373,10 +379,166 @@ public class JobHistoryService implements AutoCloseable {
         finishedJobStateImap.put(jobState.jobId, jobState, finishedJobExpireTime, TimeUnit.MINUTES);
     }
 
+    private static final String JOB_METRICS_OWNER_KEY_PREFIX = "job-history-owner:";
+
     public void storeFinishedPipelineMetrics(long jobId, JobMetrics metrics) {
-        finishedJobMetricsImap.computeIfAbsent(jobId, key -> JobMetrics.of(new HashMap<>()));
-        JobMetrics newMetrics = finishedJobMetricsImap.get(jobId).merge(metrics);
-        finishedJobMetricsImap.put(jobId, newMetrics, finishedJobExpireTime, TimeUnit.MINUTES);
+        if (metrics == null) {
+            return;
+        }
+        finishedJobMetricsImap.executeOnKey(
+                jobId, new MetricsHistoryEntryProcessor(metrics, false));
+        finishedJobMetricsImap.setTtl(jobId, finishedJobExpireTime, TimeUnit.MINUTES);
+    }
+
+    /**
+     * Records the authoritative latest run ownership for {@code jobId} so delayed writes from an
+     * older run (for example before savepoint re-submission) cannot overwrite the newer run's
+     * metrics projection.
+     *
+     * @param jobId SeaTunnel job identifier
+     * @param jobRunId active run identifier
+     * @param runEpochMs monotonic submission timestamp
+     */
+    public void registerActiveRunOwner(long jobId, String jobRunId, long runEpochMs) {
+        if (jobRunId == null || nodeEngine == null || nodeEngine.getHazelcastInstance() == null) {
+            return;
+        }
+        IMap<Object, Object> ownerMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_METRICS_GROUP_STATE);
+        if (ownerMap == null) {
+            return;
+        }
+        String ownerKey = JOB_METRICS_OWNER_KEY_PREFIX + jobId;
+        finishedJobMetricsImap.lock(jobId);
+        try {
+            Object existingObj = ownerMap.get(ownerKey);
+            if (existingObj instanceof String) {
+                long existingEpoch = parseOwnerEpoch((String) existingObj);
+                if (runEpochMs < existingEpoch) {
+                    return;
+                }
+            }
+            ownerMap.put(ownerKey, runEpochMs + ":" + jobRunId);
+        } finally {
+            finishedJobMetricsImap.unlock(jobId);
+        }
+    }
+
+    /**
+     * Atomically projects a job-wide committed {@link JobMetrics} snapshot (or per-pipeline merge
+     * when {@code replaceAll == false}) into {@code finishedJobMetricsImap}, rejecting stale runs
+     * that have been superseded by a newer run sharing the same {@code jobId}.
+     *
+     * @param jobId SeaTunnel job identifier
+     * @param jobRunId owning run identifier
+     * @param runEpochMs submission epoch of {@code jobRunId}
+     * @param metrics metrics snapshot to store
+     * @param replaceAll {@code true} when projecting a complete job-committed snapshot
+     * @return {@code true} if written, {@code false} if rejected as stale run
+     */
+    public boolean storeRunMetricsIfLatest(
+            long jobId, String jobRunId, long runEpochMs, JobMetrics metrics, boolean replaceAll) {
+        if (metrics == null) {
+            return false;
+        }
+        if (jobRunId == null || nodeEngine == null || nodeEngine.getHazelcastInstance() == null) {
+            storeFinishedPipelineMetrics(jobId, metrics);
+            return true;
+        }
+        IMap<Object, Object> ownerMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_METRICS_GROUP_STATE);
+        String ownerKey = JOB_METRICS_OWNER_KEY_PREFIX + jobId;
+        finishedJobMetricsImap.lock(jobId);
+        try {
+            if (ownerMap != null) {
+                Object existingObj = ownerMap.get(ownerKey);
+                if (existingObj instanceof String) {
+                    String existing = (String) existingObj;
+                    String existingRunId = parseOwnerRunId(existing);
+                    if (existingRunId != null && !jobRunId.equals(existingRunId)) {
+                        return false;
+                    }
+                    if (existingRunId == null) {
+                        ownerMap.put(ownerKey, runEpochMs + ":" + jobRunId);
+                    }
+                } else {
+                    ownerMap.put(ownerKey, runEpochMs + ":" + jobRunId);
+                }
+            }
+            finishedJobMetricsImap.executeOnKey(
+                    jobId, new MetricsHistoryEntryProcessor(metrics, replaceAll));
+            finishedJobMetricsImap.setTtl(jobId, finishedJobExpireTime, TimeUnit.MINUTES);
+            return true;
+        } finally {
+            finishedJobMetricsImap.unlock(jobId);
+        }
+    }
+
+    private static long parseOwnerEpoch(String encoded) {
+        int idx = encoded.indexOf(':');
+        if (idx <= 0) {
+            return 0L;
+        }
+        try {
+            return Long.parseLong(encoded.substring(0, idx));
+        } catch (NumberFormatException ignored) {
+            return 0L;
+        }
+    }
+
+    private static String parseOwnerRunId(String encoded) {
+        int idx = encoded.indexOf(':');
+        return idx > 0 && idx + 1 < encoded.length() ? encoded.substring(idx + 1) : null;
+    }
+
+    /** Partition-atomic updater for {@code finishedJobMetricsImap} preventing lost merges. */
+    public static final class MetricsHistoryEntryProcessor
+            implements EntryProcessor<Long, JobMetrics, Boolean>, IdentifiedDataSerializable {
+
+        private JobMetrics incoming;
+        private boolean replaceAll;
+
+        public MetricsHistoryEntryProcessor() {}
+
+        public MetricsHistoryEntryProcessor(JobMetrics incoming, boolean replaceAll) {
+            this.incoming = incoming;
+            this.replaceAll = replaceAll;
+        }
+
+        @Override
+        public Boolean process(Map.Entry<Long, JobMetrics> entry) {
+            if (incoming == null) {
+                return Boolean.FALSE;
+            }
+            if (replaceAll || entry.getValue() == null) {
+                entry.setValue(incoming);
+            } else {
+                entry.setValue(entry.getValue().merge(incoming));
+            }
+            return Boolean.TRUE;
+        }
+
+        @Override
+        public int getFactoryId() {
+            return TaskDataSerializerHook.FACTORY_ID;
+        }
+
+        @Override
+        public int getClassId() {
+            return TaskDataSerializerHook.JOB_HISTORY_METRICS_UPDATE_PROCESSOR;
+        }
+
+        @Override
+        public void writeData(ObjectDataOutput out) throws IOException {
+            out.writeObject(incoming);
+            out.writeBoolean(replaceAll);
+        }
+
+        @Override
+        public void readData(ObjectDataInput in) throws IOException {
+            this.incoming = in.readObject();
+            this.replaceAll = in.readBoolean();
+        }
     }
 
     private JobState toJobStateMapper(JobMaster jobMaster, boolean simple) {

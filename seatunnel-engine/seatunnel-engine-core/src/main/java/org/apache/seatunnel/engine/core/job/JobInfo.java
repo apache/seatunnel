@@ -35,7 +35,25 @@ public class JobInfo implements IdentifiedDataSerializable {
 
     private com.hazelcast.internal.serialization.Data jobImmutableInformation;
 
+    /**
+     * Unique execution-run identifier isolating concurrent or sequential runs sharing the same
+     * jobId (for example savepoint recovery or re-submission).
+     */
+    private String jobRunId;
+
     public JobInfo() {}
+
+    /**
+     * Creates a job info record without an explicit run identifier.
+     *
+     * @param initializationTimestamp job initialization timestamp in milliseconds
+     * @param jobImmutableInformation serialized immutable job metadata
+     */
+    public JobInfo(
+            Long initializationTimestamp,
+            com.hazelcast.internal.serialization.Data jobImmutableInformation) {
+        this(initializationTimestamp, jobImmutableInformation, null);
+    }
 
     @Override
     public int getFactoryId() {
@@ -51,11 +69,13 @@ public class JobInfo implements IdentifiedDataSerializable {
     public void writeData(ObjectDataOutput out) throws IOException {
         out.writeLong(initializationTimestamp);
         IOUtil.writeData(out, jobImmutableInformation);
+        out.writeString(jobRunId);
     }
 
     @Override
     public void readData(ObjectDataInput in) throws IOException {
         initializationTimestamp = in.readLong();
         jobImmutableInformation = IOUtil.readData(in);
+        jobRunId = in.readString();
     }
 }
