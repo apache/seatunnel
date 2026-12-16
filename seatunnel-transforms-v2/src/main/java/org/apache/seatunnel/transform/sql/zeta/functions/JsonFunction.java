@@ -18,10 +18,13 @@
 package org.apache.seatunnel.transform.sql.zeta.functions;
 
 import org.apache.seatunnel.shade.com.fasterxml.jackson.core.JsonProcessingException;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.DeserializationFeature;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.cfg.JsonNodeFeature;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.json.JsonMapper;
 
 import org.apache.seatunnel.common.exception.CommonError;
-import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.transform.sql.zeta.ZetaSQLFunction;
 
 import java.util.List;
@@ -51,7 +54,8 @@ import java.util.List;
  *   <li>path does not match / indexes out of bounds &rarr; {@code null}
  *   <li>a JSON {@code null} value &rarr; {@code null}
  *   <li>a string value &rarr; the unquoted string content
- *   <li>a number or boolean &rarr; the value rendered as text
+ *   <li>a number or boolean &rarr; the value rendered as text; a decimal number keeps all of its
+ *       digits and its scale, in plain notation
  *   <li>an object or array &rarr; the raw (compact) JSON text of that node
  * </ul>
  *
@@ -60,6 +64,17 @@ import java.util.List;
  * JSONPath engine.
  */
 public class JsonFunction {
+
+    /**
+     * Reads decimal numbers as {@link java.math.BigDecimal} with their scale kept. Reading them as
+     * {@code double} keeps only about 17 significant digits, so {@code 12345678901234567.89} came
+     * back as {@code 1.2345678901234568E16}.
+     */
+    private static final ObjectMapper DECIMAL_PRESERVING_MAPPER =
+            JsonMapper.builder()
+                    .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+                    .disable(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES)
+                    .build();
 
     private JsonFunction() {}
 
@@ -90,7 +105,7 @@ public class JsonFunction {
         }
         JsonNode node;
         try {
-            node = JsonUtils.stringToJsonNode(json);
+            node = DECIMAL_PRESERVING_MAPPER.readTree(json);
         } catch (JsonProcessingException e) {
             // Return null on invalid JSON rather than raising.
             return null;
@@ -189,8 +204,9 @@ public class JsonFunction {
             case OBJECT:
             case ARRAY:
                 return node.toString();
-            case STRING:
             case NUMBER:
+                return node.isBigDecimal() ? node.decimalValue().toPlainString() : node.asText();
+            case STRING:
             case BOOLEAN:
                 return node.asText();
             default:
