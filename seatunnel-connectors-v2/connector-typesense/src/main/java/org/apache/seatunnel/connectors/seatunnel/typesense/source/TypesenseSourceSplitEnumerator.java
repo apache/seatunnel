@@ -32,6 +32,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -46,6 +47,8 @@ public class TypesenseSourceSplitEnumerator
     private final ReadonlyConfig config;
 
     private final Map<Integer, List<TypesenseSourceSplit>> pendingSplit;
+
+    private final Set<Integer> assignedReaders = new HashSet<>();
 
     private int assignCount;
 
@@ -73,7 +76,7 @@ public class TypesenseSourceSplitEnumerator
                     .getPendingSplit()
                     .forEach(
                             (reader, splits) -> {
-                                int owner = reader % parallelism;
+                                int owner = getSplitOwner(reader, parallelism);
                                 pendingSplit
                                         .computeIfAbsent(owner, ignored -> new ArrayList<>())
                                         .addAll(copySplits(splits));
@@ -96,12 +99,12 @@ public class TypesenseSourceSplitEnumerator
         // Zeta also holds the context monitor when dispatching checkpoint barriers.
         synchronized (context) {
             readers = context.registeredReaders();
-            restoringPendingSplits = false;
             if (shouldEnumerate) {
                 addPendingSplit(getTypesenseSplit());
                 shouldEnumerate = false;
             }
             readers.forEach(this::assignSplit);
+            restoringPendingSplits = false;
         }
         readers.forEach(context::signalNoMoreSplits);
     }
@@ -125,7 +128,7 @@ public class TypesenseSourceSplitEnumerator
         if (splits != null && !splits.isEmpty()) {
             try {
                 context.assignSplit(reader, splits);
-            } catch (RuntimeException failure) {
+            } catch (Exception failure) {
                 log.error(
                         "Failed to assign Typesense splits {} to reader {}",
                         splitIds(splits),
@@ -134,6 +137,7 @@ public class TypesenseSourceSplitEnumerator
                 throw failure;
             }
             pendingSplit.remove(reader);
+            assignedReaders.add(reader);
         }
     }
 
@@ -169,22 +173,22 @@ public class TypesenseSourceSplitEnumerator
             return;
         }
         synchronized (context) {
-            // A returned split already represents the only collection this source enumerates.
-            shouldEnumerate = false;
-            // Reader barriers are asynchronous. Prefer the reader's offset if both sides
-            // checkpointed the same split during a handoff.
+            int owner = getSplitOwner(subtaskId, context.currentParallelism());
             Set<String> returnedIds = splitIds(splits);
+            // Prefer the reader's offset if both checkpoint snapshots contain the split.
+            shouldEnumerate = false;
             pendingSplit
                     .values()
                     .forEach(list -> list.removeIf(split -> returnedIds.contains(split.splitId())));
             pendingSplit.values().removeIf(List::isEmpty);
-            pendingSplit.computeIfAbsent(subtaskId, ignored -> new ArrayList<>()).addAll(splits);
-            if (context.registeredReaders().contains(subtaskId)) {
-                assignSplit(subtaskId);
+            pendingSplit.computeIfAbsent(owner, ignored -> new ArrayList<>()).addAll(splits);
+            // Zeta may still map the subtask to the failed worker until its replacement registers.
+            if (context.registeredReaders().contains(owner) && !assignedReaders.contains(owner)) {
+                assignSplit(owner);
             } else {
-                log.warn(
-                        "Reader {} is not registered. Pending splits {} are not assigned.",
-                        subtaskId,
+                log.debug(
+                        "Waiting for reader {} to register for Typesense splits {}",
+                        owner,
                         returnedIds);
             }
         }
@@ -208,6 +212,7 @@ public class TypesenseSourceSplitEnumerator
     public void registerReader(int subtaskId) {
         log.debug("Register reader {} to TypesenseSourceSplitEnumerator.", subtaskId);
         synchronized (context) {
+            assignedReaders.remove(subtaskId);
             // A reader may register before returning its own copy of a checkpointed split.
             // Let run() assign restored work once the startup callbacks have been processed.
             if (!restoringPendingSplits) {

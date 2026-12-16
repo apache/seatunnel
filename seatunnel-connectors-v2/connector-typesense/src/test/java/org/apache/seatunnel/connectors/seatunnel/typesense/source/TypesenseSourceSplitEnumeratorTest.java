@@ -25,7 +25,11 @@ import org.apache.seatunnel.api.event.EventListener;
 import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
+import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
+import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.connectors.seatunnel.typesense.dto.SourceCollectionInfo;
+import org.apache.seatunnel.connectors.seatunnel.typesense.exception.TypesenseConnectorException;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -165,6 +169,103 @@ class TypesenseSourceSplitEnumeratorTest {
         assertSplits(List.of(split), context.getAssignedSplits(0));
         Assertions.assertEquals(0, restored.currentUnassignedSplitSize());
         Assertions.assertEquals(List.of(0), context.completedReaders);
+    }
+
+    @Test
+    void returnedSplitShouldKeepReaderProgressAfterScaleDown() throws Exception {
+        Set<Integer> readers = new HashSet<>();
+        TestingEnumeratorContext context = new TestingEnumeratorContext(1, readers);
+        TypesenseSourceState state =
+                new TypesenseSourceState(false, Map.of(1, List.of(newSplit("books"))));
+        TypesenseSourceSplitEnumerator restored =
+                new TypesenseSourceSplitEnumerator(context, state, null);
+        TypesenseSourceSplit returned = newSplit("books");
+        returned.getSourceCollectionInfo().setOffset(10);
+
+        restored.addSplitsBack(List.of(returned), 1);
+        readers.add(0);
+        restored.registerReader(0);
+        restored.run();
+
+        Assertions.assertEquals(List.of(returned), context.getAssignedSplits(0));
+        Assertions.assertEquals(0, restored.currentUnassignedSplitSize());
+        Assertions.assertEquals(List.of(0), context.completedReaders);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void lateReturnShouldOnlyBeAcceptedByAReplacementReader(boolean replaceReader)
+            throws Exception {
+        TestingEnumeratorContext context = new TestingEnumeratorContext(1, Set.of(0));
+        TypesenseSourceState state =
+                new TypesenseSourceState(false, Map.of(0, List.of(newSplit("books"))));
+        TypesenseSourceSplitEnumerator restored =
+                new TypesenseSourceSplitEnumerator(context, state, null);
+        context.reader = newReader();
+        restored.registerReader(0);
+        restored.run();
+
+        TypesenseSourceSplit returned = newSplit("books");
+        returned.getSourceCollectionInfo().setOffset(10);
+        if (replaceReader) {
+            context.reader = newReader();
+        }
+        restored.registerReader(0);
+        if (replaceReader) {
+            restored.addSplitsBack(List.of(returned), 0);
+            Assertions.assertEquals(List.of(returned), context.reader.snapshotState(2L));
+            Assertions.assertEquals(0, restored.currentUnassignedSplitSize());
+        } else {
+            Assertions.assertThrows(
+                    TypesenseConnectorException.class,
+                    () -> restored.addSplitsBack(List.of(returned), 0));
+            Assertions.assertEquals(1, context.reader.snapshotState(2L).size());
+            Assertions.assertEquals(1, restored.currentUnassignedSplitSize());
+        }
+        Assertions.assertEquals(List.of(0), context.completedReaders);
+    }
+
+    @Test
+    void restoredSplitShouldWaitForReplacementWhenOldReaderIsStillRegistered() throws Exception {
+        TestingEnumeratorContext context = new TestingEnumeratorContext(1, Set.of(0));
+        TypesenseSourceSplitEnumerator enumerator =
+                new TypesenseSourceSplitEnumerator(context, booksConfig());
+        context.reader = newReader();
+        enumerator.registerReader(0);
+        enumerator.run();
+
+        // Zeta restores the replacement's splits before updating the registered worker address.
+        TypesenseSourceSplit returned = newSplit("books");
+        enumerator.addSplitsBack(List.of(returned), 0);
+        Assertions.assertEquals(1, context.getAssignedSplits(0).size());
+        Assertions.assertEquals(1, enumerator.currentUnassignedSplitSize());
+
+        context.reader = newReader();
+        enumerator.registerReader(0);
+        Assertions.assertEquals(List.of(returned), context.reader.snapshotState(2L));
+        Assertions.assertEquals(0, enumerator.currentUnassignedSplitSize());
+    }
+
+    @Test
+    void rejectedBatchShouldNotMarkOtherSplitsAsDelivered() throws Exception {
+        TypesenseSourceReader reader = newReader();
+        TypesenseSourceSplit first = newSplit("first");
+        TypesenseSourceSplit second = newSplit("second");
+        reader.addSplits(List.of(first));
+
+        Assertions.assertThrows(
+                TypesenseConnectorException.class, () -> reader.addSplits(List.of(second, first)));
+        Assertions.assertEquals(List.of(first), reader.snapshotState(1L));
+        reader.addSplits(List.of(second));
+        Assertions.assertEquals(List.of(first, second), reader.snapshotState(2L));
+    }
+
+    private static TypesenseSourceReader newReader() {
+        return new TypesenseSourceReader(
+                null,
+                booksConfig(),
+                new SeaTunnelRowType(
+                        new String[] {"id"}, new SeaTunnelDataType<?>[] {BasicType.STRING_TYPE}));
     }
 
     @Test
@@ -397,6 +498,7 @@ class TypesenseSourceSplitEnumeratorTest {
         private final Map<Integer, List<TypesenseSourceSplit>> assignedSplitsByReader =
                 new HashMap<>();
         private final List<Integer> completedReaders = new ArrayList<>();
+        private TypesenseSourceReader reader;
         private int failingReader = -1;
         private RuntimeException assignmentFailure;
         private final MetricsContext metricsContext = new AbstractMetricsContext() {};
@@ -434,6 +536,9 @@ class TypesenseSourceSplitEnumeratorTest {
             if (subtaskId == failingReader && !splits.isEmpty()) {
                 failingReader = -1;
                 throw assignmentFailure;
+            }
+            if (reader != null) {
+                reader.addSplits(splits);
             }
             assignedSplitsByReader
                     .computeIfAbsent(subtaskId, ignored -> new ArrayList<>())

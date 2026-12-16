@@ -260,6 +260,7 @@ public class TypesenseIT extends TestSuiteBase implements TestResource {
 
         Map<String, Object> config = connectionConfig();
         config.put(TypesenseBaseOptions.COLLECTION.key(), sourceCollection);
+        config.put("query", "q=*&sort_by=num:asc");
         config.put(
                 "schema",
                 Collections.singletonMap("fields", Collections.singletonMap("id", "string")));
@@ -287,6 +288,17 @@ public class TypesenseIT extends TestSuiteBase implements TestResource {
         Serializer<TypesenseSourceState> serializer = source.getEnumeratorStateSerializer();
         TypesenseSourceState restoredState =
                 serializer.deserialize(serializer.serialize(checkpoint));
+        assertRestoredRows(source, restoredState, false, Arrays.asList("a", "b"));
+        assertRestoredRows(source, restoredState, true, Collections.singletonList("b"));
+    }
+
+    @SuppressWarnings("unchecked")
+    private void assertRestoredRows(
+            TypesenseSource source,
+            TypesenseSourceState restoredState,
+            boolean returnReaderSplit,
+            List<String> expectedIds)
+            throws Exception {
         SourceSplitEnumerator.Context<TypesenseSourceSplit> restoredContext =
                 mock(SourceSplitEnumerator.Context.class);
         when(restoredContext.currentParallelism()).thenReturn(1);
@@ -298,6 +310,14 @@ public class TypesenseIT extends TestSuiteBase implements TestResource {
                         source.restoreEnumerator(restoredContext, restoredState)) {
             reader.open();
             restored.open();
+            if (returnReaderSplit) {
+                TypesenseSourceSplit pending = restoredState.getPendingSplit().get(0).get(0);
+                TypesenseSourceSplit returned =
+                        source.getSplitSerializer()
+                                .deserialize(source.getSplitSerializer().serialize(pending));
+                returned.getSourceCollectionInfo().setOffset(1);
+                restored.addSplitsBack(Collections.singletonList(returned), 1);
+            }
             restored.registerReader(0);
             restored.run();
             ArgumentCaptor<List<TypesenseSourceSplit>> splits = ArgumentCaptor.forClass(List.class);
@@ -312,9 +332,9 @@ public class TypesenseIT extends TestSuiteBase implements TestResource {
             reader.pollNext(output);
             verify(readerContext).signalNoMoreElement();
             ArgumentCaptor<SeaTunnelRow> rows = ArgumentCaptor.forClass(SeaTunnelRow.class);
-            verify(output, times(2)).collect(rows.capture());
+            verify(output, times(expectedIds.size())).collect(rows.capture());
             Assertions.assertEquals(
-                    Arrays.asList("a", "b"),
+                    expectedIds,
                     rows.getAllValues().stream()
                             .map(row -> row.getField(0).toString())
                             .sorted()
