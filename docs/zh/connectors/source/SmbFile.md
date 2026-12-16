@@ -84,6 +84,7 @@ import ChangeLog from '../changelog/connector-file-smb.md';
 | domain                     | String  | 否   | (空)                          | SMB 认证域名（如 WORKGROUP）                                                              |
 | share                      | String  | 是   | -                             | 要连接的 SMB 共享名称                                                                     |
 | path                       | String  | 是   | -                             | 共享内的源文件路径                                                                        |
+| tables_configs             | List    | 否   | -                             | 用于定义多表任务，与 `path` 互斥。其他源端选项也可以在每一项内部按表设置。                                                                                    |
 | file_format_type           | String  | 是   | -                             | 支持的文件类型：`text` `csv` `parquet` `orc` `json` `excel` `xml` `binary` `markdown` `pdf` |
 | file_filter_pattern        | String  | 否   | -                             | 文件过滤模式，用于过滤文件                                                                 |
 | delimiter/field_delimiter  | String  | 否   | text 为 \001，csv 为 ','        | 字段分隔符，用于告诉连接器在读取文本文件时如何分割字段                                         |
