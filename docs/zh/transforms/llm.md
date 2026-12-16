@@ -20,10 +20,17 @@ LLM 转换插件利用大型语言模型（LLM）的能力处理数据，将输�
 | api_key                    | string | 条件必填（OPENAI、DOUBAO、MICROSOFT 时必填） |             |
 | api_path               | string | no       |             |
 | process_batch_size     | int    | no       | 100         |
-| custom_config          | map    | no       |             |
+| custom_config          | map    | 条件必填（CUSTOM 时必填） |             |
 | custom_response_parse  | string | no       |             |
 | custom_request_headers | map    | no       |             |
 | custom_request_body    | map    | no       |             |
+| table_transform        | array  | no       |             |
+| table_match_regex      | string | no       | `.*`        |
+| rule_match_mode        | enum   | no       | FIRST_MATCH |
+
+> 注意：`process_batch_size` 仅为兼容保留并被 LLM 转换工厂接受，默认值为 `100`，但当前 LLM 转换并未使用该配置：每行数据都会以单条请求发送给模型，调整该值不会改变批处理行为。
+
+> 注意：多表处理方面，该转换同样支持 `table_transform`、`table_match_regex` 和 `rule_match_mode`，参见[多表转换](transform-multi-table.md)。
 
 ### model_provider
 

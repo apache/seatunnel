@@ -52,6 +52,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -200,6 +201,9 @@ public class MysqlJdbcRowConverterTest {
             when(rs.getString(1)).thenReturn(expected);
             assertEquals(expected, converter.toInternal(rs, schema).getField(0));
         }
+        verify(rs, never()).getObject(1);
+        verify(rs, times(3)).getString(1);
+
         ResultSet starRocks = mock(ResultSet.class);
         when(starRocks.getObject(1)).thenReturn("legacy");
         when(starRocks.getString(1)).thenReturn("legacy");
