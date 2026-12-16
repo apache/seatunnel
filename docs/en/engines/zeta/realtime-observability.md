@@ -239,7 +239,7 @@ Queue length:
 Implementation points:
 
 - Producer side: `RecordEventProducer.onData(...)`
-- Consumer side: `RecordEventHandler.onEvent(...)`
+- Consumer side: `RecordEventHandler.onEvent(...)` keeps each forwarded record in the queue count until `collector.collect()` returns. If the consumer discards a row or signal during `prepareClose`, it decrements the count immediately. Checkpoint barriers still reach the collector.
 
 Statistics method:
 
