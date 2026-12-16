@@ -80,6 +80,12 @@ class JobDetailFormatterTest {
         assertEquals(
                 "Job 42 was not found in this cluster.",
                 JobDetailFormatter.format(42, "{\"err\":\"jobId : 42 not found\"}", CLOCK));
+        // The friendly rendering matches the job-not-found shape, not the exact server
+        // wording, so a reworded variant with extra detail still renders friendly.
+        assertEquals(
+                "Job 42 was not found in this cluster.",
+                JobDetailFormatter.format(
+                        42, "{\"err\":\"jobId : 42 (history) not found\"}", CLOCK));
         assertEquals(
                 "Job query failed: serialization failed",
                 JobDetailFormatter.format(42, "{\"err\":\"serialization failed\"}", CLOCK));

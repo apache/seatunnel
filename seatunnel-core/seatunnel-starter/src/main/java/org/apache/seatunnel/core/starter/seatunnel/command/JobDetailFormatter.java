@@ -49,7 +49,10 @@ final class JobDetailFormatter {
         }
         if (job != null && job.hasNonNull("err")) {
             String message = job.get("err").asText();
-            return message.equals("jobId : " + jobId + " not found")
+            // The server reports a missing job as "jobId : <id> not found". Match the shape
+            // instead of the exact wording so a server-side rewording cannot silently drop
+            // the friendly rendering; any other error keeps the full message.
+            return message.startsWith("jobId : ") && message.endsWith(" not found")
                     ? "Job " + jobId + " was not found in this cluster."
                     : "Job query failed: " + message;
         }

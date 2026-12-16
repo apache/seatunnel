@@ -168,7 +168,7 @@ sh bin/seatunnel.sh --master local --config $SEATUNNEL_HOME/config/v2.batch.conf
 
 在终端中，命令以英文分行显示作业名称、状态、本地时间，以及已有的流水线和任务组状态。作业失败时会显示返回的错误原因。集群查不到作业时，提示中会带上查询的作业 ID。
 
-例如，运行中的作业会显示 `Job Status: RUNNING`，已经完成的作业会显示 `Job Status: FINISHED` 和结束时间。使用自带的客户端日志配置时，查询日志写入标准错误。通过管道或重定向到文件时，命令保留原始 JSON，方便脚本解析，例如 `bin/seatunnel.sh -j 42 > job.json`。
+例如，运行中的作业会显示 `Job Status: RUNNING`，已经完成的作业会显示 `Job Status: FINISHED` 和结束时间。随发行版提供的 Bash 启动脚本会在标准输出为真实终端时把查询日志写入标准错误，并开启终端友好输出。其他启动入口需要在 JVM 启动前设置 `-Dseatunnel.logs.console_target=SYSTEM_ERR`（日志路由）和 `-Dseatunnel.cli.stdout.terminal=true`（友好视图）；原生 Windows 启动脚本 `seatunnel.cmd` 未设置这两个属性，仍会在标准输出上输出原始 JSON 和诊断信息。通过管道或重定向到文件时，命令保留原始 JSON，方便脚本解析，例如 `bin/seatunnel.sh -j 42 > job.json`。
 
 ## 获取正在运行的作业监控信息
 

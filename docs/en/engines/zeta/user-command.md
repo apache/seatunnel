@@ -167,7 +167,7 @@ Pipeline 1: RUNNING
   Task group 1: RUNNING
 ```
 
-With the bundled client logging configuration, job queries write logs to stderr. Pipes and file redirection preserve the original JSON response for scripts, for example `bin/seatunnel.sh -j 42 > job.json`.
+The supplied Bash launcher routes job-query logs to stderr and enables the terminal rendering when stdout is a real terminal. Other launchers must set `-Dseatunnel.logs.console_target=SYSTEM_ERR` for the log routing and `-Dseatunnel.cli.stdout.terminal=true` for the readable view; the native Windows launcher `seatunnel.cmd` sets neither, so it keeps the raw JSON with diagnostics on stdout. Pipes and file redirection preserve the original JSON response for scripts, for example `bin/seatunnel.sh -j 42 > job.json`.
 
 ## Getting The Monitoring Information Of Running Jobs
 
