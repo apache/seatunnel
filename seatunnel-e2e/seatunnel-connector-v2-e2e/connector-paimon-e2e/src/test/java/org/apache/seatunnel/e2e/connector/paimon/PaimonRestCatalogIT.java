@@ -19,6 +19,7 @@ package org.apache.seatunnel.e2e.connector.paimon;
 
 import org.apache.seatunnel.api.common.JobContext;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.sink.DefaultSinkWriterContext;
 import org.apache.seatunnel.api.sink.SaveModeHandler;
 import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
@@ -231,6 +232,8 @@ class PaimonRestCatalogIT {
             assertEquals(1, checkpoint.getAssignedSplits().size());
         }
 
+        Serializer<PaimonSourceState> serializer = source.getEnumeratorStateSerializer();
+        byte[] completedCheckpoint;
         List<SeaTunnelRow> records = new ArrayList<>();
         try (SourceReader<SeaTunnelRow, PaimonSourceSplit> reader =
                         source.createReader(readerContext);
@@ -267,11 +270,26 @@ class PaimonRestCatalogIT {
                         }
                     });
             verify(readerContext).signalNoMoreElement();
+            completedCheckpoint = serializer.serialize(enumerator.snapshotState(2L));
         }
         assertEquals(1, records.size());
         assertEquals(1, records.get(0).getField(0));
         assertEquals("rest-row", records.get(0).getField(1));
         assertEquals("test_db.test_table", records.get(0).getTableId());
+
+        SourceSplitEnumerator.Context<PaimonSourceSplit> restoredContext =
+                mock(SourceSplitEnumerator.Context.class);
+        when(restoredContext.registeredReaders()).thenReturn(Collections.singleton(0));
+        when(restoredContext.currentParallelism()).thenReturn(1);
+        try (SourceSplitEnumerator<PaimonSourceSplit, PaimonSourceState> restored =
+                source.restoreEnumerator(
+                        restoredContext, serializer.deserialize(completedCheckpoint))) {
+            restored.open();
+            restored.registerReader(0);
+            restored.run();
+            verify(restoredContext, never()).assignSplit(eq(0), anyList());
+            verify(restoredContext).signalNoMoreSplits(0);
+        }
     }
 
     @Test

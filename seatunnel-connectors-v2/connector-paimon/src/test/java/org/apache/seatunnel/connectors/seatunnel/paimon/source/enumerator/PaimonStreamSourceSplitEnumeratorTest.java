@@ -18,6 +18,7 @@
 package org.apache.seatunnel.connectors.seatunnel.paimon.source.enumerator;
 
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
+import org.apache.seatunnel.common.utils.SeaTunnelException;
 import org.apache.seatunnel.connectors.seatunnel.paimon.source.PaimonSourceSplit;
 import org.apache.seatunnel.connectors.seatunnel.paimon.source.PaimonSourceState;
 
@@ -94,6 +95,32 @@ class PaimonStreamSourceSplitEnumeratorTest {
             verify(context, times(3)).assignSplit(0, Collections.singletonList(split));
             assertEquals(0, enumerator.currentUnassignedSplitSize());
             verify(context, never()).signalNoMoreSplits(anyInt());
+        }
+    }
+
+    @Test
+    void nextRequestReportsAsyncScanFailure() throws Exception {
+        SourceSplitEnumerator.Context<PaimonSourceSplit> context = context();
+        StreamTableScan scan = newStreamScan(10L);
+        IllegalStateException failure = new IllegalStateException("Scan failed");
+        CountDownLatch attempted = new CountDownLatch(1);
+        when(scan.plan())
+                .thenAnswer(
+                        invocation -> {
+                            attempted.countDown();
+                            throw failure;
+                        });
+
+        try (PaimonStreamSourceSplitEnumerator enumerator =
+                new PaimonStreamSourceSplitEnumerator(
+                        context, new LinkedList<>(), null, readBuilders(scan), 1)) {
+            enumerator.run();
+            assertTrue(attempted.await(10, TimeUnit.SECONDS));
+            assertTrue(enumerator.snapshotState(1L).getAssignedSplits().isEmpty());
+            SeaTunnelException reported =
+                    assertThrows(SeaTunnelException.class, () -> enumerator.handleSplitRequest(0));
+            assertSame(failure, reported.getCause());
+            verify(context, never()).assignSplit(anyInt(), anyList());
         }
     }
 

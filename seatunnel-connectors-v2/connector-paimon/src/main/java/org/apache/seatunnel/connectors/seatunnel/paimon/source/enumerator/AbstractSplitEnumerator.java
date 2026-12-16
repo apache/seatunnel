@@ -78,6 +78,11 @@ public abstract class AbstractSplitEnumerator
 
     private ExecutorService executorService;
 
+    /**
+     * Guarded by {@link #stateLock}. The discovery thread stores the first failure and skips
+     * further scans. The next engine callback clears and rethrows it before scanning or assigning
+     * splits. Checkpoints only need the pending splits and scan positions to resume delivery.
+     */
     @Nullable private RuntimeException discoveryFailure;
 
     public AbstractSplitEnumerator(
@@ -228,6 +233,7 @@ public abstract class AbstractSplitEnumerator
         executorService.execute(this::discoverSplitsAsync);
     }
 
+    /** Defer background failures to the engine before it can resume split delivery. */
     private void discoverSplitsAsync() {
         synchronized (stateLock) {
             if (discoveryFailure != null) {
@@ -241,6 +247,10 @@ public abstract class AbstractSplitEnumerator
                         failure instanceof RuntimeException
                                 ? (RuntimeException) failure
                                 : new SeaTunnelException(failure);
+                log.error(
+                        "Failed to discover or assign Paimon splits. The next split request "
+                                + "will report the failure.",
+                        failure);
             }
         }
     }
@@ -254,6 +264,7 @@ public abstract class AbstractSplitEnumerator
         }
     }
 
+    /** Scan and assign under {@link #stateLock}, handling end of scan separately from failures. */
     private void scanAndAssignSplits() {
         List<PlanWithNextSnapshotId> plans;
         try {
@@ -299,24 +310,25 @@ public abstract class AbstractSplitEnumerator
                 log.debug("Catching EndOfStreamException, the stream is finished.");
                 assignSplits();
             } else {
-                log.error("Failed to enumerate files", error);
                 throw new SeaTunnelException(error);
             }
             return;
         }
 
         synchronized (stateLock) {
-            for (PlanWithNextSnapshotId planWithNextSnapshotId : planWithNextSnapshotIds) {
-                nextSnapshotId = planWithNextSnapshotId.nextSnapshotId;
-                nextSnapshotIds.put(
-                        planWithNextSnapshotId.tableId, planWithNextSnapshotId.nextSnapshotId);
-                TableScan.Plan plan = planWithNextSnapshotId.plan;
-                if (plan.splits().isEmpty()) {
-                    continue;
-                }
-                addSplits(splitGenerator.createSplits(planWithNextSnapshotId.tableId, plan));
-            }
+            enqueueDiscoveredSplits(planWithNextSnapshotIds);
             assignSplitsLocked();
+        }
+    }
+
+    /** Queue the plan under {@link #stateLock} before attempting delivery to any reader. */
+    protected void enqueueDiscoveredSplits(List<PlanWithNextSnapshotId> plans) {
+        for (PlanWithNextSnapshotId tablePlan : plans) {
+            nextSnapshotId = tablePlan.nextSnapshotId;
+            nextSnapshotIds.put(tablePlan.tableId, tablePlan.nextSnapshotId);
+            if (!tablePlan.plan.splits().isEmpty()) {
+                addSplits(splitGenerator.createSplits(tablePlan.tableId, tablePlan.plan));
+            }
         }
     }
 

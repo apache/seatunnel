@@ -19,6 +19,7 @@ package org.apache.seatunnel.connectors.seatunnel.paimon.source.enumerator;
 
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import org.apache.seatunnel.connectors.seatunnel.paimon.source.PaimonSourceSplit;
+import org.apache.seatunnel.connectors.seatunnel.paimon.source.PaimonSourceState;
 
 import org.apache.paimon.catalog.Catalog;
 import org.apache.paimon.catalog.CatalogContext;
@@ -42,6 +43,7 @@ import org.apache.paimon.table.source.TableScan;
 import org.apache.paimon.types.DataTypes;
 import org.apache.paimon.utils.ManifestReadThreadPool;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -59,6 +61,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
@@ -81,11 +84,54 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class PaimonSplitAssignmentTest {
     @TempDir private Path directory;
+
+    @Test
+    void restoreRetriesFailedScanButSkipsCompletedEmptyPlan() throws Exception {
+        TableScan scan = mock(TableScan.class);
+        IllegalStateException failure = new IllegalStateException("Scan failed");
+        when(scan.plan()).thenThrow(failure).thenReturn(Collections::emptyList);
+        ReadBuilder builder = mock(ReadBuilder.class);
+        when(builder.newScan()).thenReturn(scan);
+        Map<String, ReadBuilder> builders = Collections.singletonMap("db.t", builder);
+        SourceSplitEnumerator.Context<PaimonSourceSplit> context =
+                mock(SourceSplitEnumerator.Context.class);
+        when(context.currentParallelism()).thenReturn(1);
+        when(context.registeredReaders()).thenReturn(Collections.singleton(0));
+
+        PaimonSourceState failed;
+        try (PaimonBatchSourceSplitEnumerator enumerator =
+                new PaimonBatchSourceSplitEnumerator(
+                        context, new LinkedList<>(), null, builders, 1)) {
+            enumerator.registerReader(0);
+            assertSame(failure, assertThrows(IllegalStateException.class, enumerator::run));
+            failed = enumerator.snapshotState(1L);
+            verify(context, never()).signalNoMoreSplits(0);
+        }
+
+        PaimonSourceState completed;
+        try (PaimonBatchSourceSplitEnumerator retry =
+                new PaimonBatchSourceSplitEnumerator(context, failed, builders, 1)) {
+            retry.registerReader(0);
+            retry.run();
+            verify(scan, times(2)).plan();
+            completed = retry.snapshotState(2L);
+        }
+
+        try (PaimonBatchSourceSplitEnumerator restored =
+                new PaimonBatchSourceSplitEnumerator(context, completed, builders, 1)) {
+            restored.registerReader(0);
+            restored.run();
+            verify(scan, times(2)).plan();
+            verify(context, times(2)).signalNoMoreSplits(0);
+            verify(context, never()).assignSplit(anyInt(), anyList());
+        }
+    }
 
     @ParameterizedTest
     @ValueSource(ints = {0, 1})
@@ -129,8 +175,10 @@ class PaimonSplitAssignmentTest {
             assertSame(failure, assertThrows(IllegalStateException.class, enumerator::run));
             verify(context, never()).signalNoMoreSplits(anyInt());
             assertEquals(failingReader, delivered.size());
+            PaimonSourceState checkpoint = enumerator.snapshotState(1L);
+            assertTrue(checkpoint.isBatchSnapshotPlanned());
             List<Split> pending =
-                    enumerator.snapshotState(1L).getAssignedSplits().stream()
+                    checkpoint.getAssignedSplits().stream()
                             .map(PaimonSourceSplit::getSplit)
                             .collect(Collectors.toList());
             assertEquals(
