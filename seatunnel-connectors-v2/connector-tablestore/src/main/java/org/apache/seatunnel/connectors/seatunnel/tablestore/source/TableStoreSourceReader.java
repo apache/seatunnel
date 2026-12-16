@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.connectors.seatunnel.tablestore.source;
 
+import org.apache.seatunnel.api.source.Boundedness;
 import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.source.SourceReader;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
@@ -98,8 +99,10 @@ public class TableStoreSourceReader implements SourceReader<SeaTunnelRow, TableS
                         "TableStore Source Reader [{}] waiting for splits",
                         context.getIndexOfSubtask());
             }*/
-            if (noMoreSplit) {
-                // signal to the source that we have reached the end of the data.
+            // A reassignment can return several tables in one batch.
+            if (noMoreSplit
+                    && pendingSplits.isEmpty()
+                    && context.getBoundedness() == Boundedness.BOUNDED) {
                 log.info("Closed the bounded tablestore source");
                 context.signalNoMoreElement();
                 Thread.sleep(2000L);
