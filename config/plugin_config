@@ -65,17 +65,21 @@ connector-azure-event-hubs
 connector-google-bigtable
 connector-google-ads
 connector-google-analytics4
+connector-google-search-console
 connector-facebook-ads
 connector-tiktok-ads
 connector-graphql
 connector-hive
 connector-http-base
 connector-mem0
+connector-http-aws-cloudtrail
 connector-http-asana
+connector-http-datadog
 connector-http-intercom
 connector-http-typeform
 connector-http-matomo
 connector-http-mailchimp
+connector-http-freshdesk
 connector-http-amplitude
 connector-http-aha
 connector-http-feishu
@@ -100,7 +104,6 @@ connector-http-wechat
 connector-http-airtable
 connector-http-zendesk
 connector-http-posthog
-connector-http-zendesk
 connector-hudi
 connector-iceberg
 connector-influxdb
@@ -123,6 +126,7 @@ connector-s3-redshift
 connector-sentry
 connector-slack
 connector-socket
+connector-udp
 connector-syslog
 connector-edge-socket
 connector-starrocks

@@ -245,6 +245,33 @@ public class HttpIT extends TestSuiteBase implements TestResource {
         }
     }
 
+    /** A full multiline page advances once; an empty 200/204 page terminates the packaged job. */
+    @TestTemplate
+    public void testMultilineEmptyPage(TestContainer container)
+            throws IOException, InterruptedException {
+        for (int status : new int[] {200, 204}) {
+            String path = "/regression/empty-" + status;
+            mockServerClient.clear(request().withPath(path), ClearType.LOG);
+            mockServerClient
+                    .when(request().withPath(path).withQueryStringParameter("page", "1"))
+                    .respond(
+                            org.mockserver.model.HttpResponse.response()
+                                    .withStatusCode(200)
+                                    .withBody("{\"id\":1}\n{\"id\":2}\n"));
+            mockServerClient
+                    .when(request().withPath(path).withQueryStringParameter("page", "2"))
+                    .respond(org.mockserver.model.HttpResponse.response().withStatusCode(status));
+            Container.ExecResult result =
+                    container.executeJob("/http_multiline_empty_" + status + ".conf");
+            Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
+            org.mockserver.model.HttpRequest[] requests =
+                    mockServerClient.retrieveRecordedRequests(request().withPath(path));
+            Assertions.assertEquals(2, requests.length);
+            Assertions.assertEquals("1", requests[0].getFirstQueryStringParameter("page"));
+            Assertions.assertEquals("2", requests[1].getFirstQueryStringParameter("page"));
+        }
+    }
+
     private Long queryCount(String sql) {
         try (Connection connection = getJdbcConnection()) {
             ResultSet resultSet = connection.createStatement().executeQuery(sql);
@@ -434,6 +461,21 @@ public class HttpIT extends TestSuiteBase implements TestResource {
         mockServerClient.verify(request().withPath("/v0/appTEST123/SinkTable").withMethod("POST"));
     }
 
+    /** Runs the packaged source with page_field omitted and verifies actual page advancement. */
+    @TestTemplate
+    public void testDefaultPageField(TestContainer container)
+            throws IOException, InterruptedException {
+        String path = "/query/pagesNoPageNum";
+        mockServerClient.clear(request().withPath(path), ClearType.LOG);
+        Container.ExecResult result = container.executeJob("/http_page_increase_no_page_num.conf");
+        Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
+        org.mockserver.model.HttpRequest[] requests =
+                mockServerClient.retrieveRecordedRequests(request().withPath(path));
+        Assertions.assertEquals(2, requests.length);
+        Assertions.assertEquals("1", requests[0].getFirstQueryStringParameter("page"));
+        Assertions.assertEquals("2", requests[1].getFirstQueryStringParameter("page"));
+    }
+
     @TestTemplate
     public void testMultiTableHttp(TestContainer container)
             throws IOException, InterruptedException {
@@ -458,6 +500,30 @@ public class HttpIT extends TestSuiteBase implements TestResource {
                                                 - r2.getBody().getJson().getId())
                         .collect(Collectors.toList());
         Assertions.assertIterableEquals(records, recordResponse);
+    }
+
+    /**
+     * Invalid sizes fail source creation before any download, including values narrowing to zero.
+     */
+    @TestTemplate
+    public void testInvalidBinaryChunkSize(TestContainer container)
+            throws IOException, InterruptedException {
+        String path = "/regression/invalid-chunk";
+        mockServerClient
+                .when(request().withPath(path))
+                .respond(
+                        org.mockserver.model.HttpResponse.response()
+                                .withStatusCode(200)
+                                .withBody("unexpected"));
+        for (String size : new String[] {"zero", "overflow"}) {
+            Container.ExecResult result =
+                    container.executeJob("/http_binary_invalid_" + size + ".conf");
+            Assertions.assertNotEquals(0, result.getExitCode());
+            Assertions.assertTrue(
+                    (result.getStdout() + result.getStderr()).contains("binary_chunk_size"));
+        }
+        Assertions.assertEquals(
+                0, mockServerClient.retrieveRecordedRequests(request().withPath(path)).length);
     }
 
     private void initializeJdbcTable() {
