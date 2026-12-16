@@ -326,6 +326,8 @@ public class NumericFunction {
                             default:
                                 break l;
                         }
+                        // getSimpleName() returns "Float", so the old comparison with "FLOAT" never
+                        // matched.
                         // Separate assignments prevent float/double conditional promotion.
                         if (v1 instanceof Float) {
                             v1 = (float) d;
