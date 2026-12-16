@@ -866,7 +866,7 @@ The following are valid field names for EXTRACT:
 - `ISOYEAR`: The ISO 8601 week-numbering year
 - `MICROSECONDS`: The microseconds field within the current second (0-999999); whole seconds are not included
 - `MILLENNIUM`: The millennium; for interval values, the year field divided by 1000
-- `MILLISECONDS`: The milliseconds field within the current second (0-999); whole seconds are not included
+- `MILLISECOND`: The milliseconds field within the current second (0-999); whole seconds are not included
 - `MINUTE`: The minutes field (0-59)
 - `MONTH`: The number of the month within the year (1-12); for interval values, the number of months modulo 12 (0-11)
 - `QUARTER`: The quarter of the year (1-4) that the date is in

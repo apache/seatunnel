@@ -862,7 +862,7 @@ EXTRACT函数支持以下字段名：
 - `ISOYEAR`：ISO 8601周编号年份
 - `MICROSECONDS`：当前秒内的微秒字段（0-999999），不包含整秒部分
 - `MILLENNIUM`：千年；对于interval值，年份字段除以1000
-- `MILLISECONDS`：当前秒内的毫秒字段（0-999），不包含整秒部分
+- `MILLISECOND`：当前秒内的毫秒字段（0-999），不包含整秒部分
 - `MINUTE`：分钟字段（0-59）
 - `MONTH`：年份中的月份（1-12）；对于interval值，月份对12取模（0-11）
 - `QUARTER`：日期所在的季度（1-4）
