@@ -133,6 +133,10 @@ by the REST and application submission paths (see
 $SEATUNNEL_HOME/bin/seatunnel.sh --config job.conf --restore-with-checkpoint <job-id>
 ```
 
+For each pipeline, Zeta selects the highest checkpoint ID eligible for the requested restore mode.
+If multiple snapshots share that ID, Zeta uses the one that completed last. This can happen when
+several runs resume from the same savepoint and reuse checkpoint IDs.
+
 If the source job has no restore-eligible completed checkpoint, the submission is rejected with
 `No checkpoint found for jobId=..., restoreMode=CHECKPOINT, restoreSourceJobId=...` instead of
 starting a fresh execution. A canceled job keeps its checkpoints only when it was canceled with

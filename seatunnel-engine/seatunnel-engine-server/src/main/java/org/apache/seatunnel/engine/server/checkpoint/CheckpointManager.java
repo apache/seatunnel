@@ -57,7 +57,6 @@ import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.Arrays;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -225,14 +224,22 @@ public class CheckpointManager {
         }
         List<PipelineState> pipelineStates =
                 checkpointStorage.getCheckpointsByJobIdAndPipelineId(sourceJobId, pipelineId);
-        return pipelineStates.stream()
-                .filter(
-                        state ->
-                                CheckpointRestoreUtils.matchesRestoreCheckpointType(
-                                        deserializeCheckpoint(state).getCheckpointType(),
-                                        restoreMode))
-                .max(Comparator.comparingLong(PipelineState::getCheckpointId))
-                .orElse(null);
+        // Keep the original state for the coordinator and decode each candidate once for selection.
+        PipelineState latestState = null;
+        CompletedCheckpoint latest = null;
+        for (PipelineState state : pipelineStates) {
+            CompletedCheckpoint candidate = deserializeCheckpoint(state);
+            if (!CheckpointRestoreUtils.matchesRestoreCheckpointType(
+                    candidate.getCheckpointType(), restoreMode)) {
+                continue;
+            }
+            if (latest == null
+                    || CheckpointRestoreUtils.RESTORE_ORDER.compare(candidate, latest) > 0) {
+                latest = candidate;
+                latestState = state;
+            }
+        }
+        return latestState;
     }
 
     private CompletedCheckpoint deserializeCheckpoint(PipelineState pipelineState) {

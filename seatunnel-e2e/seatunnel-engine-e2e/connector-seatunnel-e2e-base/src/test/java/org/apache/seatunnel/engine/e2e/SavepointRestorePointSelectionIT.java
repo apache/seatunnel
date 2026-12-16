@@ -19,6 +19,10 @@ package org.apache.seatunnel.engine.e2e;
 
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
+import org.apache.seatunnel.e2e.source.checkpointable.CheckpointableSequenceSource;
+import org.apache.seatunnel.e2e.source.checkpointable.CheckpointableSequenceSplit;
+import org.apache.seatunnel.e2e.source.checkpointable.CheckpointableSequenceState;
+import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
 import org.apache.seatunnel.engine.client.job.JobClient;
@@ -27,21 +31,32 @@ import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
+import org.apache.seatunnel.engine.core.dag.actions.SourceAction;
 import org.apache.seatunnel.engine.core.job.JobPipelineCheckpointData;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
+import org.apache.seatunnel.engine.core.parse.JobConfigParser;
+import org.apache.seatunnel.engine.serializer.protobuf.ProtoStuffSerializer;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
+import org.apache.seatunnel.engine.server.checkpoint.ActionState;
+import org.apache.seatunnel.engine.server.checkpoint.ActionStateKey;
+import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
+import org.apache.seatunnel.engine.server.checkpoint.CompletedCheckpoint;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+
+import org.apache.commons.io.FileUtils;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import lombok.extern.slf4j.Slf4j;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -167,6 +182,111 @@ public class SavepointRestorePointSelectionIT {
      * client and the in-process member alive.
      */
     private static final long CLIENT_CALL_TIMEOUT_SECONDS = 60L;
+
+    @Test
+    public void testCheckpointRestoreBreaksIdTiesByCompletionTime(@TempDir Path root)
+            throws Exception {
+        Path namespace = root.resolve("checkpoints");
+        Path jobDir = Files.createDirectories(namespace.resolve("17"));
+        Files.createFile(jobDir.resolve("1000-0-1-3.ser"));
+        Files.createFile(jobDir.resolve("2000-0-1-3.ser"));
+        // Populate the older snapshot first in LocalFileStorage's listing order, which can
+        // differ from creation order. Both snapshots have checkpoint ID 3.
+        List<File> files =
+                new ArrayList<>(FileUtils.listFiles(jobDir.toFile(), new String[] {"ser"}, false));
+        Files.write(files.get(0).toPath(), sequenceCheckpoint(1000L, 10L));
+        Files.write(files.get(1).toPath(), sequenceCheckpoint(2000L, 20L));
+
+        Path sink = Files.createDirectory(root.resolve("sink"));
+        Path conf = writeConf(root, "restore", 21L, root.resolve("resume"), sink);
+        String clusterName = JOB_NAME + "_" + System.currentTimeMillis();
+        SeaTunnelConfig config = getSeaTunnelConfig(clusterName);
+        config.getEngineConfig()
+                .getCheckpointConfig()
+                .getStorage()
+                .getStoragePluginConfig()
+                .put("namespace", namespace.toString());
+        ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+        clientConfig.setClusterName(TestUtils.getClusterName(clusterName));
+        Common.setDeployMode(DeployMode.CLIENT);
+        HazelcastInstanceImpl node = SeaTunnelServerStarter.createHazelcastInstance(config);
+        ExecutorService clientCalls = boundedClientCallExecutor();
+        try (SeaTunnelClient client = new SeaTunnelClient(clientConfig)) {
+            JobClient jobClient = client.createJobClient();
+            JobPipelineCheckpointData preflight =
+                    latestStoredCheckpoint(clientCalls, jobClient, 17L, RestoreMode.CHECKPOINT);
+            Assertions.assertNotNull(preflight);
+            Assertions.assertEquals(2000L, preflight.getCompletedTimestamp());
+            ClientJobProxy restored =
+                    client.restoreFromCheckpointExecutionContext(
+                                    conf.toString(),
+                                    null,
+                                    newJobConfig(),
+                                    config,
+                                    17L,
+                                    jobClient.getNewJobId())
+                            .execute();
+            try {
+                // The reader parks at 21. Only the later snapshot emits exactly offset 20.
+                List<Long> offsets =
+                        Awaitility.await()
+                                .atMost(OFFSET_PROGRESS_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                                .until(
+                                        () -> readCommittedOffsets(sink, Collections.emptySet()),
+                                        rows -> !rows.isEmpty());
+                Assertions.assertEquals(List.of(20L), offsets);
+            } finally {
+                cleanupQuietly(
+                        "cancel the checkpoint restore",
+                        () -> cancelJob(clientCalls, client, restored.getJobId(), restored));
+            }
+        } finally {
+            clientCalls.shutdownNow();
+            node.shutdown();
+        }
+    }
+
+    private static byte[] sequenceCheckpoint(long completed, long nextOffset) throws IOException {
+        CheckpointableSequenceSource source = new CheckpointableSequenceSource();
+        // ExecutionPlanGenerator qualifies each action with its pipeline before checkpointing.
+        String actionName =
+                "pipeline-1 ["
+                        + JobConfigParser.createSourceActionName(0, source.getPluginName())
+                        + "]";
+        ActionStateKey key =
+                ActionStateKey.of(new SourceAction<>(1L, actionName, source, Set.of(), Set.of()));
+        ActionState state = new ActionState(key, 1);
+        byte[] enumerator =
+                source.getEnumeratorStateSerializer()
+                        .serialize(new CheckpointableSequenceState(List.of()));
+        byte[] split =
+                source.getSplitSerializer()
+                        .serialize(
+                                new CheckpointableSequenceSplit(
+                                        "split-0", 0L, 10000000L, nextOffset));
+        state.reportState(
+                -1, new ActionSubtaskState(key, -1, Collections.singletonList(enumerator)));
+        state.reportState(0, new ActionSubtaskState(key, 0, Collections.singletonList(split)));
+        CompletedCheckpoint checkpoint =
+                new CompletedCheckpoint(
+                        17L,
+                        1,
+                        3L,
+                        completed - 10L,
+                        CheckpointType.CHECKPOINT_TYPE,
+                        completed,
+                        Collections.singletonMap(key, state),
+                        Collections.emptyMap());
+        ProtoStuffSerializer serializer = new ProtoStuffSerializer();
+        PipelineState pipelineState =
+                PipelineState.builder()
+                        .jobId("17")
+                        .pipelineId(1)
+                        .checkpointId(3L)
+                        .states(serializer.serialize(checkpoint))
+                        .build();
+        return serializer.serialize(pipelineState);
+    }
 
     @Test
     public void testSavepointRestoreIgnoresNewerPeriodicCheckpoints() throws Exception {

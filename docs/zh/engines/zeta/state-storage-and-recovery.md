@@ -125,6 +125,9 @@ $SEATUNNEL_HOME/bin/seatunnel.sh --config job.conf --restore <job-id>
 $SEATUNNEL_HOME/bin/seatunnel.sh --config job.conf --restore-with-checkpoint <job-id>
 ```
 
+Zeta 会为每条 Pipeline 选择符合恢复模式且 Checkpoint ID 最大的快照。如果多份快照具有相同的最大 ID，
+则选取完成时间最晚的一份。多次从同一 Savepoint 恢复作业时，不同运行可能会复用相同的 Checkpoint ID。
+
 如果源作业没有可用于恢复的成功 Checkpoint，提交会以
 `No checkpoint found for jobId=..., restoreMode=CHECKPOINT, restoreSourceJobId=...` 被拒绝，
 而不会重新开始一次全新执行。只有作业在取消时设置了
