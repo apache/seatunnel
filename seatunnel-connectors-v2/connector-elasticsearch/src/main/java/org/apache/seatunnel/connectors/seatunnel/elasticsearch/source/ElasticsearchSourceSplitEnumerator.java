@@ -195,7 +195,12 @@ public class ElasticsearchSourceSplitEnumerator
             if (context.registeredReaders().contains(subtaskId)) {
                 assignSplit(Collections.singletonList(subtaskId));
             } else {
-                log.debug("Deferring split assignment until reader {} registers.", subtaskId);
+                log.warn(
+                        "Reader {} is not registered. Deferring assignment of splits {}.",
+                        subtaskId,
+                        splits.stream()
+                                .map(ElasticsearchSourceSplit::splitId)
+                                .collect(Collectors.toList()));
             }
         }
     }
