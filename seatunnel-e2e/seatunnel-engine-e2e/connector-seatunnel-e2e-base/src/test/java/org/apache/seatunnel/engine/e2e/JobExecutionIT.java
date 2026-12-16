@@ -22,9 +22,11 @@ import org.apache.seatunnel.common.config.DeployMode;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobExecutionEnvironment;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
+import org.apache.seatunnel.engine.client.job.JobMetricsRunner.JobMetricsSummary;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.server.QueueType;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
@@ -82,6 +84,33 @@ public class JobExecutionIT {
     public void testExecuteJob() throws Exception {
         runJobFileWithAssertEndStatus(
                 "batch_fakesource_to_file.conf", "fake_to_file", JobStatus.FINISHED);
+    }
+
+    @Test
+    public void testExecuteJobWithDisruptorPreservesAllRows() throws Exception {
+        Common.setDeployMode(DeployMode.CLIENT);
+        // The embedded server reads this test's queue type when building the physical plan.
+        SEATUNNEL_CONFIG.getEngineConfig().setQueueType(QueueType.DISRUPTOR);
+        ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+        clientConfig.setClusterName(TestUtils.getClusterName("JobExecutionIT"));
+        try (SeaTunnelClient engineClient = new SeaTunnelClient(clientConfig)) {
+            String filePath = TestUtils.getResource("batch_fake_to_console_minimal_slot.conf");
+            ClientJobProxy job =
+                    engineClient
+                            .createExecutionContext(filePath, new JobConfig(), SEATUNNEL_CONFIG)
+                            .execute();
+            JobResult result = job.doWaitForJobComplete().get(2, TimeUnit.MINUTES);
+            Assertions.assertEquals(JobStatus.FINISHED, result.getStatus(), result.getError());
+
+            await().atMost(30, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                JobMetricsSummary metrics =
+                                        engineClient.getJobMetricsSummary(job.getJobId());
+                                Assertions.assertEquals(10L, metrics.getSourceReadCount());
+                                Assertions.assertEquals(10L, metrics.getSinkWriteCount());
+                            });
+        }
     }
 
     private static void runJobFileWithAssertEndStatus(

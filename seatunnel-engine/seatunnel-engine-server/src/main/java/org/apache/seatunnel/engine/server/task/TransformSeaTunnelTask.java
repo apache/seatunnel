@@ -26,6 +26,7 @@ import org.apache.seatunnel.engine.server.dag.physical.config.SourceConfig;
 import org.apache.seatunnel.engine.server.dag.physical.flow.Flow;
 import org.apache.seatunnel.engine.server.execution.ProgressState;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.task.flow.IntermediateQueueFlowLifeCycle;
 import org.apache.seatunnel.engine.server.task.flow.OneOutputFlowLifeCycle;
 import org.apache.seatunnel.engine.server.task.flow.SourceFlowLifeCycle;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
@@ -60,6 +61,10 @@ public class TransformSeaTunnelTask extends SeaTunnelTask {
             throw new TaskRuntimeException(
                     "TransformSeaTunnelTask only support OneOutputFlowLifeCycle, but get "
                             + startFlowLifeCycle.getClass().getName());
+        }
+        // Register only the input queue, before READY_START allows upstream tasks to publish.
+        if (startFlowLifeCycle instanceof IntermediateQueueFlowLifeCycle) {
+            ((IntermediateQueueFlowLifeCycle<?>) startFlowLifeCycle).registerConsumer(collector);
         }
     }
 

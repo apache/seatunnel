@@ -303,6 +303,8 @@ seatunnel:
   inside one task group on a worker. `BLOCKINGQUEUE` is the default and the most conservative
   choice. `DISRUPTOR` can reduce queueing overhead for pipelines with many small records, but it
   is rarely the bottleneck compared with connectors themselves — measure before switching.
+  With `DISRUPTOR`, Zeta registers the consumer before upstream tasks can publish. Records sent
+  before the consumer starts processing stay in the ring buffer and are delivered in order.
 - `task_execution_thread_share_mode` decides whether the tasks of one task group run on one shared
   thread (`ALL`) or on dedicated threads (`OFF`). `OFF` gives each task its own thread and is the
   safest default; `ALL` trades isolation for fewer threads on workers with many small task groups;
