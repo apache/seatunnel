@@ -40,7 +40,7 @@ env {
   engine {
     observability {
       # enabled=true：开启 realtime observability（Worker 会产生指标，Master 会聚合并通过 REST 提供给 UI）
-      # enabled=false：完全关闭（Worker 不计时/不 inc，因此 UI/REST 也无法展示该作业的 realtime 指标）
+      # enabled=false：UI 和 REST 接口不再展示该作业的实时指标。
       #
       # 若未显式配置 enabled，但配置了 async_boundaries 或 split_sink_io，
       # 则会自动开启 enabled 以保证配置生效。
@@ -242,8 +242,8 @@ UpstreamFlow
 
 统计方式：
 
-- 普通数据记录先通过 `ringBuffer.tryNext()` 非阻塞地申请序号。
-- 若失败（`InsufficientCapacityException`，表示队列满），再调用会阻塞的 `ringBuffer.next()`，并把等待时间累加到 `IntermediateQueuePutBlockedNs#{queueId}`
+- 开启可观测性时，生产端先调用 `ringBuffer.tryNext()` 为普通数据记录申请序号。若队列已满，则调用 `ringBuffer.next()` 等待空位，并将等待时间累加到 `IntermediateQueuePutBlockedNs#{queueId}`。
+- 关闭可观测性时，生产端直接调用 `ringBuffer.next()` 为普通数据记录申请序号，不统计等待时间。
 
 队列长度：
 
@@ -593,7 +593,7 @@ Sink 侧通常已经有“Sink 前队列”作为天然观测点，因此：
 ### 11.1 Worker 侧开销
 
 - BlockingQueue：仅在队列满（`offer()` 失败）时额外 `nanoTime()` 两次
-- Disruptor：仅在队列满（`tryNext()` 失败）时额外 `nanoTime()` 两次
+- Disruptor：开启可观测性后，仅当普通数据记录遇到满队列时，生产端才会调用两次 `nanoTime()`。
 - 计数器为 Counter（inc/dec），开销与现有 `IntermediateQueueSize` 一致量级
 
 ### 11.2 Master 侧开销
