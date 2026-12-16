@@ -90,7 +90,7 @@ The File does not have a specific type list, and we can indicate which SeaTunnel
 | user                       | String  | Yes      | -                             | The target sftp username is required                                                                                                                                                                                                                                                                                                                                            |
 | password                   | String  | No       | -                             | The target sftp password. Required when `keyfile` is not set.                                                                                                                                                                                                                                                                                                                   |
 | keyfile                    | String  | No       | -                             | The private key file path used for SFTP public key authentication.                                                                                                                                                                                                                                                                                                              |
-| path                       | String  | Yes      | -                             | The source file path.                                                                                                                                                                                                                                                                                                                                                           |
+| path                       | String  | Yes      | -                             | The source file or directory path. Please check #path below.                                                                                                                                                                                                                                                                                                                                                           |
 | file_format_type           | String  | Yes      | -                             | Please check #file_format_type below. Supported file types: `text` `csv` `parquet` `orc` `json` `excel` `xml` `binary` `markdown` `pdf`                                                                                                                                                                                                                                                                                                                                            |
 | file_filter_pattern        | String  | No       | -                             | Filter pattern, which used for filtering files.                                                                                                                                                                                                                                                                                                                                 |
 | filename_extension         | string  | no       | -                             | Filter filename extension, which used for filtering files with specific extension. Example: `csv` `.txt` `json` `.xml`.                                                                                                                                                                                                                                                         |
@@ -140,6 +140,14 @@ The File does not have a specific type list, and we can indicate which SeaTunnel
 | metalake_type              | string  | no       | gravitino                    | The type of metalake service, currently supports `gravitino`.                                                                                                                                                                                                                                                                                                                                                              |
 | recursive_file_scan        | boolean | no       | true                          | Whether to scan subdirectories recursively. If `false`, subdirectories will be ignored.                                                                                                                                                                                                                                                                                         |
 | sort_files_by_modification_time | boolean | no       | false                       | Sort files by modification time in descending order. Enable this when reading evolving schemas to ensure schema inference uses the latest file.                                                                                                               |
+
+### path [string]
+
+The source file or directory path.
+
+- If `path` is a directory, the connector finds the files by listing the directory, so the SFTP account needs read permission on it (to list it) and execute permission (to reach the files in it).
+- If `path` is a file, the connector opens it directly by its exact path. The account needs execute permission on the parent directories and read permission on the file; read permission on the parent directory is not required.
+- If the file is a symbolic link, the connector also looks up the link target by listing the target's parent directory, so the account needs read permission on that directory as well.
 
 ### file_filter_pattern [string]
 
@@ -337,10 +345,10 @@ The compress codec of archive files and the details that supported as the follow
 
 | archive_compress_codec | file_format        | archive_compress_suffix |
 |--------------------|--------------------|---------------------|
-| ZIP                | txt,json,excel,xml | .zip                |
-| TAR                | txt,json,excel,xml | .tar                |
-| TAR_GZ             | txt,json,excel,xml | .tar.gz             |
-| GZ                     | txt,json,excel,xml | .gz                     |
+| ZIP                | txt,json,csv,excel,xml | .zip                |
+| TAR                | txt,json,csv,excel,xml | .tar                |
+| TAR_GZ             | txt,json,csv,excel,xml | .tar.gz             |
+| GZ                     | txt,json,csv,excel,xml | .gz                     |
 | NONE                   | all                | .*                      |
 
 Note: gz compressed excel file needs to compress the original file or specify the file suffix, such as e2e.xls ->e2e_test.xls.gz
