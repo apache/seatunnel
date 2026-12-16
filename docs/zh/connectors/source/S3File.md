@@ -137,7 +137,7 @@ schema {
 
 ### 文本或CSV文件类型
 
-如果您将`file_format_type`设置为`text`、`excel`、`csv`、`xml`。那么需要设置`schema`字段来告诉连接器如何将数据解析为行。
+如果将 `file_format_type` 设置为 `json`、`excel` 或 `xml`，则必须设置 `schema` 字段来告诉连接器如何将数据解析为行。对于 `text`，`schema` 字段是可选的：不配置时，连接器会把每行输入读取为一个 `content` 字符串列。对于 `csv`，`schema` 字段同样是可选的，但读取器仍会按 CSV 解析该行并把各个字段映射到输出列，因此整行原始内容不会写入 `content`：不配置 schema 时，每行只有第一个字段会进入 `content`（存在表头行时按列名与 `content` 匹配）。需要 CSV 的所有字段时请显式配置 `schema`。
 
 如果您设置了`schema`字段，您还应该设置选项`field_delimiter`，除非`file_format_type`是`csv`、`xml`、`excel`
 
@@ -240,13 +240,16 @@ schema {
 | date_format                     | string  | 否    | yyyy-MM-dd                                            | 日期类型格式，用于告诉连接器如何将字符串转换为日期，支持以下格式：`yyyy-MM-dd` `yyyy.MM.dd` `yyyy/MM/dd`。默认`yyyy-MM-dd`                                                                                                                                                                                                                                |
 | datetime_format                 | string  | 否    | yyyy-MM-dd HH:mm:ss                                   | 日期时间类型格式，用于告诉连接器如何将字符串转换为日期时间，支持以下格式：`yyyy-MM-dd HH:mm:ss` `yyyy.MM.dd HH:mm:ss` `yyyy/MM/dd HH:mm:ss` `yyyyMMddHHmmss`                                                                                                                                                                                               |
 | time_format                     | string  | 否    | HH:mm:ss                                              | 时间类型格式，用于告诉连接器如何将字符串转换为时间，支持以下格式：`HH:mm:ss` `HH:mm:ss.SSS`                                                                                                                                                                                                                                                            |
-| skip_header_row_number          | long    | 否    | 0                                                     | 跳过前几行，但仅适用于txt和csv。例如，设置如下：`skip_header_row_number = 2`。然后SeaTunnel将跳过源文件的前2行                                                                                                                                                                                                                                         |
+| skip_header_row_number          | long    | 否    | 0                                                     | 跳过前几行，但仅适用于 txt、csv 和 excel。例如，设置如下：`skip_header_row_number = 2`。然后 SeaTunnel 将跳过源文件的前 2 行                                                                                                                                                                                                                          |
 | csv_use_header_line             | boolean | 否    | false                                                 | 是否使用标题行来解析文件，仅在file_format为`csv`且文件包含符合RFC 4180的标题行时使用                                                                                                                                                                                                                                                                |
 | schema                          | config  | 否    | -                                                     | 上游数据的schema。更多详情请参考 [Schema 特性](../../introduction/concepts/schema-feature.md)。                                                                                                                                                                                                                                                                                                          |
+| tables_configs                 | list    | 否    | -                                                     | 用于定义多表任务。注意：与 OSS/Local/Hdfs 源不同，S3 源在当前选项规则下仍要求配置 `path`，`tables_configs` 并不替代 `path`。其他通用源端选项也可以在每一项内部按表设置。                                                                                                                              |
 | sheet_name                      | string  | 否    | -                                                     | 读取工作簿的工作表，仅在file_format为excel时使用。                                                                                                                                                                                                                                                                                     |
 | excel_use_header_line | boolean | 否 | false | 使用 Excel 第一行作为表头按列名映射字段，仅在 file_format_type 为 excel 时使用。 |
 | excel_engine                    | string  | 否    | POI                                                   | 仅在 `file_format` 为 excel 时使用。支持的引擎包括 `POI` 和 `EasyExcel`。                                                                                                                                                                                                                                                                                       |
 | poi_excel_max_file_size         | long    | 否    | 52428800                                              | 仅在 `file_format` 为 excel 且 `excel_engine` 为 POI 时使用。POI 引擎允许读取的最大 Excel 文件大小（默认 50 MB）。                                                                                                                                                                                                                                                                                       |
+| markdown_rag_metadata_enabled | boolean | 否    | false                          | 读取 markdown 文件时是否追加面向 RAG 的元数据列。仅在 file_format_type 为 `markdown` 时有效。                                                                                                     |
+| pdf_rag_metadata_enabled   | boolean | 否    | false                          | 读取 PDF 文件时是否追加面向 RAG 的元数据列。仅在 file_format_type 为 `pdf` 时有效。                                                                                                              |
 | xml_row_tag                     | string  | 否    | -                                                     | 指定XML文件中数据行的标签名称，仅对XML文件有效。                                                                                                                                                                                                                                                                                           |
 | xml_use_attr_format             | boolean | 否    | -                                                     | 指定是否使用标签属性格式处理数据，仅对XML文件有效。                                                                                                                                                                                                                                                                                           |
 | compress_codec                  | string  | 否    | none                                                  |                                                                                                                                                                                                                                                                                                                       |
@@ -408,10 +411,10 @@ abc.*
 
 | archive_compress_codec | file_format | archive_compress_suffix |
 |------------------------|------------|-------------------------|
-| ZIP                    | txt,json,excel,xml | .zip                    |
-| TAR                    | txt,json,excel,xml | .tar                    |
-| TAR_GZ                 | txt,json,excel,xml | .tar.gz                 |
-| GZ                     | txt,json,excel,xml | .gz                     |
+| ZIP                    | txt,json,csv,excel,xml | .zip                    |
+| TAR                    | txt,json,csv,excel,xml | .tar                    |
+| TAR_GZ                 | txt,json,csv,excel,xml | .tar.gz                 |
+| GZ                     | txt,json,csv,excel,xml | .gz                     |
 | NONE                   | all                | .*                      |
 
 注意：gz压缩的excel文件需要压缩原始文件或指定文件后缀，例如e2e.xls ->e2e_test.xls.gz
@@ -497,7 +500,7 @@ PDF 特有的解析行为如下：
 
 ### schema [config]
 
-仅在文件格式类型为 text、json、excel、xml 或 csv（或其他无法从元数据中读取 schema 的格式）时需要配置。
+文件格式类型为 `json`、`excel` 或 `xml` 时必须配置；`text` 可选，未配置时每个输入行会被读取为一个 string 类型的 `content` 字段；`csv` 同样可选，但读取器仍按 CSV 解析该行并把各字段映射到输出列，未配置 schema 时只有该行的第一个字段会写入 `content` 字段，需要全部字段时请显式配置 schema。`parquet`、`orc` 和 `binary` 格式不支持自定义 schema，schema 会从文件元数据中读取。
 
 上游数据的 schema 信息。更多详情请参考 [Schema 特性](../../introduction/concepts/schema-feature.md)。
 

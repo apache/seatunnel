@@ -182,6 +182,8 @@ sink {
 
 one bulk request max try size
 
+The sink retains the top-level Bulk response status and individual error details. It omits metadata for successful individual operations because those fields are unused during ingestion.
+
 ### max_batch_size [int]
 
 The maximum number of documents buffered by each sink writer before sending a Bulk API request. The default is `10`. This limit counts documents, not bytes.

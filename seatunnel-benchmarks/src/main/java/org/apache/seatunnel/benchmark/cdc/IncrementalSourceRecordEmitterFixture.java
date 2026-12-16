@@ -78,6 +78,7 @@ public final class IncrementalSourceRecordEmitterFixture implements AutoCloseabl
 
     public static final int BATCH_EVENTS = 256;
 
+    private static final int FILTER_ONLY_NOT_OBSERVED = -1;
     private static final String DATABASE = "inventory";
     private static final String TABLE = "customers";
     private static final String TABLE_ID = DATABASE + "." + TABLE;
@@ -93,6 +94,12 @@ public final class IncrementalSourceRecordEmitterFixture implements AutoCloseabl
     private final int rowsPerEvent;
     private final List<SourceRecord> records = new ArrayList<>(BATCH_EVENTS);
     private final RowCollector output;
+
+    /** Accepted count of the most recent timed {@link #filterBatch()} call. */
+    private int lastFilterOnlyAccepted = FILTER_ONLY_NOT_OBSERVED;
+
+    /** Whether {@link #filterBatch()} has run at least once since the setup preflight. */
+    private boolean filterOnlyObserved;
 
     private IncrementalSourceStreamFetcher fetcher;
     private IncrementalSourceRecordEmitter<SeaTunnelRow> emitter;
@@ -176,6 +183,13 @@ public final class IncrementalSourceRecordEmitterFixture implements AutoCloseabl
             }
             filterAndEmit();
             verifyBatch();
+            if (filterBatch() != BATCH_EVENTS) {
+                throw new IllegalStateException("The stream filter dropped change records");
+            }
+            // The preflight above called the filter-only method, so drop its result before the
+            // timed iterations start; otherwise the iteration teardown would keep verifying the
+            // setup count even when no timed filter-only iteration ran.
+            clearFilterOnlyObservation();
             if (sourceContext.getMetricsContext().counter("CDCRecordFetchDelay").getCount()
                     != FETCH_DELAY_MS) {
                 throw new IllegalStateException("Unexpected CDC fetch delay");
@@ -291,6 +305,53 @@ public final class IncrementalSourceRecordEmitterFixture implements AutoCloseabl
         output.size = 0;
         emitter.emitRecord(new SourceRecords(accepted), output, splitState);
         return output.size;
+    }
+
+    /**
+     * Runs only the stream filter over the prepared events. A table whose snapshot high watermark
+     * was already passed keeps every change record, so this measures the per-record cost of the
+     * filter on the steady state of an incremental read.
+     */
+    public int filterBatch() {
+        refreshTimestampsIfNeeded();
+        int accepted = 0;
+        for (SourceRecord record : records) {
+            if (IncrementalSourceStreamFetcherBridge.shouldEmit(fetcher, record)) {
+                accepted++;
+            }
+        }
+        lastFilterOnlyAccepted = accepted;
+        filterOnlyObserved = true;
+        return accepted;
+    }
+
+    /**
+     * Forgets the last filter-only result so that {@link #verifyFilterOnlyBatch()} only checks a
+     * count produced after this call.
+     */
+    private void clearFilterOnlyObservation() {
+        lastFilterOnlyAccepted = FILTER_ONLY_NOT_OBSERVED;
+        filterOnlyObserved = false;
+    }
+
+    /**
+     * Verifies the accepted count of the most recent timed filter-only iteration. The timed method
+     * only returns that count, so {@link #verifyBatch()} would check the rows emitted during setup
+     * and could not notice a filter that dropped a later record. A benchmark run that never
+     * executed the timed filter-only method has nothing to verify and is skipped.
+     */
+    public void verifyFilterOnlyBatch() {
+        if (!filterOnlyObserved) {
+            return;
+        }
+        if (lastFilterOnlyAccepted != BATCH_EVENTS) {
+            throw new IllegalStateException(
+                    "The stream filter accepted "
+                            + lastFilterOnlyAccepted
+                            + " of "
+                            + BATCH_EVENTS
+                            + " change records");
+        }
     }
 
     public void verifyBatch() {

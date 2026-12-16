@@ -52,7 +52,7 @@ They can be downloaded via install-plugin.sh or from the Maven central repositor
 | pageing.cursor_response_field | String  | No       | -           | This parameter specifies the field in the response from which the cursor is retrieved.                                                                                        |
 | content_field                  | String  | No       | -           | This parameter can get some json data.If you only need the data in the 'book' section, configure `content_field = "$.store.book.*"`.                                          |
 | format                        | String  | No       | text        | The format of upstream data, supports `json` `text` `binary`, default `text`. When set to `binary`, the response body is treated as raw bytes for downloading files (PDF, images, ZIP, etc.). |
-| binary_chunk_size             | Long    | No       | 10485760    | Chunk size in bytes when `format = binary`. Large files are split into multiple rows. Default 10MB. Only effective in BATCH mode.                                             |
+| binary_chunk_size             | Long    | No       | 10485760    | Chunk size in bytes when `format = binary`. Large files are split into multiple rows. Default 10MB. Only effective in BATCH mode. Must be between `1` and `2147483647`; invalid values fail during initialization. Choose a size that fits the worker heap. |
 | method                        | String  | No       | get         | Http request method, only supports GET, POST method.                                                                                                                          |
 | headers                       | Map     | No       | -           | Http headers.                                                                                                                                                                 |
 | params                        | Map     | No       | -           | Http params.                                                                                                                                                                  |
@@ -504,11 +504,33 @@ source {
 - See this link for task configuration [http_jsonpath_to_assert.conf](../../../../seatunnel-e2e/seatunnel-connector-v2-e2e/connector-http-e2e/src/test/resources/http_jsonpath_to_assert.conf).
 
 ### pageing
+
+A successful response with an empty body (including HTTP 204) emits no rows and still updates pagination. With a positive `total_page_size`, `PageNumber` pagination continues through empty intermediate pages and stops at the configured final page. With an unknown total (`total_page_size = 0`), an empty response ends pagination. In `Cursor` mode, an empty response has no next cursor and ends pagination.
+
 The current supported pagination type are `PageNumber` and `Cursor`.
 if you need to use pagination, you need to configure `pageing`. the default pagination type is `PageNumber`.
 
 
+#### Multiline pagination
+
+With `enable_multi_lines = true`, page-number pagination without
+`pageing.total_page_size` compares `pageing.batch_size` with the total number of
+records emitted from the entire HTTP response, after `content_field` or
+`json_field` extraction. Blank separator lines are ignored for paginated
+responses. A full page continues; a shorter or empty page stops. An explicit
+total page count remains authoritative even for short or empty pages.
+For cursor pagination, the cursor from the last nonblank response line is
+compared with the cursor used for the request, once per response. Repeated
+cursor values within one response do not stop pagination. A missing, empty,
+or unchanged final cursor ends pagination. For non-multiline responses, the
+existing JSON-size calculation is retained for non-empty bodies. Empty-body pagination handling also applies when
+`enable_multi_lines = false`.
+
+
 #### 1. PageNumber
+
+For `PageNumber` pagination, omitting `page_field` uses `page`. Configure that field in `params`, `headers`, or `body`, or set `keep_page_param_as_http_param = true` to add it to `params` automatically. An explicit `page_field` overrides this default. `Cursor` pagination does not add a page-number field by default.
+
 When using `PageNumber` pagination, you can include page parameters in different parts of your HTTP request:
 
 - **In URL parameters**: Add the page parameter to the `params` section
