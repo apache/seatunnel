@@ -56,6 +56,7 @@ Web UI 不负责提交作业，也不提供 cancel、stop、savepoint、restore 
 | Workers | 查看 worker 节点系统监控信息 |
 | Master | 查看 master 节点系统监控信息 |
 | 品牌定制 | 通过 `config/branding/` 配置可选的 Logo、名称、颜色和字体(默认关闭) |
+| 主题 | 在浅色和深色模式之间切换 |
 
 ## 作业
 
@@ -203,6 +204,12 @@ config/
 - `config/branding/` 中只提供 `branding.json` 和图片文件(PNG、JPEG、GIF、WebP、ICO、SVG,也可放在子目录中)。其他内容,如 HTML 或脚本、隐藏文件、其他 JSON 文件和目录列表,都会返回 404,`config/` 下的其他文件无法访问。响应带有 `X-Content-Type-Options: nosniff` 和严格的 `Content-Security-Policy`,因此直接打开图片也无法执行脚本。
 - 该路由遵循配置的 `context-path`;启用[基本认证](./security.md)后,品牌文件与 Web UI 的其他部分一样受其保护。
 - 使用外部 URL 配置的 Logo、图标或字体由每位用户的浏览器加载,浏览器需要能访问互联网;放在 `config/branding/` 中的文件则不需要。
+
+## 浅色与深色模式
+
+Web UI 提供浅色和深色两种模式,页头语言选择器旁边的太阳/月亮按钮可以在两者之间切换。它是一个切换按钮:无障碍名称为“深色模式”(随界面语言本地化),按下状态会告知屏幕阅读器当前是否处于深色模式。
+
+选择会保存在浏览器中(`localStorage`),刷新页面后依然生效,默认为浅色模式。主题适用于概览、作业、作业详情、工作节点和管理节点页面,包括作业图和指标面板。
 
 ## 下一步
 

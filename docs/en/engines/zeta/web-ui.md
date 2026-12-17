@@ -58,6 +58,7 @@ The Web UI does not submit jobs or provide lifecycle control actions such as can
 | Workers | View worker-node system monitoring information |
 | Master | View master-node system monitoring information |
 | Branding | Optional logo, name, colours and font from `config/branding/` (off by default) |
+| Theme | Switch between light and dark mode |
 
 ## Jobs
 
@@ -214,6 +215,12 @@ Notes:
 - Only `branding.json` and image files (PNG, JPEG, GIF, WebP, ICO, SVG, also in sub folders) are served from `config/branding/`. Anything else, such as HTML or scripts, hidden files, other JSON files and directory listings, answers 404, and other files in `config/` cannot be reached. Responses carry `X-Content-Type-Options: nosniff` and a restrictive `Content-Security-Policy`, so an image opened directly cannot run scripts.
 - The route honours the configured `context-path`, and when [basic authentication](./security.md) is enabled the branding files are protected by it like the rest of the Web UI.
 - A logo, icon or font given as an external URL is loaded by each user's browser, so it needs internet access from the browser. Files in `config/branding/` do not.
+
+## Light and Dark Mode
+
+The Web UI has a light and a dark mode. The sun/moon button in the header, next to the language selector, switches between them. It is a toggle button: its accessible name is "Dark mode" (localized with the interface language) and its pressed state tells screen readers whether dark mode is on.
+
+The choice is remembered in the browser (`localStorage`) and applies after a reload. The default is light mode. The theme applies to the overview, jobs, job detail, workers and master pages, including the job graph and the metrics panels.
 
 ## Next Steps
 

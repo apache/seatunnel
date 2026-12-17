@@ -5,11 +5,39 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Paimon source: stable split identifiers
+
+Paimon source now uses its generated split ID instead of the underlying Paimon split string
+for reader assignment. This fixes missing and duplicate split assignments when Spark readers
+independently enumerate the same fixed snapshot in different JVMs. Configuration options and
+serialized split fields are unchanged, but split IDs and hashed reader ownership change.
+Do not mix old and new connector artifacts within one job. Finish bounded jobs before upgrading;
+validate checkpoint/savepoint recovery and rescaling separately before upgrading stateful jobs.
+This change still requires independently enumerated plans to have a consistent split order.
+
+
 ### HTTP Source pagination with empty and multiline responses
 
 - Successful empty responses, including HTTP 200 with no body and HTTP 204, now update pagination even when `enable_multi_lines = false`. Previously, an empty body skipped the pagination state update and could keep the request loop running. An empty response now ends `PageNumber` pagination with an unknown total (`pageing.total_page_size = 0`) and ends `Cursor` pagination because it has no next cursor. A positive `pageing.total_page_size` still makes `PageNumber` continue through empty intermediate pages to the configured final page.
 - With `enable_multi_lines = true`, pagination now advances once per complete response. Unknown-total `PageNumber` pagination compares `pageing.batch_size` with the number of rows emitted from the whole response after field extraction, so a full page continues and a short or empty page stops. Cursor pagination uses the last nonblank line's cursor and stops when it is missing, empty or equal to the request cursor. Previously, updating progress per line could stop pagination prematurely. Non-multiline, non-empty responses retain the existing JSON-size calculation.
 - For APIs that return empty intermediate pages, configure a known positive `pageing.total_page_size` in `PageNumber` mode. For unknown-total or cursor pagination, adjust the API to return a non-empty page while more data is available, including a usable next cursor for `Cursor` mode. For multiline responses, set `pageing.batch_size` to the expected number of emitted rows per full response, including rows expanded by field extraction, and ensure the final nonblank line carries the next cursor when using `Cursor` mode.
+
+### IoTDBv2 sink applies the default batch size
+
+When `batch_size` is omitted, each IoTDBv2 writer now flushes every 1,024 records in both the tree and table models.
+If your job relies on flushing only before checkpoint commit and on close, set `batch_size = 0` explicitly.
+
+### IoTDB sources reject invalid root-level time partitions
+
+For single-table reads, the `IoTDB` and `IoTDBv2` sources now throw `IotdbConnectorException` when enumerating splits if `lower_bound > upper_bound` or `num_partitions <= 0`. Previously, reversed bounds or a negative partition count could produce no splits, and a zero count caused an `ArithmeticException`.
+
+When `lower_bound` equals `upper_bound`, both sources now create one partition to read that timestamp. Previously, they produced no splits and returned no rows.
+
+Before upgrading, set `num_partitions` to a positive integer and ensure `lower_bound <= upper_bound`.
+
+### Recover rows skipped by old IoTDB time partitions
+
+After upgrading, the `IoTDB` and `IoTDBv2` sources use the corrected time bounds when planning new splits. Resuming from an existing checkpoint or savepoint reuses the queries stored for previously planned splits, including their original bounds. To recover rows skipped by an old plan, start a fresh read of the affected time interval and reconcile the results with the data already in the sink.
 
 ### File connectors: ORC ZSTD output requires compatible readers
 
@@ -151,6 +179,14 @@ for connector requirements and the restrictions on shared physical destinations.
   - **Description**: Without `partition_column`, the JDBC source takes the split key from the primary key and then the unique indexes. Range and hash split conditions never match NULL (CockroachDB hash splits excepted), and a unique index can hold NULL values, so when a nullable key column was chosen and the table was split by it, the rows with NULL in it were read by no split and the job finished without an error. The automatic selection now skips nullable primary key and unique key columns, as the CDC sources do, and logs a WARN naming each skipped column.
   - **Impact**: A table that was split on a nullable primary key or unique key column is now split on the next NOT NULL key column, or read as one split if it has none, so all its rows are read, with less parallelism if it falls back to one split. Tables split on a NOT NULL primary key or unique key column, `query` sources without `partition_column`, and jobs that set `partition_column` are not affected. A job restored from a checkpoint keeps the splits it had already planned; the change applies to the tables it splits after the restore.
   - **Migration Guide**: No configuration change is needed. To read such a table in parallel again, declare the key column `NOT NULL`, or set `partition_column` to a column without NULL values. If a downstream table was loaded by an affected job, reload it to get the rows that were skipped.
+
+### JDBC source: String hash chunks are capped at the explicit plugin parallelism
+
+- **Behavior change: a hash chunk plan of a String split key is capped at the source `parallelism` by default**
+  - **Affected component**: `seatunnel-connectors-v2/connector-jdbc` source, for a String split key whose dynamic split plan uses hash chunks.
+  - **Description**: The dynamic splitter planned hash chunks from the approximate row count and `split.size` alone, so a large table with a String split key could plan dozens of chunks. A hash chunk predicate wraps the split column in a hash function, which no index can serve, so every chunk scans the whole table and the total scan cost grows linearly with the chunk count. The new `split.hash-shard-parallelism-cap` option defaults to `true` and caps the chunk count at the `parallelism` that the source plugin sets explicitly. The chunks keep residues `0..N-1` of the same modulus, so they remain a partition of the same rows and every reader still gets work.
+  - **Impact**: A job that sets `parallelism` on the JDBC source and splits a String column by hash now plans at most `parallelism` chunks instead of the previous count, so each chunk reads more rows and the number of full-table scans is bounded by the reader count. Options, rows and the checkpoint split layout are unchanged. A source without plugin-level `parallelism` keeps the previous chunk count, because the effective reader count may then come from the `env` block, which the connector cannot observe.
+  - **Migration Guide**: No configuration change is needed. Set `split.hash-shard-parallelism-cap = false` to keep the previous chunk count, or index a numeric column and use it as `partition_column` so the chunks are index-served instead of hash chunks. A job restored from a checkpoint keeps the splits that were already planned and only caps the tables it splits after the restore.
 
 ### JDBC Sink: fail safely after losing uncommitted work
 

@@ -240,6 +240,8 @@ source {
 }
 ```
 
+> Hive metastore 兼容性：Hive catalog 支持的 Hive 版本为 2.3.9 和 3.1.2（见[关键特性](#关键特性)）。暂不支持独立的 Hive Metastore 4.x。针对独立 HMS 4.2.1 实测，表级别的 thrift 调用会报错 `TApplicationException: Invalid method name: 'get_table'`（Iceberg 会将其包装为 `Failed to get table info from metastore <db>.<table>`），根因是 `get_table` 方法已从 HMS 4 的 Thrift IDL 中移除，而连接器依赖的 Iceberg HiveCatalog 仍在使用 Hive 2.3.x 客户端协议。该问题在 [apache/iceberg#12878](https://github.com/apache/iceberg/issues/12878) 中跟踪，待 Iceberg 发布支持 HMS 4 的 metastore 客户端后，连接器将跟进支持。部分 HMS 发行版把移除的方法打回了 thrift 接口，这类环境可能可以正常工作，但不属于本文档覆盖的支持范围。
+
 ### Kerberos 认证
 
 以下示例演示了在使用 Hadoop Catalog 和 HDFS 时如何配置 Iceberg Source 的 Kerberos 认证：
