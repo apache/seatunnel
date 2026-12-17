@@ -95,7 +95,11 @@ public abstract class BaseFileSourceConfig implements Serializable {
                         : parsedCatalogTable;
     }
 
-    private static void validateParseErrorHandleWay(
+    /**
+     * Rejects {@code parse_error_handle_way = SKIP} for formats that have no row-level parsing.
+     * Shared by every construction path so that the contract holds for all file sources.
+     */
+    public static void validateParseErrorHandleWay(
             ReadonlyConfig readonlyConfig, FileFormat fileFormat) {
         if (readonlyConfig.get(FileBaseSourceOptions.PARSE_ERROR_HANDLE_WAY)
                         != ParseErrorHandleWay.SKIP

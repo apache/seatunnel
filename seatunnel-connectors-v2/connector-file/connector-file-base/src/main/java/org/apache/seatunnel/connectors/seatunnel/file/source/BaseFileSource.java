@@ -32,6 +32,7 @@ import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.common.exception.CommonErrorCodeDeprecated;
+import org.apache.seatunnel.connectors.seatunnel.file.config.BaseFileSourceConfig;
 import org.apache.seatunnel.connectors.seatunnel.file.config.FileBaseSourceOptions;
 import org.apache.seatunnel.connectors.seatunnel.file.config.FileFormat;
 import org.apache.seatunnel.connectors.seatunnel.file.config.HadoopConf;
@@ -70,6 +71,7 @@ public abstract class BaseFileSource
         this.pluginConfig = pluginConfig;
         HadoopConf hadoopConf = initHadoopConf();
         FileFormat fileFormat = pluginConfig.get(FileBaseSourceOptions.FILE_FORMAT_TYPE);
+        BaseFileSourceConfig.validateParseErrorHandleWay(pluginConfig, fileFormat);
         this.readStrategy = fileFormat.getReadStrategy();
         this.documentRoutingEnabled =
                 fileFormat == FileFormat.MARKDOWN
