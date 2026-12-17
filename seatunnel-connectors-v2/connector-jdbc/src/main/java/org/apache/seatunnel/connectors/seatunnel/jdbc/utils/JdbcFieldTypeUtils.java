@@ -219,7 +219,7 @@ public final class JdbcFieldTypeUtils {
         try {
             return resultSet.getObject(columnIndex, LocalDateTime.class);
         } catch (SQLException | UnsupportedOperationException | AbstractMethodError ignored) {
-            // Driver does not support getObject(index, LocalDateTime.class) — fall back
+            // JDBC 3 drivers such as jTDS cannot implement the JDBC 4.2 typed getter.
         }
         // Try UTC Calendar to avoid JVM-default-timezone influence.
         // A new Calendar is created per call to avoid thread-safety issues with a shared instance.

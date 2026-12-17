@@ -46,6 +46,47 @@ import static org.mockito.Mockito.when;
 public class JdbcFieldTypeUtilsTest {
 
     @Test
+    public void testGetLocalDateTimeUsesTypedGetter() throws SQLException {
+        LocalDateTime expected = LocalDateTime.of(2026, 1, 2, 3, 4, 5, 123456789);
+        ResultSet rs = mock(ResultSet.class);
+        when(rs.getObject(1, LocalDateTime.class)).thenReturn(expected);
+
+        assertEquals(expected, JdbcFieldTypeUtils.getLocalDateTime(rs, 1));
+    }
+
+    @Test
+    public void testGetLocalDateTimeFallsBackForJdbc3Driver() throws SQLException {
+        LocalDateTime expected = LocalDateTime.of(2026, 1, 2, 3, 4, 5, 123456789);
+        ResultSet rs = mock(ResultSet.class);
+        when(rs.getObject(1, LocalDateTime.class)).thenThrow(new AbstractMethodError());
+        when(rs.getTimestamp(eq(1), any(Calendar.class))).thenReturn(Timestamp.valueOf(expected));
+
+        assertEquals(expected, JdbcFieldTypeUtils.getLocalDateTime(rs, 1));
+    }
+
+    @Test
+    public void testGetLocalDateTimePreservesNullForJdbc3Driver() throws SQLException {
+        ResultSet rs = mock(ResultSet.class);
+        when(rs.getObject(1, LocalDateTime.class)).thenThrow(new AbstractMethodError());
+        when(rs.getTimestamp(eq(1), any(Calendar.class))).thenReturn(null);
+
+        assertNull(JdbcFieldTypeUtils.getLocalDateTime(rs, 1));
+    }
+
+    @Test
+    public void testGetLocalDateTimePropagatesUnrelatedLinkageError() throws SQLException {
+        ResultSet rs = mock(ResultSet.class);
+        NoClassDefFoundError failure = new NoClassDefFoundError("driver dependency");
+        when(rs.getObject(1, LocalDateTime.class)).thenThrow(failure);
+
+        assertSame(
+                failure,
+                assertThrows(
+                        NoClassDefFoundError.class,
+                        () -> JdbcFieldTypeUtils.getLocalDateTime(rs, 1)));
+    }
+
+    @Test
     public void testGetLocalTimePreservesMicroseconds() throws SQLException {
         LocalTime expected = LocalTime.parse("12:34:56.123456");
         ResultSet rs = mock(ResultSet.class);
