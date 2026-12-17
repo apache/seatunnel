@@ -312,11 +312,16 @@ public class IoTDBRelationalIT extends TestSuiteBase implements TestResource {
         columnTypes.add(TSDataType.DATE);
         columnTypes.add(TSDataType.TIMESTAMP);
         columnTypes.add(TSDataType.BLOB);
-        Tablet tb = new Tablet("testTable", columnNames, columnTypes, columnCategories);
+        // With two writers, at least one receives more rows than a single Tablet can hold.
+        int capacity =
+                new Tablet("testTable", columnNames, columnTypes, columnCategories)
+                        .getMaxRowNumber();
+        int rowCount = 2 * capacity + 1;
+        Tablet tb = new Tablet("testTable", columnNames, columnTypes, columnCategories, rowCount);
 
         List<RowRecord> rowRecords = new ArrayList<>();
-        for (int i = 0; i < 100; i++) {
-            // Includes 2024-11-03T05:30Z and 06:30Z, both 01:30 in America/New_York.
+        for (int i = 0; i < rowCount; i++) {
+            // The fixed start keeps this repeatable and spans the DST overlap.
             long timestamp = 1730611800000L + TimeUnit.MINUTES.toMillis(i);
             RowRecord record = new RowRecord(timestamp);
             record.addField(new Binary(("tag" + i).getBytes()), TSDataType.STRING);
@@ -334,8 +339,6 @@ public class IoTDBRelationalIT extends TestSuiteBase implements TestResource {
             record.addField(timestamp, TSDataType.TIMESTAMP);
             record.addField(new Binary("0x3939".getBytes()), TSDataType.BLOB);
             rowRecords.add(record);
-            log.info("TestTableDataSet row: {}", record);
-            System.out.printf("TestTableDataSet row: %s%n", record);
 
             tb.addTimestamp(i, timestamp);
             tb.addValue(i, 0, "tag" + i);
@@ -369,7 +372,6 @@ public class IoTDBRelationalIT extends TestSuiteBase implements TestResource {
             while (dataSet.hasNext()) {
                 RowRecord record = dataSet.next();
                 results.add(record);
-                log.info("TableSinkDataset row: {}", record);
             }
             return results;
         }

@@ -112,6 +112,12 @@ Databend sink 内部通过 stage attachment 实现数据的批量导入。
 
 当 `schema_save_mode` 创建目标表时，`DatabendCatalog.buildCreateTableSql` 使用的是另一套转换，与上表存在差异：`STRING` 映射为 `VARCHAR`，`TIME` 映射为 `TIME`，并且不支持 `ARRAY`、`MAP`、`ROW`、`NULL` 类型（建表时会因数据类型不支持而失败）。
 
+### BYTES 值
+
+`BYTES` 值以十六进制文本写入，因为 databend-jdbc 会把字节数组参数按原始字节发送，而 `BINARY` 列会把它当作十六进制解析。空字节数组会被存为 `NULL`：驱动的批量写入会把空值加载为 `NULL`。在 CDC 模式下，数据行会先写入 JSON 暂存表，`BYTES` 值在其中以 Base64 文本写入。
+
+驱动按 `url` 中的 `binary_format` 加载该十六进制文本，除非 `url` 另行设置，否则为十六进制。如果设置为其他值（例如 `binary_format=base64`），十六进制文本会被存为其他字节，因此在非 CDC 模式下写入 `BYTES` 值的作业会在启动时报错停止。请从 `url` 中移除 `binary_format`，或将其设置为 `hex`。服务端设置 `binary_input_format` 和 `binary_output_format` 不影响这一写入。
+
 ## 任务示例
 
 ### 简单示例
