@@ -217,7 +217,7 @@ class ParallelBinlogEventDecoderTest {
             frame.writeInteger(0, 4);
             frame.write(30); // EXT_WRITE_ROWS binlog event code.
             frame.writeInteger(1, 4);
-            frame.writeInteger(header.getHeaderLength() + body.length, 4);
+            frame.writeLong(header.getHeaderLength() + body.length, 4);
             frame.writeInteger(0, 4);
             frame.writeInteger(0, 2);
             frame.write(body);
