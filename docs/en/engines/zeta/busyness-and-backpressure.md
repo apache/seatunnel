@@ -161,6 +161,19 @@ Backpressure metrics are available only on edges backed by an `IntermediateQueue
 bp_ratio = emit_blocked_ns / (bucket_ns * subtask_count)
 ```
 
+The master waits 5 seconds between collections. A shorter `bucket_ms` does not increase the sampling frequency.
+For each queue, the first counter sample and any counter reset establish a baseline. Zeta estimates
+the blocked time in each bucket by distributing the increase between two valid samples in proportion
+to the time each bucket overlaps that interval. For example, if one producer reports 2 seconds of
+blocked time over 5 aligned one-second buckets, each bucket receives 400 ms (40%). The samples cannot
+show which second had the highest backpressure.
+
+A wait may be reported only when it ends. If the reported increase exceeds the elapsed time
+multiplied by the number of subtasks, Zeta carries the excess into the next valid sampling interval.
+For example, if one producer reports 6 seconds of waiting over 5 seconds, Zeta distributes 5 seconds
+and carries 1 second forward. This can raise a later interval's estimate. Any time still pending
+when the counter resets or the job stops is discarded.
+
 `bpRatio` shows whether a producer waits because the queue has no available capacity. `queueFillRatio` shows how full the queue is when sampled. A short traffic burst can fill a queue without continuously blocking its producer, so use both metrics and observe multiple buckets.
 
 ## Locate a Bottleneck
@@ -215,7 +228,7 @@ curl "http://<master-host>:8080/metrics/realtime/jobs/<jobId>/vertices?windowMs=
 - Only short in-memory windows for running jobs are retained. Persistence, historical reports, and alerting are not provided.
 - A new active master does not restore the previous real-time window.
 - Transform metrics are reported per TransformChain.
-- Queue length and capacity are the last sampled values in a bucket, not averages or peaks.
+- Queue length and capacity use the latest sample. Buckets between polls carry forward the last observed values.
 - Estimated ratios can fluctuate around job recovery, rescaling, or counter resets.
 
 ## Related Documentation

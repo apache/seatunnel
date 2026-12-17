@@ -23,8 +23,9 @@ import org.junit.jupiter.api.Test;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.util.Deque;
+import java.util.List;
 import java.util.Map;
+import java.util.NavigableMap;
 
 public class RealtimeMetricsServiceTest {
 
@@ -48,13 +49,193 @@ public class RealtimeMetricsServiceTest {
     public void testEdgeDeltaCalculationUsesBaseline() throws Exception {
         Object store = newJobStore(5000L, 3);
 
-        long baseMs = 1_000_000_000_000L;
+        long baseMs = alignedStart();
         long queueId = 101L;
         invokeUpdate(store, baseMs, newJobAggWithQueuePutBlockedNs(queueId, 1_000L));
-        Assertions.assertEquals(0L, latestEdgeBucketLong(store, queueId, "emitBlockedNs"));
+        Assertions.assertEquals(0L, edgePoints(store).get(0).get("emitBlockedNs"));
 
         invokeUpdate(store, baseMs + 5000L, newJobAggWithQueuePutBlockedNs(queueId, 3_500L));
-        Assertions.assertEquals(2_500L, latestEdgeBucketLong(store, queueId, "emitBlockedNs"));
+        Assertions.assertEquals(2_500L, edgePoints(store).get(0).get("emitBlockedNs"));
+    }
+
+    @Test
+    public void testBlockedTimeAcrossAlignedBuckets() throws Exception {
+        long start = alignedStart();
+        for (long bucketMs : new long[] {1000L, 5000L}) {
+            Object store = newJobStore(bucketMs, 3);
+            invokeUpdate(store, start, newJobAggWithQueuePutBlockedNs(101L, 0L));
+            invokeUpdate(
+                    store, start + 5000L, newJobAggWithQueuePutBlockedNs(101L, 2_000_000_000L));
+
+            List<Map<String, Object>> points = edgePoints(store);
+            Assertions.assertEquals(5000L / bucketMs, points.size());
+            long total = 0L;
+            for (int i = 0; i < points.size(); i++) {
+                Map<String, Object> point = points.get(i);
+                Assertions.assertEquals(start + i * bucketMs, point.get("ts"));
+                Assertions.assertEquals(0.4D, point.get("bpRatio"));
+                Assertions.assertEquals(bucketMs * 400_000L, point.get("emitBlockedNs"));
+                total += (long) point.get("emitBlockedNs");
+            }
+            Assertions.assertEquals(2_000_000_000L, total);
+        }
+    }
+
+    @Test
+    public void testDelayedPollAccumulatesPartialBucketsWithoutLosingRemainder() throws Exception {
+        Object store = newJobStore(1000L, 3);
+        long start = alignedStart();
+        invokeUpdate(store, start + 750L, newJobAggWithQueuePutBlockedNs(101L, 0L));
+        invokeUpdate(store, start + 2250L, newJobAggWithQueuePutBlockedNs(101L, 600_000_001L));
+        invokeUpdate(store, start + 3000L, newJobAggWithQueuePutBlockedNs(101L, 900_000_001L));
+
+        List<Map<String, Object>> points = edgePoints(store);
+        Assertions.assertEquals(3, points.size());
+        Assertions.assertEquals(100_000_000L, points.get(0).get("emitBlockedNs"));
+        Assertions.assertEquals(400_000_000L, points.get(1).get("emitBlockedNs"));
+        Assertions.assertEquals(400_000_001L, points.get(2).get("emitBlockedNs"));
+        Assertions.assertEquals(0.400000001D, points.get(2).get("bpRatio"));
+    }
+
+    @Test
+    public void testMissingCounterDoesNotResetBaselineOrOverwriteQueueGauges() throws Exception {
+        Object store = newJobStore(1000L, 3);
+        long start = alignedStart();
+        Object initial = newJobAggWithQueuePutBlockedNs(101L, 7_000_000_000L);
+        invokeAggAdd(getField(initial, "queueSize", Object.class), 101L, 4L);
+        invokeUpdate(store, start, initial);
+        Object gaugesOnly = newJobAgg();
+        invokeAggAdd(getField(gaugesOnly, "queueSize", Object.class), 101L, 8L);
+        invokeUpdate(store, start + 1250L, gaugesOnly);
+        invokeUpdate(store, start + 4000L, newJobAggWithQueuePutBlockedNs(101L, 11_000_000_000L));
+
+        List<Map<String, Object>> points = edgePoints(store);
+        Assertions.assertEquals(4, points.size());
+        Assertions.assertEquals(4L, points.get(0).get("queueSize"));
+        Assertions.assertEquals(8L, points.get(1).get("queueSize"));
+        Assertions.assertEquals(8L, points.get(2).get("queueSize"));
+        for (Map<String, Object> point : points) {
+            Assertions.assertEquals(1_000_000_000L, point.get("emitBlockedNs"));
+            Assertions.assertEquals(1D, point.get("bpRatio"));
+        }
+    }
+
+    @Test
+    public void testLongPollGapOnlyRetainsItsShareOfBlockedTime() throws Exception {
+        Object store = newJobStore(1000L, 1);
+        long end = alignedStart();
+        // One hour at 100% backpressure would overflow deltaNs * offsetMs in a long.
+        invokeUpdate(store, end - 3_600_000L, newJobAggWithQueuePutBlockedNs(101L, 0L));
+        invokeUpdate(store, end, newJobAggWithQueuePutBlockedNs(101L, 3_600_000_000_000L));
+
+        NavigableMap<?, ?> buckets = getField(store, "buckets", NavigableMap.class);
+        Assertions.assertEquals(end - 60_000L, buckets.firstKey());
+        Assertions.assertEquals(61, buckets.size());
+        List<Map<String, Object>> points = edgePoints(store);
+        Assertions.assertFalse(points.isEmpty());
+        for (Map<String, Object> point : points) {
+            Assertions.assertEquals(1_000_000_000L, point.get("emitBlockedNs"));
+            Assertions.assertEquals(1D, point.get("bpRatio"));
+        }
+    }
+
+    @Test
+    public void testFrequentPollsAccumulateWithinDefaultBucket() throws Exception {
+        Object store = newJobStore(5000L, 3);
+        long start = alignedStart();
+        for (int i = 0; i <= 5; i++) {
+            invokeUpdate(
+                    store,
+                    start + i * 1000L,
+                    newJobAggWithQueuePutBlockedNs(101L, i * 400_000_000L));
+        }
+        List<Map<String, Object>> points = edgePoints(store);
+        Assertions.assertEquals(1, points.size());
+        Assertions.assertEquals(2_000_000_000L, points.get(0).get("emitBlockedNs"));
+        Assertions.assertEquals(0.4D, points.get(0).get("bpRatio"));
+    }
+
+    @Test
+    public void testLateWaitCarriesForwardWithoutChangingEarlierBuckets() throws Exception {
+        Object store = newJobStore(1000L, 3);
+        long start = alignedStart();
+        invokeUpdate(store, start, newJobAggWithQueuePutBlockedNs(101L, 0L));
+        invokeUpdate(store, start + 1000L, newJobAggWithQueuePutBlockedNs(101L, 0L));
+        // The producer finishes a wait that began before the preceding poll.
+        invokeUpdate(store, start + 3000L, newJobAggWithQueuePutBlockedNs(101L, 2_010_000_000L));
+
+        List<Map<String, Object>> points = edgePoints(store);
+        Assertions.assertEquals(3, points.size());
+        Assertions.assertEquals(0L, points.get(0).get("emitBlockedNs"));
+        Assertions.assertEquals(1D, points.get(1).get("bpRatio"));
+        Assertions.assertEquals(1D, points.get(2).get("bpRatio"));
+
+        // Another full interval leaves no room for the pending 10 ms.
+        invokeUpdate(store, start + 4000L, newJobAggWithQueuePutBlockedNs(101L, 3_010_000_000L));
+        invokeUpdate(store, start + 5000L, newJobAggWithQueuePutBlockedNs(101L, 3_020_000_000L));
+        invokeUpdate(store, start + 6000L, newJobAggWithQueuePutBlockedNs(101L, 3_020_000_000L));
+        points = edgePoints(store);
+        Assertions.assertEquals(0L, points.get(0).get("emitBlockedNs"));
+        Assertions.assertEquals(1D, points.get(3).get("bpRatio"));
+        Assertions.assertEquals(20_000_000L, points.get(4).get("emitBlockedNs"));
+        Assertions.assertEquals(0L, points.get(5).get("emitBlockedNs"));
+    }
+
+    @Test
+    public void testPartialBucketsUseActualElapsedCapacity() throws Exception {
+        Object store = newJobStore(1000L, 3);
+        long start = alignedStart();
+        invokeUpdate(store, start + 750L, newJobAggWithQueuePutBlockedNs(101L, 0L));
+        invokeUpdate(store, start + 1250L, newJobAggWithQueuePutBlockedNs(101L, 600_000_000L));
+
+        List<Map<String, Object>> points = edgePoints(store);
+        Assertions.assertEquals(250_000_000L, points.get(0).get("emitBlockedNs"));
+        Assertions.assertEquals(250_000_000L, points.get(1).get("emitBlockedNs"));
+
+        invokeUpdate(store, start + 2000L, newJobAggWithQueuePutBlockedNs(101L, 600_000_000L));
+        points = edgePoints(store);
+        Assertions.assertEquals(250_000_000L, points.get(0).get("emitBlockedNs"));
+        Assertions.assertEquals(350_000_000L, points.get(1).get("emitBlockedNs"));
+    }
+
+    @Test
+    public void testCounterResetDiscardsPendingTime() throws Exception {
+        Object store = newJobStore(1000L, 3);
+        long start = alignedStart();
+        invokeUpdate(store, start, newJobAggWithQueuePutBlockedNs(101L, 0L));
+        invokeUpdate(store, start + 1000L, newJobAggWithQueuePutBlockedNs(101L, 1_010_000_000L));
+        invokeUpdate(store, start + 2000L, newJobAggWithQueuePutBlockedNs(101L, 0L));
+        invokeUpdate(store, start + 3000L, newJobAggWithQueuePutBlockedNs(101L, 20_000_000L));
+
+        List<Map<String, Object>> points = edgePoints(store);
+        Assertions.assertEquals(20_000_000L, points.get(points.size() - 1).get("emitBlockedNs"));
+    }
+
+    @Test
+    public void testCounterResetStartsANewInterval() throws Exception {
+        Object store = newJobStore(1000L, 3);
+        long start = alignedStart();
+        invokeUpdate(store, start, newJobAggWithQueuePutBlockedNs(101L, 5_000_000_000L));
+        invokeUpdate(store, start + 2000L, newJobAggWithQueuePutBlockedNs(101L, 10L));
+        invokeUpdate(store, start + 3000L, newJobAggWithQueuePutBlockedNs(101L, 100_000_010L));
+
+        List<Map<String, Object>> points = edgePoints(store);
+        Assertions.assertEquals(0L, points.get(0).get("emitBlockedNs"));
+        Assertions.assertEquals(0.1D, points.get(points.size() - 1).get("bpRatio"));
+    }
+
+    private static long alignedStart() {
+        return (System.currentTimeMillis() / 5000L) * 5000L - 10_000L;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> edgePoints(Object store) throws Exception {
+        Method read = store.getClass().getDeclaredMethod("toEdgesResponse", long.class);
+        read.setAccessible(true);
+        Map<String, Object> response = (Map<String, Object>) read.invoke(store, 60_000L);
+        List<Map<String, Object>> edges = (List<Map<String, Object>>) response.get("edges");
+        Assertions.assertEquals(1, edges.size());
+        return (List<Map<String, Object>>) edges.get(0).get("points");
     }
 
     @Test
@@ -70,10 +251,8 @@ public class RealtimeMetricsServiceTest {
         long nowMs = baseMs + 5 * 60_000L;
         long expireBeforeMs = nowMs - 3L * 60_000L;
 
-        Deque<?> buckets = getField(store, "buckets", Deque.class);
-        Object first = buckets.peekFirst();
-        Assertions.assertNotNull(first);
-        long firstStartMs = getField(first, "bucketStartMs", long.class);
+        NavigableMap<?, ?> buckets = getField(store, "buckets", NavigableMap.class);
+        long firstStartMs = (long) buckets.firstKey();
         Assertions.assertTrue(
                 firstStartMs >= expireBeforeMs,
                 "oldest bucket should not be older than retention window");
@@ -126,24 +305,13 @@ public class RealtimeMetricsServiceTest {
 
     private static long latestVertexBucketLong(Object store, long vertexId, String field)
             throws Exception {
-        Deque<?> buckets = getField(store, "buckets", Deque.class);
-        Object lastBucket = buckets.peekLast();
+        NavigableMap<?, ?> buckets = getField(store, "buckets", NavigableMap.class);
+        Object lastBucket = buckets.lastEntry().getValue();
         Assertions.assertNotNull(lastBucket);
         Map<?, ?> vertices = getField(lastBucket, "vertices", Map.class);
         Object vertexBucket = vertices.get(vertexId);
         Assertions.assertNotNull(vertexBucket);
         return getField(vertexBucket, field, long.class);
-    }
-
-    private static long latestEdgeBucketLong(Object store, long queueId, String field)
-            throws Exception {
-        Deque<?> buckets = getField(store, "buckets", Deque.class);
-        Object lastBucket = buckets.peekLast();
-        Assertions.assertNotNull(lastBucket);
-        Map<?, ?> edges = getField(lastBucket, "edges", Map.class);
-        Object edgeBucket = edges.get(queueId);
-        Assertions.assertNotNull(edgeBucket);
-        return getField(edgeBucket, field, long.class);
     }
 
     @SuppressWarnings("unchecked")
