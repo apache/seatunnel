@@ -81,11 +81,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
-import org.apache.seatunnel.engine.server.resourcemanager.AbstractResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
-import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotAllocationStrategy;
-import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotRatioStrategy;
-import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SystemLoadStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.task.operation.CleanTaskGroupContextOperation;
 import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupMetricsOperation;
@@ -543,20 +539,22 @@ public class JobMaster {
      * @return true if apply resources successfully, otherwise false
      */
     public boolean preApplyResources(SubPlan subPlan) {
-        // Reset the strategy's assigned-slot bookkeeping on EVERY pre-apply, in both slot modes.
-        // The strategy classes never initialize this map themselves; the fixed-slot declarative
-        // path below reaches the same strategies through
-        // ResourceRequestHandler#preCheckWorkerResource -> selectWorker, so skipping the reset
-        // leaves the map null and the first allocation attempt throws an NPE instead of allocating.
-        SlotAllocationStrategy slotAllocationStrategy =
-                ((AbstractResourceManager) resourceManager).getSlotAllocationStrategy();
-        if (slotAllocationStrategy instanceof SlotRatioStrategy) {
-            ((SlotRatioStrategy) slotAllocationStrategy)
-                    .setWorkerAssignedSlots(new ConcurrentHashMap<>());
-        } else if (slotAllocationStrategy instanceof SystemLoadStrategy) {
-            ((SystemLoadStrategy) slotAllocationStrategy)
-                    .setWorkerAssignedSlots(new ConcurrentHashMap<>());
-        }
+
+        // When starting to apply for task resources, reset this job's slot allocation bookkeeping.
+        // Mainly used in two scenarios:
+        // 1. When based on the SYSTEM_LOAD strategy, the system load cannot change dynamically, and
+        // the resources used by each slot need to be calculated and inferred
+        // 2. When based on the SLOT_RATIO strategy, registerWorker is not updated in real time, and
+        // is used to record the slot application status
+        //
+        // The strategy instance is shared by every job on the master, and its bookkeeping is
+        // scoped per job (#13464), so this only drops the counters of the job being pre-applied.
+        // Replacing a global map here used to wipe the in-flight counters of every other job, and
+        // left the shared map null until some caller installed it — the fixed-slot declarative
+        // path reaches the same strategies through
+        // ResourceRequestHandler#preCheckWorkerResource -> selectWorker, which now creates the
+        // job's map lazily, so the reset no longer gates allocation on an installed map.
+        resourceManager.resetSlotAllocationState(jobImmutableInformation.getJobId());
 
         // Fixed-slot mode is declarative: no active slot request happens here. Pipelines are
         // covered by failover-reusable slots where possible, registered into the ResourceMatcher
@@ -1703,6 +1701,8 @@ public class JobMaster {
         checkpointManager.clearCheckpointIfNeed(physicalPlan.getJobStatus());
         jobHistoryService.storeJobInfo(jobImmutableInformation.getJobId(), getJobDAGInfo());
         jobHistoryService.storeFinishedJobState(this);
+        // The job cannot allocate again, so drop its job-scoped allocation bookkeeping.
+        resourceManager.resetSlotAllocationState(jobImmutableInformation.getJobId());
         scheduleRemoveJobStateMaps();
     }
 
