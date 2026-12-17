@@ -36,7 +36,6 @@ import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.RetryUtils;
-import org.apache.seatunnel.common.utils.SeaTunnelException;
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
 import org.apache.seatunnel.engine.common.Constant;
@@ -74,6 +73,7 @@ import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.PlanUtils;
 import org.apache.seatunnel.engine.server.dag.physical.ResourceUtils;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
+import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
@@ -180,7 +180,19 @@ public class JobMaster {
 
     private final IMap<Long, JobInfo> runningJobInfoIMap;
 
-    @Getter private final Set<ExecutionAddress> historyExecutionAddress = new HashSet<>();
+    /**
+     * Workers this job has run task groups on, accumulated across restores.
+     *
+     * <p>Concurrent because the restore path is. Every restoring pipeline calls {@code add()} on
+     * this from its own thread in {@link #preApplyResources(SubPlan)}, holding only its own {@code
+     * SubPlan} monitor, and a restore that lands on a worker not seen before inserts a new element.
+     * Unlike the pre-applied futures map, whose keys are all installed before the job runs, this
+     * really does grow structurally under concurrent writers, which is the case an unsynchronized
+     * hash collection cannot survive. It is also read while that happens, by {@code DAGUtils}
+     * through the generated getter.
+     */
+    @Getter
+    private final Set<ExecutionAddress> historyExecutionAddress = ConcurrentHashMap.newKeySet();
 
     /** If the job or pipeline cancel by user, needRestore will be false */
     @Getter private volatile boolean needRestore = true;
@@ -341,6 +353,7 @@ public class JobMaster {
                         jobImmutableInformation.isRestoreJob() || restart,
                         jobImmutableInformation.getRestoreMode(),
                         jobImmutableInformation.getRestoreSourceJobId(),
+                        restart,
                         nodeEngine,
                         this,
                         checkpointPlanMap,
@@ -546,7 +559,8 @@ public class JobMaster {
         boolean isSubPlan = Objects.nonNull(subPlan);
 
         if (isSubPlan) {
-            preApplyResourcesForSubPlan(subPlan, preApplyResourceFutures, reusedSlotProfiles);
+            preApplyResourcesForSubPlan(
+                    subPlan, preApplyResourceFutures, reusedSlotProfiles, false);
         } else {
             preApplyResourcesForAll(preApplyResourceFutures, reusedSlotProfiles);
         }
@@ -674,7 +688,13 @@ public class JobMaster {
             Map<TaskGroupLocation, CompletableFuture<SlotProfile>> preApplyResourceFutures,
             Set<SlotProfile> reusedSlotProfiles) {
         for (SubPlan subPlan : physicalPlan.getPipelineList()) {
-            preApplyResourcesForSubPlan(subPlan, preApplyResourceFutures, reusedSlotProfiles);
+            // A running pipeline resumes its current attempt after master failover. Finished task
+            // groups are not deployed again unless the pipeline is later restarted.
+            boolean skipFinishedGroups =
+                    masterFailoverRestore
+                            && PipelineStatus.RUNNING.equals(subPlan.getPipelineState());
+            preApplyResourcesForSubPlan(
+                    subPlan, preApplyResourceFutures, reusedSlotProfiles, skipFinishedGroups);
         }
     }
 
@@ -686,14 +706,20 @@ public class JobMaster {
      *     place
      * @param reusedSlotProfiles set collecting slots retained from the previous master; these slots
      *     must not be released when part of the pre-apply operation fails
+     * @param skipFinishedGroups whether groups finished in the current attempt need no slot
      */
     private void preApplyResourcesForSubPlan(
             SubPlan subPlan,
             Map<TaskGroupLocation, CompletableFuture<SlotProfile>> preApplyResourceFutures,
-            Set<SlotProfile> reusedSlotProfiles) {
+            Set<SlotProfile> reusedSlotProfiles,
+            boolean skipFinishedGroups) {
 
         Map<TaskGroupLocation, CompletableFuture<SlotProfile>> coordinatorFutures = new HashMap<>();
-        subPlan.getCoordinatorVertexList()
+        subPlan.getCoordinatorVertexList().stream()
+                .filter(
+                        vertex ->
+                                !skipFinishedGroups
+                                        || vertex.getExecutionState() != ExecutionState.FINISHED)
                 .forEach(
                         coordinator -> {
                             SlotProfile reusableSlot =
@@ -710,7 +736,11 @@ public class JobMaster {
                         });
 
         Map<TaskGroupLocation, CompletableFuture<SlotProfile>> taskFutures = new HashMap<>();
-        subPlan.getPhysicalVertexList()
+        subPlan.getPhysicalVertexList().stream()
+                .filter(
+                        vertex ->
+                                !skipFinishedGroups
+                                        || vertex.getExecutionState() != ExecutionState.FINISHED)
                 .forEach(
                         task -> {
                             SlotProfile reusableSlot = getReusableSlot(task.getTaskGroupLocation());
@@ -1268,11 +1298,43 @@ public class JobMaster {
                         && !checkpointManager.isPipelineSavePointEnd(pipelineLocation))
                 || pipelineStatus.equals(PipelineStatus.CANCELED)) {
 
-            try {
-                seaTunnelServer.removeMetrics(pipelineLocation);
-            } catch (Exception e) {
-                LOGGER.severe("failed to remove metrics", e);
-            }
+            removePipelineMetrics(pipelineLocation);
+        }
+    }
+
+    /**
+     * Clears runtime metrics from a failed pipeline attempt before it is restored.
+     *
+     * <p>Task locations are stable across retries, so keeping the old snapshots would make the
+     * replacement attempt continue counting from the failed attempt's values.
+     *
+     * <p>The failed attempt's task-group contexts are cleaned first: a context that survives the
+     * wipe can re-populate the metrics store afterwards, defeating the reset. The reset is best
+     * effort: a worker report that was collected before its context was cleaned can still land
+     * right after the wipe, so at most such a millisecond-scale window can carry stale values.
+     *
+     * @param pipelineLocation pipeline that is about to be restored
+     */
+    public void clearPipelineMetricsForRestore(PipelineLocation pipelineLocation) {
+        try {
+            cleanTaskGroupContext(pipelineLocation);
+        } catch (Exception e) {
+            LOGGER.warning(
+                    "Failed to clean task-group contexts before restoring " + pipelineLocation, e);
+        }
+        removePipelineMetrics(pipelineLocation);
+    }
+
+    /**
+     * Removes the pipeline's metrics from the metrics store. Best effort: a failure is logged and
+     * never propagated, so neither the terminal cleanup nor a pipeline restore is blocked.
+     */
+    private void removePipelineMetrics(PipelineLocation pipelineLocation) {
+        try {
+            seaTunnelServer.removeMetrics(pipelineLocation);
+        } catch (Exception e) {
+            LOGGER.severe(
+                    String.format("failed to remove metrics for pipeline %s", pipelineLocation), e);
         }
     }
 
@@ -1293,13 +1355,17 @@ public class JobMaster {
                                             slotProfile.getWorker())
                                     .get();
                         }
-                    } catch (HazelcastInstanceNotActiveException e) {
+                    } catch (Exception e) {
+                        // Best effort per task group: one unreachable worker must not stop the
+                        // remaining contexts from being cleaned, or those contexts would
+                        // re-publish the failed attempt's metrics after the store was cleared.
+                        if (e instanceof InterruptedException) {
+                            Thread.currentThread().interrupt();
+                        }
                         LOGGER.warning(
                                 String.format(
                                         "%s clean TaskGroupContext with exception: %s.",
                                         taskGroupLocation, ExceptionUtils.getMessage(e)));
-                    } catch (Exception e) {
-                        throw new SeaTunnelException(e.getMessage());
                     }
                 });
     }

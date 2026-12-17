@@ -124,7 +124,7 @@ sink {
 }
 ```
 
-和 source 一样，每个 transform 也有自己的专属参数。完整列表请查看 [数据转换目录](../../transforms)。
+和 source 一样，每个 transform 也有自己的专属参数。完整列表请查看 [数据转换目录](../../transforms/overview.md)。
 
 ### `sink`：数据写入目标
 
@@ -140,6 +140,10 @@ sink {
 - `plugin_input` 告诉下游 transform 或 sink 应该消费哪一个上游数据集
 
 如果只是单一 source 的简单链路，很多时候可以省略它们，因为 SeaTunnel 会按默认约定自动把上一个模块的输出继续往下传递。
+
+### 配置键与路径表达式
+
+SeaTunnel 的配置路径分隔符是 `->`，因此 `a->b = 1` 表示嵌套的 `a.b`，而 `job.mode` 中的点号属于键名本身；加载配置文件时所有键都会经过该路径解析器，包括通过配置适配器读取的配置，以及为 `-i` 变量替换服务的内部重新解析（即使没有传入任何 `-i` 值也会执行）。合法的路径表达式仍会按路径解析（引号会被去除、未加引号的首尾空白会被裁剪），因此加引号的 `"a->b" = 1` 会被存为嵌套的 `a.b`；解析器拒绝的键则会作为单个字面键保留，而不会导致加载失败，例如正则字段名 `^t_nova_.*$`，或包含 `$`、`:`、`${...}` 的键。HOCON 本身也会把其中部分字符当作语法，因此这类键必须在文件中加引号：应写 `"$systemId" = "string"`，而不是 `$systemId = "string"`。REST 提交遵循同一规则，详见 [REST API V2](../../engines/zeta/rest-api-v2.md)。
 
 ## 多行文本支持
 
@@ -202,11 +206,74 @@ sql = """ select * from "table" """
 
 ```
 
+## 支持的格式与自定义适配器
+
+SeaTunnel 根据配置文件扩展名选择解析器：
+
+| 扩展名 | 格式 | 提供方 |
+|---|---|---|
+| `.conf`，或下表未列出的其他扩展名 | HOCON | 内置，默认格式 |
+| `.json` | JSON | 内置，按 JSON 模式解析 |
+| `.sql` | SQL | `seatunnel-config-sql` 适配器 |
+
+三种格式使用同一条提交命令：
+
+```shell
+bin/seatunnel.sh --config job.conf -e local
+bin/seatunnel.sh --config job.json -e local
+bin/seatunnel.sh --config job.sql -e local
+```
+
+扩展名匹配由 `ConfigAdapter` SPI 实现，因此新增一种格式不需要修改 SeaTunnel 本身：你可以自己提供
+一个适配器。
+
+### 编写自定义适配器
+
+1. 实现 `org.apache.seatunnel.api.configuration.ConfigAdapter`：
+
+```java
+public class YamlConfigAdapter implements ConfigAdapter {
+
+    @Override
+    public String[] extensionIdentifiers() {
+        return new String[] {"yaml", "yml"};
+    }
+
+    @Override
+    public Map<String, Object> loadConfig(Path configFilePath) {
+        // 解析文件，返回与文档结构一致的嵌套 Map
+    }
+}
+```
+
+2. 为 `ServiceLoader` 注册实现。SeaTunnel 自带的适配器使用 `@AutoService(ConfigAdapter.class)`；
+   如果不使用该注解，请把类的全限定名写入
+   `META-INF/services/org.apache.seatunnel.api.configuration.ConfigAdapter`。
+3. 把 jar 放到 SeaTunnel 发行包的 `lib` 目录，然后用它声明的扩展名提交作业：
+   `bin/seatunnel.sh --config job.yaml -e local`。
+
+需要注意：
+
+- 扩展名就是契约。`.conf` 永远交给 HOCON 解析器，所以自定义格式必须使用自己的扩展名。
+- `loadConfig` 返回的嵌套 Map 会被转换成与 HOCON 相同的内部表示。因此 source/transform/sink 必须
+  使用数组形式，并在每个元素里写 `plugin_name`，例如
+  `"source": [{"plugin_name": "FakeSource"}]`；`source { FakeSource { ... } }` 这种块写法只适用于
+  HOCON。
+- `job.mode` 这类带点号的 key 会按路径处理；而 `^t_nova_.*$` 这类不是合法路径的 key 会作为字面量
+  保留。
+- `seatunnel-config-sql` 是该 SPI 的完整参考实现。
+
+:::tip
+`ConfigBuilder` 会打印实际选中的适配器，例如 `With config adapter spi
+org.apache.seatunnel.config.sql.SqlConfigAdapter`。这是确认自定义 jar 是否在类路径上、扩展名是否匹配
+的最快方式。
+:::
+
 ## 配置变量替换
 
 在配置文件中，我们可以定义一些变量并在运行时替换它们。但请注意，目前仅支持 HOCON 格式的文件。
 
-变量使用方法：
+### 变量使用方法：
  - `${varName}`，如果变量未传值，则抛出异常。
  - `${varName:default}`，如果变量未传值，则使用默认值。如果设置默认值则变量需要写在双引号中。
  - `${varName:}`，如果变量未传值，则使用空字符串。
@@ -220,7 +287,7 @@ export varName="value with space"
 
 如果您在配置文件中设置了没有默认值的变量，但在执行过程中未传递该变量，则会保留该变量值，系统不会抛出异常。但请您需要确保其他流程能够正确解析该变量值。例如，ElasticSearch的索引需要支持`${xxx}`这样的格式来动态指定索引。若其他流程不支持，程序可能无法正常运行。
 
-具体样例：
+### 示例：
 ```hocon
 env {
   job.mode = "BATCH"
@@ -306,7 +373,7 @@ transform {
     sql {
       plugin_input = "fake_test_table"
       plugin_output = "sql"
-      query = "select * from dual where name = 'abc' "
+      query = "select * from fake_test_table where name = 'abc' "
     }
 
 }
@@ -321,7 +388,7 @@ sink {
 
 ```
 
-一些注意事项:
+### 注意事项:
 - 为了避免非预期的数据同步错误，`-i` 传参不能出现重复的key。
 - 如果值包含逗号，需要用`\"`包裹起来，如 `-i read_cols=\"id,name\"`，但list和map类型不需要用`\"`包裹，如`-i include_fields=[id,name]`。
 - 如果值包含特殊字符，如`(`，请使用`'`引号将其括起来。
