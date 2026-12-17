@@ -12,7 +12,7 @@ import ChangeLog from '../changelog/connector-tablestore.md';
 
 ## 描述
 
-从阿里云 Tablestore 读取全量和增量数据。该连接器使用 Tablestore Tunnel 的 `BaseAndStream` 模式，先读取已有数据，再继续消费后续变更。
+通过 Tablestore Tunnel 从阿里云 Tablestore 读取全量和增量数据。
 
 ## 主要特性
 
@@ -38,8 +38,10 @@ import ChangeLog from '../changelog/connector-tablestore.md';
 
 ## 使用说明
 
-- `job.mode = "BATCH"` 会读取有界数据；`job.mode = "STREAMING"` 会在读取已有数据后继续消费增量记录。
+- `job.mode = "BATCH"` 使用 `BaseData` 通道。每个读取器通过 `DescribeTunnel` 确认分配给它的所有表都已完成全量读取后才会结束。未分配到表的读取器在分片分配完成后即可结束。
+- `job.mode = "STREAMING"` 使用 `BaseAndStream` 通道，在全量读取完成后继续消费增量记录。
 - 分片分配失败时，数据源会向引擎报告错误，并保留分配失败和尚未分配的分片，供恢复时重新分配。
+- 读取器在检查点中保存每张正在读取的表的通道 ID。恢复时会重新连接原通道。如果通道已过期或被替换，恢复会失败。Tablestore 独立维护通道消费位点，恢复时无法保证每条记录恰好处理一次。
 - `end_point`、`instance_name`、`access_key_id`、`access_key_secret` 和 `table` 不能为空白，`primary_keys` 至少需要包含一个元素。缺失、为空或仅包含空白字符的值会在配置校验阶段被拒绝，不会建立任何连接。
 - 当 `table` 配置多张表时，`primary_keys` 的数量必须和表数量一致。例如 `table = "orders,users"` 且两张表都使用 `id` 作为主键字段时，可以配置 `primary_keys = ["id", "id"]`。
 - 多表读取共用一个 `schema` 配置，因此这些表的输出字段需要保持兼容。

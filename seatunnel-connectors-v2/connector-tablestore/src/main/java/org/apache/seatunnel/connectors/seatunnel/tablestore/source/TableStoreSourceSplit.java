@@ -18,11 +18,10 @@ package org.apache.seatunnel.connectors.seatunnel.tablestore.source;
 
 import org.apache.seatunnel.api.source.SourceSplit;
 
-import lombok.AllArgsConstructor;
+import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.Setter;
 
-@AllArgsConstructor
 @Getter
 @Setter
 public class TableStoreSourceSplit implements SourceSplit {
@@ -31,6 +30,21 @@ public class TableStoreSourceSplit implements SourceSplit {
     private Integer splitId;
     private String tableName;
     private String primaryKey;
+
+    // Unassigned splits and checkpoints written before tunnel tracking have no tunnel ID.
+    @Getter(AccessLevel.PACKAGE)
+    private final String tunnelId;
+
+    public TableStoreSourceSplit(Integer splitId, String tableName, String primaryKey) {
+        this(splitId, tableName, primaryKey, null);
+    }
+
+    TableStoreSourceSplit(Integer splitId, String tableName, String primaryKey, String tunnelId) {
+        this.splitId = splitId;
+        this.tableName = tableName;
+        this.primaryKey = primaryKey;
+        this.tunnelId = tunnelId;
+    }
 
     @Override
     public String splitId() {

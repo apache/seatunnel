@@ -12,7 +12,7 @@ import ChangeLog from '../changelog/connector-tablestore.md';
 
 ## Description
 
-Read full and incremental data from Alibaba Cloud Tablestore. The source uses Tablestore Tunnel in `BaseAndStream` mode, so it can read existing data first and then consume later changes.
+Read existing data and subsequent changes from Alibaba Cloud Tablestore using Tablestore Tunnel.
 
 ## Key features
 
@@ -38,8 +38,10 @@ Read full and incremental data from Alibaba Cloud Tablestore. The source uses Ta
 
 ## Usage notes
 
-- `job.mode = "BATCH"` reads bounded data. `job.mode = "STREAMING"` keeps consuming incremental records after the existing data is read.
+- `job.mode = "BATCH"` uses `BaseData` tunnels. Each reader waits for `DescribeTunnel` to confirm that all its tables have finished the full read. Readers with no assigned tables finish as soon as split assignment completes.
+- `job.mode = "STREAMING"` uses `BaseAndStream` tunnels and keeps consuming changes after the full read.
 - If split assignment fails, the source reports the error to the engine. Failed and unassigned splits remain pending for recovery.
+- Reader checkpoints retain the tunnel ID for each active table. Recovery reconnects to that tunnel and fails if it has expired or been replaced. Tablestore tracks channel positions independently of SeaTunnel checkpoints, so recovery does not guarantee exactly-once delivery.
 - `end_point`, `instance_name`, `access_key_id`, `access_key_secret`, and `table` must be non-blank, and `primary_keys` must contain at least one entry. Missing, empty, or whitespace-only values are rejected during configuration validation before any connection is made.
 - When `table` contains multiple table names, `primary_keys` must contain the same number of entries. For example, `table = "orders,users"` can use `primary_keys = ["id", "id"]` when both tables use `id` as the primary key field.
 - Multi-table reads use one `schema` block for the source, so the listed tables should have compatible output fields.

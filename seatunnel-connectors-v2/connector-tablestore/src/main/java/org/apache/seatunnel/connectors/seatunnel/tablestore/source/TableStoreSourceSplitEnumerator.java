@@ -34,9 +34,9 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Keeps each table split pending until delivery succeeds. Returned splits mark their current owners
- * for completion after reassignment. Checkpoints retain both pending splits and completion markers
- * so a failed completion signal can be retried without resending delivered splits.
+ * Keeps each table split pending until delivery succeeds. Every new reader needs an end-of-splits
+ * signal, including idle readers and readers restored after their splits were delivered. A late
+ * return schedules another signal for its current owner after reassignment.
  *
  * <p>Delivery and completion calls hold the same context lock as checkpointing. A slow call can
  * delay a checkpoint, but the snapshot always sees the result of the call and its state update
@@ -69,28 +69,14 @@ public class TableStoreSourceSplitEnumerator
         this.enumeratorContext = enumeratorContext;
         this.tableStoreConfig = tableStoreConfig;
         this.shouldEnumerate = sourceState == null || sourceState.isShouldEnumerate();
+        // Readers checkpoint their splits, but not receipt of NoMoreSplits. Rebuild the markers
+        // for the current parallelism even when the checkpoint has no outstanding signals.
+        for (int reader = 0; reader < enumeratorContext.currentParallelism(); reader++) {
+            pendingNoMoreSplits.add(reader);
+        }
         if (sourceState != null) {
-            restorePendingSplits(sourceState);
-        }
-    }
-
-    private void restorePendingSplits(TableStoreSourceState state) {
-        // A checkpoint can refer to readers that no longer exist after rescaling.
-        Set<Integer> completions = state.getPendingNoMoreSplits();
-        for (Map.Entry<Integer, List<TableStoreSourceSplit>> entry :
-                state.getPendingSplits().entrySet()) {
-            for (TableStoreSourceSplit split : entry.getValue()) {
-                int reader = addPendingSplit(split);
-                if (completions.contains(entry.getKey())) {
-                    pendingNoMoreSplits.add(reader);
-                }
-            }
-        }
-        // Delivery succeeded but the completion signal itself may have failed.
-        for (int reader : completions) {
-            if (!state.getPendingSplits().containsKey(reader)
-                    && reader < enumeratorContext.currentParallelism()) {
-                pendingNoMoreSplits.add(reader);
+            for (List<TableStoreSourceSplit> splits : sourceState.getPendingSplits().values()) {
+                splits.forEach(this::addPendingSplit);
             }
         }
     }

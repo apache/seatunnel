@@ -36,6 +36,7 @@ public class TableStoreProcessor implements IChannelProcessor {
     private String tableName = null;
     private String primaryKey = null;
     private Collector<SeaTunnelRow> output = null;
+    private volatile RuntimeException failure;
     protected SeaTunnelRowDeserializer seaTunnelRowDeserializer;
     private static final Logger log = LoggerFactory.getLogger(TableStoreProcessor.class);
 
@@ -48,13 +49,7 @@ public class TableStoreProcessor implements IChannelProcessor {
 
     @Override
     public void process(ProcessRecordsInput input) {
-        log.info("Default record processor, would print records count");
-
-        log.info(
-                String.format(
-                        "Process %d records, NextToken: %s",
-                        input.getRecords().size(), input.getNextToken()));
-
+        checkError();
         for (StreamRecord r : input.getRecords()) {
             try {
                 List<Object> fields = new ArrayList<>();
@@ -81,10 +76,20 @@ public class TableStoreProcessor implements IChannelProcessor {
                         row.setRowKind(RowKind.DELETE);
                         break;
                 }
-                output.collect(row);
-            } catch (Exception e) {
-                log.error("send to target failed with record: " + r.toString(), e);
+                synchronized (output.getCheckpointLock()) {
+                    output.collect(row);
+                }
+            } catch (RuntimeException e) {
+                // Fail both the SDK callback (before it checkpoints) and the reader's next poll.
+                failure = e;
+                throw e;
             }
+        }
+    }
+
+    void checkError() {
+        if (failure != null) {
+            throw failure;
         }
     }
 

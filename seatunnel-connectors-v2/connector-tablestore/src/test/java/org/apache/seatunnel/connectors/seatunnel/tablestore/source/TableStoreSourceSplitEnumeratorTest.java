@@ -65,6 +65,43 @@ class TableStoreSourceSplitEnumeratorTest {
     }
 
     @Test
+    void restoreAfterFirstAssignmentFailureFinishesEveryReaderIncludingIdleOnes() throws Exception {
+        context.parallelism = 3;
+        context.readers.add(2);
+        TableStoreSourceSplitEnumerator enumerator =
+                new TableStoreSourceSplitEnumerator(context, config);
+        context.failOnSplitId = 0;
+        assertSame(context.failure, assertThrows(IllegalStateException.class, enumerator::run));
+        assertTrue(context.events.isEmpty());
+
+        TableStoreSourceState checkpoint =
+                serializer.deserialize(serializer.serialize(enumerator.snapshotState(1L)));
+        TableStoreSourceSplitEnumerator restored =
+                new TableStoreSourceSplitEnumerator(context, config, checkpoint);
+        restored.run();
+        restored.run();
+        assertEquals(0, restored.currentUnassignedSplitSize());
+        assertEquals(
+                List.of("0:orders", "1:customers", "0:finished", "1:finished", "2:finished"),
+                context.events);
+    }
+
+    @Test
+    void freshRunFinishesIdleAndLateReadersOnce() throws Exception {
+        config.setTable("orders");
+        context.parallelism = 3;
+        TableStoreSourceSplitEnumerator enumerator =
+                new TableStoreSourceSplitEnumerator(context, config);
+        enumerator.run();
+        assertEquals(List.of("0:orders", "0:finished", "1:finished"), context.events);
+
+        context.readers.add(2);
+        enumerator.registerReader(2);
+        enumerator.run();
+        assertEquals(List.of("0:orders", "0:finished", "1:finished", "2:finished"), context.events);
+    }
+
+    @Test
     void runRetriesFailedAndUnattemptedSplits() throws Exception {
         TableStoreSourceSplitEnumerator enumerator =
                 new TableStoreSourceSplitEnumerator(context, config);
@@ -76,7 +113,8 @@ class TableStoreSourceSplitEnumeratorTest {
         assertEquals(Set.of(0, 1), checkpoint.getPendingSplits().keySet());
 
         enumerator.run();
-        assertEquals(List.of("0:orders", "1:customers"), context.events);
+        assertEquals(
+                List.of("0:orders", "1:customers", "0:finished", "1:finished"), context.events);
         assertEquals(0, enumerator.currentUnassignedSplitSize());
         assertEquals(Set.of(0, 1), checkpoint.getPendingSplits().keySet());
     }
@@ -95,7 +133,8 @@ class TableStoreSourceSplitEnumeratorTest {
         TableStoreSourceSplitEnumerator restored =
                 new TableStoreSourceSplitEnumerator(context, config, checkpoint);
         restored.run();
-        assertEquals(List.of("0:orders", "1:customers"), context.events);
+        assertEquals(
+                List.of("0:orders", "1:customers", "0:finished", "1:finished"), context.events);
         assertEquals(0, restored.currentUnassignedSplitSize());
     }
 
@@ -108,7 +147,7 @@ class TableStoreSourceSplitEnumeratorTest {
         TableStoreSourceSplitEnumerator restored =
                 new TableStoreSourceSplitEnumerator(context, config, checkpoint);
         restored.run();
-        assertEquals(List.of("1:customers"), context.events);
+        assertEquals(List.of("1:customers", "0:finished", "1:finished"), context.events);
         assertEquals(0, restored.currentUnassignedSplitSize());
     }
 
@@ -127,7 +166,7 @@ class TableStoreSourceSplitEnumeratorTest {
 
         enumerator.registerReader(1);
         enumerator.run();
-        assertEquals(List.of("1:customers"), context.events);
+        assertEquals(List.of("1:customers", "0:finished", "1:finished"), context.events);
         assertEquals(0, enumerator.currentUnassignedSplitSize());
     }
 
@@ -137,6 +176,7 @@ class TableStoreSourceSplitEnumeratorTest {
                 new TableStoreSourceSplitEnumerator(
                         context, config, new TableStoreSourceState(false, Map.of()));
         enumerator.run();
+        context.events.clear();
         TableStoreSourceSplit split = new TableStoreSourceSplit(0, "orders", "order_id");
         context.failOnSplitId = 0;
         assertSame(
@@ -160,6 +200,7 @@ class TableStoreSourceSplitEnumeratorTest {
                 new TableStoreSourceSplitEnumerator(
                         context, config, new TableStoreSourceState(false, Map.of()));
         enumerator.run();
+        context.events.clear();
         TableStoreSourceSplit split = new TableStoreSourceSplit(0, "orders", "order_id");
         context.completionFailure = new IllegalStateException("Completion failed");
         assertSame(
@@ -179,7 +220,7 @@ class TableStoreSourceSplitEnumeratorTest {
                 new TableStoreSourceSplitEnumerator(restarted, config, checkpoint);
         restored.run();
         restored.run();
-        assertEquals(List.of("0:finished"), restarted.events);
+        assertEquals(List.of("0:finished", "1:finished"), restarted.events);
         assertTrue(restored.snapshotState(2L).getPendingNoMoreSplits().isEmpty());
     }
 
@@ -206,7 +247,7 @@ class TableStoreSourceSplitEnumeratorTest {
                 new TableStoreSourceSplitEnumerator(context, config, checkpoint);
         restored.registerReader(0);
         restored.run();
-        assertEquals(List.of("0:orders", "0:finished"), context.events);
+        assertEquals(List.of("0:orders", "1:finished", "0:finished"), context.events);
         assertEquals(0, restored.currentUnassignedSplitSize());
     }
 
@@ -260,7 +301,8 @@ class TableStoreSourceSplitEnumeratorTest {
         assertTrue(context.events.isEmpty());
 
         enumerator.run();
-        assertEquals(List.of("1:customers", "0:orders", "0:finished"), context.events);
+        assertEquals(
+                List.of("1:customers", "0:orders", "1:finished", "0:finished"), context.events);
         assertEquals(0, enumerator.currentUnassignedSplitSize());
     }
 
@@ -281,7 +323,7 @@ class TableStoreSourceSplitEnumeratorTest {
         context.readers.add(0);
         enumerator.registerReader(0);
         enumerator.run();
-        assertEquals(List.of("0:orders", "0:products", "0:finished"), context.events);
+        assertEquals(List.of("0:orders", "0:products", "1:finished", "0:finished"), context.events);
         assertEquals(Map.of(0, List.of(first)), checkpoint.getPendingSplits());
     }
 
@@ -291,6 +333,7 @@ class TableStoreSourceSplitEnumeratorTest {
                 new TableStoreSourceSplitEnumerator(
                         context, config, new TableStoreSourceState(false, Map.of()));
         enumerator.run();
+        context.events.clear();
         TableStoreSourceSplit first = new TableStoreSourceSplit(0, "orders", "order_id");
         TableStoreSourceSplit second = new TableStoreSourceSplit(2, "products", "product_id");
         context.failOnSplitId = 2;
@@ -304,7 +347,7 @@ class TableStoreSourceSplitEnumeratorTest {
         assertEquals(Map.of(0, List.of(second)), checkpoint.getPendingSplits());
 
         new TableStoreSourceSplitEnumerator(context, config, checkpoint).run();
-        assertEquals(List.of("0:orders", "0:products", "0:finished"), context.events);
+        assertEquals(List.of("0:orders", "0:products", "0:finished", "1:finished"), context.events);
     }
 
     @Test
@@ -322,7 +365,7 @@ class TableStoreSourceSplitEnumeratorTest {
         context.readers.add(0);
         enumerator.registerReader(0);
         enumerator.run();
-        assertEquals(List.of("1:orders", "1:products", "1:finished"), context.events);
+        assertEquals(List.of("1:orders", "1:products", "1:finished", "0:finished"), context.events);
     }
 
     private static class TestingContext
