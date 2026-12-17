@@ -544,7 +544,7 @@ public class CsvDeserializationSchema implements Serializable {
             case DATE:
                 return isDefaultValue ? DateUtils.parse(field) : parseDate(field, fieldName);
             case TIME:
-                return parseTime(field);
+                return parseTime(field, fieldName);
             case TIMESTAMP:
                 return isDefaultValue
                         ? DateTimeUtils.parse(field)
@@ -573,25 +573,36 @@ public class CsvDeserializationSchema implements Serializable {
     }
 
     private LocalDate parseDate(String field, String fieldName) {
-        DateTimeFormatter dateFormatter = fieldFormatterMap.get(fieldName);
-        if (dateFormatter == null) {
-            dateFormatter = DateUtils.matchDateFormatter(field);
-            fieldFormatterMap.put(fieldName, dateFormatter);
+        DateTimeFormatter cachedFormatter = fieldFormatterMap.get(fieldName);
+        if (cachedFormatter != null) {
+            try {
+                return cachedFormatter.parse(field).query(TemporalQueries.localDate());
+            } catch (DateTimeParseException ignored) {
+                // A cached formatter is only a hint: a column may mix supported formats, so
+                // re-detect the format of the current value before reporting an error.
+            }
         }
+        DateTimeFormatter dateFormatter = DateUtils.matchDateFormatter(field);
         if (dateFormatter == null) {
             throw CommonError.formatDateError(field, fieldName);
         }
-
-        return dateFormatter.parse(field).query(TemporalQueries.localDate());
+        try {
+            LocalDate parsed = dateFormatter.parse(field).query(TemporalQueries.localDate());
+            fieldFormatterMap.put(fieldName, dateFormatter);
+            return parsed;
+        } catch (DateTimeParseException e) {
+            // The pattern matched but the value is not a real calendar date (for example
+            // 2024-13-45), so report a format error instead of leaking a parsing exception.
+            throw CommonError.formatDateError(field, fieldName);
+        }
     }
 
-    private LocalTime parseTime(String field) {
+    private LocalTime parseTime(String field, String fieldName) {
         try {
             TemporalAccessor parsedTime = TIME_FORMAT.parse(field);
             return parsedTime.query(TemporalQueries.localTime());
         } catch (DateTimeParseException e) {
-            throw new SeaTunnelCsvFormatException(
-                    CommonErrorCode.UNSUPPORTED_DATA_TYPE, "Invalid time format: " + field, e);
+            throw CommonError.formatTimeError(field, fieldName);
         }
     }
 
