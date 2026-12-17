@@ -105,6 +105,7 @@ public class ClickhouseSinkCDCChangelogIT extends TestSuiteBase implements TestR
     public void testClickhouseMergeTreeTableWithEnableDelete(TestContainer container)
             throws Exception {
         initializeClickhouseMergeTreeTable();
+        long startMicros = serverTimeMicros();
 
         Container.ExecResult execResult =
                 container.executeJob("/clickhouse_sink_cdc_changelog_case2.conf");
@@ -116,6 +117,7 @@ public class ClickhouseSinkCDCChangelogIT extends TestSuiteBase implements TestR
                 .atLeast(100L, TimeUnit.MILLISECONDS)
                 .atMost(20L, TimeUnit.SECONDS)
                 .untilAsserted(this::checkSinkTableRows);
+        checkLightweightDelete(startMicros);
         dropSinkTable();
     }
 
@@ -135,12 +137,14 @@ public class ClickhouseSinkCDCChangelogIT extends TestSuiteBase implements TestR
     public void testClickhouseReplacingMergeTreeTableWithEnableDelete(TestContainer container)
             throws Exception {
         initializeClickhouseReplacingMergeTreeTable();
+        long startMicros = serverTimeMicros();
 
         Container.ExecResult execResult =
                 container.executeJob("/clickhouse_sink_cdc_changelog_case2.conf");
         Assertions.assertEquals(0, execResult.getExitCode());
 
         checkSinkTableRows();
+        checkLightweightDelete(startMicros);
         dropSinkTable();
     }
 
@@ -333,6 +337,33 @@ public class ClickhouseSinkCDCChangelogIT extends TestSuiteBase implements TestR
             statement.execute(sql);
         } catch (SQLException e) {
             throw new RuntimeException("Initializing Clickhouse Log table failed!", e);
+        }
+    }
+
+    private long serverTimeMicros() throws SQLException {
+        try (Statement statement = connection.createStatement();
+                ResultSet rows =
+                        statement.executeQuery("SELECT toUnixTimestamp64Micro(now64(6))")) {
+            Assertions.assertTrue(rows.next());
+            return rows.getLong(1);
+        }
+    }
+
+    // Both delete forms remove the row. Check the SQL received by ClickHouse for this job.
+    private void checkLightweightDelete(long startMicros) throws SQLException {
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("SYSTEM FLUSH LOGS");
+            String sql =
+                    "SELECT countIf(query LIKE 'DELETE FROM %sink_table% WHERE %'), "
+                            + "countIf(query LIKE 'ALTER TABLE %sink_table% DELETE WHERE %') "
+                            + "FROM system.query_log WHERE type = 'QueryFinish' AND is_initial_query = 1 "
+                            + "AND toUnixTimestamp64Micro(query_start_time_microseconds) >= "
+                            + startMicros;
+            try (ResultSet rows = statement.executeQuery(sql)) {
+                Assertions.assertTrue(rows.next());
+                Assertions.assertTrue(rows.getLong(1) > 0, "Expected a lightweight DELETE FROM");
+                Assertions.assertEquals(0, rows.getLong(2), "Unexpected ALTER TABLE DELETE");
+            }
         }
     }
 

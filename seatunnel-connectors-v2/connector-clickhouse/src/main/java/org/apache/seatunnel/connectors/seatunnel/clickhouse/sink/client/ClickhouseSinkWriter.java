@@ -35,6 +35,7 @@ import org.apache.seatunnel.connectors.seatunnel.clickhouse.state.ClickhouseSink
 import org.apache.seatunnel.connectors.seatunnel.clickhouse.util.ClickhouseProxy;
 import org.apache.seatunnel.connectors.seatunnel.clickhouse.util.IntHolder;
 
+import com.clickhouse.jdbc.JdbcConfig;
 import com.clickhouse.jdbc.internal.ClickHouseConnectionImpl;
 import lombok.extern.slf4j.Slf4j;
 
@@ -45,6 +46,7 @@ import java.sql.Statement;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Properties;
 import java.util.stream.Stream;
 
 @Slf4j
@@ -158,6 +160,20 @@ public class ClickhouseSinkWriter
         }
     }
 
+    static Properties buildJdbcProperties(ReaderOption option, String tableEngine) {
+        Properties properties = new Properties();
+        properties.putAll(option.getProperties());
+        String[] primaryKeys = option.getPrimaryKeys();
+        if (option.isAllowExperimentalLightweightDelete()
+                && primaryKeys != null
+                && primaryKeys.length > 0
+                && tableEngine.endsWith("MergeTree")) {
+            // The bundled JDBC driver otherwise rewrites DELETE FROM to ALTER TABLE ... DELETE.
+            properties.putIfAbsent(JdbcConfig.PROP_JDBC_COMPLIANT, "false");
+        }
+        return properties;
+    }
+
     private Map<Shard, ClickhouseBatchStatement> initStatementMap() {
         Map<Shard, ClickhouseBatchStatement> result = new HashMap<>(Common.COLLECTION_SIZE);
         shardRouter
@@ -167,7 +183,9 @@ public class ClickhouseSinkWriter
                             try {
                                 ClickHouseConnectionImpl clickhouseConnection =
                                         new ClickHouseConnectionImpl(
-                                                s.getJdbcUrl(), this.option.getProperties());
+                                                s.getJdbcUrl(),
+                                                buildJdbcProperties(
+                                                        option, shardRouter.getShardTableEngine()));
 
                                 String[] orderByKeys = null;
                                 if (!Strings.isNullOrEmpty(shardRouter.getSortingKey())) {

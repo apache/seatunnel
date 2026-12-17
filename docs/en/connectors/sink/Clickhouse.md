@@ -356,6 +356,9 @@ sink {
 
 For CDC-style update/delete rows, configure `primary_key`. Set `allow_experimental_lightweight_delete=true` only when the target `*MergeTree` table can use ClickHouse lightweight delete.
 
+With these settings, the sink defaults `jdbcCompliant` to `false` on the write connection so the JDBC driver preserves `DELETE FROM`.
+An explicit `jdbcCompliant` value in `clickhouse.config` takes precedence. Setting it to `true` can cause the driver to rewrite the statement as `ALTER TABLE ... DELETE`.
+
 ```hocon
 sink {
   Clickhouse {
