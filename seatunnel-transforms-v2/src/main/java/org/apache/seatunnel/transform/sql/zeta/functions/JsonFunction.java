@@ -18,9 +18,11 @@
 package org.apache.seatunnel.transform.sql.zeta.functions;
 
 import org.apache.seatunnel.shade.com.fasterxml.jackson.core.JsonProcessingException;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.core.StreamWriteFeature;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.DeserializationFeature;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectWriter;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.cfg.JsonNodeFeature;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.json.JsonMapper;
 
@@ -56,7 +58,8 @@ import java.util.List;
  *   <li>a string value &rarr; the unquoted string content
  *   <li>a number or boolean &rarr; the value rendered as text; a decimal number keeps all of its
  *       digits and its scale, in plain notation
- *   <li>an object or array &rarr; the raw (compact) JSON text of that node
+ *   <li>an object or array &rarr; the compact JSON text of that node; decimal numbers inside it are
+ *       written the same way, in plain notation
  * </ul>
  *
  * <p>JSON is parsed via the shaded Jackson runtime shared across SeaTunnel; the path walker is a
@@ -75,6 +78,14 @@ public class JsonFunction {
                     .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
                     .disable(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES)
                     .build();
+
+    /**
+     * Writes an object or array with its decimal numbers in plain notation, as the scalar path
+     * renders them. The default node serializer uses {@link java.math.BigDecimal#toString()}, which
+     * switches to scientific notation, so {@code [0.00000015]} came back as {@code [1.5E-7]}.
+     */
+    private static final ObjectWriter PLAIN_DECIMAL_WRITER =
+            DECIMAL_PRESERVING_MAPPER.writer().with(StreamWriteFeature.WRITE_BIGDECIMAL_AS_PLAIN);
 
     private JsonFunction() {}
 
@@ -195,6 +206,16 @@ public class JsonFunction {
         return current;
     }
 
+    private static String renderContainer(JsonNode node) {
+        try {
+            return PLAIN_DECIMAL_WRITER.writeValueAsString(node);
+        } catch (JsonProcessingException e) {
+            // Jackson writes a decimal in plain notation only when its scale is within +/-9999
+            // (e.g. not 1e-99999); keep the default rendering for such a document.
+            return node.toString();
+        }
+    }
+
     /** Renders the matched node per the return semantics (see class Javadoc). */
     private static String render(JsonNode node) {
         if (node == null || node.isNull()) {
@@ -203,7 +224,7 @@ public class JsonFunction {
         switch (node.getNodeType()) {
             case OBJECT:
             case ARRAY:
-                return node.toString();
+                return renderContainer(node);
             case NUMBER:
                 return node.isBigDecimal() ? node.decimalValue().toPlainString() : node.asText();
             case STRING:

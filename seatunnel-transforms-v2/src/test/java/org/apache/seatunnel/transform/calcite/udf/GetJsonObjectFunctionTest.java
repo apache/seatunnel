@@ -55,6 +55,15 @@ class GetJsonObjectFunctionTest {
     }
 
     @Test
+    void testExtractsDecimalInContainerAsWritten() {
+        Assertions.assertEquals(
+                "[0.00000015]", GetJsonObjectFunction.eval("{\"a\":[0.00000015]}", "$.a"));
+        Assertions.assertEquals(
+                "{\"b\":100000000000000000000}",
+                GetJsonObjectFunction.eval("{\"a\":{\"b\":1e20}}", "$.a"));
+    }
+
+    @Test
     void testExtractsBooleanValue() {
         Assertions.assertEquals("true", GetJsonObjectFunction.eval("{\"a\":true}", "$.a"));
         Assertions.assertEquals("false", GetJsonObjectFunction.eval("{\"a\":false}", "$.a"));

@@ -1230,8 +1230,8 @@ Return semantics:
 - Path does not match / array index out of bounds → `null`
 - A JSON `null` value → `null`
 - A string value → the unquoted string content
-- A number or boolean → the value rendered as text
-- An object or array → the raw (compact) JSON text of that node
+- A number or boolean → the value rendered as text. A decimal number keeps all of its digits and the scale it was written with, in plain notation: `19.90` → `19.90`, `0.00000015` → `0.00000015`, `1e5` → `100000`
+- An object or array → the raw (compact) JSON text of that node; decimal numbers inside it are written in the same plain notation
 
 Example:
 

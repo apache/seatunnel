@@ -135,6 +135,30 @@ public class SQLJsonFunctionsTest {
     }
 
     @Test
+    public void testExtractsDecimalInContainerAsWritten() {
+        // Numbers inside a returned object or array use the same plain notation as a scalar.
+        SeaTunnelRowType rowType = stringRowType("name");
+        Assertions.assertEquals(
+                "[0.00000015]",
+                runSql(
+                                "select GET_JSON_OBJECT(name, '$.a') as r from dual",
+                                rowType,
+                                "{\"a\":[0.00000015]}")
+                        .getField(0));
+        Assertions.assertEquals(
+                "{\"b\":100000000000000000000}",
+                runSql(
+                                "select GET_JSON_OBJECT(name, '$.a') as r from dual",
+                                rowType,
+                                "{\"a\":{\"b\":1e20}}")
+                        .getField(0));
+        Assertions.assertEquals(
+                "100000",
+                runSql("select GET_JSON_OBJECT(name, '$.a') as r from dual", rowType, "{\"a\":1e5}")
+                        .getField(0));
+    }
+
+    @Test
     public void testExtractsBooleanValue() {
         SeaTunnelRow out =
                 runSql(
