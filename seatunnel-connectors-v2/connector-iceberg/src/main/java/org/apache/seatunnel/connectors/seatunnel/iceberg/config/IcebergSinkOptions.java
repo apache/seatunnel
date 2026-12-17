@@ -96,4 +96,23 @@ public class IcebergSinkOptions extends IcebergCommonOptions {
                     .stringType()
                     .noDefaultValue()
                     .withDescription("Default branch for commits");
+
+    public static final Option<Long> FLUSH_ROW_SIZE =
+            Options.key("flush_row_size")
+                    .longType()
+                    .noDefaultValue()
+                    .withDescription(
+                            "Maximum number of rows a sink writer handles before it closes its"
+                                    + " current files and starts new ones, instead of keeping them"
+                                    + " open until the next checkpoint. Must be greater than 0."
+                                    + " Not set means the writer is only rotated at checkpoints.");
+
+    public static final Option<Boolean> TABLE_OVERWRITE_MODE_ENABLED_PROP =
+            Options.key("iceberg.table.overwrite-mode-enabled")
+                    .booleanType()
+                    .defaultValue(false)
+                    .withDescription(
+                            "Replace all table data in one atomic snapshot for a batch job without periodic checkpoints. "
+                                    + "Accepts INSERT rows only. Empty input preserves existing data. "
+                                    + "Requires APPEND_DATA and cannot be used with RECREATE_SCHEMA or upsert mode.");
 }
