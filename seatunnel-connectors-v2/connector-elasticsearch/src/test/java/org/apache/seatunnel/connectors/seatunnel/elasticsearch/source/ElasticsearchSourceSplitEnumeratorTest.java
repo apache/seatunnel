@@ -56,6 +56,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 public class ElasticsearchSourceSplitEnumeratorTest {
@@ -607,18 +608,61 @@ public class ElasticsearchSourceSplitEnumeratorTest {
 
     @Test
     public void restoreShouldPreserveOverlappingLegacyQueriesAcrossUpgrade() throws Exception {
-        ElasticsearchConfig wildcardConfig = createScrollConfig("logs-*");
-        wildcardConfig.setQuery(
+        ElasticsearchConfig rangeWildcard = createScrollConfig("logs-*");
+        rangeWildcard.setQuery(
                 Collections.singletonMap(
                         "range",
                         Collections.singletonMap("c_int", Collections.singletonMap("lt", 10))));
-
-        ElasticsearchConfig exactConfig = createScrollConfig("logs-2026");
-        exactConfig.setQuery(
+        ElasticsearchConfig rangeExact = createScrollConfig("logs-2026");
+        rangeExact.setQuery(
                 Collections.singletonMap(
                         "range",
                         Collections.singletonMap("c_int", Collections.singletonMap("gte", 10))));
 
+        assertLegacyUpgradePairPreserved(
+                rangeWildcard,
+                rangeExact,
+                s -> extractRangeOperator(s.getElasticsearchConfig().getQuery()),
+                Arrays.asList("lt", "gte"));
+
+        ElasticsearchConfig singleKeywordTerms = createScrollConfig("logs-*");
+        singleKeywordTerms.setQuery(
+                Collections.singletonMap(
+                        "terms",
+                        Collections.singletonMap("tag", Collections.singletonList("red,blue"))));
+        ElasticsearchConfig splitKeywordsTerms = createScrollConfig("logs-2026");
+        splitKeywordsTerms.setQuery(
+                Collections.singletonMap(
+                        "terms", Collections.singletonMap("tag", Arrays.asList("red", "blue"))));
+
+        assertLegacyUpgradePairPreserved(
+                singleKeywordTerms,
+                splitKeywordsTerms,
+                s -> extractTermsValues(s.getElasticsearchConfig().getQuery()),
+                Arrays.asList(Collections.singletonList("red,blue"), Arrays.asList("red", "blue")));
+
+        ElasticsearchConfig stringTerm = createScrollConfig("logs-*");
+        stringTerm.setQuery(
+                Collections.singletonMap(
+                        "terms", Collections.singletonMap("tag", Collections.singletonList("1"))));
+        ElasticsearchConfig intTerm = createScrollConfig("logs-2026");
+        intTerm.setQuery(
+                Collections.singletonMap(
+                        "terms", Collections.singletonMap("tag", Collections.singletonList(1))));
+
+        assertLegacyUpgradePairPreserved(
+                stringTerm,
+                intTerm,
+                s -> extractTermsValues(s.getElasticsearchConfig().getQuery()),
+                Arrays.asList(Collections.singletonList("1"), Collections.singletonList(1)));
+    }
+
+    private <T> void assertLegacyUpgradePairPreserved(
+            ElasticsearchConfig wildcardConfig,
+            ElasticsearchConfig exactConfig,
+            Function<ElasticsearchSourceSplit, T> queryExtractor,
+            List<T> expectedExtracted)
+            throws Exception {
         List<ElasticsearchConfig> indexListConfigs = Arrays.asList(wildcardConfig, exactConfig);
         IndexDocsCount resolvedIndex = new IndexDocsCount();
         resolvedIndex.setIndex("logs-2026");
@@ -672,14 +716,12 @@ public class ElasticsearchSourceSplitEnumeratorTest {
             List<ElasticsearchSourceSplit> delivered = pendingContext.getAssignedSplits(0);
             Assertions.assertEquals(2, delivered.size());
             Assertions.assertEquals(
-                    Arrays.asList("lt", "gte"),
-                    delivered.stream()
-                            .map(s -> extractRangeOperator(s.getElasticsearchConfig().getQuery()))
-                            .collect(Collectors.toList()));
+                    expectedExtracted,
+                    delivered.stream().map(queryExtractor).collect(Collectors.toList()));
             Assertions.assertTrue(pendingEnumerator.snapshotState(1L).getPendingSplit().isEmpty());
         }
 
-        // Case 2 (shouldEnumerate=true): returning only `< 10` leaves `>= 10` eligible from
+        // Case 2 (shouldEnumerate=true): returning only the first leaves the second eligible from
         // discovery.
         ElasticsearchSourceState legacyDiscoveryState =
                 new ElasticsearchSourceState(true, Collections.emptyMap());
@@ -703,10 +745,8 @@ public class ElasticsearchSourceSplitEnumeratorTest {
             List<ElasticsearchSourceSplit> delivered = discoveryContext.getAssignedSplits(0);
             Assertions.assertEquals(2, delivered.size());
             Assertions.assertEquals(
-                    Arrays.asList("lt", "gte"),
-                    delivered.stream()
-                            .map(s -> extractRangeOperator(s.getElasticsearchConfig().getQuery()))
-                            .collect(Collectors.toList()));
+                    expectedExtracted,
+                    delivered.stream().map(queryExtractor).collect(Collectors.toList()));
             Assertions.assertTrue(
                     discoveryEnumerator.snapshotState(2L).getPendingSplit().isEmpty());
         }
@@ -717,6 +757,12 @@ public class ElasticsearchSourceSplitEnumeratorTest {
         Map<String, Object> range = (Map<String, Object>) query.get("range");
         Map<String, Object> field = (Map<String, Object>) range.get("c_int");
         return field.keySet().iterator().next();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Object> extractTermsValues(Map<String, Object> query) {
+        Map<String, Object> terms = (Map<String, Object>) query.get("terms");
+        return (List<Object>) terms.get("tag");
     }
 
     private static void awaitThreadBlocked(Thread thread) throws InterruptedException {

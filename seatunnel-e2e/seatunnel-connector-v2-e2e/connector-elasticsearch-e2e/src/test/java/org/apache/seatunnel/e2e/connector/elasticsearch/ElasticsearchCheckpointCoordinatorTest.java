@@ -19,9 +19,14 @@ package org.apache.seatunnel.e2e.connector.elasticsearch;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.serialization.Serializer;
+import org.apache.seatunnel.api.source.Collector;
+import org.apache.seatunnel.api.source.SourceReader;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.connectors.seatunnel.elasticsearch.client.EsRestClient;
 import org.apache.seatunnel.connectors.seatunnel.elasticsearch.dto.source.IndexDocsCount;
+import org.apache.seatunnel.connectors.seatunnel.elasticsearch.dto.source.ScrollResult;
 import org.apache.seatunnel.connectors.seatunnel.elasticsearch.source.ElasticsearchSource;
+import org.apache.seatunnel.connectors.seatunnel.elasticsearch.source.ElasticsearchSourceReader;
 import org.apache.seatunnel.connectors.seatunnel.elasticsearch.source.ElasticsearchSourceSplit;
 import org.apache.seatunnel.connectors.seatunnel.elasticsearch.source.ElasticsearchSourceState;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
@@ -63,31 +68,39 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class ElasticsearchCheckpointCoordinatorTest {
 
     @Test
-    public void restoreFromRetainedC1PreservesOwnershipAfterPartialFailureAndAbortedC2()
-            throws Exception {
+    public void restoreFromC1PreservesOwnershipAfterPartialDeliveryFailure() throws Exception {
         ReadonlyConfig pluginConfig = createSourceConfig();
         ElasticsearchSource source = new ElasticsearchSource(pluginConfig);
         Serializer<ElasticsearchSourceSplit> splitSerializer = source.getSplitSerializer();
 
-        EsRestClient client = Mockito.mock(EsRestClient.class);
+        EsRestClient client = mockScrollClient();
         Mockito.when(client.getIndexDocsCount("idx-*"))
-                .thenReturn(Arrays.asList(indexCount("idx-a", 1L), indexCount("idx-b", 2L)));
+                .thenReturn(
+                        Arrays.asList(
+                                indexCount("idx-a", 1L),
+                                indexCount("idx-b", 2L),
+                                indexCount("idx-c", 3L)));
 
         try (MockedStatic<EsRestClient> factory = Mockito.mockStatic(EsRestClient.class)) {
             factory.when(() -> EsRestClient.createInstance(pluginConfig)).thenReturn(client);
 
-            // Attempt 1: assign idx-a -> reader 0 and idx-b -> reader 1, then complete C1.
-            TaskHarness harness1 = new TaskHarness(source, splitSerializer);
+            // Attempt 1: assign [idx-a, idx-c] -> reader 0 and [idx-b] -> reader 1, finish idx-a
+            // before C1, then snapshot enumerator and serialized reader queues at C1.
+            TaskHarness harness1 = new TaskHarness(pluginConfig, source, splitSerializer);
             SourceSplitEnumeratorTask<ElasticsearchSourceSplit> task1 = harness1.newStartedTask(1L);
             task1.restoreState(Collections.emptyList());
             task1.receivedReader(harness1.reader0, harness1.address);
             task1.receivedReader(harness1.reader1, harness1.address);
-            driveUntilAssigned(task1, harness1, 2);
+            driveUntilAssigned(task1, harness1, 3);
 
             Assertions.assertEquals(
-                    Collections.singletonList("idx-a"), harness1.assignedIndices(0));
+                    Arrays.asList("idx-a", "idx-c"), harness1.readerQueuedIndices(0, 1L));
             Assertions.assertEquals(
-                    Collections.singletonList("idx-b"), harness1.assignedIndices(1));
+                    Collections.singletonList("idx-b"), harness1.readerQueuedIndices(1, 1L));
+
+            harness1.pollNextSplit(0);
+            Assertions.assertEquals(
+                    Collections.singletonList("idx-c"), harness1.readerQueuedIndices(0, 1L));
 
             task1.triggerBarrier(
                     new CheckpointBarrier(
@@ -95,56 +108,57 @@ public class ElasticsearchCheckpointCoordinatorTest {
             List<ActionSubtaskState> retainedC1States = harness1.checkpointStates(1L);
             Assertions.assertNotNull(retainedC1States);
 
-            List<ElasticsearchSourceSplit> c1Reader0Splits = harness1.deserializeAssignedSplits(0);
-            List<ElasticsearchSourceSplit> c1Reader1Splits = harness1.deserializeAssignedSplits(1);
+            List<byte[]> c1Reader0Bytes = harness1.snapshotSerializedReaderQueue(0, 1L);
+            List<byte[]> c1Reader1Bytes = harness1.snapshotSerializedReaderQueue(1, 1L);
 
-            // Attempt 2: restore C1; reader 0 succeeds, reader 1 fails, and C2 is aborted.
-            TaskHarness harness2 = new TaskHarness(source, splitSerializer);
+            // Attempt 2 (retry from C1): reader 0 receives its C1 unread queue, then reader 1 fails
+            // delivery before completing retry.
+            TaskHarness harness2 = new TaskHarness(pluginConfig, source, splitSerializer);
             harness2.failOnReaderDelivery(1);
             SourceSplitEnumeratorTask<ElasticsearchSourceSplit> task2 = harness2.newStartedTask(2L);
             task2.restoreState(retainedC1States);
-            task2.addSplitsBack(c1Reader0Splits, 0);
-            task2.addSplitsBack(c1Reader1Splits, 1);
+            task2.addSplitsBack(harness2.deserializeSplits(c1Reader0Bytes), 0);
+            task2.addSplitsBack(harness2.deserializeSplits(c1Reader1Bytes), 1);
             task2.receivedReader(harness2.reader0, harness2.address);
             Assertions.assertEquals(
-                    Collections.singletonList("idx-a"), harness2.assignedIndices(0));
+                    Collections.singletonList("idx-c"), harness2.readerQueuedIndices(0, 2L));
 
             RuntimeException failure =
                     Assertions.assertThrows(
                             RuntimeException.class,
                             () -> task2.receivedReader(harness2.reader1, harness2.address));
             Assertions.assertTrue(failure.getMessage().contains("reader 1 delivery failure"));
-            Assertions.assertTrue(harness2.assignedIndices(1).isEmpty());
-            Assertions.assertNull(harness2.checkpointStates(2L));
+            Assertions.assertTrue(harness2.readerQueuedIndices(1, 2L).isEmpty());
 
-            // Attempt 3: restore strictly from coordinator-retained C1 and verify ownership.
-            TaskHarness harness3 = new TaskHarness(source, splitSerializer);
+            // Attempt 3 (retry from C1): restore enumerator and serialized C1 reader queues;
+            // finished
+            // idx-a stays omitted and unread ownership matches C1.
+            TaskHarness harness3 = new TaskHarness(pluginConfig, source, splitSerializer);
             SourceSplitEnumeratorTask<ElasticsearchSourceSplit> task3 = harness3.newStartedTask(3L);
             task3.restoreState(retainedC1States);
-            task3.addSplitsBack(c1Reader0Splits, 0);
-            task3.addSplitsBack(c1Reader1Splits, 1);
+            task3.addSplitsBack(harness3.deserializeSplits(c1Reader0Bytes), 0);
+            task3.addSplitsBack(harness3.deserializeSplits(c1Reader1Bytes), 1);
             task3.receivedReader(harness3.reader0, harness3.address);
             task3.receivedReader(harness3.reader1, harness3.address);
             driveUntilAssigned(task3, harness3, 2);
 
             Assertions.assertEquals(
-                    Collections.singletonList("idx-a"), harness3.assignedIndices(0));
+                    Collections.singletonList("idx-c"), harness3.readerQueuedIndices(0, 2L));
             Assertions.assertEquals(
-                    Collections.singletonList("idx-b"), harness3.assignedIndices(1));
+                    Collections.singletonList("idx-b"), harness3.readerQueuedIndices(1, 2L));
 
             task3.triggerBarrier(
                     new CheckpointBarrier(
-                            3L, System.currentTimeMillis(), CheckpointType.CHECKPOINT_TYPE));
+                            2L, System.currentTimeMillis(), CheckpointType.CHECKPOINT_TYPE));
             ElasticsearchSourceState finalState =
                     source.getEnumeratorStateSerializer()
-                            .deserialize(harness3.checkpointStates(3L).get(0).getState().get(0));
+                            .deserialize(harness3.checkpointStates(2L).get(0).getState().get(0));
             Assertions.assertTrue(finalState.getPendingSplit().isEmpty());
         }
     }
 
     @Test
-    public void restoreFromPreDiscoveryC1RecoversAfterSecondReaderFailureAbortsC2()
-            throws Exception {
+    public void restoreFromPreDiscoveryC1RecoversAfterPartialDeliveryFailure() throws Exception {
         ReadonlyConfig pluginConfig = createSourceConfig();
         ElasticsearchSource source = new ElasticsearchSource(pluginConfig);
         Serializer<ElasticsearchSourceSplit> splitSerializer = source.getSplitSerializer();
@@ -152,7 +166,7 @@ public class ElasticsearchCheckpointCoordinatorTest {
         CountDownLatch discoveryStarted = new CountDownLatch(1);
         CountDownLatch releaseDiscovery = new CountDownLatch(1);
         AtomicInteger discoveryCalls = new AtomicInteger(0);
-        EsRestClient client = Mockito.mock(EsRestClient.class);
+        EsRestClient client = mockScrollClient();
         Mockito.when(client.getIndexDocsCount("idx-*"))
                 .thenAnswer(
                         invocation -> {
@@ -168,8 +182,9 @@ public class ElasticsearchCheckpointCoordinatorTest {
         try (MockedStatic<EsRestClient> factory = Mockito.mockStatic(EsRestClient.class)) {
             factory.when(() -> EsRestClient.createInstance(pluginConfig)).thenReturn(client);
 
-            // Attempt 1: complete C1 while discovery is paused, then fail assigning reader 1.
-            TaskHarness harness1 = new TaskHarness(source, splitSerializer);
+            // Attempt 1: complete C1 while discovery is blocked (readers hold empty C1 queues),
+            // then unblock discovery and fail assigning reader 1.
+            TaskHarness harness1 = new TaskHarness(pluginConfig, source, splitSerializer);
             harness1.failOnReaderDelivery(1);
             SourceSplitEnumeratorTask<ElasticsearchSourceSplit> task1 = harness1.newStartedTask(1L);
             task1.restoreState(Collections.emptyList());
@@ -178,6 +193,8 @@ public class ElasticsearchCheckpointCoordinatorTest {
 
             ExecutorService executor = Executors.newSingleThreadExecutor();
             List<ActionSubtaskState> retainedC1States;
+            List<byte[]> c1Reader0Bytes;
+            List<byte[]> c1Reader1Bytes;
             try {
                 Future<Throwable> runResult =
                         executor.submit(
@@ -198,32 +215,56 @@ public class ElasticsearchCheckpointCoordinatorTest {
                                 1L, System.currentTimeMillis(), CheckpointType.CHECKPOINT_TYPE));
                 retainedC1States = harness1.checkpointStates(1L);
                 Assertions.assertNotNull(retainedC1States);
+                c1Reader0Bytes = harness1.snapshotSerializedReaderQueue(0, 1L);
+                c1Reader1Bytes = harness1.snapshotSerializedReaderQueue(1, 1L);
+                Assertions.assertTrue(c1Reader0Bytes.isEmpty());
+                Assertions.assertTrue(c1Reader1Bytes.isEmpty());
 
                 releaseDiscovery.countDown();
                 Throwable thrown = runResult.get(5, TimeUnit.SECONDS);
                 Assertions.assertNotNull(thrown);
                 Assertions.assertTrue(thrown.getMessage().contains("reader 1 delivery failure"));
                 Assertions.assertEquals(
-                        Collections.singletonList("idx-a"), harness1.assignedIndices(0));
-                Assertions.assertTrue(harness1.assignedIndices(1).isEmpty());
-                Assertions.assertNull(harness1.checkpointStates(2L));
+                        Collections.singletonList("idx-a"), harness1.readerQueuedIndices(0, 1L));
+                Assertions.assertTrue(harness1.readerQueuedIndices(1, 1L).isEmpty());
             } finally {
                 executor.shutdownNow();
             }
 
-            // Attempt 2: restore from retained C1 and verify both splits reach their owners.
-            TaskHarness harness2 = new TaskHarness(source, splitSerializer);
+            // Attempt 2 (retry from C1): restore enumerator and empty C1 reader queues, then
+            // complete discovery and deliver both splits cleanly.
+            TaskHarness harness2 = new TaskHarness(pluginConfig, source, splitSerializer);
             SourceSplitEnumeratorTask<ElasticsearchSourceSplit> task2 = harness2.newStartedTask(2L);
             task2.restoreState(retainedC1States);
+            task2.addSplitsBack(harness2.deserializeSplits(c1Reader0Bytes), 0);
+            task2.addSplitsBack(harness2.deserializeSplits(c1Reader1Bytes), 1);
             task2.receivedReader(harness2.reader0, harness2.address);
             task2.receivedReader(harness2.reader1, harness2.address);
             driveUntilAssigned(task2, harness2, 2);
 
             Assertions.assertEquals(
-                    Collections.singletonList("idx-a"), harness2.assignedIndices(0));
+                    Collections.singletonList("idx-a"), harness2.readerQueuedIndices(0, 2L));
             Assertions.assertEquals(
-                    Collections.singletonList("idx-b"), harness2.assignedIndices(1));
+                    Collections.singletonList("idx-b"), harness2.readerQueuedIndices(1, 2L));
         }
+    }
+
+    private static EsRestClient mockScrollClient() {
+        EsRestClient client = Mockito.mock(EsRestClient.class);
+        ScrollResult emptyScroll = new ScrollResult();
+        emptyScroll.setDocs(Collections.emptyList());
+        Mockito.when(
+                        client.searchByScroll(
+                                Mockito.anyString(),
+                                Mockito.anyList(),
+                                Mockito.anyMap(),
+                                Mockito.anyString(),
+                                Mockito.anyInt(),
+                                Mockito.any(),
+                                Mockito.anyInt(),
+                                Mockito.anyInt()))
+                .thenReturn(emptyScroll);
+        return client;
     }
 
     private static ReadonlyConfig createSourceConfig() {
@@ -257,6 +298,7 @@ public class ElasticsearchCheckpointCoordinatorTest {
     private static final class TaskHarness {
         private final ElasticsearchSource source;
         private final Serializer<ElasticsearchSourceSplit> splitSerializer;
+        private final ElasticsearchSourceReader[] readerInstances;
         private final TaskLocation enumeratorLocation =
                 new TaskLocation(new TaskGroupLocation(1L, 1, 1), 1, 0);
         private final TaskLocation reader0 =
@@ -269,9 +311,21 @@ public class ElasticsearchCheckpointCoordinatorTest {
         private int failingReader = -1;
 
         private TaskHarness(
-                ElasticsearchSource source, Serializer<ElasticsearchSourceSplit> splitSerializer) {
+                ReadonlyConfig pluginConfig,
+                ElasticsearchSource source,
+                Serializer<ElasticsearchSourceSplit> splitSerializer) {
             this.source = source;
             this.splitSerializer = splitSerializer;
+            this.readerInstances =
+                    new ElasticsearchSourceReader[] {
+                        new ElasticsearchSourceReader(
+                                Mockito.mock(SourceReader.Context.class), pluginConfig),
+                        new ElasticsearchSourceReader(
+                                Mockito.mock(SourceReader.Context.class), pluginConfig)
+                    };
+            for (ElasticsearchSourceReader reader : readerInstances) {
+                reader.open();
+            }
         }
 
         private void failOnReaderDelivery(int subtaskIndex) {
@@ -316,6 +370,8 @@ public class ElasticsearchCheckpointCoordinatorTest {
                                                             + subtaskIndex
                                                             + " delivery failure");
                                         }
+                                        readerInstances[subtaskIndex].addSplits(
+                                                deserializeSplits(splitBytes));
                                         assignedSplitBytes
                                                 .computeIfAbsent(
                                                         subtaskIndex, ignored -> new ArrayList<>())
@@ -335,28 +391,51 @@ public class ElasticsearchCheckpointCoordinatorTest {
             return ackedStates.get(checkpointId);
         }
 
-        private List<ElasticsearchSourceSplit> deserializeAssignedSplits(int subtaskIndex)
+        private void pollNextSplit(int subtaskIndex) throws Exception {
+            @SuppressWarnings("unchecked")
+            Collector<SeaTunnelRow> collector = Mockito.mock(Collector.class);
+            Mockito.when(collector.getCheckpointLock()).thenReturn(new Object());
+            readerInstances[subtaskIndex].pollNext(collector);
+        }
+
+        private List<byte[]> snapshotSerializedReaderQueue(int subtaskIndex, long checkpointId)
                 throws Exception {
-            List<ElasticsearchSourceSplit> result = new ArrayList<>();
-            for (List<byte[]> batch :
-                    assignedSplitBytes.getOrDefault(subtaskIndex, Collections.emptyList())) {
-                for (byte[] bytes : batch) {
-                    result.add(splitSerializer.deserialize(bytes));
-                }
+            List<ElasticsearchSourceSplit> queued =
+                    readerInstances[subtaskIndex].snapshotState(checkpointId);
+            List<byte[]> serialized = new ArrayList<>(queued.size());
+            for (ElasticsearchSourceSplit split : queued) {
+                serialized.add(splitSerializer.serialize(split));
+            }
+            return serialized;
+        }
+
+        private List<ElasticsearchSourceSplit> deserializeSplits(List<byte[]> splitBytes)
+                throws Exception {
+            List<ElasticsearchSourceSplit> result = new ArrayList<>(splitBytes.size());
+            for (byte[] bytes : splitBytes) {
+                result.add(splitSerializer.deserialize(bytes));
             }
             return result;
         }
 
-        private List<String> assignedIndices(int subtaskIndex) throws Exception {
+        private List<String> readerQueuedIndices(int subtaskIndex, long checkpointId)
+                throws Exception {
             List<String> indices = new ArrayList<>();
-            for (ElasticsearchSourceSplit split : deserializeAssignedSplits(subtaskIndex)) {
+            for (ElasticsearchSourceSplit split :
+                    readerInstances[subtaskIndex].snapshotState(checkpointId)) {
                 indices.add(split.getElasticsearchConfig().getIndex());
             }
             return indices;
         }
 
-        private int totalAssignedCount() throws Exception {
-            return deserializeAssignedSplits(0).size() + deserializeAssignedSplits(1).size();
+        private int totalAssignedCount() {
+            int total = 0;
+            for (List<List<byte[]>> batches : assignedSplitBytes.values()) {
+                for (List<byte[]> batch : batches) {
+                    total += batch.size();
+                }
+            }
+            return total;
         }
 
         @SuppressWarnings("unchecked")

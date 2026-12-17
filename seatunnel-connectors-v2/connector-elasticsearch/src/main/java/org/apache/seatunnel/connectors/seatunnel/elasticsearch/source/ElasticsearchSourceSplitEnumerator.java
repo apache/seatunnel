@@ -29,7 +29,10 @@ import org.apache.seatunnel.connectors.seatunnel.elasticsearch.exception.Elastic
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
+import java.lang.reflect.Array;
+import java.util.AbstractMap;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
@@ -37,9 +40,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
-import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
@@ -191,63 +192,122 @@ public class ElasticsearchSourceSplitEnumerator
     }
 
     private static String legacySplitKey(String splitId, ElasticsearchConfig config) {
-        String tableIdentity = "";
+        String tablePath = null;
+        Object rowType = null;
         if (config.getCatalogTable() != null) {
-            String tablePath =
+            tablePath =
                     config.getCatalogTable().getTableId() != null
                             ? config.getCatalogTable().getTableId().toTablePath().getFullName()
-                            : "";
-            tableIdentity =
-                    tablePath
-                            + "|"
-                            + Objects.toString(config.getCatalogTable().getSeaTunnelRowType(), "");
+                            : null;
+            rowType = config.getCatalogTable().getSeaTunnelRowType();
         }
-        String fingerprint =
-                String.join(
-                        "|",
-                        Objects.toString(config.getIndex(), ""),
-                        String.valueOf(config.getSliceId()),
-                        String.valueOf(config.getSliceMax()),
-                        Objects.toString(config.getSearchType(), ""),
-                        Objects.toString(config.getSearchApiType(), ""),
-                        canonicalValue(config.getQuery()),
-                        Objects.toString(config.getSqlQuery(), ""),
-                        canonicalValue(config.getRuntimeFields()),
-                        canonicalValue(config.getSource()),
-                        Objects.toString(config.getScrollTime(), ""),
-                        String.valueOf(config.getScrollSize()),
-                        String.valueOf(config.getPitKeepAlive()),
-                        String.valueOf(config.getPitBatchSize()),
-                        tableIdentity);
-        return "legacy:" + splitId + ":" + fingerprint;
+        List<Object> fields =
+                Arrays.asList(
+                        splitId,
+                        config.getIndex(),
+                        config.getSliceId(),
+                        config.getSliceMax(),
+                        config.getSearchType(),
+                        config.getSearchApiType(),
+                        config.getQuery(),
+                        config.getSqlQuery(),
+                        config.getRuntimeFields(),
+                        config.getSource(),
+                        config.getScrollTime(),
+                        config.getScrollSize(),
+                        config.getPitKeepAlive(),
+                        config.getPitBatchSize(),
+                        tablePath,
+                        rowType);
+        return "legacy:" + canonicalValue(fields);
     }
 
     private static String canonicalValue(Object value) {
+        StringBuilder sb = new StringBuilder();
+        appendCanonical(sb, value);
+        return sb.toString();
+    }
+
+    private static void appendCanonical(StringBuilder sb, Object value) {
         if (value == null) {
-            return "";
+            sb.append("null;");
+            return;
+        }
+        if (value instanceof Boolean) {
+            sb.append("bool:").append(value).append(';');
+            return;
+        }
+        if (value instanceof Number) {
+            sb.append("num(")
+                    .append(value.getClass().getName())
+                    .append("):")
+                    .append(value)
+                    .append(';');
+            return;
+        }
+        if (value instanceof Enum<?>) {
+            String name = ((Enum<?>) value).name();
+            sb.append("enum(")
+                    .append(value.getClass().getName())
+                    .append("):")
+                    .append(name.length())
+                    .append(':')
+                    .append(name)
+                    .append(';');
+            return;
+        }
+        if (value instanceof CharSequence) {
+            String str = value.toString();
+            sb.append("str:").append(str.length()).append(':').append(str).append(';');
+            return;
         }
         if (value instanceof Map<?, ?>) {
-            Map<String, String> sorted = new TreeMap<>();
+            List<Map.Entry<String, String>> entries = new ArrayList<>(((Map<?, ?>) value).size());
             for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
-                sorted.put(String.valueOf(entry.getKey()), canonicalValue(entry.getValue()));
+                entries.add(
+                        new AbstractMap.SimpleImmutableEntry<>(
+                                canonicalValue(entry.getKey()), canonicalValue(entry.getValue())));
             }
-            return sorted.toString();
+            entries.sort(
+                    Comparator.comparing(Map.Entry<String, String>::getKey)
+                            .thenComparing(Map.Entry::getValue));
+            sb.append("map:").append(entries.size()).append('{');
+            for (Map.Entry<String, String> entry : entries) {
+                sb.append(entry.getKey()).append(entry.getValue());
+            }
+            sb.append("};");
+            return;
         }
         if (value instanceof Collection<?>) {
-            return ((Collection<?>) value)
-                    .stream()
-                            .map(ElasticsearchSourceSplitEnumerator::canonicalValue)
-                            .collect(Collectors.joining(",", "[", "]"));
-        }
-        if (value instanceof Object[]) {
-            Object[] array = (Object[]) value;
-            List<String> parts = new ArrayList<>(array.length);
-            for (Object item : array) {
-                parts.add(canonicalValue(item));
+            Collection<?> collection = (Collection<?>) value;
+            sb.append("list:").append(collection.size()).append('[');
+            for (Object item : collection) {
+                appendCanonical(sb, item);
             }
-            return String.join(",", parts);
+            sb.append("];");
+            return;
         }
-        return String.valueOf(value);
+        if (value.getClass().isArray()) {
+            int length = Array.getLength(value);
+            sb.append("arr(")
+                    .append(value.getClass().getComponentType().getName())
+                    .append("):")
+                    .append(length)
+                    .append('[');
+            for (int i = 0; i < length; i++) {
+                appendCanonical(sb, Array.get(value, i));
+            }
+            sb.append("];");
+            return;
+        }
+        String fallback = String.valueOf(value);
+        sb.append("obj(")
+                .append(value.getClass().getName())
+                .append("):")
+                .append(fallback.length())
+                .append(':')
+                .append(fallback)
+                .append(';');
     }
 
     private static int getSplitOwner(int assignCount, int numReaders) {
