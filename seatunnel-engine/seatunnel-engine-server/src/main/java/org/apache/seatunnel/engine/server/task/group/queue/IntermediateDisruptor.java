@@ -26,6 +26,7 @@ import org.apache.seatunnel.engine.server.task.group.queue.disruptor.RecordEvent
 import org.apache.seatunnel.engine.server.task.group.queue.disruptor.RecordEventProducer;
 
 import com.lmax.disruptor.ExceptionHandler;
+import com.lmax.disruptor.RingBuffer;
 import com.lmax.disruptor.TimeoutException;
 import com.lmax.disruptor.dsl.Disruptor;
 
@@ -94,6 +95,15 @@ public class IntermediateDisruptor extends AbstractIntermediateQueue<Disruptor<R
             Thread.sleep(100);
         }
         queueState.throwIfFailed();
+    }
+
+    @Override
+    public boolean isReadyToClose() {
+        RingBuffer<RecordEvent> ringBuffer = getIntermediateQueue().getRingBuffer();
+        boolean drained = ringBuffer.getCursor() == ringBuffer.getMinimumGatingSequence();
+        // Check after reading the sequence: a failed processor can release its last slot on exit.
+        queueState.throwIfFailed();
+        return drained;
     }
 
     @Override

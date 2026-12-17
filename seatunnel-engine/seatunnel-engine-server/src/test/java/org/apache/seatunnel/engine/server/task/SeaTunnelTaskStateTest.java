@@ -20,9 +20,11 @@ package org.apache.seatunnel.engine.server.task;
 import org.apache.seatunnel.api.signal.FlushSignal;
 import org.apache.seatunnel.api.table.type.Record;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
 import org.apache.seatunnel.engine.core.dag.internal.IntermediateQueue;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
+import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
 import org.apache.seatunnel.engine.server.dag.physical.config.IntermediateQueueConfig;
 import org.apache.seatunnel.engine.server.dag.physical.flow.IntermediateExecutionFlow;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
@@ -45,6 +47,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
+
+import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 
 import java.lang.reflect.Field;
 import java.time.Duration;
@@ -257,6 +261,48 @@ public class SeaTunnelTaskStateTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
+    void testDisruptorReportsFinalAckFailureDuringClose(boolean notifyBeforeFailure)
+            throws Exception {
+        IntermediateDisruptor producer = startDisruptor(record -> {});
+        CheckpointBarrier barrier = new CheckpointBarrier(1L, 0L, CheckpointType.SAVEPOINT_TYPE);
+        IllegalStateException failure = new IllegalStateException("Final savepoint ACK failed");
+        CompletableFuture<Thread> worker = new CompletableFuture<>();
+        CountDownLatch releaseAck = new CountDownLatch(1);
+        InvocationFuture<Object> ack = mock(InvocationFuture.class);
+        when(task.getExecutionContext().sendToMaster(any(TaskAcknowledgeOperation.class)))
+                .thenReturn(ack);
+        when(ack.join())
+                .thenAnswer(
+                        invocation -> {
+                            worker.complete(Thread.currentThread());
+                            Assertions.assertTrue(releaseAck.await(5, TimeUnit.SECONDS));
+                            throw failure;
+                        });
+        try {
+            producer.received(new Record<>(barrier));
+            Thread consumer = worker.get(5, TimeUnit.SECONDS);
+            // The task sees prepareCloseStatus while the consumer is still waiting for the ACK.
+            task.call();
+            Assertions.assertEquals(SeaTunnelTaskState.PREPARE_CLOSE, task.currState);
+            if (notifyBeforeFailure) {
+                task.notifyCheckpointComplete(barrier.getId());
+                task.call();
+                Assertions.assertEquals(SeaTunnelTaskState.PREPARE_CLOSE, task.currState);
+            }
+            releaseAck.countDown();
+            consumer.join(5000);
+            Assertions.assertFalse(consumer.isAlive());
+            Assertions.assertSame(
+                    failure, Assertions.assertThrows(IllegalStateException.class, task::call));
+            Assertions.assertFalse(task.progress.toState().isDone());
+        } finally {
+            releaseAck.countDown();
+            producer.getIntermediateQueue().halt();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
     void testDisruptorFailureReleasesBlockedProducerAndStopsConsumption(boolean barrier)
             throws Exception {
         IllegalStateException failure = new IllegalStateException("sink failed on A");
@@ -347,7 +393,9 @@ public class SeaTunnelTaskStateTest {
         task.call();
         IntermediateDisruptor producer =
                 (IntermediateDisruptor) group.getQueueCache(7L, 2, task.getMetricsContext());
-        new IntermediateQueueFlowLifeCycle<>(task, new CompletableFuture<>(), producer);
+        // The producer acknowledges barriers on its own task before publishing them.
+        new IntermediateQueueFlowLifeCycle<>(
+                mock(SourceSeaTunnelTask.class), new CompletableFuture<>(), producer);
         return producer;
     }
 
