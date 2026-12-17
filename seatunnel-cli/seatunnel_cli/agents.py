@@ -296,6 +296,19 @@ def _registered_connector_names() -> dict[str, set[str]] | None:
     return {"source": sources, "sink": sinks}
 
 
+def _normalised_config(config: str) -> str:
+    """Config text reduced to what a repair round could meaningfully change.
+
+    Only whitespace is normalised -- line endings, trailing spaces and blank
+    lines -- so two forms that compare equal here cannot differ in anything
+    the engine would parse differently. Comments are deliberately left in:
+    stripping them means deciding whether a `#` sits inside a quoted value,
+    and getting that wrong would silently call two different configs equal.
+    """
+    lines = (line.rstrip() for line in config.replace("\r\n", "\n").split("\n"))
+    return "\n".join(line for line in lines if line)
+
+
 def _plan_conformance_errors(structured_plan, config_str: str) -> list[str]:
     """Report connectors the config uses that the plan did not ask for.
 
@@ -1692,9 +1705,20 @@ class Orchestrator:
                 plan_text=getattr(structured_plan, "raw_plan_text", "") or "",
             )
             if fix_result.get("config"):
+                unchanged = _normalised_config(fix_result["config"]) == (
+                    _normalised_config(config)
+                )
                 config = fix_result["config"]
                 if fix_result.get("explanation"):
                     explanation = fix_result["explanation"]
+                if unchanged:
+                    # The repair handed back the config it was given. A further
+                    # round would send identical input to the same validator and
+                    # the same repair agent, so it cannot reach a different
+                    # outcome -- it only spends latency and tokens. Stopping
+                    # here leaves the loop's exit behaviour unchanged: this is
+                    # the same best-effort return as running out of rounds.
+                    break
             else:
                 break
 

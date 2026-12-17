@@ -24,6 +24,8 @@ import org.apache.seatunnel.e2e.common.container.TestContainerId;
 import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
 
 import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.fs.FileStatus;
+import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.LocalFileSystem;
 import org.apache.hadoop.fs.Path;
 import org.apache.parquet.example.data.Group;
@@ -162,6 +164,68 @@ public class HudiIT extends TestSuiteBase {
                                 rowCount++;
                             }
                             Assertions.assertEquals(5, rowCount);
+                        });
+    }
+
+    /**
+     * The packaged factory path has to accept a partitioned INSERT without {@code
+     * record_key_fields}: the record key is generated while the partition path comes from the
+     * configured field. A writer that only handled the converter would fail before committing the
+     * expected partition.
+     */
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {TestContainerId.SPARK_2_4},
+            type = {EngineType.FLINK},
+            disabledReason = "FLINK do not support local file catalog in hudi.")
+    public void testWriteHudiWithOmitConfigItemAndPartition(TestContainer container)
+            throws IOException, InterruptedException, URISyntaxException {
+        Container.ExecResult result =
+                container.executeJob("/hudi/fake_to_hudi_partitioned_omit_key.conf");
+        Assertions.assertEquals(0, result.getExitCode());
+        Configuration configuration = new Configuration();
+        configuration.set("fs.defaultFS", LocalFileSystem.DEFAULT_FS);
+        Path tablePath =
+                new Path(
+                        TABLE_PATH
+                                + File.separator
+                                + DEFAULT_DATABASE
+                                + File.separator
+                                + "st_partitioned_omit_key");
+        Path partitionPath = new Path(tablePath, "dt=2026-12-02");
+
+        given().ignoreExceptions()
+                .await()
+                .atMost(60000, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () -> {
+                            FileSystem fileSystem = tablePath.getFileSystem(configuration);
+                            Assertions.assertTrue(
+                                    fileSystem.exists(new Path(tablePath, ".hoodie")),
+                                    "the omitted-key INSERT must create a Hudi table");
+                            Assertions.assertTrue(
+                                    fileSystem.exists(partitionPath),
+                                    "the omitted-key INSERT must commit into the partition derived"
+                                            + " from dt, but "
+                                            + partitionPath
+                                            + " is missing");
+                            long rowCount = 0;
+                            for (FileStatus file : fileSystem.listStatus(partitionPath)) {
+                                if (!file.getPath().getName().endsWith(".parquet")) {
+                                    continue;
+                                }
+                                try (ParquetReader<Group> reader =
+                                        ParquetReader.builder(
+                                                        new GroupReadSupport(), file.getPath())
+                                                .withConf(configuration)
+                                                .build()) {
+                                    while (reader.read() != null) {
+                                        rowCount++;
+                                    }
+                                }
+                            }
+                            Assertions.assertEquals(
+                                    2, rowCount, "the committed partition must hold both rows");
                         });
     }
 

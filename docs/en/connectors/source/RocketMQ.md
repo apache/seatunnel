@@ -44,7 +44,7 @@ Reads messages from Apache RocketMQ topics. The connector can read one or more t
 | consumer.group | String | no | SeaTunnel-Consumer-Group | RocketMQ consumer group ID. |
 | commit.on.checkpoint | Boolean | no | true | Whether to commit offsets when SeaTunnel checkpoints are completed. |
 | schema | config | yes | - | Message schema. See [Schema Feature](../../introduction/concepts/schema-feature.md). Required for both `json` and `text` formats; the source fails to start without it. |
-| format | String | no | json | Message format. Supported values are `json` and `text`. |
+| format | enum | no | json | Message format. Supported values are `json` and `text`. |
 | field.delimiter | String | no | `,` | Field delimiter used when `format = text`. |
 | start.mode | String | no | CONSUME_FROM_GROUP_OFFSETS | Startup position. Supported values: `CONSUME_FROM_LAST_OFFSET`, `CONSUME_FROM_FIRST_OFFSET`, `CONSUME_FROM_GROUP_OFFSETS`, `CONSUME_FROM_TIMESTAMP`, `CONSUME_FROM_SPECIFIC_OFFSETS`. |
 | start.mode.offsets | Map | no | - | Required when `start.mode = CONSUME_FROM_SPECIFIC_OFFSETS`. The key format is `topic-queueId`, for example `test_topic-0`. |
