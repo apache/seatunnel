@@ -38,8 +38,10 @@ import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.FSDataInputStream;
 import org.apache.hadoop.fs.RawLocalFileSystem;
 import org.apache.hadoop.fs.permission.FsPermission;
+import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.orc.OrcFile;
 import org.apache.orc.Reader;
+import org.apache.orc.Writer;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -59,6 +61,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -169,6 +172,191 @@ public class OrcWriteStrategyTest {
                     rows.get(2).getFields());
         } finally {
             reader.close();
+        }
+    }
+
+    /**
+     * The ORC writer must be created under the identity the proxy authenticated at initialization,
+     * so that {@code OrcFile.createWriter} runs in the authenticated UGI context (the Kerberos
+     * login or the remote-user proxy) instead of the raw process user. On a cross-cluster Kerberos
+     * setup the process user belongs to the source cluster and cannot open files on the target
+     * cluster, see https://github.com/apache/seatunnel/issues/10630
+     */
+    @Test
+    public void testOrcWriterCreatedInsideAuthenticatedUserContext(@TempDir Path directory)
+            throws Exception {
+        String remoteUser = "orc-remote-user";
+        UgiCapturingLocalFileSystem.streamCreatorUgis.clear();
+
+        String tmpPath = directory.resolve("pending").toUri().toString();
+        Map<String, Object> config = new HashMap<>();
+        config.put("tmp_path", tmpPath);
+        config.put("path", directory.resolve("output").toUri().toString());
+        config.put("file_format_type", FileFormat.ORC.name());
+
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"value"}, new SeaTunnelDataType[] {BasicType.STRING_TYPE});
+        LocalFileSystemConf.LocalConf hadoopConf =
+                new LocalFileSystemConf.LocalConf(FS_DEFAULT_NAME_DEFAULT) {
+                    @Override
+                    public String getFsHdfsImpl() {
+                        return UgiCapturingLocalFileSystem.class.getName();
+                    }
+                };
+        hadoopConf.setRemoteUser(remoteUser);
+
+        OrcWriteStrategy writer =
+                new OrcWriteStrategy(new FileSinkConfig(ReadonlyConfig.fromMap(config), rowType));
+        try {
+            writer.setCatalogTable(
+                    CatalogTableUtil.getCatalogTable("test", null, null, "test", rowType));
+            writer.init(hadoopConf, "auth-context", "auth-context", 0);
+            writer.beginTransaction(1L);
+            writer.write(new SeaTunnelRow(new Object[] {"row-under-remote-user"}));
+            writer.finishAndCloseFile();
+        } finally {
+            writer.close();
+        }
+
+        // The stream behind the ORC writer must have been created while the remote-user proxy
+        // UGI was installed on the thread, not under the raw process user.
+        Assertions.assertFalse(
+                UgiCapturingLocalFileSystem.streamCreatorUgis.isEmpty(),
+                "no output stream was created; the capture wired into the test file system is"
+                        + " broken");
+        for (UserGroupInformation creator : UgiCapturingLocalFileSystem.streamCreatorUgis) {
+            Assertions.assertEquals(
+                    remoteUser,
+                    creator.getUserName(),
+                    "ORC writer output stream must be created under the remote user, but was"
+                            + " created under ["
+                            + creator.getUserName()
+                            + "]");
+        }
+
+        // And the file written under the proxy UGI is still a readable ORC file.
+        OrcReadStrategy reader = new OrcReadStrategy();
+        try {
+            reader.init(hadoopConf);
+            List<String> files;
+            try (Stream<Path> paths = Files.walk(directory)) {
+                files =
+                        paths.filter(path -> path.toString().endsWith(".orc"))
+                                .map(path -> path.toUri().toString())
+                                .collect(Collectors.toList());
+            }
+            Assertions.assertEquals(1, files.size());
+            Assertions.assertEquals(rowType, reader.getSeaTunnelRowTypeInfo(files.get(0)));
+            List<SeaTunnelRow> rows = new ArrayList<>();
+            reader.read(
+                    files.get(0),
+                    "test",
+                    new Collector<SeaTunnelRow>() {
+                        @Override
+                        public void collect(SeaTunnelRow record) {
+                            rows.add(record);
+                        }
+
+                        @Override
+                        public Object getCheckpointLock() {
+                            return null;
+                        }
+                    });
+            Assertions.assertEquals(1, rows.size());
+            Assertions.assertEquals("row-under-remote-user", rows.get(0).getField(0));
+        } finally {
+            reader.close();
+        }
+    }
+
+    /**
+     * Every new ORC file must reuse the identity the proxy authenticated at initialization: a fresh
+     * login per file would create a new UGI instance for each writer and serialize file opens under
+     * the JVM-wide login lock. See the review of #14074 (issue 1).
+     */
+    @Test
+    public void testOrcWriterReusesInitializedAuthenticationAcrossFiles(@TempDir Path directory)
+            throws Exception {
+        String remoteUser = "orc-remote-user";
+        UgiCapturingLocalFileSystem.streamCreatorUgis.clear();
+        UgiCapturingLocalFileSystem.streamCreatorSubjects.clear();
+        Files.createDirectories(directory.resolve("pending"));
+
+        String tmpPath = directory.resolve("pending").toUri().toString();
+        Map<String, Object> config = new HashMap<>();
+        config.put("tmp_path", tmpPath);
+        config.put("path", directory.resolve("output").toUri().toString());
+        config.put("file_format_type", FileFormat.ORC.name());
+
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"value"}, new SeaTunnelDataType[] {BasicType.STRING_TYPE});
+        LocalFileSystemConf.LocalConf hadoopConf =
+                new LocalFileSystemConf.LocalConf(FS_DEFAULT_NAME_DEFAULT) {
+                    @Override
+                    public String getFsHdfsImpl() {
+                        return UgiCapturingLocalFileSystem.class.getName();
+                    }
+                };
+        hadoopConf.setRemoteUser(remoteUser);
+
+        OrcWriteStrategy writer =
+                new OrcWriteStrategy(new FileSinkConfig(ReadonlyConfig.fromMap(config), rowType));
+        try {
+            writer.setCatalogTable(
+                    CatalogTableUtil.getCatalogTable("test", null, null, "test", rowType));
+            writer.init(hadoopConf, "auth-reuse", "auth-reuse", 0);
+            writer.beginTransaction(1L);
+            // two distinct output files -> two writer creations on one initialized proxy
+            Writer first =
+                    writer.getOrCreateOutputStream(
+                            new org.apache.hadoop.fs.Path(
+                                            directory
+                                                    .resolve("pending")
+                                                    .resolve("part-0.orc")
+                                                    .toUri()
+                                                    .toString())
+                                    .toString());
+            Writer second =
+                    writer.getOrCreateOutputStream(
+                            new org.apache.hadoop.fs.Path(
+                                            directory
+                                                    .resolve("pending")
+                                                    .resolve("part-1.orc")
+                                                    .toUri()
+                                                    .toString())
+                                    .toString());
+            Assertions.assertNotNull(first);
+            Assertions.assertNotNull(second);
+            Assertions.assertNotSame(first, second);
+        } finally {
+            writer.close();
+        }
+
+        Assertions.assertTrue(
+                UgiCapturingLocalFileSystem.streamCreatorUgis.size() >= 2,
+                "expected at least two writer creations, got "
+                        + UgiCapturingLocalFileSystem.streamCreatorUgis.size());
+        for (UserGroupInformation creator : UgiCapturingLocalFileSystem.streamCreatorUgis) {
+            Assertions.assertEquals(
+                    remoteUser, creator.getUserName(), "every writer must use the remote user");
+        }
+        // getCurrentUser() wraps the active subject in a fresh UGI instance on every call, so the
+        // identity to compare is the Subject: a fresh per-file login creates a new subject for
+        // each writer, while reusing the initialized identity keeps one subject.
+        Assertions.assertFalse(
+                UgiCapturingLocalFileSystem.streamCreatorSubjects.isEmpty(),
+                "no subject was captured; the capture wired into the test file system is broken");
+        javax.security.auth.Subject firstSubject =
+                UgiCapturingLocalFileSystem.streamCreatorSubjects.get(0);
+        for (javax.security.auth.Subject subject :
+                UgiCapturingLocalFileSystem.streamCreatorSubjects) {
+            Assertions.assertSame(
+                    firstSubject,
+                    subject,
+                    "every ORC writer must reuse the subject the proxy authenticated at"
+                            + " initialization instead of logging in per file");
         }
     }
 
@@ -413,6 +601,30 @@ public class OrcWriteStrategyTest {
                     pathToFile(path).toPath(),
                     StandardOpenOption.CREATE_NEW,
                     StandardOpenOption.WRITE);
+        }
+    }
+
+    /**
+     * Records the UGI the ORC writer's output stream was created under, see {@link
+     * OrcWriteStrategyTest#testOrcWriterCreatedInsideAuthenticatedUserContext} and {@link
+     * OrcWriteStrategyTest#testOrcWriterReusesInitializedAuthenticationAcrossFiles}.
+     */
+    public static class UgiCapturingLocalFileSystem extends JavaLocalFileSystem {
+        static final List<UserGroupInformation> streamCreatorUgis =
+                Collections.synchronizedList(new ArrayList<>());
+
+        static final List<javax.security.auth.Subject> streamCreatorSubjects =
+                Collections.synchronizedList(new ArrayList<>());
+
+        @Override
+        protected OutputStream createOutputStreamWithMode(
+                org.apache.hadoop.fs.Path path, boolean overwrite, FsPermission permission)
+                throws IOException {
+            streamCreatorUgis.add(UserGroupInformation.getCurrentUser());
+            streamCreatorSubjects.add(
+                    javax.security.auth.Subject.getSubject(
+                            java.security.AccessController.getContext()));
+            return super.createOutputStreamWithMode(path, overwrite, permission);
         }
     }
 
