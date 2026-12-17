@@ -57,6 +57,7 @@ import com.github.shyiko.mysql.binlog.event.WriteRowsEventData;
 import com.github.shyiko.mysql.binlog.event.XidEventData;
 import com.github.shyiko.mysql.binlog.event.deserialization.ColumnType;
 import com.github.shyiko.mysql.binlog.event.deserialization.EventDataDeserializationException;
+import com.github.shyiko.mysql.binlog.event.deserialization.EventDataDeserializer;
 import com.github.shyiko.mysql.binlog.event.deserialization.EventDeserializer;
 import com.github.shyiko.mysql.binlog.io.ByteArrayInputStream;
 import com.github.shyiko.mysql.binlog.io.ByteArrayOutputStream;
@@ -87,6 +88,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -183,6 +185,75 @@ class ParallelBinlogEventDecoderTest {
         DeleteRowsEventData deleted = emitted.get(10).getData();
         assertArrayEquals(new Serializable[] {22}, deleted.getRows().get(0));
         assertSame(commit, emitted.get(11));
+    }
+
+    @Test
+    void defersReadingAnOversizedBodyUntilThePreviousOneIsEmitted() throws Exception {
+        int byteBudget = 16;
+        CountDownLatch headerRead = new CountDownLatch(1);
+        CountDownLatch bodyRead = new CountDownLatch(1);
+        AtomicBoolean running = new AtomicBoolean(true);
+        ExecutorService reader = Executors.newSingleThreadExecutor();
+        Map<Long, TableMapEventData> maps = Map.of(TABLE_ID, tableMap(ColumnType.LONG));
+        try (ParallelBinlogEventDecoder decoder =
+                new ParallelBinlogEventDecoder(
+                        2, Executors.newSingleThreadExecutor(), running::get, byteBudget)) {
+            EventDeserializer parser = new EventDeserializer(decoder.frameHeaders());
+            ParallelBinlogEventDecoder.configureRows(parser, maps, true);
+            decoder.enqueue(rowEvent(parser, EventType.EXT_WRITE_ROWS, 4, 11));
+            EventDataDeserializer<?> rows =
+                    parser.getEventDataDeserializer(EventType.EXT_WRITE_ROWS);
+            parser.setEventDataDeserializer(
+                    EventType.EXT_WRITE_ROWS,
+                    input -> {
+                        bodyRead.countDown();
+                        return rows.deserialize(input);
+                    });
+
+            byte[] body = rowBody(EventType.EXT_WRITE_ROWS, 4, 22);
+            assertTrue(body.length > byteBudget);
+            ByteArrayOutputStream frame = new ByteArrayOutputStream();
+            EventHeaderV4 header = header(EventType.EXT_WRITE_ROWS);
+            frame.writeInteger(0, 4);
+            frame.write(30); // EXT_WRITE_ROWS binlog event code.
+            frame.writeInteger(1, 4);
+            frame.writeInteger(header.getHeaderLength() + body.length, 4);
+            frame.writeInteger(0, 4);
+            frame.writeInteger(0, 2);
+            frame.write(body);
+            ByteArrayInputStream input =
+                    new ByteArrayInputStream(frame.toByteArray()) {
+                        @Override
+                        public int readInteger(int length) throws IOException {
+                            int value = super.readInteger(length);
+                            if (length == 2) {
+                                headerRead.countDown();
+                            }
+                            return value;
+                        }
+                    };
+
+            Future<?> next =
+                    reader.submit(
+                            () -> {
+                                decoder.enqueue(parser.nextEvent(input));
+                                return null;
+                            });
+            assertTrue(headerRead.await(3, TimeUnit.SECONDS));
+            assertFalse(bodyRead.await(100, TimeUnit.MILLISECONDS));
+            List<Integer> values = new ArrayList<>();
+            decoder.emitInOrder(
+                    event -> {
+                        WriteRowsEventData data = event.getData();
+                        values.add(((Number) data.getRows().get(0)[0]).intValue());
+                        running.set(values.size() < 2);
+                    },
+                    failure -> fail("Valid oversized row event failed to decode", failure));
+            next.get(3, TimeUnit.SECONDS);
+            assertEquals(List.of(11, 22), values);
+        } finally {
+            reader.shutdownNow();
+        }
     }
 
     @Test
@@ -499,6 +570,15 @@ class ParallelBinlogEventDecoderTest {
 
     private static Event rowEvent(
             EventDeserializer parser, EventType type, int width, int... values) throws IOException {
+        byte[] body = rowBody(type, width, values);
+        EventHeaderV4 header = header(type);
+        header.setEventLength(header.getHeaderLength() + body.length);
+        EventData data =
+                parser.getEventDataDeserializer(type).deserialize(new ByteArrayInputStream(body));
+        return new Event(header, data);
+    }
+
+    private static byte[] rowBody(EventType type, int width, int... values) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         bytes.writeLong(TABLE_ID, 6);
         bytes.writeInteger(0, 2);
@@ -512,12 +592,7 @@ class ParallelBinlogEventDecoderTest {
             bytes.write(0);
             bytes.writeInteger(value, width);
         }
-        byte[] body = bytes.toByteArray();
-        EventHeaderV4 header = header(type);
-        header.setEventLength(header.getHeaderLength() + body.length);
-        EventData data =
-                parser.getEventDataDeserializer(type).deserialize(new ByteArrayInputStream(body));
-        return new Event(header, data);
+        return bytes.toByteArray();
     }
 
     private static EventHeaderV4 header(EventType type) {

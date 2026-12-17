@@ -18,13 +18,18 @@ package io.debezium.connector.mysql;
 
 import com.github.shyiko.mysql.binlog.event.Event;
 import com.github.shyiko.mysql.binlog.event.EventData;
+import com.github.shyiko.mysql.binlog.event.EventHeader;
+import com.github.shyiko.mysql.binlog.event.EventHeaderV4;
 import com.github.shyiko.mysql.binlog.event.EventType;
 import com.github.shyiko.mysql.binlog.event.TableMapEventData;
 import com.github.shyiko.mysql.binlog.event.deserialization.EventDataDeserializationException;
 import com.github.shyiko.mysql.binlog.event.deserialization.EventDataDeserializer;
 import com.github.shyiko.mysql.binlog.event.deserialization.EventDeserializer;
+import com.github.shyiko.mysql.binlog.event.deserialization.EventHeaderDeserializer;
+import com.github.shyiko.mysql.binlog.event.deserialization.EventHeaderV4Deserializer;
 import com.github.shyiko.mysql.binlog.io.ByteArrayInputStream;
 
+import java.io.EOFException;
 import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -54,7 +59,8 @@ final class ParallelBinlogEventDecoder implements AutoCloseable {
     private static final long POLL_MILLIS = 100;
 
     private final ArrayBlockingQueue<QueuedEvent> received;
-    private final Semaphore bytes = new Semaphore(MAX_BUFFER_BYTES);
+    private final Semaphore bytes;
+    private final int maxBufferBytes;
     private final int maxBatches;
     private final ExecutorService workers;
     private final ThreadLocal<RowDecoder> decoders = ThreadLocal.withInitial(RowDecoder::new);
@@ -76,6 +82,13 @@ final class ParallelBinlogEventDecoder implements AutoCloseable {
     }
 
     ParallelBinlogEventDecoder(int maxBatches, ExecutorService workers, BooleanSupplier running) {
+        this(maxBatches, workers, running, MAX_BUFFER_BYTES);
+    }
+
+    ParallelBinlogEventDecoder(
+            int maxBatches, ExecutorService workers, BooleanSupplier running, int maxBufferBytes) {
+        this.maxBufferBytes = maxBufferBytes;
+        this.bytes = new Semaphore(maxBufferBytes);
         this.maxBatches = maxBatches;
         this.received = new ArrayBlockingQueue<>(maxBatches * BATCH_SIZE);
         this.workers = workers;
@@ -126,19 +139,42 @@ final class ParallelBinlogEventDecoder implements AutoCloseable {
         return new DeferredRows(body, tableMaps.get(tableId));
     }
 
-    /**
-     * Counts bytes from ingress through emission. Oversized or compressed events reserve the entire
-     * budget because the decoded size can exceed the raw event length.
-     */
+    EventHeaderDeserializer<EventHeaderV4> frameHeaders() {
+        EventHeaderV4Deserializer headers = new EventHeaderV4Deserializer();
+        return input -> {
+            EventHeaderV4 header = headers.deserialize(input);
+            int weight = weightOf(header);
+            try {
+                // The binlog reader parses and enqueues frames serially. Between this check and
+                // enqueue, emission can release bytes, and no other frame can claim them. Keep
+                // ownership in the queue so a parse error never leaves a permit outstanding.
+                while (isRunning()) {
+                    if (bytes.tryAcquire(weight, POLL_MILLIS, TimeUnit.MILLISECONDS)) {
+                        bytes.release(weight);
+                        return header;
+                    }
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                EOFException interrupted =
+                        new EOFException("Interrupted before reading MySQL binlog frame");
+                interrupted.initCause(e);
+                throw interrupted;
+            }
+            throw new EOFException("MySQL binlog decoder has stopped");
+        };
+    }
+
+    private int weightOf(EventHeader header) {
+        // A compressed transaction can expand beyond its wire size. Admit it exclusively.
+        return header.getEventType() == EventType.TRANSACTION_PAYLOAD
+                ? maxBufferBytes
+                : (int) Math.min(maxBufferBytes, Math.max(1, header.getDataLength()));
+    }
+
+    /** Counts bytes from ingestion through ordered emission. */
     void enqueue(Event event) throws InterruptedException {
-        int weight =
-                event.getHeader().getEventType() == EventType.TRANSACTION_PAYLOAD
-                        ? MAX_BUFFER_BYTES
-                        : (int)
-                                Math.min(
-                                        MAX_BUFFER_BYTES,
-                                        Math.max(1, event.getHeader().getDataLength()));
-        enqueue(new QueuedEvent(event, weight, null));
+        enqueue(new QueuedEvent(event, weightOf(event.getHeader()), null));
     }
 
     /** Orders a reader error after every event the replication thread already admitted. */

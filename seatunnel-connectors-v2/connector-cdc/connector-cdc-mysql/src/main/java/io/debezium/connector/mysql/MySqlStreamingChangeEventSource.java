@@ -39,6 +39,7 @@ import com.github.shyiko.mysql.binlog.event.UpdateRowsEventData;
 import com.github.shyiko.mysql.binlog.event.WriteRowsEventData;
 import com.github.shyiko.mysql.binlog.event.deserialization.EventDataDeserializationException;
 import com.github.shyiko.mysql.binlog.event.deserialization.EventDeserializer;
+import com.github.shyiko.mysql.binlog.event.deserialization.EventHeaderV4Deserializer;
 import com.github.shyiko.mysql.binlog.event.deserialization.GtidEventDataDeserializer;
 import com.github.shyiko.mysql.binlog.io.ByteArrayInputStream;
 import com.github.shyiko.mysql.binlog.network.AuthenticationException;
@@ -283,11 +284,19 @@ public class MySqlStreamingChangeEventSource
         gtidDmlSourceFilter =
                 filterDmlEventsByGtidSource ? connectorConfig.gtidSourceFilter() : null;
 
-        // Set up the event deserializer with additional type(s) ...
+        if (decodeThreads <= 1) {
+            configureEventDeserializer(null);
+        }
+    }
+
+    private void configureEventDeserializer(ParallelBinlogEventDecoder decoder) {
         final Map<Long, TableMapEventData> tableMapEventByTableId =
                 new HashMap<Long, TableMapEventData>();
         EventDeserializer eventDeserializer =
-                new EventDeserializer() {
+                new EventDeserializer(
+                        decoder == null
+                                ? new EventHeaderV4Deserializer()
+                                : decoder.frameHeaders()) {
                     @Override
                     public Event nextEvent(ByteArrayInputStream inputStream) throws IOException {
                         try {
@@ -348,7 +357,7 @@ public class MySqlStreamingChangeEventSource
         eventDeserializer.setEventDataDeserializer(EventType.STOP, new StopEventDataDeserializer());
         eventDeserializer.setEventDataDeserializer(EventType.GTID, new GtidEventDataDeserializer());
         ParallelBinlogEventDecoder.configureRows(
-                eventDeserializer, tableMapEventByTableId, decodeThreads > 1);
+                eventDeserializer, tableMapEventByTableId, decoder != null);
         client.setEventDeserializer(eventDeserializer);
     }
 
@@ -1135,6 +1144,7 @@ public class MySqlStreamingChangeEventSource
                             () ->
                                     context.isRunning()
                                             && errorHandler.getProducerThrowable() == null);
+            configureEventDeserializer(decoder);
             client.registerEventListener(
                     event -> {
                         try {
