@@ -120,6 +120,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
@@ -1226,11 +1227,22 @@ public class JobMaster {
      * Hands back a grant that arrives after this attempt abandoned it (timeout or interruption).
      * The request may already be on the wire, so the callback fires when the workers answer; the
      * slots would otherwise stay assigned to the job with nobody left to release them.
+     *
+     * <p>The callback runs on the thread that completes the future — a Hazelcast operation-response
+     * path. {@link #releaseSlotsQuietly} joins the release, and joining there would stall that
+     * thread for the whole release round trip, so the release is handed to the job's executor. If
+     * that executor is already shut down the job is being torn down and its slots are released by
+     * the job cleanup path, so the inline fallback only guards the window in between.
      */
     private void releaseAbandonedGrant(CompletableFuture<List<SlotProfile>> aggregateFuture) {
         aggregateFuture.whenComplete(
                 (granted, error) -> {
-                    if (granted != null) {
+                    if (granted == null) {
+                        return;
+                    }
+                    try {
+                        getExecutorService().execute(() -> releaseSlotsQuietly(granted));
+                    } catch (RejectedExecutionException e) {
                         releaseSlotsQuietly(granted);
                     }
                 });

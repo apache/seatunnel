@@ -186,7 +186,9 @@ public class ResourceMatcher {
                             try {
                                 runMatchRound();
                             } catch (Throwable e) {
-                                LOGGER.warning("resource match round failed: " + e.getMessage());
+                                // Keep the stack trace: an unexpected failure inside a round is
+                                // exactly the bug a single message-only line cannot locate.
+                                LOGGER.warning("resource match round failed", e);
                             } finally {
                                 scheduled.set(false);
                             }

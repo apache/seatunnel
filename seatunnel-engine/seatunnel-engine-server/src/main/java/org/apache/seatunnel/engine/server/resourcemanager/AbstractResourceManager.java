@@ -401,7 +401,7 @@ public abstract class AbstractResourceManager implements ResourceManager {
         try {
             listener.run();
         } catch (Throwable e) {
-            log.warn("resource truth listener failed: {}", e.getMessage());
+            log.warn("resource truth listener failed", e);
         }
     }
 
