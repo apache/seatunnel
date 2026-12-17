@@ -197,7 +197,7 @@ When writing to Doris `VARIANT` columns from SeaTunnel `STRING` fields, the fiel
 valid JSON document.
 
 ## Tuning Guide
-For non-2PC CSV jobs, enable `sink.csv.async-batch` to overlap preparing a batch and sending the preceding batch. Each writer can retain two batch buffers of up to 16 MiB each. If a batch exceeds the buffer limit, it uses the existing streaming upload path. Account for the memory budget across all writers before enabling the option.
+For non-2PC CSV jobs, enable `sink.csv.async-batch` to overlap preparing a batch and sending the preceding batch. Each writer can retain two batch buffers of up to 16 MiB each. If a batch exceeds the buffer limit, it uses the existing streaming upload path. Switching paths can temporarily allocate up to 16 MiB more per writer to copy the buffered portion. Account for the memory budget across all writers before enabling the option.
 
 Appropriately increasing the value of `sink.buffer-size` and `doris.batch.size` can increase the write performance.
 

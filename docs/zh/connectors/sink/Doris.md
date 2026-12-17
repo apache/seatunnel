@@ -195,7 +195,7 @@ CREATE TABLE IF NOT EXISTS `${database}`.`${table}`
 当从 SeaTunnel `STRING` 字段写入 Doris `VARIANT` 列时，字段值需要是合法的 JSON 文档。
 
 ## 调优指南
-非两阶段提交的 CSV 作业可通过 `sink.csv.async-batch` 在上传当前批次时准备下一批。每个 writer 最多保留两个批次缓冲，每个上限为 16 MiB。超出缓冲上限的批次继续使用原流式上传路径。启用前请按 writer 总数估算内存用量。
+非两阶段提交的 CSV 作业可通过 `sink.csv.async-batch` 在上传当前批次时准备下一批。每个 writer 最多保留两个批次缓冲，每个上限为 16 MiB。超出缓冲上限的批次继续使用原流式上传路径。切换时会复制已缓冲的数据，每个 writer 可能因此额外占用最多 16 MiB 临时内存。启用前请按 writer 总数估算内存用量。
 
 适当增加`sink.buffer-size`和`doris.batch.size`的值可以提高写性能。
 

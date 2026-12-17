@@ -35,6 +35,8 @@ import org.apache.http.protocol.HttpContext;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import com.sun.net.httpserver.HttpExchange;
@@ -166,8 +168,10 @@ public class DorisStreamLoadTest {
         Assertions.assertEquals("restored_prefix_1", labelHeader.getValue());
     }
 
-    @Test
-    void testCsvPipelinePreparesTheNextBatchBeforeTheFirstResponse() throws Exception {
+    @ParameterizedTest
+    @ValueSource(ints = {0, 16 * 1024 * 1024, 16 * 1024 * 1024 + 1})
+    void testCsvPipelinePreservesBatchOrderAndLabelsAcrossTheBufferLimit(int batchBytes)
+            throws Exception {
         CountDownLatch firstArrived = new CountDownLatch(1);
         CountDownLatch releaseFirst = new CountDownLatch(1);
         List<String> payloads = Collections.synchronizedList(new ArrayList<>());
@@ -223,11 +227,23 @@ public class DorisStreamLoadTest {
             Assertions.assertEquals(1, streamLoad.getRecordCount());
             Assertions.assertEquals(Collections.singletonList("batch_1"), labels);
             releaseFirst.countDown();
-            Assertions.assertTrue(streamLoad.enqueueFixedBatch());
-            streamLoad.startLoad("unused");
+            String expectedSecondPayload = "second batch";
+            if (batchBytes > 0) {
+                String boundaryRecord = "x".repeat(batchBytes - expectedSecondPayload.length() - 1);
+                streamLoad.writeRecord(boundaryRecord.getBytes(StandardCharsets.UTF_8));
+                expectedSecondPayload += "\n" + boundaryRecord;
+            }
+            boolean fixed = streamLoad.enqueueFixedBatch();
+            Assertions.assertEquals(batchBytes <= 16 * 1024 * 1024, fixed);
+            if (fixed) {
+                streamLoad.startLoad("unused");
+            }
             streamLoad.stopLoad();
             Assertions.assertEquals(Arrays.asList("batch_1", "batch_2"), labels);
-            Assertions.assertEquals(Arrays.asList("first\nnext line", "second batch"), payloads);
+            Assertions.assertEquals(2, payloads.size());
+            Assertions.assertEquals("first\nnext line", payloads.get(0));
+            Assertions.assertTrue(
+                    expectedSecondPayload.equals(payloads.get(1)), "second batch payload");
         } finally {
             releaseFirst.countDown();
             try {
