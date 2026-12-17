@@ -70,6 +70,9 @@ public class CsvDateTimeParsingTest {
         Assertions.assertEquals(CommonErrorCode.FORMAT_DATE_ERROR, error.getSeaTunnelErrorCode());
         Assertions.assertTrue(error.getMessage().contains("2024-13-45"), error.getMessage());
         Assertions.assertTrue(error.getMessage().contains(FIELD), error.getMessage());
+        Assertions.assertTrue(
+                error.getCause() instanceof java.time.format.DateTimeParseException,
+                "the underlying parse error should be chained as the cause");
     }
 
     @Test
@@ -88,5 +91,42 @@ public class CsvDateTimeParsingTest {
         Assertions.assertEquals(CommonErrorCode.FORMAT_TIME_ERROR, error.getSeaTunnelErrorCode());
         Assertions.assertTrue(error.getMessage().contains("25:00:00"), error.getMessage());
         Assertions.assertTrue(error.getMessage().contains(FIELD), error.getMessage());
+        Assertions.assertTrue(
+                error.getCause() instanceof java.time.format.DateTimeParseException,
+                "the underlying parse error should be chained as the cause");
+    }
+
+    @Test
+    public void testInvalidDateAfterCachedFormatReportsFieldAndValue() throws IOException {
+        CsvDeserializationSchema schema = schema(LocalTimeType.LOCAL_DATE_TYPE);
+        Assertions.assertEquals(LocalDate.of(2024, 12, 31), parse(schema, "2024-12-31"));
+        SeaTunnelRuntimeException error =
+                Assertions.assertThrows(
+                        SeaTunnelRuntimeException.class, () -> parse(schema, "not-a-date"));
+        Assertions.assertEquals(CommonErrorCode.FORMAT_DATE_ERROR, error.getSeaTunnelErrorCode());
+        Assertions.assertTrue(error.getMessage().contains("not-a-date"), error.getMessage());
+        Assertions.assertTrue(error.getMessage().contains(FIELD), error.getMessage());
+        // a supported value still parses once the failure is out of the way
+        Assertions.assertEquals(LocalDate.of(2024, 12, 31), parse(schema, "2024/12/31"));
+    }
+
+    @Test
+    public void testTimeShapedValueInDateColumnReportsFieldAndValue() throws IOException {
+        CsvDeserializationSchema coldCache = schema(LocalTimeType.LOCAL_DATE_TYPE);
+        SeaTunnelRuntimeException cold =
+                Assertions.assertThrows(
+                        SeaTunnelRuntimeException.class, () -> parse(coldCache, "23:59:59"));
+        Assertions.assertEquals(CommonErrorCode.FORMAT_DATE_ERROR, cold.getSeaTunnelErrorCode());
+        Assertions.assertTrue(cold.getMessage().contains("23:59:59"), cold.getMessage());
+        Assertions.assertTrue(cold.getMessage().contains(FIELD), cold.getMessage());
+
+        // the same value against a formatter that is already cached for the column
+        CsvDeserializationSchema warmCache = schema(LocalTimeType.LOCAL_DATE_TYPE);
+        Assertions.assertEquals(LocalDate.of(2024, 12, 31), parse(warmCache, "2024-12-31"));
+        SeaTunnelRuntimeException warm =
+                Assertions.assertThrows(
+                        SeaTunnelRuntimeException.class, () -> parse(warmCache, "23:59:59"));
+        Assertions.assertEquals(CommonErrorCode.FORMAT_DATE_ERROR, warm.getSeaTunnelErrorCode());
+        Assertions.assertTrue(warm.getMessage().contains("23:59:59"), warm.getMessage());
     }
 }
