@@ -34,7 +34,9 @@ By default, we use 2PC commit to ensure `exactly-once`
   - [x] debezium_json
   - [x] maxwell_json
 - [x] compress codec
-  - [x] lzo
+  - [x] `text`/`json`/`csv`: lzo, none
+  - [x] `orc`: lzo, none, snappy, lz4, zstd, zlib
+  - [x] `parquet`: lzo, none, snappy, lz4, zstd, gzip, brotli
 - [ ] [timer flush](../../introduction/concepts/connector-v2-features.md)
 
 ## Description
