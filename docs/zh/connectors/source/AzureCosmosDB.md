@@ -149,7 +149,7 @@ schema = {
 
 ### max_item_count [int]
 
-SDK 迭代查询结果时的首选分页大小。执行 checkpoint 恢复时，连接器会持久化当前分页查询的 SDK continuation token，并从上一个完成的分页继续读取。
+SDK 迭代查询结果时的首选分页大小。检查点会保存分页查询的 SDK 续读令牌（continuation token），并记录扫描是否已完成。恢复时，读取器会等待检查点中的分片到达，再从下一页继续读取。已完成的扫描会跳过查询。
 
 ### common-options
 

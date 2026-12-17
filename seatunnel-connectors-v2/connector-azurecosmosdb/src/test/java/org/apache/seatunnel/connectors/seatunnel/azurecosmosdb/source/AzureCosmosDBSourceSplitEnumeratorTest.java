@@ -68,6 +68,51 @@ public class AzureCosmosDBSourceSplitEnumeratorTest {
     }
 
     @Test
+    public void testLegacyPendingScanTakesPrecedenceOverEnumeration() throws Exception {
+        RecordingContext context = new RecordingContext(1, Collections.singleton(0));
+        AzureCosmosDBSourceState checkpoint =
+                new AzureCosmosDBSourceState(
+                        true,
+                        Collections.singletonMap(
+                                0,
+                                Collections.singletonList(
+                                        new AzureCosmosDBSourceSplit(0, "token-1"))));
+        try (AzureCosmosDBSourceSplitEnumerator restored =
+                new AzureCosmosDBSourceSplitEnumerator(context, checkpoint)) {
+            restored.registerReader(0);
+            restored.run();
+            Assertions.assertEquals(1, context.assignedSplits.get(0).size());
+            Assertions.assertEquals(
+                    "token-1", context.assignedSplits.get(0).get(0).getContinuationToken());
+        }
+    }
+
+    @Test
+    public void testDirectRestoreOnAnotherReaderRetriesOwnerCompletion() throws Exception {
+        RecordingContext context = new RecordingContext(2, Set.of(0, 1));
+        AzureCosmosDBSourceState checkpoint;
+        try (AzureCosmosDBSourceSplitEnumerator original =
+                new AzureCosmosDBSourceSplitEnumerator(context, null)) {
+            original.run();
+            checkpoint = original.snapshotState(1L);
+        }
+        RecordingContext restoredContext = new RecordingContext(2, Set.of(0, 1));
+        try (AzureCosmosDBSourceSplitEnumerator restored =
+                new AzureCosmosDBSourceSplitEnumerator(restoredContext, checkpoint)) {
+            restored.run();
+            Assertions.assertEquals(
+                    Collections.singletonList(1), restoredContext.noMoreSplitReaders);
+            restoredContext.failNextSignal = true;
+            Assertions.assertThrows(
+                    IllegalStateException.class, () -> restored.handleSplitRequest(1));
+            restored.handleSplitRequest(1);
+            restored.run();
+            Assertions.assertEquals(Arrays.asList(1, 0), restoredContext.noMoreSplitReaders);
+            Assertions.assertTrue(restoredContext.assignedSplits.isEmpty());
+        }
+    }
+
+    @Test
     public void testFailedInitialAssignmentIsDeliveredOnRestore() throws Exception {
         RecordingContext context = new RecordingContext(1, Collections.singleton(0));
         context.failNextAssignmentTo = 0;

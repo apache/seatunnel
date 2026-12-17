@@ -149,7 +149,7 @@ Cosmos SQL query used for bounded batch reads. Use this for filtering and field 
 
 ### max_item_count [int]
 
-Preferred page size when the SDK iterates query results. During checkpoint restore, the connector persists the SDK continuation token for the in-flight paginated query and resumes from the last completed page.
+Preferred page size when the SDK iterates query results. Checkpoints record the SDK continuation token for an active scan and mark a completed scan as finished. On restore, the reader waits for its checkpointed split and resumes at the next page. A completed scan skips the query.
 
 ### common-options
 

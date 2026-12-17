@@ -22,6 +22,7 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.connectors.seatunnel.azurecosmosdb.source.AzureCosmosDBSourceReader;
 import org.apache.seatunnel.connectors.seatunnel.azurecosmosdb.source.AzureCosmosDBSourceSplit;
 import org.apache.seatunnel.connectors.seatunnel.azurecosmosdb.source.AzureCosmosDBSourceSplitEnumerator;
+import org.apache.seatunnel.connectors.seatunnel.azurecosmosdb.source.AzureCosmosDBSourceState;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -86,11 +87,15 @@ public class AzureCosmosDBSourceIT extends AbstractAzureCosmosDBIT {
                         firstContext, createConfig(PAGINATION_CONTAINER, query, 1), rowType());
         List<AzureCosmosDBSourceSplit> checkpoint;
 
+        AzureCosmosDBSourceState enumeratorCheckpoint;
         firstReader.open();
-        try {
-            firstReader.addSplits(Collections.singletonList(new AzureCosmosDBSourceSplit(0)));
-            firstReader.handleNoMoreSplits();
+        try (AzureCosmosDBSourceSplitEnumerator firstEnumerator =
+                new AzureCosmosDBSourceSplitEnumerator(contextFor(firstReader), null)) {
+            firstEnumerator.open();
+            firstEnumerator.registerReader(0);
+            firstEnumerator.run();
             firstReader.pollNext(firstCollector);
+            enumeratorCheckpoint = firstEnumerator.snapshotState(1L);
             checkpoint = firstReader.snapshotState(1L);
         } finally {
             firstReader.close();
@@ -106,11 +111,8 @@ public class AzureCosmosDBSourceIT extends AbstractAzureCosmosDBIT {
                 new AzureCosmosDBSourceReader(
                         restoredContext, createConfig(PAGINATION_CONTAINER, query, 1), rowType());
 
-        @SuppressWarnings("unchecked")
         SourceSplitEnumerator.Context<AzureCosmosDBSourceSplit> context =
-                Mockito.mock(SourceSplitEnumerator.Context.class);
-        Mockito.when(context.currentParallelism()).thenReturn(1);
-        Mockito.when(context.registeredReaders()).thenReturn(Collections.singleton(0));
+                contextFor(restoredReader);
         IllegalStateException failure =
                 new IllegalStateException("Failed to deliver returned split");
         Mockito.doThrow(failure)
@@ -121,18 +123,14 @@ public class AzureCosmosDBSourceIT extends AbstractAzureCosmosDBIT {
                         })
                 .when(context)
                 .assignSplit(Mockito.eq(0), Mockito.anyList());
-        Mockito.doAnswer(
-                        invocation -> {
-                            restoredReader.handleNoMoreSplits();
-                            return null;
-                        })
-                .when(context)
-                .signalNoMoreSplits(0);
-
         restoredReader.open();
         try (AzureCosmosDBSourceSplitEnumerator enumerator =
-                new AzureCosmosDBSourceSplitEnumerator(context, null)) {
+                new AzureCosmosDBSourceSplitEnumerator(context, enumeratorCheckpoint)) {
             enumerator.open();
+            enumerator.registerReader(0);
+            enumerator.run();
+            restoredReader.pollNext(restoredCollector);
+            Assertions.assertFalse(restoredContext.isNoMoreElement());
             IllegalStateException assignmentError =
                     Assertions.assertThrows(
                             IllegalStateException.class,
@@ -167,6 +165,30 @@ public class AzureCosmosDBSourceIT extends AbstractAzureCosmosDBIT {
             Assertions.assertFalse(restoredReadIds.contains(firstReadId));
         }
         Assertions.assertEquals(Set.of("1", "2", "3"), allReadIds);
+    }
+
+    @SuppressWarnings("unchecked")
+    private SourceSplitEnumerator.Context<AzureCosmosDBSourceSplit> contextFor(
+            AzureCosmosDBSourceReader reader) {
+        SourceSplitEnumerator.Context<AzureCosmosDBSourceSplit> context =
+                Mockito.mock(SourceSplitEnumerator.Context.class);
+        Mockito.when(context.currentParallelism()).thenReturn(1);
+        Mockito.when(context.registeredReaders()).thenReturn(Collections.singleton(0));
+        Mockito.doAnswer(
+                        invocation -> {
+                            reader.addSplits(invocation.getArgument(1));
+                            return null;
+                        })
+                .when(context)
+                .assignSplit(Mockito.eq(0), Mockito.anyList());
+        Mockito.doAnswer(
+                        invocation -> {
+                            reader.handleNoMoreSplits();
+                            return null;
+                        })
+                .when(context)
+                .signalNoMoreSplits(0);
+        return context;
     }
 
     private void assertRow(SeaTunnelRow row, String id, String name, int score) {
