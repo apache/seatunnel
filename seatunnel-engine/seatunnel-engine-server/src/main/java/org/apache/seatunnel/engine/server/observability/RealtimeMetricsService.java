@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.observability;
 
+import org.apache.seatunnel.api.common.metrics.MetricTags;
 import org.apache.seatunnel.api.common.metrics.RawJobMetrics;
 import org.apache.seatunnel.common.utils.DateTimeUtils;
 import org.apache.seatunnel.engine.common.Constant;
@@ -31,6 +32,7 @@ import com.hazelcast.internal.metrics.MetricDescriptor;
 import com.hazelcast.internal.metrics.impl.MetricsCompressor;
 import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngineImpl;
+import lombok.Value;
 import lombok.extern.slf4j.Slf4j;
 
 import java.math.BigInteger;
@@ -427,17 +429,27 @@ public class RealtimeMetricsService {
 
                 long subtaskCount =
                         Math.max(1, Math.max(blocked.count, Math.max(size.count, capacity.count)));
-                EdgeSample sample = new EdgeSample(nowMs, blocked.sum, size.sum, capacity.sum);
                 EdgeSample last = lastBlockedSampleByQueueId.get(queueId);
                 if (last != null && nowMs <= last.timeMs) {
                     continue;
                 }
+                QueueGauges gauges = new QueueGauges(size.sum, capacity.sum);
                 // An observation of queue size alone must not reset the blocked-time counter.
-                if (blocked.count > 0) {
-                    lastBlockedSampleByQueueId.put(queueId, sample);
+                if (blocked.count == 0) {
+                    buckets.get(latestBucketStartMs).recordEdge(queueId, subtaskCount, gauges, 0L);
+                    continue;
                 }
-                if (blocked.count == 0 || last == null || blocked.sum < last.blockedNs) {
-                    buckets.get(latestBucketStartMs).recordEdge(queueId, subtaskCount, sample, 0L);
+                Set<QueueContributor> contributors =
+                        jobAgg.queueContributors.getOrDefault(queueId, Collections.emptySet());
+                EdgeSample sample = new EdgeSample(nowMs, blocked, contributors, gauges);
+                lastBlockedSampleByQueueId.put(queueId, sample);
+                // A partial poll or a returning task makes cumulative totals incomparable.
+                // Start a fresh baseline without carrying pending time across the change.
+                if (last == null
+                        || blocked.sum < last.blocked.sum
+                        || blocked.count != last.blocked.count
+                        || !contributors.equals(last.contributors)) {
+                    buckets.get(latestBucketStartMs).recordEdge(queueId, subtaskCount, gauges, 0L);
                     continue;
                 }
                 distributeBlockedTime(queueId, last, sample, subtaskCount, expireBeforeMs);
@@ -456,7 +468,7 @@ public class RealtimeMetricsService {
                 long subtaskCount,
                 long expireBeforeMs) {
             long elapsedMs = sample.timeMs - last.timeMs;
-            long delta = sample.blockedNs - last.blockedNs + last.pendingNs;
+            long delta = sample.blocked.sum - last.blocked.sum + last.pendingNs;
             // A wait can span polls and only be reported when it ends. Carry excess time forward.
             long elapsedNs = TimeUnit.MILLISECONDS.toNanos(elapsedMs);
             long capacity =
@@ -469,7 +481,7 @@ public class RealtimeMetricsService {
             // Skip expired time without redistributing its share into the retained window.
             long cursor = Math.max(last.timeMs, expireBeforeMs);
             long allocated = proportionalShare(distributable, cursor - last.timeMs, elapsedMs);
-            EdgeSample gauges = last;
+            QueueGauges gauges = last.gauges;
             while (cursor < sample.timeMs) {
                 long startMs = (cursor / bucketMs) * bucketMs;
                 long endMs = startMs + Math.min(bucketMs, sample.timeMs - startMs);
@@ -479,7 +491,7 @@ public class RealtimeMetricsService {
                     EdgeBucket existing = bucket.edges.get(queueId);
                     // Carry forward actual observations, never interpolate queue size or capacity.
                     if (endMs == sample.timeMs) {
-                        gauges = sample;
+                        gauges = sample.gauges;
                     } else if (existing != null) {
                         gauges = existing.gauges;
                     }
@@ -804,34 +816,57 @@ public class RealtimeMetricsService {
         }
 
         private void recordEdge(
-                long queueId, long subtaskCount, EdgeSample gauges, long incrementNs) {
+                long queueId, long subtaskCount, QueueGauges gauges, long incrementNs) {
             EdgeBucket previous = edges.get(queueId);
-            long blockedNs = previous == null ? incrementNs : previous.emitBlockedNs + incrementNs;
+            long blockedNs = incrementNs;
+            if (previous != null) {
+                blockedNs += previous.emitBlockedNs;
+                // A partial poll must not shrink the denominator for time already recorded.
+                subtaskCount = Math.max(previous.subtaskCount, subtaskCount);
+            }
             edges.put(queueId, new EdgeBucket(blockedNs, subtaskCount, gauges));
         }
     }
 
+    @Value
+    private static class QueueContributor {
+        String member;
+        String taskGroupLocation;
+        String taskId;
+    }
+
+    // Retained buckets only need the gauges, not the contributor set for every poll.
+    @Value
+    private static class QueueGauges {
+        long queueSize;
+        long capacity;
+    }
+
     private static final class EdgeSample {
         private final long timeMs;
-        private final long blockedNs;
-        private final long queueSize;
-        private final long capacity;
+        private final MetricAgg blocked;
+        private final Set<QueueContributor> contributors;
+        private final QueueGauges gauges;
         private long pendingNs;
 
-        private EdgeSample(long timeMs, long blockedNs, long queueSize, long capacity) {
+        private EdgeSample(
+                long timeMs,
+                MetricAgg blocked,
+                Set<QueueContributor> contributors,
+                QueueGauges gauges) {
             this.timeMs = timeMs;
-            this.blockedNs = blockedNs;
-            this.queueSize = queueSize;
-            this.capacity = capacity;
+            this.blocked = blocked;
+            this.contributors = contributors;
+            this.gauges = gauges;
         }
     }
 
     private static final class EdgeBucket {
         private final long emitBlockedNs;
         private final long subtaskCount;
-        private final EdgeSample gauges;
+        private final QueueGauges gauges;
 
-        private EdgeBucket(long emitBlockedNs, long subtaskCount, EdgeSample gauges) {
+        private EdgeBucket(long emitBlockedNs, long subtaskCount, QueueGauges gauges) {
             this.emitBlockedNs = emitBlockedNs;
             this.subtaskCount = subtaskCount;
             this.gauges = gauges;
@@ -899,6 +934,7 @@ public class RealtimeMetricsService {
 
     private static final class JobAgg {
         private final AggById queuePutBlockedNs = new AggById();
+        private final Map<Long, Set<QueueContributor>> queueContributors = new HashMap<>();
         private final AggById queueSize = new AggById();
         private final AggById queueCapacity = new AggById();
 
@@ -1053,6 +1089,15 @@ public class RealtimeMetricsService {
                 return;
             }
             target.add(metricId.id, value);
+            if (target == jobAgg.queuePutBlockedNs) {
+                jobAgg.queueContributors
+                        .computeIfAbsent(metricId.id, ignored -> new HashSet<>())
+                        .add(
+                                new QueueContributor(
+                                        descriptor.tagValue(MetricTags.MEMBER),
+                                        descriptor.tagValue(MetricTags.TASK_GROUP_LOCATION),
+                                        descriptor.tagValue(MetricTags.TASK_ID)));
+            }
         }
 
         @Override

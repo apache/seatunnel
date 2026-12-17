@@ -168,6 +168,14 @@ to the time each bucket overlaps that interval. For example, if one producer rep
 blocked time over 5 aligned one-second buckets, each bucket receives 400 ms (40%). The samples cannot
 show which second had the highest backpressure.
 
+The newest point may cover only part of a bucket. For example, if a producer is continuously
+blocked and the latest poll covers only the first 100 ms of a 1-second bucket, the point shows
+10%. The next poll can bring that same point to 100% because the denominator uses the full second.
+
+If the set of subtasks reporting a queue's blocked time changes, Zeta starts a new baseline and
+clears pending time. This can omit waits during the transition, but prevents a returning worker's
+previous waits from being counted again. Each bucket keeps the largest subtask count observed in it.
+
 A wait may be reported only when it ends. If the reported increase exceeds the elapsed time
 multiplied by the number of subtasks, Zeta carries the excess into the next valid sampling interval.
 For example, if one producer reports 6 seconds of waiting over 5 seconds, Zeta distributes 5 seconds

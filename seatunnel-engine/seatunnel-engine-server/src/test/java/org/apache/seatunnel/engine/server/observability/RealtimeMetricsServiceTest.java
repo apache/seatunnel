@@ -17,15 +17,26 @@
 
 package org.apache.seatunnel.engine.server.observability;
 
+import org.apache.seatunnel.api.common.metrics.MetricNames;
+import org.apache.seatunnel.api.common.metrics.MetricTags;
+import org.apache.seatunnel.api.common.metrics.RawJobMetrics;
+
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+
+import com.hazelcast.internal.metrics.impl.MetricsCompressor;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
+import java.util.Set;
+
+import static com.hazelcast.internal.metrics.impl.DefaultMetricDescriptorSupplier.DEFAULT_DESCRIPTOR_SUPPLIER;
 
 public class RealtimeMetricsServiceTest {
 
@@ -222,6 +233,101 @@ public class RealtimeMetricsServiceTest {
         List<Map<String, Object>> points = edgePoints(store);
         Assertions.assertEquals(0L, points.get(0).get("emitBlockedNs"));
         Assertions.assertEquals(0.1D, points.get(points.size() - 1).get("bpRatio"));
+    }
+
+    @Test
+    public void testPartialPollKeepsSharedBucketContributions() throws Exception {
+        Object store = newJobStore(1000L, 3);
+        long start = alignedStart() - 5000L;
+        poll(store, start + 750L, worker("A", 1, 0), worker("B", 2, 0));
+        poll(store, start + 5750L, worker("A", 1, 5), worker("B", 2, 5));
+        poll(store, start + 10750L, worker("A", 1, 10));
+
+        List<Map<String, Object>> points = edgePoints(store);
+        Map<String, Object> shared = points.get(5);
+        Assertions.assertEquals(start + 5000L, shared.get("ts"));
+        Assertions.assertEquals(1_500_000_000L, shared.get("emitBlockedNs"));
+        Assertions.assertEquals(0.75D, shared.get("bpRatio"));
+        Assertions.assertEquals(2L, shared.get("subtaskCount"));
+        Assertions.assertEquals(10_000_000_000L, totalBlockedNs(points));
+    }
+
+    @Test
+    public void testReturningWorkerDoesNotCreatePendingTime() throws Exception {
+        Object store = newJobStore(1000L, 3);
+        long start = alignedStart() - 35_000L;
+        RawJobMetrics a = worker("A", 1, 60);
+        RawJobMetrics b = worker("B", 2, 60);
+        poll(store, start, a, b);
+        poll(store, start + 5000L, a);
+        // Check recovery and another five polls with both counters unchanged.
+        for (int i = 2; i <= 7; i++) {
+            poll(store, start + i * 5000L, a, b);
+            Assertions.assertEquals(0L, totalBlockedNs(edgePoints(store)));
+        }
+    }
+
+    @Test
+    public void testPartialPollWithinSameBucketRetainsLargerCount() throws Exception {
+        Object store = newJobStore(10_000L, 3);
+        long start = alignedStart() / 10_000L * 10_000L;
+        poll(store, start, worker("A", 1, 0), worker("B", 2, 0));
+        poll(store, start + 5000L, worker("A", 1, 5), worker("B", 2, 5));
+        poll(store, start + 6000L, worker("A", 1, 6));
+        poll(store, start + 7000L, worker("A", 1, 7));
+
+        Map<String, Object> point = edgePoints(store).get(0);
+        Assertions.assertEquals(11_000_000_000L, point.get("emitBlockedNs"));
+        Assertions.assertEquals(2L, point.get("subtaskCount"));
+        Assertions.assertEquals(0.55D, point.get("bpRatio"));
+    }
+
+    @Test
+    public void testContributorReplacementResetsBaselineButReorderingDoesNot() throws Exception {
+        Object store = newJobStore(1000L, 3);
+        long start = alignedStart();
+        poll(store, start, worker("A", 1, 0), worker("B", 2, 0));
+        // Same contributors in reverse order. One second of excess time is pending.
+        poll(store, start + 1000L, worker("B", 2, 2), worker("A", 1, 1));
+        Assertions.assertEquals(2_000_000_000L, totalBlockedNs(edgePoints(store)));
+        poll(store, start + 2000L, worker("A", 1, 1), worker("B", 3, 60));
+        poll(store, start + 3000L, worker("A", 1, 2), worker("B", 3, 60));
+        Assertions.assertEquals(3_000_000_000L, totalBlockedNs(edgePoints(store)));
+    }
+
+    private static long totalBlockedNs(List<Map<String, Object>> points) {
+        long total = 0L;
+        for (Map<String, Object> point : points) {
+            double ratio = (double) point.get("bpRatio");
+            Assertions.assertTrue(ratio >= 0D && ratio <= 1D);
+            total += (long) point.get("emitBlockedNs");
+        }
+        return total;
+    }
+
+    private static RawJobMetrics worker(String member, long taskId, long blockedSeconds) {
+        MetricsCompressor compressor = new MetricsCompressor();
+        compressor.addLong(
+                DEFAULT_DESCRIPTOR_SUPPLIER
+                        .get()
+                        .withTag(MetricTags.JOB_ID, "1")
+                        .withTag(MetricTags.MEMBER, member)
+                        .withTag(MetricTags.TASK_GROUP_LOCATION, "group")
+                        .withTag(MetricTags.TASK_ID, String.valueOf(taskId))
+                        .withMetric(MetricNames.INTERMEDIATE_QUEUE_PUT_BLOCKED_NANOS + "#101"),
+                blockedSeconds * 1_000_000_000L);
+        return RawJobMetrics.of(compressor.getBlobAndReset());
+    }
+
+    private static void poll(Object store, long timeMs, RawJobMetrics... workers) throws Exception {
+        Method aggregate =
+                RealtimeMetricsService.class.getDeclaredMethod(
+                        "aggregateRawMetrics", List.class, Set.class);
+        aggregate.setAccessible(true);
+        Map<?, ?> jobs =
+                (Map<?, ?>)
+                        aggregate.invoke(null, Arrays.asList(workers), Collections.singleton(1L));
+        invokeUpdate(store, timeMs, jobs.get(1L));
     }
 
     private static long alignedStart() {
