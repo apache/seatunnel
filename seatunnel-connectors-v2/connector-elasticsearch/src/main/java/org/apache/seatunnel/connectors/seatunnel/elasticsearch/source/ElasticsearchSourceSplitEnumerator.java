@@ -37,7 +37,9 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
@@ -169,14 +171,83 @@ public class ElasticsearchSourceSplitEnumerator
         if (restoredSplitKeys.contains(splitKey(split))) {
             return true;
         }
-        return split.getConfigIndexKey() != null && restoredSplitKeys.contains(split.splitId());
+        // Preserve compatibility when restoring older checkpoints whose splits lacked
+        // configIndexKey.
+        if (split.getConfigIndexKey() != null && split.getElasticsearchConfig() != null) {
+            return restoredSplitKeys.contains(
+                    legacySplitKey(split.splitId(), split.getElasticsearchConfig()));
+        }
+        return false;
     }
 
     private static String splitKey(ElasticsearchSourceSplit split) {
         if (split.getConfigIndexKey() != null) {
             return split.getConfigIndexKey() + "#" + split.splitId();
         }
+        if (split.getElasticsearchConfig() != null) {
+            return legacySplitKey(split.splitId(), split.getElasticsearchConfig());
+        }
         return split.splitId();
+    }
+
+    private static String legacySplitKey(String splitId, ElasticsearchConfig config) {
+        String tableIdentity = "";
+        if (config.getCatalogTable() != null) {
+            String tablePath =
+                    config.getCatalogTable().getTableId() != null
+                            ? config.getCatalogTable().getTableId().toTablePath().getFullName()
+                            : "";
+            tableIdentity =
+                    tablePath
+                            + "|"
+                            + Objects.toString(config.getCatalogTable().getSeaTunnelRowType(), "");
+        }
+        String fingerprint =
+                String.join(
+                        "|",
+                        Objects.toString(config.getIndex(), ""),
+                        String.valueOf(config.getSliceId()),
+                        String.valueOf(config.getSliceMax()),
+                        Objects.toString(config.getSearchType(), ""),
+                        Objects.toString(config.getSearchApiType(), ""),
+                        canonicalValue(config.getQuery()),
+                        Objects.toString(config.getSqlQuery(), ""),
+                        canonicalValue(config.getRuntimeFields()),
+                        canonicalValue(config.getSource()),
+                        Objects.toString(config.getScrollTime(), ""),
+                        String.valueOf(config.getScrollSize()),
+                        String.valueOf(config.getPitKeepAlive()),
+                        String.valueOf(config.getPitBatchSize()),
+                        tableIdentity);
+        return "legacy:" + splitId + ":" + fingerprint;
+    }
+
+    private static String canonicalValue(Object value) {
+        if (value == null) {
+            return "";
+        }
+        if (value instanceof Map<?, ?>) {
+            Map<String, String> sorted = new TreeMap<>();
+            for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
+                sorted.put(String.valueOf(entry.getKey()), canonicalValue(entry.getValue()));
+            }
+            return sorted.toString();
+        }
+        if (value instanceof Collection<?>) {
+            return ((Collection<?>) value)
+                    .stream()
+                            .map(ElasticsearchSourceSplitEnumerator::canonicalValue)
+                            .collect(Collectors.joining(",", "[", "]"));
+        }
+        if (value instanceof Object[]) {
+            Object[] array = (Object[]) value;
+            List<String> parts = new ArrayList<>(array.length);
+            for (Object item : array) {
+                parts.add(canonicalValue(item));
+            }
+            return String.join(",", parts);
+        }
+        return String.valueOf(value);
     }
 
     private static int getSplitOwner(int assignCount, int numReaders) {

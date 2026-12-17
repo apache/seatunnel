@@ -108,10 +108,10 @@ public class EasysearchSourceSplitEnumerator
                 shouldEnumerate = false;
                 restoredSplitKeys.clear();
             }
-        }
 
-        // A retry or restore can have pending splits even after index discovery has finished.
-        assignSplit(readers);
+            // A retry or restore can have pending splits even after index discovery has finished.
+            assignSplit(readers);
+        }
         log.debug(
                 "No more splits to assign." + " Sending NoMoreSplitsEvent to reader {}.", readers);
         readers.forEach(context::signalNoMoreSplits);

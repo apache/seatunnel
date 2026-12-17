@@ -293,6 +293,58 @@ class EasysearchSourceSplitEnumeratorTest {
     }
 
     @Test
+    void runShouldHoldStateLockAcrossPublishingPendingSplitsAndAssignSplit() throws Exception {
+        TestingEnumeratorContext context =
+                new TestingEnumeratorContext(1, Collections.singleton(0));
+        CountDownLatch assignmentEntered = new CountDownLatch(1);
+        CountDownLatch releaseAssignment = new CountDownLatch(1);
+        context.setAssignLatch(assignmentEntered, releaseAssignment);
+
+        EasysearchSourceSplitEnumerator enumerator =
+                new EasysearchSourceSplitEnumerator(
+                        context, null, null, Collections.singletonList("field")) {
+                    @Override
+                    List<EasysearchSourceSplit> getEasysearchSplit() {
+                        return Arrays.asList(newSplit("s0"), newSplit("s1"));
+                    }
+                };
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> runFuture = executor.submit(enumerator::run);
+            Assertions.assertTrue(assignmentEntered.await(5, TimeUnit.SECONDS));
+
+            CountDownLatch snapshotStarted = new CountDownLatch(1);
+            CountDownLatch snapshotDone = new CountDownLatch(1);
+            AtomicReference<Thread> snapshotThread = new AtomicReference<>();
+            Future<EasysearchSourceState> snapshotFuture =
+                    executor.submit(
+                            () -> {
+                                snapshotThread.set(Thread.currentThread());
+                                snapshotStarted.countDown();
+                                EasysearchSourceState state = enumerator.snapshotState(1L);
+                                snapshotDone.countDown();
+                                return state;
+                            });
+
+            Assertions.assertTrue(snapshotStarted.await(5, TimeUnit.SECONDS));
+            awaitThreadBlocked(snapshotThread.get());
+            Assertions.assertEquals(1, snapshotDone.getCount());
+
+            releaseAssignment.countDown();
+            runFuture.get(5, TimeUnit.SECONDS);
+
+            EasysearchSourceState snapshot = snapshotFuture.get(5, TimeUnit.SECONDS);
+            Assertions.assertFalse(snapshot.isShouldEnumerate());
+            Assertions.assertTrue(snapshot.getPendingSplit().isEmpty());
+            Assertions.assertEquals(
+                    Arrays.asList("s0", "s1"), toSplitIds(context.getAssignedSplits(0)));
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
     void concurrentSnapshotPreservesPendingBatchAndPropagatesErrorOnFailure() throws Exception {
         TestingEnumeratorContext context =
                 new TestingEnumeratorContext(1, Collections.singleton(0));

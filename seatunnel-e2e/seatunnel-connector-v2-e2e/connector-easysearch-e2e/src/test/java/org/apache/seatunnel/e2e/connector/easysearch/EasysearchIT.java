@@ -246,8 +246,8 @@ public class EasysearchIT extends TestSuiteBase implements TestResource {
     public void testEasysearchCheckpointRestore(TestContainer container) throws Exception {
         Assumptions.assumeTrue(container.identifier() == TestContainerId.SEATUNNEL);
 
-        int indexCount = 12;
-        int docsPerIndex = 300;
+        int indexCount = 24;
+        int docsPerIndex = 200;
         int totalDocs = indexCount * docsPerIndex;
         Set<Integer> expectedIds = new TreeSet<>();
         for (int idx = 0; idx < indexCount; idx++) {
@@ -293,15 +293,73 @@ public class EasysearchIT extends TestSuiteBase implements TestResource {
                                     container.executeJob(
                                             "/easysearch/easysearch_checkpoint_restore.conf",
                                             jobId));
+            Set<Integer> preCheckpointCompletedSplits = new TreeSet<>();
+            Awaitility.given()
+                    .ignoreExceptions()
+                    .pollInterval(200L, TimeUnit.MILLISECONDS)
+                    .atMost(INDEX_REFRESH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .until(
+                            () -> {
+                                if (container.getCompletedCheckpointCount(jobId) < 1L) {
+                                    return false;
+                                }
+                                Set<Integer> finished =
+                                        findFullyCommittedIndices(
+                                                "st_ckpt_sink", indexCount, docsPerIndex);
+                                if (finished.isEmpty()) {
+                                    return false;
+                                }
+                                preCheckpointCompletedSplits.addAll(finished);
+                                return true;
+                            });
+            Assertions.assertTrue(
+                    preCheckpointCompletedSplits.size() < indexCount,
+                    "Expected remaining unread splits before savepoint");
+            long checkpointsAtCompletion = container.getCompletedCheckpointCount(jobId);
             Awaitility.given()
                     .pollInterval(100L, TimeUnit.MILLISECONDS)
                     .atMost(INDEX_REFRESH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                    .until(() -> container.getCompletedCheckpointCount(jobId) >= 1L);
+                    .until(
+                            () ->
+                                    container.getCompletedCheckpointCount(jobId)
+                                            >= checkpointsAtCompletion + 1L);
 
             Container.ExecResult savepoint = container.savepointJob(jobId);
             Assertions.assertEquals(0, savepoint.getExitCode(), savepoint.getStderr());
             Container.ExecResult initialResult = initialRun.get(60L, TimeUnit.SECONDS);
             Assertions.assertEquals(0, initialResult.getExitCode(), initialResult.getStderr());
+
+            int sentinelId = 999999;
+            StringBuilder sentinelBulk = new StringBuilder();
+            for (int completedIdx : preCheckpointCompletedSplits) {
+                sentinelBulk
+                        .append("{\"index\":{\"_index\":\"st_ckpt_src_")
+                        .append(completedIdx)
+                        .append("\"}}\n{\"c_int\":")
+                        .append(sentinelId)
+                        .append(",\"c_string\":\"sentinel_")
+                        .append(completedIdx)
+                        .append("\"}\n");
+            }
+            easysearchClient.bulk(sentinelBulk.toString());
+            long expectedSourceDocsWithSentinels =
+                    (long) totalDocs + preCheckpointCompletedSplits.size();
+            Awaitility.given()
+                    .ignoreExceptions()
+                    .pollInterval(200L, TimeUnit.MILLISECONDS)
+                    .atMost(INDEX_REFRESH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                long docs =
+                                        easysearchClient.getIndexDocsCount("st_ckpt_src_*").stream()
+                                                .mapToLong(
+                                                        x ->
+                                                                x.getDocsCount() == null
+                                                                        ? 0L
+                                                                        : x.getDocsCount())
+                                                .sum();
+                                Assertions.assertEquals(expectedSourceDocsWithSentinels, docs);
+                            });
 
             String logsBeforeRestore = container.getServerLogs();
             String restoreJobId = Long.toString(Long.parseLong(jobId) + 1L);
@@ -314,6 +372,12 @@ public class EasysearchIT extends TestSuiteBase implements TestResource {
             Set<Integer> restoredSplitIndices =
                     assertUniqueSplitDeliveriesInRestoredAttempt(
                             restoredLogs, "st_ckpt_src_(\\d+)");
+            Assertions.assertTrue(
+                    Collections.disjoint(preCheckpointCompletedSplits, restoredSplitIndices),
+                    "Completed splits "
+                            + preCheckpointCompletedSplits
+                            + " must not be re-assigned in restored attempt: "
+                            + restoredSplitIndices);
 
             Awaitility.given()
                     .ignoreExceptions()
@@ -323,11 +387,14 @@ public class EasysearchIT extends TestSuiteBase implements TestResource {
                             () -> {
                                 Map<Integer, Integer> counts =
                                         readCheckpointSinkIdCounts("st_ckpt_sink");
+                                Assertions.assertFalse(
+                                        counts.containsKey(sentinelId),
+                                        "Completed split sentinel leaked into sink on restore");
                                 Assertions.assertEquals(expectedIds, counts.keySet());
                                 for (Map.Entry<Integer, Integer> entry : counts.entrySet()) {
                                     int splitIdx = entry.getKey() / docsPerIndex;
                                     int maxAllowed =
-                                            restoredSplitIndices.contains(splitIdx) ? 2 : 1;
+                                            preCheckpointCompletedSplits.contains(splitIdx) ? 1 : 2;
                                     Assertions.assertTrue(
                                             entry.getValue() >= 1 && entry.getValue() <= maxAllowed,
                                             "Unexpected count "
@@ -336,8 +403,8 @@ public class EasysearchIT extends TestSuiteBase implements TestResource {
                                                     + entry.getKey()
                                                     + " (splitIdx="
                                                     + splitIdx
-                                                    + ", restoredSplits="
-                                                    + restoredSplitIndices
+                                                    + ", preCheckpointCompleted="
+                                                    + preCheckpointCompletedSplits
                                                     + ")");
                                 }
                             });
@@ -379,6 +446,27 @@ public class EasysearchIT extends TestSuiteBase implements TestResource {
                                 count,
                                 "Expected split " + idx + " to be delivered once on restore"));
         return deliveriesByIndex.keySet();
+    }
+
+    private Set<Integer> findFullyCommittedIndices(
+            String sinkIndex, int indexCount, int docsPerIndex) {
+        Map<Integer, Integer> sinkCounts = readCheckpointSinkIdCounts(sinkIndex);
+        Set<Integer> finished = new TreeSet<>();
+        for (int idx = 0; idx < indexCount; idx++) {
+            boolean allPresent = true;
+            int start = idx * docsPerIndex;
+            int end = start + docsPerIndex;
+            for (int id = start; id < end; id++) {
+                if (!sinkCounts.containsKey(id)) {
+                    allPresent = false;
+                    break;
+                }
+            }
+            if (allPresent) {
+                finished.add(idx);
+            }
+        }
+        return finished;
     }
 
     private Map<Integer, Integer> readCheckpointSinkIdCounts(String indexName) {
