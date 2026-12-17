@@ -33,6 +33,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -49,6 +50,7 @@ public class EasysearchSourceSplitEnumerator
     private final SourceSplitEnumerator.Context<EasysearchSourceSplit> context;
     private final ReadonlyConfig pluginConfig;
     private final Map<Integer, List<EasysearchSourceSplit>> pendingSplit;
+    private final Set<String> restoredSplitIds = new HashSet<>();
     private final AtomicInteger assignCount = new AtomicInteger(0);
     private final List<String> source;
     private EasysearchClient ezsClient;
@@ -103,6 +105,7 @@ public class EasysearchSourceSplitEnumerator
             if (shouldEnumerate && newSplits != null) {
                 addPendingSplit(newSplits);
                 shouldEnumerate = false;
+                restoredSplitIds.clear();
             }
         }
 
@@ -116,7 +119,12 @@ public class EasysearchSourceSplitEnumerator
     private void addPendingSplit(Collection<EasysearchSourceSplit> splits) {
         synchronized (stateLock) {
             int readerCount = context.currentParallelism();
+            Set<String> existingSplitIds = collectExistingSplitIds();
             splits.stream()
+                    .filter(
+                            split ->
+                                    !restoredSplitIds.contains(split.splitId())
+                                            && existingSplitIds.add(split.splitId()))
                     .sorted(Comparator.comparing(EasysearchSourceSplit::splitId))
                     .forEach(
                             split -> {
@@ -132,8 +140,25 @@ public class EasysearchSourceSplitEnumerator
 
     private void addPendingSplit(Collection<EasysearchSourceSplit> splits, int ownerReader) {
         synchronized (stateLock) {
-            pendingSplit.computeIfAbsent(ownerReader, r -> new ArrayList<>()).addAll(splits);
+            List<EasysearchSourceSplit> ownerSplits =
+                    pendingSplit.computeIfAbsent(ownerReader, r -> new ArrayList<>());
+            Set<String> existingSplitIds =
+                    ownerSplits.stream()
+                            .map(EasysearchSourceSplit::splitId)
+                            .collect(Collectors.toSet());
+            for (EasysearchSourceSplit split : splits) {
+                if (existingSplitIds.add(split.splitId())) {
+                    ownerSplits.add(split);
+                }
+            }
         }
+    }
+
+    private Set<String> collectExistingSplitIds() {
+        return pendingSplit.values().stream()
+                .flatMap(Collection::stream)
+                .map(EasysearchSourceSplit::splitId)
+                .collect(Collectors.toSet());
     }
 
     private void assignSplit(Collection<Integer> readers) {
@@ -162,7 +187,7 @@ public class EasysearchSourceSplitEnumerator
         }
     }
 
-    private List<EasysearchSourceSplit> getEasysearchSplit() {
+    List<EasysearchSourceSplit> getEasysearchSplit() {
         List<EasysearchSourceSplit> splits = new ArrayList<>();
         String scrollTime = pluginConfig.get(EasysearchSourceOptions.SCROLL_TIME);
 
@@ -199,6 +224,9 @@ public class EasysearchSourceSplitEnumerator
     public void addSplitsBack(List<EasysearchSourceSplit> splits, int subtaskId) {
         if (!splits.isEmpty()) {
             synchronized (stateLock) {
+                if (shouldEnumerate) {
+                    splits.forEach(split -> restoredSplitIds.add(split.splitId()));
+                }
                 addPendingSplit(splits, subtaskId);
                 if (context.registeredReaders().contains(subtaskId)) {
                     assignSplit(Collections.singletonList(subtaskId));

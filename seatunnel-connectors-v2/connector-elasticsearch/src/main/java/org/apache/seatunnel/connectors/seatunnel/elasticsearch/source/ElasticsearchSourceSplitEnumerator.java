@@ -34,6 +34,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -53,6 +54,8 @@ public class ElasticsearchSourceSplitEnumerator
     private final Object stateLock = new Object();
 
     private Map<Integer, List<ElasticsearchSourceSplit>> pendingSplit;
+
+    private final Set<String> restoredSplitIds = new HashSet<>();
 
     private final List<ElasticsearchConfig> elasticsearchConfigs;
 
@@ -103,6 +106,7 @@ public class ElasticsearchSourceSplitEnumerator
             if (shouldEnumerate && newSplits != null) {
                 addPendingSplit(newSplits);
                 shouldEnumerate = false;
+                restoredSplitIds.clear();
             }
             assignSplit(readers);
         }
@@ -115,9 +119,14 @@ public class ElasticsearchSourceSplitEnumerator
     private void addPendingSplit(Collection<ElasticsearchSourceSplit> splits) {
         synchronized (stateLock) {
             int readerCount = context.currentParallelism();
+            Set<String> existingSplitIds = collectExistingSplitIds();
 
             List<ElasticsearchSourceSplit> sortedSplits =
                     splits.stream()
+                            .filter(
+                                    split ->
+                                            !restoredSplitIds.contains(split.splitId())
+                                                    && existingSplitIds.add(split.splitId()))
                             .sorted(Comparator.comparing(ElasticsearchSourceSplit::splitId))
                             .collect(Collectors.toList());
 
@@ -131,8 +140,25 @@ public class ElasticsearchSourceSplitEnumerator
 
     private void addPendingSplit(Collection<ElasticsearchSourceSplit> splits, int ownerReader) {
         synchronized (stateLock) {
-            pendingSplit.computeIfAbsent(ownerReader, r -> new ArrayList<>()).addAll(splits);
+            List<ElasticsearchSourceSplit> ownerSplits =
+                    pendingSplit.computeIfAbsent(ownerReader, r -> new ArrayList<>());
+            Set<String> existingSplitIds =
+                    ownerSplits.stream()
+                            .map(ElasticsearchSourceSplit::splitId)
+                            .collect(Collectors.toSet());
+            for (ElasticsearchSourceSplit split : splits) {
+                if (existingSplitIds.add(split.splitId())) {
+                    ownerSplits.add(split);
+                }
+            }
         }
+    }
+
+    private Set<String> collectExistingSplitIds() {
+        return pendingSplit.values().stream()
+                .flatMap(Collection::stream)
+                .map(ElasticsearchSourceSplit::splitId)
+                .collect(Collectors.toSet());
     }
 
     private static int getSplitOwner(int assignCount, int numReaders) {
@@ -165,7 +191,7 @@ public class ElasticsearchSourceSplitEnumerator
         }
     }
 
-    private List<ElasticsearchSourceSplit> getElasticsearchSplit() {
+    List<ElasticsearchSourceSplit> getElasticsearchSplit() {
         List<ElasticsearchSourceSplit> splits = new ArrayList<>();
         for (ElasticsearchConfig elasticsearchConfig : elasticsearchConfigs) {
 
@@ -205,6 +231,9 @@ public class ElasticsearchSourceSplitEnumerator
     public void addSplitsBack(List<ElasticsearchSourceSplit> splits, int subtaskId) {
         if (!splits.isEmpty()) {
             synchronized (stateLock) {
+                if (shouldEnumerate) {
+                    splits.forEach(split -> restoredSplitIds.add(split.splitId()));
+                }
                 addPendingSplit(splits, subtaskId);
                 if (context.registeredReaders().contains(subtaskId)) {
                     assignSplit(Collections.singletonList(subtaskId));

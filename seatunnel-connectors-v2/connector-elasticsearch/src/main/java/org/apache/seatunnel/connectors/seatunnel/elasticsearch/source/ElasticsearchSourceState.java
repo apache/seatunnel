@@ -33,8 +33,7 @@ public class ElasticsearchSourceState implements Serializable {
     private Map<Integer, List<ElasticsearchSourceSplit>> pendingSplit;
 
     public ElasticsearchSourceState(
-            boolean shouldEnumerate,
-            Map<Integer, List<ElasticsearchSourceSplit>> pendingSplit) {
+            boolean shouldEnumerate, Map<Integer, List<ElasticsearchSourceSplit>> pendingSplit) {
         this.shouldEnumerate = shouldEnumerate;
         this.pendingSplit = copyPendingSplits(pendingSplit);
     }

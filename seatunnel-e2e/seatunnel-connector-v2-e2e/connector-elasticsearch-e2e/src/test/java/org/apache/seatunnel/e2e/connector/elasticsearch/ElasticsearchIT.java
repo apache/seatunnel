@@ -39,6 +39,7 @@ import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.apache.seatunnel.e2e.common.container.EngineType;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
+import org.apache.seatunnel.e2e.common.container.TestContainerId;
 import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
 import org.apache.seatunnel.e2e.common.util.ContainerUtil;
 
@@ -47,6 +48,7 @@ import org.apache.commons.io.IOUtils;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestTemplate;
@@ -77,8 +79,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -568,6 +574,121 @@ public class ElasticsearchIT extends TestSuiteBase implements TestResource {
                                 Assertions.assertIterableEquals(
                                         mapTestDatasetForDSL(),
                                         readSinkDataWithSchema("st_index_scroll_slice")));
+    }
+
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.SPARK, EngineType.FLINK},
+            disabledReason = "Checkpoint restore E2E runs on Zeta")
+    public void testElasticsearchCheckpointRestore(TestContainer container) throws Exception {
+        Assumptions.assumeTrue(container.identifier() == TestContainerId.SEATUNNEL);
+
+        int indexCount = 12;
+        int docsPerIndex = 300;
+        int totalDocs = indexCount * docsPerIndex;
+        Set<Integer> expectedIds = new TreeSet<>();
+        for (int idx = 0; idx < indexCount; idx++) {
+            String sourceIndex = "st_es_ckpt_src_" + idx;
+            StringBuilder bulkBody = new StringBuilder();
+            for (int row = 0; row < docsPerIndex; row++) {
+                int cInt = idx * docsPerIndex + row;
+                expectedIds.add(cInt);
+                bulkBody.append("{\"index\":{\"_index\":\"")
+                        .append(sourceIndex)
+                        .append("\"}}\n{\"c_int\":")
+                        .append(cInt)
+                        .append(",\"c_string\":\"doc_")
+                        .append(cInt)
+                        .append("\"}\n");
+            }
+            BulkResponse response = esRestClient.bulk(bulkBody.toString());
+            Assertions.assertFalse(response.isErrors(), "Bulk insert should not have errors");
+        }
+        Awaitility.await()
+                .atMost(INDEX_REFRESH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .pollInterval(1, TimeUnit.SECONDS)
+                .ignoreExceptions()
+                .untilAsserted(
+                        () -> {
+                            long docs =
+                                    esRestClient.getIndexDocsCount("st_es_ckpt_src_*").stream()
+                                            .mapToLong(
+                                                    x ->
+                                                            x.getDocsCount() == null
+                                                                    ? 0L
+                                                                    : x.getDocsCount())
+                                            .sum();
+                            Assertions.assertEquals(totalDocs, docs);
+                        });
+
+        String jobId = Long.toString(System.currentTimeMillis());
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        Future<Container.ExecResult> initialRun = null;
+        try {
+            initialRun =
+                    executor.submit(
+                            () ->
+                                    container.executeJob(
+                                            "/elasticsearch/elasticsearch_checkpoint_restore.conf",
+                                            jobId));
+            Awaitility.await()
+                    .atMost(INDEX_REFRESH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .pollInterval(100, TimeUnit.MILLISECONDS)
+                    .until(() -> container.getCompletedCheckpointCount(jobId) >= 1L);
+
+            Container.ExecResult savepoint = container.savepointJob(jobId);
+            Assertions.assertEquals(0, savepoint.getExitCode(), savepoint.getStderr());
+            Container.ExecResult initialResult = initialRun.get(60, TimeUnit.SECONDS);
+            Assertions.assertEquals(0, initialResult.getExitCode(), initialResult.getStderr());
+
+            Container.ExecResult restored =
+                    container.restoreJobWithCheckpoint(
+                            "/elasticsearch/elasticsearch_checkpoint_restore.conf", jobId);
+            Assertions.assertEquals(0, restored.getExitCode(), restored.getStderr());
+            Assertions.assertTrue(container.getServerLogs().contains("restore with CHECKPOINT"));
+
+            Awaitility.await()
+                    .atMost(INDEX_REFRESH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .pollInterval(1, TimeUnit.SECONDS)
+                    .ignoreExceptions()
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            expectedIds, readCheckpointSinkIds("st_es_ckpt_sink")));
+        } finally {
+            if (initialRun != null && !initialRun.isDone()) {
+                try {
+                    container.cancelJob(jobId);
+                } catch (Exception ignored) {
+                    // Best-effort cleanup when canceling an unfinished initial job.
+                }
+                initialRun.cancel(true);
+            }
+            executor.shutdownNow();
+        }
+    }
+
+    private Set<Integer> readCheckpointSinkIds(String indexName) {
+        Set<Integer> ids = new TreeSet<>();
+        ScrollResult result =
+                esRestClient.searchByScroll(
+                        indexName, Arrays.asList("c_int"), queryAll(), "1m", 500);
+        String scrollId = result.getScrollId();
+        try {
+            while (result.getDocs() != null && !result.getDocs().isEmpty()) {
+                for (Map<String, Object> doc : result.getDocs()) {
+                    ids.add(Integer.valueOf(doc.get("c_int").toString()));
+                }
+                result = esRestClient.searchWithScrollId(scrollId, "1m");
+                scrollId = result.getScrollId();
+            }
+        } finally {
+            if (scrollId != null && !scrollId.isEmpty()) {
+                esRestClient.clearScroll(scrollId);
+            }
+        }
+        return ids;
     }
 
     @TestTemplate
