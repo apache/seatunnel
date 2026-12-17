@@ -17,6 +17,13 @@
 
 package org.apache.seatunnel.lineage;
 
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.Logger;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.layout.PatternLayout;
+
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 
@@ -30,10 +37,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.logging.Handler;
-import java.util.logging.Level;
-import java.util.logging.LogRecord;
-import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -73,18 +76,26 @@ class LineageRuntimeTest {
         LineageConfig config =
                 LineageConfig.resolve(job, Collections.emptyMap(), Collections.emptyMap());
 
-        Logger logger = Logger.getLogger(LineageRuntime.class.getName());
-        RecordingHandler handler = new RecordingHandler();
-        logger.addHandler(handler);
+        Logger logger = (Logger) LogManager.getLogger(LineageRuntime.class);
+        CapturingAppender appender = new CapturingAppender();
+        Level originalLevel = logger.getLevel();
+        boolean originalAdditive = logger.isAdditive();
+        logger.addAppender(appender);
+        logger.setLevel(Level.WARN);
+        logger.setAdditive(false);
+        appender.start();
         try {
             assertDoesNotThrow(() -> LineageRuntime.emit(config, event()));
         } finally {
-            logger.removeHandler(handler);
+            logger.removeAppender(appender);
+            logger.setLevel(originalLevel);
+            logger.setAdditive(originalAdditive);
+            appender.stop();
         }
 
-        assertEquals(1, handler.records.size());
-        assertEquals(Level.WARNING, handler.records.get(0).getLevel());
-        assertTrue(handler.records.get(0).getThrown() instanceof IllegalArgumentException);
+        assertEquals(1, appender.events.size());
+        assertEquals(Level.WARN, appender.events.get(0).getLevel());
+        assertTrue(appender.events.get(0).getThrown() instanceof IllegalArgumentException);
     }
 
     @Test
@@ -179,18 +190,16 @@ class LineageRuntimeTest {
                 .build();
     }
 
-    private static final class RecordingHandler extends Handler {
-        private final List<LogRecord> records = new ArrayList<>();
+    private static final class CapturingAppender extends AbstractAppender {
+        private final List<LogEvent> events = new ArrayList<>();
 
-        @Override
-        public void publish(LogRecord record) {
-            records.add(record);
+        private CapturingAppender() {
+            super("LineageRuntimeTest", null, PatternLayout.createDefaultLayout());
         }
 
         @Override
-        public void flush() {}
-
-        @Override
-        public void close() {}
+        public void append(LogEvent event) {
+            events.add(event.toImmutable());
+        }
     }
 }

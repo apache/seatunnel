@@ -17,11 +17,12 @@
 
 package org.apache.seatunnel.lineage;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
-import java.util.logging.Level;
-import java.util.logging.Logger;
 
 /**
  * The single seam through which every engine emits a lineage event.
@@ -31,7 +32,7 @@ import java.util.logging.Logger;
  * to route the types it does not cover.
  */
 public final class LineageRuntime {
-    private static final Logger LOGGER = Logger.getLogger(LineageRuntime.class.getName());
+    private static final Logger LOGGER = LoggerFactory.getLogger(LineageRuntime.class);
 
     /**
      * Clock used to decide whether another output may start. Production uses {@link
@@ -71,7 +72,7 @@ public final class LineageRuntime {
         } catch (VirtualMachineError e) {
             throw e;
         } catch (Throwable e) {
-            LOGGER.log(Level.WARNING, "Failed to emit a lineage event", e);
+            LOGGER.warn("Failed to emit a lineage event", e);
             return false;
         }
     }
@@ -99,17 +100,14 @@ public final class LineageRuntime {
                 return;
             }
             if (clock.getAsLong() >= deadline) {
-                LOGGER.log(
-                        Level.WARNING,
-                        "Lineage event-set deadline exceeded; skipping the remaining outputs");
+                LOGGER.warn("Lineage event-set deadline exceeded; skipping the remaining outputs");
                 return;
             }
             if (event == null) {
                 continue;
             }
             if (!emit(config, event)) {
-                LOGGER.log(
-                        Level.WARNING, "Lineage delivery failed; skipping the remaining outputs");
+                LOGGER.warn("Lineage delivery failed; skipping the remaining outputs");
                 return;
             }
         }

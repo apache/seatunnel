@@ -19,6 +19,9 @@ package org.apache.seatunnel.lineage;
 
 import org.apache.seatunnel.lineage.extractor.LineageDatasetOptionSupport;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -27,13 +30,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
-import java.util.logging.Level;
-import java.util.logging.Logger;
 
 /** Builds canonical datasets from connector option maps without depending on connector classes. */
 public final class LineageDatasetFactory {
 
-    private static final Logger LOGGER = Logger.getLogger(LineageDatasetFactory.class.getName());
+    private static final Logger LOGGER = LoggerFactory.getLogger(LineageDatasetFactory.class);
 
     private static final List<LineageDatasetExtractor> EXTRACTORS = loadExtractors();
 
@@ -96,12 +97,10 @@ public final class LineageDatasetFactory {
                     return extractor.extract(options);
                 }
             } catch (RuntimeException failure) {
-                LOGGER.log(
-                        Level.WARNING,
-                        "Failed to extract lineage datasets for plugin "
-                                + pluginName
-                                + " with "
-                                + extractor.getClass().getName(),
+                LOGGER.warn(
+                        "Failed to extract lineage datasets for plugin {} with {}",
+                        pluginName,
+                        extractor.getClass().getName(),
                         failure);
                 return Collections.emptyList();
             }
@@ -151,8 +150,7 @@ public final class LineageDatasetFactory {
             try {
                 hasNext = iterator.hasNext();
             } catch (ServiceConfigurationError e) {
-                LOGGER.log(
-                        Level.WARNING,
+                LOGGER.warn(
                         "Stopping LineageDatasetExtractor discovery after a broken provider lookup",
                         e);
                 break;
@@ -163,7 +161,7 @@ public final class LineageDatasetFactory {
             try {
                 extractors.add(iterator.next());
             } catch (ServiceConfigurationError e) {
-                LOGGER.log(Level.WARNING, "Skipping a broken LineageDatasetExtractor provider", e);
+                LOGGER.warn("Skipping a broken LineageDatasetExtractor provider", e);
             }
         }
         return Collections.unmodifiableList(orderExtractors(extractors));
@@ -182,11 +180,9 @@ public final class LineageDatasetFactory {
             } catch (VirtualMachineError error) {
                 throw error;
             } catch (Throwable failure) {
-                LOGGER.log(
-                        Level.WARNING,
-                        "Skipping LineageDatasetExtractor "
-                                + extractor.getClass().getName()
-                                + " because order() failed",
+                LOGGER.warn(
+                        "Skipping LineageDatasetExtractor {} because order() failed",
+                        extractor.getClass().getName(),
                         failure);
             }
         }
@@ -195,8 +191,7 @@ public final class LineageDatasetFactory {
         } catch (VirtualMachineError error) {
             throw error;
         } catch (Throwable failure) {
-            LOGGER.log(
-                    Level.WARNING,
+            LOGGER.warn(
                     "Keeping discovered LineageDatasetExtractor order because sorting failed",
                     failure);
         }
