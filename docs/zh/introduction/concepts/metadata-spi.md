@@ -171,13 +171,15 @@ public interface MetadataProvider extends AutoCloseable {
 ```yaml
 seatunnel:
   engine:
-     metadata:
+    metadata:
       enabled: true
       kind: gravitino
       gravitino:
         uri: http://127.0.0.1:8090
         metalake: test_metalake
 ```
+
+在 `metadata` 下，`enabled`、`kind` 和提供者配置块的顺序不限。Zeta 仅读取名称与 `kind` 的值匹配的配置块，匹配时忽略大小写。
 
 ### 配置选项
 
