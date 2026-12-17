@@ -35,12 +35,14 @@ import org.apache.hadoop.fs.FileStatus;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.io.IOUtils;
+import org.apache.hadoop.security.UserGroupInformation;
 
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.lang.ref.Cleaner;
+import java.security.PrivilegedExceptionAction;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -57,6 +59,7 @@ public class HdfsStorage extends AbstractCheckpointStorage {
     private static final String STORAGE_TYPE_KEY = "storage.type";
     private static final Cleaner CLEANER = Cleaner.create();
     private Cleaner.Cleanable clientCleanup;
+    private UserGroupInformation clientUser;
 
     public HdfsStorage(Map<String, String> configuration) throws CheckpointStorageException {
         this.initStorage(configuration);
@@ -67,23 +70,32 @@ public class HdfsStorage extends AbstractCheckpointStorage {
     public synchronized void initStorage(Map<String, String> configuration)
             throws CheckpointStorageException {
         String namespace = configuration.get(STORAGE_NAME_SPACE);
-        Configuration hadoopConf = getConfiguration(configuration);
-        String scheme = FileSystem.getDefaultUri(hadoopConf).getScheme();
+        String storageType =
+                configuration.getOrDefault(STORAGE_TYPE_KEY, FileConfiguration.LOCAL.toString());
+        AbstractConfiguration settings =
+                FileConfiguration.valueOf(storageType.toUpperCase(Locale.ROOT)).getConfiguration();
+        Configuration hadoopConf = settings.buildConfiguration(configuration);
+        UserGroupInformation user = settings.login(configuration);
         FileSystem client;
         try {
-            // Hadoop's shared cache ignores client properties such as endpoints and credentials.
-            // Use a unique cache entry when the actual filesystem scheme enables caching.
             client =
-                    hadoopConf.getBoolean("fs." + scheme + ".impl.disable.cache", false)
-                            ? FileSystem.get(hadoopConf)
-                            : FileSystem.newInstance(hadoopConf);
-        } catch (IOException e) {
+                    user == null
+                            ? createFileSystem(hadoopConf)
+                            : user.doAs(
+                                    (PrivilegedExceptionAction<FileSystem>)
+                                            () -> createFileSystem(hadoopConf));
+        } catch (IOException | InterruptedException | RuntimeException e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            closeClient(null, user);
             throw new CheckpointStorageException("Failed to get file system", e);
         }
 
         // A failed reconfiguration must leave the previous namespace and client usable.
         Cleaner.Cleanable previous = clientCleanup;
-        clientCleanup = CLEANER.register(this, () -> IOUtils.cleanupWithLogger(log, client));
+        clientCleanup = CLEANER.register(this, () -> closeClient(client, user));
+        clientUser = user;
         fs = client;
         if (StringUtils.isNotBlank(namespace)) {
             setStorageNameSpace(namespace);
@@ -93,13 +105,25 @@ public class HdfsStorage extends AbstractCheckpointStorage {
         }
     }
 
-    private Configuration getConfiguration(Map<String, String> config)
-            throws CheckpointStorageException {
-        String storageType =
-                config.getOrDefault(STORAGE_TYPE_KEY, FileConfiguration.LOCAL.toString());
-        AbstractConfiguration configuration =
-                FileConfiguration.valueOf(storageType.toUpperCase(Locale.ROOT)).getConfiguration();
-        return configuration.buildConfiguration(config);
+    private static FileSystem createFileSystem(Configuration hadoopConf) throws IOException {
+        // Hadoop's shared cache ignores client properties such as endpoints and credentials.
+        String scheme = FileSystem.getDefaultUri(hadoopConf).getScheme();
+        return hadoopConf.getBoolean("fs." + scheme + ".impl.disable.cache", false)
+                ? FileSystem.get(hadoopConf)
+                : FileSystem.newInstance(hadoopConf);
+    }
+
+    private static void closeClient(FileSystem client, UserGroupInformation user) {
+        IOUtils.cleanupWithLogger(log, client, user == null ? null : user::logoutUserFromKeytab);
+    }
+
+    /** Client-owned logins need to renew their own tickets before checkpoint I/O. */
+    private FileSystem getFileSystem() throws IOException {
+        UserGroupInformation user = clientUser;
+        if (user != null) {
+            user.checkTGTAndReloginFromKeytab();
+        }
+        return fs;
     }
 
     @Override
@@ -125,7 +149,7 @@ public class HdfsStorage extends AbstractCheckpointStorage {
                                 + "/"
                                 + getCheckPointName(state)
                                 + STORAGE_TMP_SUFFIX);
-        try (FSDataOutputStream out = fs.create(tmpFilePath, false)) {
+        try (FSDataOutputStream out = getFileSystem().create(tmpFilePath, false)) {
             out.write(datas);
         } catch (IOException e) {
             throw new CheckpointStorageException(
@@ -257,7 +281,7 @@ public class HdfsStorage extends AbstractCheckpointStorage {
     public void deleteCheckpoint(String jobId) {
         String jobPath = getStorageParentDirectory() + jobId;
         try {
-            fs.delete(new Path(jobPath), true);
+            getFileSystem().delete(new Path(jobPath), true);
         } catch (IOException e) {
             log.warn("Failed to delete checkpoint for job {}", jobId, e);
         }
@@ -354,13 +378,14 @@ public class HdfsStorage extends AbstractCheckpointStorage {
 
     public List<String> getFileNames(String path) throws CheckpointStorageException {
         try {
+            FileSystem client = getFileSystem();
             Path parentPath = new Path(path);
-            if (!fs.exists(parentPath)) {
+            if (!client.exists(parentPath)) {
                 log.info("Path " + path + " is not a directory");
                 return new ArrayList<>();
             }
             FileStatus[] fileStatus =
-                    fs.listStatus(parentPath, path1 -> path1.getName().endsWith(FILE_FORMAT));
+                    client.listStatus(parentPath, path1 -> path1.getName().endsWith(FILE_FORMAT));
             List<String> fileNames = new ArrayList<>();
             for (FileStatus status : fileStatus) {
                 fileNames.add(status.getPath().getName());

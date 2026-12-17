@@ -40,6 +40,8 @@ import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
@@ -117,12 +119,14 @@ public class JobCheckpointIsolationIT {
     private static final Pattern WRITER_ID_PATTERN = Pattern.compile("writer=(\\d+)");
 
     /** Independent services may use the same job, pipeline and checkpoint IDs in one JVM. */
-    @Test
-    public void testCheckpointServicesIsolateNamespaces(@TempDir Path root) throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"local", "hdfs"})
+    public void testCheckpointServicesIsolateNamespaces(String storageType, @TempDir Path root)
+            throws Exception {
         Path firstNamespace = root.resolve("first");
         Path secondNamespace = root.resolve("second");
-        CheckpointStorage first = createCheckpointStorage(firstNamespace);
-        CheckpointStorage second = createCheckpointStorage(secondNamespace);
+        CheckpointStorage first = createCheckpointStorage(storageType, firstNamespace);
+        CheckpointStorage second = createCheckpointStorage(storageType, secondNamespace);
         String jobId = "42";
         PipelineState.PipelineStateBuilder checkpoint =
                 PipelineState.builder().jobId(jobId).pipelineId(1).checkpointId(1L);
@@ -148,10 +152,11 @@ public class JobCheckpointIsolationIT {
                 Collections.singletonList(secondState), second.getAllCheckpoints(jobId));
     }
 
-    private static CheckpointStorage createCheckpointStorage(Path namespace) {
+    private static CheckpointStorage createCheckpointStorage(String storageType, Path namespace) {
         CheckpointStorageConfig storage = new CheckpointStorageConfig();
         storage.setStorage("hdfs");
-        storage.getStoragePluginConfig().put("storage.type", "local");
+        storage.getStoragePluginConfig().put("storage.type", storageType);
+        storage.getStoragePluginConfig().put("fs.defaultFS", "file:///");
         storage.getStoragePluginConfig().put("namespace", namespace.toString());
         CheckpointConfig config = new CheckpointConfig();
         config.setStorage(storage);

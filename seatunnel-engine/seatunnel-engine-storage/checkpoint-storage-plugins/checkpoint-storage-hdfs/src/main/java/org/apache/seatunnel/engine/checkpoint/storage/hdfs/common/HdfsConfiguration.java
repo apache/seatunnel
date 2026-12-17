@@ -65,15 +65,8 @@ public class HdfsConfiguration extends AbstractConfiguration {
         }
         hadoopConf.set(HDFS_IMPL_KEY, HDFS_IMPL);
         hadoopConf.set(FS_DEFAULT_NAME_KEY, config.get(FS_DEFAULT_NAME_KEY));
-        if (config.containsKey(KERBEROS_PRINCIPAL)
-                && config.containsKey(KERBEROS_KEYTAB_FILE_PATH)) {
-            String kerberosPrincipal = config.get(KERBEROS_PRINCIPAL);
-            String kerberosKeytabFilePath = config.get(KERBEROS_KEYTAB_FILE_PATH);
-            if (StringUtils.isNotBlank(kerberosPrincipal)
-                    && StringUtils.isNotBlank(kerberosKeytabFilePath)) {
-                hadoopConf.set(HADOOP_SECURITY_AUTHENTICATION_KEY, KERBEROS_KEY);
-                authenticateKerberos(kerberosPrincipal, kerberosKeytabFilePath, hadoopConf);
-            }
+        if (hasKeytab(config)) {
+            hadoopConf.set(HADOOP_SECURITY_AUTHENTICATION_KEY, KERBEROS_KEY);
         }
         if (config.containsKey(HDFS_SITE_PATH)) {
             hadoopConf.addResource(new Path(config.get(HDFS_SITE_PATH)));
@@ -95,27 +88,33 @@ public class HdfsConfiguration extends AbstractConfiguration {
         return hadoopConf;
     }
 
-    /**
-     * Authenticate kerberos
-     *
-     * @param kerberosPrincipal kerberos principal
-     * @param kerberosKeytabFilePath kerberos keytab file path
-     * @param hdfsConf hdfs configuration
-     * @throws CheckpointStorageException authentication exception
-     */
-    private void authenticateKerberos(
-            String kerberosPrincipal, String kerberosKeytabFilePath, Configuration hdfsConf)
+    private boolean hasKeytab(Map<String, String> config) {
+        return StringUtils.isNotBlank(config.get(KERBEROS_PRINCIPAL))
+                && StringUtils.isNotBlank(config.get(KERBEROS_KEYTAB_FILE_PATH));
+    }
+
+    @Override
+    public UserGroupInformation login(Map<String, String> config)
             throws CheckpointStorageException {
-        UserGroupInformation.setConfiguration(hdfsConf);
+        if (!hasKeytab(config)) {
+            return null;
+        }
         try {
-            UserGroupInformation.loginUserFromKeytab(kerberosPrincipal, kerberosKeytabFilePath);
-        } catch (IOException e) {
+            synchronized (UserGroupInformation.class) {
+                // In SIMPLE mode Hadoop returns the current user without reading the keytab.
+                // Initialize the default login first and keep client options out of global UGI.
+                if (!UserGroupInformation.isSecurityEnabled()) {
+                    UserGroupInformation.getLoginUser();
+                    Configuration security = new Configuration();
+                    security.set(HADOOP_SECURITY_AUTHENTICATION_KEY, KERBEROS_KEY);
+                    UserGroupInformation.setConfiguration(security);
+                }
+                return UserGroupInformation.loginUserFromKeytabAndReturnUGI(
+                        config.get(KERBEROS_PRINCIPAL), config.get(KERBEROS_KEYTAB_FILE_PATH));
+            }
+        } catch (IOException | RuntimeException e) {
             throw new CheckpointStorageException(
-                    "Failed to login user from keytab : "
-                            + kerberosKeytabFilePath
-                            + " and kerberos principal : "
-                            + kerberosPrincipal,
-                    e);
+                    "Failed to authenticate HDFS checkpoint client", e);
         }
     }
 }

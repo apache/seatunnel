@@ -355,6 +355,11 @@ seatunnel:
           hdfs_site_path: /path/to/your/hdfs_site_path
 ```
 
+When you set both `kerberosPrincipal` and `kerberosKeytabFilePath`, the plugin creates the HDFS
+client under that principal. Each client renews its own credentials. Creating a client or failing
+to initialize one preserves Hadoop's default login user. Hadoop's security mode is JVM-wide.
+The first keytab login enables Kerberos mode if the JVM is using SIMPLE authentication.
+
 if HDFS is in HA mode , you can config like this:
 
 ```yaml

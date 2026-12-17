@@ -345,6 +345,10 @@ seatunnel:
           hdfs_site_path: /path/to/your/hdfs_site_path
 ```
 
+同时设置 `kerberosPrincipal` 和 `kerberosKeytabFilePath` 时，插件会以指定身份创建 HDFS 客户端。
+每个客户端独立续签凭据。无论客户端初始化成功还是失败，Hadoop 都会保留原有的默认登录用户。
+Hadoop 的安全模式由整个 JVM 共享。如果当前使用 SIMPLE 认证，首次使用 keytab 登录时会启用 Kerberos 模式。
+
 如果HDFS是HA模式，您可以这样配置:
 
 ```yaml
