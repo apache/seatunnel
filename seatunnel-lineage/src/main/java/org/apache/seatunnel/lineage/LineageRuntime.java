@@ -17,8 +17,8 @@
 
 package org.apache.seatunnel.lineage;
 
-import java.util.logging.Level;
-import java.util.logging.Logger;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * The single seam through which every engine emits a lineage event.
@@ -28,7 +28,7 @@ import java.util.logging.Logger;
  * to route the types it does not cover.
  */
 public final class LineageRuntime {
-    private static final Logger LOGGER = Logger.getLogger(LineageRuntime.class.getName());
+    private static final Logger LOGGER = LoggerFactory.getLogger(LineageRuntime.class);
 
     private LineageRuntime() {}
 
@@ -51,7 +51,7 @@ public final class LineageRuntime {
         } catch (VirtualMachineError e) {
             throw e;
         } catch (Throwable e) {
-            LOGGER.log(Level.WARNING, "Failed to emit a lineage event", e);
+            LOGGER.warn("Failed to emit a lineage event", e);
         }
     }
 }

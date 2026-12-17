@@ -20,8 +20,11 @@ package org.apache.seatunnel.lineage;
 /**
  * Argument checks shared by the lineage contract classes.
  *
- * <p>This module carries no dependencies so that it can be shaded into the Flink {@code lib}
- * directory, which rules out {@code StringUtils} and the usual precondition helpers.
+ * <p>The module POM declares no compile dependencies of its own. The root POM still contributes its
+ * shared libraries, including slf4j and log4j, to this module's effective POM, so the contract is
+ * not dependency-free. Those inherited libraries do not include {@code StringUtils} or the usual
+ * precondition helpers, which is why the checks live here. The contract also avoids SeaTunnel API
+ * and connector classes so the same classes can be shaded into the Flink {@code lib} directory.
  */
 final class LineageValidation {
 
