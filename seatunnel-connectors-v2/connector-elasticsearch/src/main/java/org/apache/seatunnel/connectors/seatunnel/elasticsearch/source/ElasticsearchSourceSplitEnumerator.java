@@ -55,7 +55,7 @@ public class ElasticsearchSourceSplitEnumerator
 
     private Map<Integer, List<ElasticsearchSourceSplit>> pendingSplit;
 
-    private final Set<String> restoredSplitIds = new HashSet<>();
+    private final Set<String> restoredSplitKeys = new HashSet<>();
 
     private final List<ElasticsearchConfig> elasticsearchConfigs;
 
@@ -85,6 +85,7 @@ public class ElasticsearchSourceSplitEnumerator
                     .forEach(
                             (reader, splits) ->
                                     this.pendingSplit.put(reader, new ArrayList<>(splits)));
+            this.restoredSplitKeys.addAll(sourceState.getRestoredSplitKeys());
         }
         this.elasticsearchConfigs = elasticsearchConfigs;
     }
@@ -106,7 +107,7 @@ public class ElasticsearchSourceSplitEnumerator
             if (shouldEnumerate && newSplits != null) {
                 addPendingSplit(newSplits);
                 shouldEnumerate = false;
-                restoredSplitIds.clear();
+                restoredSplitKeys.clear();
             }
             assignSplit(readers);
         }
@@ -119,15 +120,18 @@ public class ElasticsearchSourceSplitEnumerator
     private void addPendingSplit(Collection<ElasticsearchSourceSplit> splits) {
         synchronized (stateLock) {
             int readerCount = context.currentParallelism();
-            Set<String> existingSplitIds = collectExistingSplitIds();
+            Set<String> existingKeys = collectExistingSplitKeys();
 
             List<ElasticsearchSourceSplit> sortedSplits =
                     splits.stream()
                             .filter(
                                     split ->
-                                            !restoredSplitIds.contains(split.splitId())
-                                                    && existingSplitIds.add(split.splitId()))
-                            .sorted(Comparator.comparing(ElasticsearchSourceSplit::splitId))
+                                            !isRestoredSplit(split)
+                                                    && existingKeys.add(splitKey(split)))
+                            .sorted(
+                                    Comparator.comparing(
+                                                    ElasticsearchSourceSplitEnumerator::splitKey)
+                                            .thenComparing(ElasticsearchSourceSplit::splitId))
                             .collect(Collectors.toList());
 
             for (ElasticsearchSourceSplit split : sortedSplits) {
@@ -142,23 +146,37 @@ public class ElasticsearchSourceSplitEnumerator
         synchronized (stateLock) {
             List<ElasticsearchSourceSplit> ownerSplits =
                     pendingSplit.computeIfAbsent(ownerReader, r -> new ArrayList<>());
-            Set<String> existingSplitIds =
+            Set<String> existingKeys =
                     ownerSplits.stream()
-                            .map(ElasticsearchSourceSplit::splitId)
+                            .map(ElasticsearchSourceSplitEnumerator::splitKey)
                             .collect(Collectors.toSet());
             for (ElasticsearchSourceSplit split : splits) {
-                if (existingSplitIds.add(split.splitId())) {
+                if (existingKeys.add(splitKey(split))) {
                     ownerSplits.add(split);
                 }
             }
         }
     }
 
-    private Set<String> collectExistingSplitIds() {
+    private Set<String> collectExistingSplitKeys() {
         return pendingSplit.values().stream()
                 .flatMap(Collection::stream)
-                .map(ElasticsearchSourceSplit::splitId)
+                .map(ElasticsearchSourceSplitEnumerator::splitKey)
                 .collect(Collectors.toSet());
+    }
+
+    private boolean isRestoredSplit(ElasticsearchSourceSplit split) {
+        if (restoredSplitKeys.contains(splitKey(split))) {
+            return true;
+        }
+        return split.getConfigIndexKey() != null && restoredSplitKeys.contains(split.splitId());
+    }
+
+    private static String splitKey(ElasticsearchSourceSplit split) {
+        if (split.getConfigIndexKey() != null) {
+            return split.getConfigIndexKey() + "#" + split.splitId();
+        }
+        return split.splitId();
     }
 
     private static int getSplitOwner(int assignCount, int numReaders) {
@@ -193,9 +211,10 @@ public class ElasticsearchSourceSplitEnumerator
 
     List<ElasticsearchSourceSplit> getElasticsearchSplit() {
         List<ElasticsearchSourceSplit> splits = new ArrayList<>();
-        for (ElasticsearchConfig elasticsearchConfig : elasticsearchConfigs) {
-
+        for (int configIndex = 0; configIndex < elasticsearchConfigs.size(); configIndex++) {
+            ElasticsearchConfig elasticsearchConfig = elasticsearchConfigs.get(configIndex);
             String index = elasticsearchConfig.getIndex();
+            String configIndexKey = configIndex + ":" + index;
             List<IndexDocsCount> indexDocsCounts = esRestClient.getIndexDocsCount(index);
             indexDocsCounts =
                     indexDocsCounts.stream()
@@ -215,7 +234,7 @@ public class ElasticsearchSourceSplitEnumerator
                     cloneCfg.setSliceId(sliceId);
                     cloneCfg.setSliceMax(sliceMax);
                     String splitId = sliceMax > 1 ? indexName + "#" + sliceId : indexName;
-                    splits.add(new ElasticsearchSourceSplit(splitId, cloneCfg));
+                    splits.add(new ElasticsearchSourceSplit(splitId, cloneCfg, configIndexKey));
                 }
             }
         }
@@ -232,7 +251,7 @@ public class ElasticsearchSourceSplitEnumerator
         if (!splits.isEmpty()) {
             synchronized (stateLock) {
                 if (shouldEnumerate) {
-                    splits.forEach(split -> restoredSplitIds.add(split.splitId()));
+                    splits.forEach(split -> restoredSplitKeys.add(splitKey(split)));
                 }
                 addPendingSplit(splits, subtaskId);
                 if (context.registeredReaders().contains(subtaskId)) {
@@ -274,7 +293,7 @@ public class ElasticsearchSourceSplitEnumerator
     @Override
     public ElasticsearchSourceState snapshotState(long checkpointId) throws Exception {
         synchronized (stateLock) {
-            return new ElasticsearchSourceState(shouldEnumerate, pendingSplit);
+            return new ElasticsearchSourceState(shouldEnumerate, pendingSplit, restoredSplitKeys);
         }
     }
 

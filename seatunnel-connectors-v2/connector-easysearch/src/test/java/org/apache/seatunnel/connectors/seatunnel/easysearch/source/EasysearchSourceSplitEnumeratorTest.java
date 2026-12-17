@@ -23,12 +23,15 @@ import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.event.Event;
 import org.apache.seatunnel.api.event.EventListener;
 import org.apache.seatunnel.api.serialization.DefaultSerializer;
+import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.connectors.seatunnel.easysearch.client.EasysearchClient;
 import org.apache.seatunnel.connectors.seatunnel.easysearch.dto.source.IndexDocsCount;
+import org.apache.seatunnel.connectors.seatunnel.easysearch.dto.source.ScrollResult;
 import org.apache.seatunnel.connectors.seatunnel.easysearch.dto.source.SourceIndexInfo;
 
 import org.junit.jupiter.api.Assertions;
@@ -36,6 +39,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -155,6 +159,13 @@ class EasysearchSourceSplitEnumeratorTest {
 
     private static EasysearchSourceSplitEnumerator openEnumerator(
             TestingEnumeratorContext context, String... indices) {
+        return openEnumerator(context, null, indices);
+    }
+
+    private static EasysearchSourceSplitEnumerator openEnumerator(
+            TestingEnumeratorContext context,
+            EasysearchSourceState sourceState,
+            String... indices) {
         ReadonlyConfig config = ReadonlyConfig.fromMap(Collections.singletonMap("index", "*"));
         EasysearchClient client = Mockito.mock(EasysearchClient.class);
         List<IndexDocsCount> counts = new ArrayList<>();
@@ -167,7 +178,7 @@ class EasysearchSourceSplitEnumeratorTest {
         Mockito.when(client.getIndexDocsCount("*")).thenReturn(counts);
         EasysearchSourceSplitEnumerator enumerator =
                 new EasysearchSourceSplitEnumerator(
-                        context, config, Collections.singletonList("field"));
+                        context, sourceState, config, Collections.singletonList("field"));
         try (MockedStatic<EasysearchClient> factory = Mockito.mockStatic(EasysearchClient.class)) {
             factory.when(() -> EasysearchClient.createInstance(config)).thenReturn(client);
             enumerator.open();
@@ -486,6 +497,10 @@ class EasysearchSourceSplitEnumeratorTest {
 
         Assertions.assertEquals(Arrays.asList("s0", "s1"), restoredDelivered);
         Assertions.assertEquals(
+                Collections.singletonList("s0"), toSplitIds(restoredContext.getAssignedSplits(0)));
+        Assertions.assertEquals(
+                Collections.singletonList("s1"), toSplitIds(restoredContext.getAssignedSplits(1)));
+        Assertions.assertEquals(
                 Collections.singletonList("s0"), toSplitIds(restoredReader0.snapshotState(2L)));
         Assertions.assertEquals(
                 Collections.singletonList("s1"), toSplitIds(restoredReader1.snapshotState(2L)));
@@ -553,11 +568,93 @@ class EasysearchSourceSplitEnumeratorTest {
                 splitListSerializer.deserialize(
                         splitListSerializer.serialize(new ArrayList<>(readerCheckpoint)));
 
-        TestingEnumeratorContext restoredContext = new TestingEnumeratorContext(1, new HashSet<>());
-        EasysearchSourceSplitEnumerator restoredEnumerator =
+        TestingEnumeratorContext restoredContext1 =
+                new TestingEnumeratorContext(1, new HashSet<>());
+        EasysearchSourceReader restoredReader1 = newReader();
+        EasysearchClient mockReaderClient = Mockito.mock(EasysearchClient.class);
+        ScrollResult emptyScroll = new ScrollResult();
+        emptyScroll.setDocs(Collections.emptyList());
+        Mockito.when(
+                        mockReaderClient.searchByScroll(
+                                Mockito.anyString(),
+                                Mockito.anyList(),
+                                Mockito.anyMap(),
+                                Mockito.anyString(),
+                                Mockito.anyInt()))
+                .thenReturn(emptyScroll);
+        injectClient(restoredReader1, mockReaderClient);
+        restoredContext1.attachReader(0, restoredReader1);
+
+        CountDownLatch rediscoveryStarted = new CountDownLatch(1);
+        CountDownLatch releaseRediscovery = new CountDownLatch(1);
+        EasysearchSourceSplitEnumerator restoredEnumerator1 =
                 new EasysearchSourceSplitEnumerator(
-                        restoredContext,
+                        restoredContext1,
                         restoredEnumState,
+                        null,
+                        Collections.singletonList("field")) {
+                    @Override
+                    List<EasysearchSourceSplit> getEasysearchSplit() {
+                        rediscoveryStarted.countDown();
+                        try {
+                            if (!releaseRediscovery.await(5, TimeUnit.SECONDS)) {
+                                throw new AssertionError(
+                                        "Timed out waiting to release rediscovery");
+                            }
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            throw new RuntimeException(e);
+                        }
+                        return Arrays.asList(newSplit("s0"), newSplit("s1"));
+                    }
+                };
+
+        restoredEnumerator1.addSplitsBack(restoredReaderSplits, 0);
+        restoredContext1.registeredReaders().add(0);
+        restoredEnumerator1.registerReader(0);
+
+        Assertions.assertEquals(
+                Arrays.asList("s0", "s1"), toSplitIds(restoredContext1.getAssignedSplits(0)));
+        Assertions.assertTrue(restoredEnumerator1.snapshotState(2L).getPendingSplit().isEmpty());
+
+        ExecutorService restoreExecutor = Executors.newSingleThreadExecutor();
+        EasysearchSourceState enumCheckpoint2;
+        List<EasysearchSourceSplit> readerCheckpoint2;
+        try {
+            Future<?> restoreRunFuture = restoreExecutor.submit(restoredEnumerator1::run);
+            Assertions.assertTrue(rediscoveryStarted.await(5, TimeUnit.SECONDS));
+
+            // Reader completes s0 while rediscovery is still paused, leaving only s1 unread.
+            @SuppressWarnings("unchecked")
+            Collector<SeaTunnelRow> collector = Mockito.mock(Collector.class);
+            Mockito.when(collector.getCheckpointLock()).thenReturn(new Object());
+            restoredReader1.pollNext(collector);
+            readerCheckpoint2 = restoredReader1.snapshotState(2L);
+            Assertions.assertEquals(Collections.singletonList("s1"), toSplitIds(readerCheckpoint2));
+
+            enumCheckpoint2 = restoredEnumerator1.snapshotState(2L);
+            Assertions.assertTrue(enumCheckpoint2.isShouldEnumerate());
+            Assertions.assertTrue(enumCheckpoint2.getPendingSplit().isEmpty());
+
+            releaseRediscovery.countDown();
+            restoreRunFuture.get(5, TimeUnit.SECONDS);
+        } finally {
+            restoreExecutor.shutdownNow();
+        }
+
+        // Second restore: discovery completes now; finished s0 must NOT be replayed.
+        EasysearchSourceState restoredEnumState2 =
+                enumSerializer.deserialize(enumSerializer.serialize(enumCheckpoint2));
+        List<EasysearchSourceSplit> restoredReaderSplits2 =
+                splitListSerializer.deserialize(
+                        splitListSerializer.serialize(new ArrayList<>(readerCheckpoint2)));
+
+        TestingEnumeratorContext restoredContext2 =
+                new TestingEnumeratorContext(1, new HashSet<>());
+        EasysearchSourceSplitEnumerator restoredEnumerator2 =
+                new EasysearchSourceSplitEnumerator(
+                        restoredContext2,
+                        restoredEnumState2,
                         null,
                         Collections.singletonList("field")) {
                     @Override
@@ -566,14 +663,88 @@ class EasysearchSourceSplitEnumeratorTest {
                     }
                 };
 
-        restoredEnumerator.addSplitsBack(restoredReaderSplits, 0);
-        restoredContext.registeredReaders().add(0);
-        restoredEnumerator.registerReader(0);
-        restoredEnumerator.run();
+        restoredEnumerator2.addSplitsBack(restoredReaderSplits2, 0);
+        restoredContext2.registeredReaders().add(0);
+        restoredEnumerator2.registerReader(0);
+        restoredEnumerator2.run();
 
         Assertions.assertEquals(
-                Arrays.asList("s0", "s1"), toSplitIds(restoredContext.getAssignedSplits(0)));
-        Assertions.assertTrue(restoredEnumerator.snapshotState(2L).getPendingSplit().isEmpty());
+                Collections.singletonList("s1"), toSplitIds(restoredContext2.getAssignedSplits(0)));
+        Assertions.assertTrue(restoredEnumerator2.snapshotState(3L).getPendingSplit().isEmpty());
+    }
+
+    @Test
+    void freshRunAndRestoreShouldPreserveIndicesWithCollidingSplitIdHashes() throws Exception {
+        Assertions.assertEquals("logs-an".hashCode(), "logs-c0".hashCode());
+
+        // Fresh run must deliver both indices even though splitId() (index.hashCode()) collides.
+        TestingEnumeratorContext freshContext =
+                new TestingEnumeratorContext(1, Collections.singleton(0));
+        try (EasysearchSourceSplitEnumerator freshEnumerator =
+                openEnumerator(freshContext, "logs-an", "logs-c0")) {
+            freshEnumerator.run();
+
+            List<String> freshIndices =
+                    freshContext.getAssignedSplits(0).stream()
+                            .map(split -> split.getSourceIndexInfo().getIndex())
+                            .collect(Collectors.toList());
+            Assertions.assertEquals(Arrays.asList("logs-an", "logs-c0"), freshIndices);
+            Assertions.assertTrue(freshEnumerator.snapshotState(1L).getPendingSplit().isEmpty());
+        }
+
+        // Restore with logs-an already in reader state: logs-c0 must still be discovered and
+        // assigned.
+        EasysearchSourceSplit logsAnSplit =
+                new EasysearchSourceSplit(
+                        String.valueOf("logs-an".hashCode()),
+                        new SourceIndexInfo(
+                                "logs-an",
+                                Collections.emptyList(),
+                                Collections.emptyMap(),
+                                "1m",
+                                10));
+        TestingEnumeratorContext restoredContext = new TestingEnumeratorContext(1, new HashSet<>());
+        EasysearchSourceState state = new EasysearchSourceState(true, Collections.emptyMap(), 0);
+        try (EasysearchSourceSplitEnumerator restoredEnumerator =
+                openEnumerator(restoredContext, state, "logs-an", "logs-c0")) {
+            restoredEnumerator.addSplitsBack(Collections.singletonList(logsAnSplit), 0);
+            restoredContext.registeredReaders().add(0);
+            restoredEnumerator.registerReader(0);
+            restoredEnumerator.run();
+
+            List<String> restoredIndices =
+                    restoredContext.getAssignedSplits(0).stream()
+                            .map(split -> split.getSourceIndexInfo().getIndex())
+                            .collect(Collectors.toList());
+            Assertions.assertEquals(Arrays.asList("logs-an", "logs-c0"), restoredIndices);
+            Assertions.assertTrue(restoredEnumerator.snapshotState(2L).getPendingSplit().isEmpty());
+        }
+    }
+
+    @Test
+    void restoreShouldHandleLegacyStateWithoutRestoredSplitKeys() throws Exception {
+        EasysearchSourceState legacyState =
+                new EasysearchSourceState(
+                        false,
+                        Collections.singletonMap(0, Collections.singletonList(newSplit("s0"))),
+                        1);
+        Field restoredSplitKeysField =
+                EasysearchSourceState.class.getDeclaredField("restoredSplitKeys");
+        restoredSplitKeysField.setAccessible(true);
+        restoredSplitKeysField.set(legacyState, null);
+
+        Assertions.assertTrue(legacyState.getRestoredSplitKeys().isEmpty());
+
+        TestingEnumeratorContext context =
+                new TestingEnumeratorContext(1, Collections.singleton(0));
+        EasysearchSourceSplitEnumerator enumerator =
+                new EasysearchSourceSplitEnumerator(
+                        context, legacyState, null, Collections.singletonList("field"));
+        enumerator.run();
+
+        Assertions.assertEquals(
+                Collections.singletonList("s0"), toSplitIds(context.getAssignedSplits(0)));
+        Assertions.assertTrue(enumerator.snapshotState(1L).getPendingSplit().isEmpty());
     }
 
     private static void awaitThreadBlocked(Thread thread) throws InterruptedException {
@@ -630,6 +801,13 @@ class EasysearchSourceSplitEnumeratorTest {
     private static EasysearchSourceReader newReader() {
         return new EasysearchSourceReader(
                 null, null, new SeaTunnelRowType(new String[0], new SeaTunnelDataType<?>[0]));
+    }
+
+    private static void injectClient(EasysearchSourceReader reader, EasysearchClient client)
+            throws Exception {
+        Field ezsClientField = EasysearchSourceReader.class.getDeclaredField("ezsClient");
+        ezsClientField.setAccessible(true);
+        ezsClientField.set(reader, client);
     }
 
     private static EasysearchSourceSplit newSplit(String splitId) {

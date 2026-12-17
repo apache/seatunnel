@@ -21,21 +21,44 @@ import lombok.Getter;
 
 import java.io.Serializable;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 @Getter
 public class ElasticsearchSourceState implements Serializable {
     private static final long serialVersionUID = 3883532547289760508L;
     private boolean shouldEnumerate;
     private Map<Integer, List<ElasticsearchSourceSplit>> pendingSplit;
+    private Set<String> restoredSplitKeys;
 
     public ElasticsearchSourceState(
             boolean shouldEnumerate, Map<Integer, List<ElasticsearchSourceSplit>> pendingSplit) {
+        this(shouldEnumerate, pendingSplit, Collections.emptySet());
+    }
+
+    public ElasticsearchSourceState(
+            boolean shouldEnumerate,
+            Map<Integer, List<ElasticsearchSourceSplit>> pendingSplit,
+            Collection<String> restoredSplitKeys) {
         this.shouldEnumerate = shouldEnumerate;
         this.pendingSplit = copyPendingSplits(pendingSplit);
+        this.restoredSplitKeys = copyRestoredSplitKeys(restoredSplitKeys);
+    }
+
+    public Set<String> getRestoredSplitKeys() {
+        return restoredSplitKeys == null ? Collections.emptySet() : restoredSplitKeys;
+    }
+
+    private static Set<String> copyRestoredSplitKeys(Collection<String> restoredSplitKeys) {
+        if (restoredSplitKeys == null || restoredSplitKeys.isEmpty()) {
+            return Collections.emptySet();
+        }
+        return Collections.unmodifiableSet(new HashSet<>(restoredSplitKeys));
     }
 
     private static Map<Integer, List<ElasticsearchSourceSplit>> copyPendingSplits(

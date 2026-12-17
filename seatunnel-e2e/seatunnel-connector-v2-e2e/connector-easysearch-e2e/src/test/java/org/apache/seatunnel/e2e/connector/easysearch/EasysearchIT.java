@@ -73,6 +73,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -301,20 +303,44 @@ public class EasysearchIT extends TestSuiteBase implements TestResource {
             Container.ExecResult initialResult = initialRun.get(60L, TimeUnit.SECONDS);
             Assertions.assertEquals(0, initialResult.getExitCode(), initialResult.getStderr());
 
+            String logsBeforeRestore = container.getServerLogs();
+            String restoreJobId = Long.toString(Long.parseLong(jobId) + 1L);
             Container.ExecResult restored =
                     container.restoreJobWithCheckpoint(
-                            "/easysearch/easysearch_checkpoint_restore.conf", jobId);
+                            "/easysearch/easysearch_checkpoint_restore.conf", jobId, restoreJobId);
             Assertions.assertEquals(0, restored.getExitCode(), restored.getStderr());
-            Assertions.assertTrue(container.getServerLogs().contains("restore with CHECKPOINT"));
+            String restoredLogs = container.getServerLogs().substring(logsBeforeRestore.length());
+            Assertions.assertTrue(restoredLogs.contains("restore with CHECKPOINT"));
+            Set<Integer> restoredSplitIndices =
+                    assertUniqueSplitDeliveriesInRestoredAttempt(
+                            restoredLogs, "st_ckpt_src_(\\d+)");
 
             Awaitility.given()
                     .ignoreExceptions()
                     .pollInterval(1L, TimeUnit.SECONDS)
                     .atMost(INDEX_REFRESH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .untilAsserted(
-                            () ->
-                                    Assertions.assertEquals(
-                                            expectedIds, readCheckpointSinkIds("st_ckpt_sink")));
+                            () -> {
+                                Map<Integer, Integer> counts =
+                                        readCheckpointSinkIdCounts("st_ckpt_sink");
+                                Assertions.assertEquals(expectedIds, counts.keySet());
+                                for (Map.Entry<Integer, Integer> entry : counts.entrySet()) {
+                                    int splitIdx = entry.getKey() / docsPerIndex;
+                                    int maxAllowed =
+                                            restoredSplitIndices.contains(splitIdx) ? 2 : 1;
+                                    Assertions.assertTrue(
+                                            entry.getValue() >= 1 && entry.getValue() <= maxAllowed,
+                                            "Unexpected count "
+                                                    + entry.getValue()
+                                                    + " for id="
+                                                    + entry.getKey()
+                                                    + " (splitIdx="
+                                                    + splitIdx
+                                                    + ", restoredSplits="
+                                                    + restoredSplitIndices
+                                                    + ")");
+                                }
+                            });
         } finally {
             if (initialRun != null && !initialRun.isDone()) {
                 try {
@@ -328,8 +354,35 @@ public class EasysearchIT extends TestSuiteBase implements TestResource {
         }
     }
 
-    private Set<Integer> readCheckpointSinkIds(String indexName) {
-        Set<Integer> ids = new TreeSet<>();
+    private static Set<Integer> assertUniqueSplitDeliveriesInRestoredAttempt(
+            String restoredLogs, String indexRegex) {
+        Pattern assignLine = Pattern.compile("Assign splits \\[(.*)\\] to reader (\\d+)");
+        Pattern splitIndex = Pattern.compile(indexRegex);
+        Map<Integer, Integer> deliveriesByIndex = new HashMap<>();
+        for (String line : restoredLogs.split("\\R")) {
+            Matcher lineMatcher = assignLine.matcher(line);
+            if (lineMatcher.find()) {
+                Matcher indexMatcher = splitIndex.matcher(lineMatcher.group(1));
+                while (indexMatcher.find()) {
+                    deliveriesByIndex.merge(
+                            Integer.valueOf(indexMatcher.group(1)), 1, Integer::sum);
+                }
+            }
+        }
+        Assertions.assertFalse(
+                deliveriesByIndex.isEmpty(),
+                "Expected restored attempt to deliver remaining unread splits");
+        deliveriesByIndex.forEach(
+                (idx, count) ->
+                        Assertions.assertEquals(
+                                1,
+                                count,
+                                "Expected split " + idx + " to be delivered once on restore"));
+        return deliveriesByIndex.keySet();
+    }
+
+    private Map<Integer, Integer> readCheckpointSinkIdCounts(String indexName) {
+        Map<Integer, Integer> counts = new HashMap<>();
         Map<String, Object> query = Collections.singletonMap("match_all", Collections.emptyMap());
         ScrollResult scrollResult =
                 easysearchClient.searchByScroll(
@@ -338,7 +391,7 @@ public class EasysearchIT extends TestSuiteBase implements TestResource {
         try {
             while (scrollResult.getDocs() != null && !scrollResult.getDocs().isEmpty()) {
                 for (Map<String, Object> doc : scrollResult.getDocs()) {
-                    ids.add(Integer.valueOf(doc.get("c_int").toString()));
+                    counts.merge(Integer.valueOf(doc.get("c_int").toString()), 1, Integer::sum);
                 }
                 scrollResult = easysearchClient.searchWithScrollId(scrollId, "1m");
                 scrollId = scrollResult.getScrollId();
@@ -348,7 +401,7 @@ public class EasysearchIT extends TestSuiteBase implements TestResource {
                 easysearchClient.clearScroll(scrollId);
             }
         }
-        return ids;
+        return counts;
     }
 
     private List<String> readSinkDataFromIndex(String indexName) {

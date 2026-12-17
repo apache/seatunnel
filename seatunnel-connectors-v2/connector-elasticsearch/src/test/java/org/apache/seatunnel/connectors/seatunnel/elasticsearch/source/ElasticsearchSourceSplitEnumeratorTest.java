@@ -20,12 +20,26 @@ package org.apache.seatunnel.connectors.seatunnel.elasticsearch.source;
 import org.apache.seatunnel.api.common.metrics.MetricsContext;
 import org.apache.seatunnel.api.event.EventListener;
 import org.apache.seatunnel.api.serialization.DefaultSerializer;
+import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
+import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.catalog.TableIdentifier;
+import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.connectors.seatunnel.elasticsearch.client.EsRestClient;
+import org.apache.seatunnel.connectors.seatunnel.elasticsearch.config.ElasticsearchConfig;
+import org.apache.seatunnel.connectors.seatunnel.elasticsearch.config.SearchApiTypeEnum;
+import org.apache.seatunnel.connectors.seatunnel.elasticsearch.config.SearchTypeEnum;
+import org.apache.seatunnel.connectors.seatunnel.elasticsearch.dto.source.IndexDocsCount;
+import org.apache.seatunnel.connectors.seatunnel.elasticsearch.dto.source.ScrollResult;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
+import org.mockito.Mockito;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -337,6 +351,10 @@ public class ElasticsearchSourceSplitEnumeratorTest {
 
         Assertions.assertEquals(Arrays.asList("s0", "s1"), restoredDelivered);
         Assertions.assertEquals(
+                Collections.singletonList("s0"), toSplitIds(restoredContext.getAssignedSplits(0)));
+        Assertions.assertEquals(
+                Collections.singletonList("s1"), toSplitIds(restoredContext.getAssignedSplits(1)));
+        Assertions.assertEquals(
                 Collections.singletonList("s0"), toSplitIds(restoredReader0.snapshotState(2L)));
         Assertions.assertEquals(
                 Collections.singletonList("s1"), toSplitIds(restoredReader1.snapshotState(2L)));
@@ -370,8 +388,8 @@ public class ElasticsearchSourceSplitEnumeratorTest {
                             throw new RuntimeException(e);
                         }
                         return Arrays.asList(
-                                new ElasticsearchSourceSplit("s0", null),
-                                new ElasticsearchSourceSplit("s1", null));
+                                new ElasticsearchSourceSplit("s0", createScrollConfig("idx-0")),
+                                new ElasticsearchSourceSplit("s1", createScrollConfig("idx-1")));
                     }
                 };
 
@@ -405,27 +423,228 @@ public class ElasticsearchSourceSplitEnumeratorTest {
                 splitListSerializer.deserialize(
                         splitListSerializer.serialize(new ArrayList<>(readerCheckpoint)));
 
-        TestingContext restoredContext = new TestingContext(1);
-        restoredContext.readers.clear();
-        ElasticsearchSourceSplitEnumerator restoredEnumerator =
+        TestingContext restoredContext1 = new TestingContext(1);
+        restoredContext1.readers.clear();
+        ElasticsearchSourceReader restoredReader1 = new ElasticsearchSourceReader(null, null);
+        EsRestClient mockReaderClient = Mockito.mock(EsRestClient.class);
+        ScrollResult emptyScroll = new ScrollResult();
+        emptyScroll.setDocs(Collections.emptyList());
+        Mockito.when(
+                        mockReaderClient.searchByScroll(
+                                Mockito.anyString(),
+                                Mockito.anyList(),
+                                Mockito.anyMap(),
+                                Mockito.anyString(),
+                                Mockito.anyInt(),
+                                Mockito.any(),
+                                Mockito.anyInt(),
+                                Mockito.anyInt()))
+                .thenReturn(emptyScroll);
+        injectEsRestClient(restoredReader1, mockReaderClient);
+        restoredContext1.attachReader(0, restoredReader1);
+
+        CountDownLatch rediscoveryStarted = new CountDownLatch(1);
+        CountDownLatch releaseRediscovery = new CountDownLatch(1);
+        ElasticsearchSourceSplitEnumerator restoredEnumerator1 =
                 new ElasticsearchSourceSplitEnumerator(
-                        restoredContext, restoredEnumState, null, Collections.emptyList()) {
+                        restoredContext1, restoredEnumState, null, Collections.emptyList()) {
                     @Override
                     List<ElasticsearchSourceSplit> getElasticsearchSplit() {
+                        rediscoveryStarted.countDown();
+                        try {
+                            if (!releaseRediscovery.await(5, TimeUnit.SECONDS)) {
+                                throw new AssertionError(
+                                        "Timed out waiting to release rediscovery");
+                            }
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            throw new RuntimeException(e);
+                        }
                         return Arrays.asList(
-                                new ElasticsearchSourceSplit("s0", null),
-                                new ElasticsearchSourceSplit("s1", null));
+                                new ElasticsearchSourceSplit("s0", createScrollConfig("idx-0")),
+                                new ElasticsearchSourceSplit("s1", createScrollConfig("idx-1")));
                     }
                 };
 
-        restoredEnumerator.addSplitsBack(restoredReaderSplits, 0);
-        restoredContext.readers.add(0);
-        restoredEnumerator.registerReader(0);
-        restoredEnumerator.run();
+        restoredEnumerator1.addSplitsBack(restoredReaderSplits, 0);
+        restoredContext1.readers.add(0);
+        restoredEnumerator1.registerReader(0);
 
         Assertions.assertEquals(
-                Arrays.asList("s0", "s1"), toSplitIds(restoredContext.getAssignedSplits(0)));
-        Assertions.assertTrue(restoredEnumerator.snapshotState(2L).getPendingSplit().isEmpty());
+                Arrays.asList("s0", "s1"), toSplitIds(restoredContext1.getAssignedSplits(0)));
+        Assertions.assertTrue(restoredEnumerator1.snapshotState(2L).getPendingSplit().isEmpty());
+
+        ExecutorService restoreExecutor = Executors.newSingleThreadExecutor();
+        ElasticsearchSourceState enumCheckpoint2;
+        List<ElasticsearchSourceSplit> readerCheckpoint2;
+        try {
+            Future<?> restoreRunFuture = restoreExecutor.submit(restoredEnumerator1::run);
+            Assertions.assertTrue(rediscoveryStarted.await(5, TimeUnit.SECONDS));
+
+            // Reader completes s0 while rediscovery is paused, leaving only s1 unread.
+            @SuppressWarnings("unchecked")
+            Collector<SeaTunnelRow> collector = Mockito.mock(Collector.class);
+            Mockito.when(collector.getCheckpointLock()).thenReturn(new Object());
+            restoredReader1.pollNext(collector);
+            readerCheckpoint2 = restoredReader1.snapshotState(2L);
+            Assertions.assertEquals(Collections.singletonList("s1"), toSplitIds(readerCheckpoint2));
+
+            enumCheckpoint2 = restoredEnumerator1.snapshotState(2L);
+            Assertions.assertTrue(enumCheckpoint2.isShouldEnumerate());
+            Assertions.assertTrue(enumCheckpoint2.getPendingSplit().isEmpty());
+
+            releaseRediscovery.countDown();
+            restoreRunFuture.get(5, TimeUnit.SECONDS);
+        } finally {
+            restoreExecutor.shutdownNow();
+        }
+
+        // Second restore: discovery completes now; finished s0 must NOT be replayed.
+        ElasticsearchSourceState restoredEnumState2 =
+                enumSerializer.deserialize(enumSerializer.serialize(enumCheckpoint2));
+        List<ElasticsearchSourceSplit> restoredReaderSplits2 =
+                splitListSerializer.deserialize(
+                        splitListSerializer.serialize(new ArrayList<>(readerCheckpoint2)));
+
+        TestingContext restoredContext2 = new TestingContext(1);
+        restoredContext2.readers.clear();
+        ElasticsearchSourceSplitEnumerator restoredEnumerator2 =
+                new ElasticsearchSourceSplitEnumerator(
+                        restoredContext2, restoredEnumState2, null, Collections.emptyList()) {
+                    @Override
+                    List<ElasticsearchSourceSplit> getElasticsearchSplit() {
+                        return Arrays.asList(
+                                new ElasticsearchSourceSplit("s0", createScrollConfig("idx-0")),
+                                new ElasticsearchSourceSplit("s1", createScrollConfig("idx-1")));
+                    }
+                };
+
+        restoredEnumerator2.addSplitsBack(restoredReaderSplits2, 0);
+        restoredContext2.readers.add(0);
+        restoredEnumerator2.registerReader(0);
+        restoredEnumerator2.run();
+
+        Assertions.assertEquals(
+                Collections.singletonList("s1"), toSplitIds(restoredContext2.getAssignedSplits(0)));
+        Assertions.assertTrue(restoredEnumerator2.snapshotState(3L).getPendingSplit().isEmpty());
+    }
+
+    @Test
+    public void freshRunAndRestoreShouldPreserveOverlappingIndexListQueries() throws Exception {
+        ElasticsearchConfig wildcardConfig = createScrollConfig("logs-*");
+        wildcardConfig.setQuery(
+                Collections.singletonMap(
+                        "range",
+                        Collections.singletonMap("c_int", Collections.singletonMap("lt", 10))));
+
+        ElasticsearchConfig exactConfig = createScrollConfig("logs-2026");
+        exactConfig.setQuery(
+                Collections.singletonMap(
+                        "range",
+                        Collections.singletonMap("c_int", Collections.singletonMap("gte", 10))));
+
+        List<ElasticsearchConfig> indexListConfigs = Arrays.asList(wildcardConfig, exactConfig);
+        IndexDocsCount resolvedIndex = new IndexDocsCount();
+        resolvedIndex.setIndex("logs-2026");
+        resolvedIndex.setDocsCount(20L);
+
+        EsRestClient client = Mockito.mock(EsRestClient.class);
+        Mockito.when(client.getIndexDocsCount("logs-*"))
+                .thenReturn(Collections.singletonList(resolvedIndex));
+        Mockito.when(client.getIndexDocsCount("logs-2026"))
+                .thenReturn(Collections.singletonList(resolvedIndex));
+
+        // Fresh run must assign both logical index_list queries even though both resolve to
+        // logs-2026.
+        TestingContext freshContext = new TestingContext(1);
+        try (ElasticsearchSourceSplitEnumerator freshEnumerator =
+                openEnumerator(freshContext, null, indexListConfigs, client)) {
+            freshEnumerator.run();
+
+            List<ElasticsearchSourceSplit> delivered = freshContext.getAssignedSplits(0);
+            Assertions.assertEquals(2, delivered.size());
+            Assertions.assertEquals(Arrays.asList("logs-2026", "logs-2026"), toSplitIds(delivered));
+            Assertions.assertEquals(
+                    Arrays.asList("0:logs-*", "1:logs-2026"),
+                    delivered.stream()
+                            .map(ElasticsearchSourceSplit::getConfigIndexKey)
+                            .collect(Collectors.toList()));
+            Assertions.assertTrue(freshEnumerator.snapshotState(1L).getPendingSplit().isEmpty());
+        }
+
+        // Restoring the logs-* query split must skip duplicating it while keeping logs-2026 query
+        // eligible.
+        ElasticsearchConfig restoredQueryCfg = wildcardConfig.clone();
+        restoredQueryCfg.setIndex("logs-2026");
+        ElasticsearchSourceSplit restoredWildcardSplit =
+                new ElasticsearchSourceSplit("logs-2026", restoredQueryCfg, "0:logs-*");
+
+        DefaultSerializer<ElasticsearchSourceState> stateSerializer = new DefaultSerializer<>();
+        ElasticsearchSourceState restoredState =
+                stateSerializer.deserialize(
+                        stateSerializer.serialize(
+                                new ElasticsearchSourceState(true, Collections.emptyMap())));
+
+        TestingContext restoredContext = new TestingContext(1);
+        restoredContext.readers.clear();
+        try (ElasticsearchSourceSplitEnumerator restoredEnumerator =
+                openEnumerator(restoredContext, restoredState, indexListConfigs, client)) {
+            restoredEnumerator.addSplitsBack(Collections.singletonList(restoredWildcardSplit), 0);
+            restoredContext.readers.add(0);
+            restoredEnumerator.registerReader(0);
+            restoredEnumerator.run();
+
+            List<ElasticsearchSourceSplit> restoredDelivered = restoredContext.getAssignedSplits(0);
+            Assertions.assertEquals(2, restoredDelivered.size());
+            Assertions.assertEquals(
+                    Arrays.asList("0:logs-*", "1:logs-2026"),
+                    restoredDelivered.stream()
+                            .map(ElasticsearchSourceSplit::getConfigIndexKey)
+                            .collect(Collectors.toList()));
+            Assertions.assertTrue(restoredEnumerator.snapshotState(2L).getPendingSplit().isEmpty());
+        }
+    }
+
+    @Test
+    public void restoreShouldHandleLegacyStateWithoutRestoredSplitKeysOrConfigIndexKey()
+            throws Exception {
+        ElasticsearchConfig cfg = createScrollConfig("logs-2026");
+        ElasticsearchSourceSplit legacySplit = new ElasticsearchSourceSplit("logs-2026", cfg);
+        Assertions.assertNull(legacySplit.getConfigIndexKey());
+
+        ElasticsearchSourceState legacyState =
+                new ElasticsearchSourceState(true, Collections.emptyMap());
+        Field restoredSplitKeysField =
+                ElasticsearchSourceState.class.getDeclaredField("restoredSplitKeys");
+        restoredSplitKeysField.setAccessible(true);
+        restoredSplitKeysField.set(legacyState, null);
+        Assertions.assertTrue(legacyState.getRestoredSplitKeys().isEmpty());
+
+        IndexDocsCount resolvedIndex = new IndexDocsCount();
+        resolvedIndex.setIndex("logs-2026");
+        resolvedIndex.setDocsCount(10L);
+        EsRestClient client = Mockito.mock(EsRestClient.class);
+        Mockito.when(client.getIndexDocsCount("logs-2026"))
+                .thenReturn(Collections.singletonList(resolvedIndex));
+
+        TestingContext context = new TestingContext(1);
+        context.readers.clear();
+        try (ElasticsearchSourceSplitEnumerator enumerator =
+                openEnumerator(
+                        context,
+                        legacyState,
+                        Collections.singletonList(createScrollConfig("logs-2026")),
+                        client)) {
+            enumerator.addSplitsBack(Collections.singletonList(legacySplit), 0);
+            context.readers.add(0);
+            enumerator.registerReader(0);
+            enumerator.run();
+
+            Assertions.assertEquals(
+                    Collections.singletonList("logs-2026"),
+                    toSplitIds(context.getAssignedSplits(0)));
+            Assertions.assertTrue(enumerator.snapshotState(1L).getPendingSplit().isEmpty());
+        }
     }
 
     private static void awaitThreadBlocked(Thread thread) throws InterruptedException {
@@ -495,6 +714,46 @@ public class ElasticsearchSourceSplitEnumeratorTest {
             splits.add(new ElasticsearchSourceSplit("split-" + i, null));
         }
         return splits;
+    }
+
+    private static ElasticsearchConfig createScrollConfig(String index) {
+        ElasticsearchConfig cfg = new ElasticsearchConfig();
+        cfg.setIndex(index);
+        cfg.setSource(Collections.emptyList());
+        cfg.setQuery(Collections.emptyMap());
+        cfg.setScrollTime("1m");
+        cfg.setScrollSize(10);
+        cfg.setSearchType(SearchTypeEnum.DSL);
+        cfg.setSearchApiType(SearchApiTypeEnum.SCROLL);
+        cfg.setCatalogTable(
+                CatalogTable.of(
+                        TableIdentifier.of("default", "db", "tbl"),
+                        TableSchema.builder().build(),
+                        Collections.emptyMap(),
+                        Collections.emptyList(),
+                        ""));
+        return cfg;
+    }
+
+    private static ElasticsearchSourceSplitEnumerator openEnumerator(
+            TestingContext context,
+            ElasticsearchSourceState state,
+            List<ElasticsearchConfig> configs,
+            EsRestClient client) {
+        ElasticsearchSourceSplitEnumerator enumerator =
+                new ElasticsearchSourceSplitEnumerator(context, state, null, configs);
+        try (MockedStatic<EsRestClient> factory = Mockito.mockStatic(EsRestClient.class)) {
+            factory.when(() -> EsRestClient.createInstance(Mockito.any())).thenReturn(client);
+            enumerator.open();
+        }
+        return enumerator;
+    }
+
+    private static void injectEsRestClient(ElasticsearchSourceReader reader, EsRestClient client)
+            throws Exception {
+        Field esRestClientField = ElasticsearchSourceReader.class.getDeclaredField("esRestClient");
+        esRestClientField.setAccessible(true);
+        esRestClientField.set(reader, client);
     }
 
     private static class TestingContext
