@@ -1064,10 +1064,6 @@ sink {
 `access_key_id`、`secret_access_key` 和 `region` 生成 IAM token，作为 JDBC 密码。
 Aurora DSQL 不支持 XA，因此请将 `is_exactly_once` 保持为默认值 `false`。
 
-### multi_table_sink_replica [int]
-
-多表 Sink 写入器的副本数，必须至少为 1。默认值为 `1`。
-
 ## 故障排查
 
 ### JDBC Sink 支持自动建表吗？
