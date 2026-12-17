@@ -30,24 +30,25 @@ import org.apache.seatunnel.connectors.seatunnel.iceberg.source.enumerator.scan.
 import org.apache.seatunnel.connectors.seatunnel.iceberg.source.split.IcebergFileScanTaskSplit;
 
 import org.apache.iceberg.AppendFiles;
+import org.apache.iceberg.CatalogProperties;
 import org.apache.iceberg.DataFiles;
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.catalog.TableIdentifier;
+import org.apache.iceberg.inmemory.InMemoryCatalog;
 import org.apache.iceberg.types.Types;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mockito;
 
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 class IcebergSplitEnumeratorTest {
     private static final TablePath PATH = TablePath.of("default", "source");
@@ -64,9 +65,9 @@ class IcebergSplitEnumeratorTest {
     private int failingReader = -1;
 
     @BeforeEach
-    void setUp(@TempDir Path warehouse) {
+    void setUp() {
         Map<String, String> properties =
-                Map.of("type", "hadoop", "warehouse", warehouse.toUri().toString());
+                Map.of(CatalogProperties.CATALOG_IMPL, InMemoryCatalog.class.getName());
         Map<String, Object> options =
                 Map.of(
                         IcebergCommonOptions.KEY_CATALOG_NAME.key(), "seatunnel",
@@ -109,11 +110,12 @@ class IcebergSplitEnumeratorTest {
                 state);
     }
 
-    // Planning only needs file metadata. The two paths hash to readers 0 and 1 respectively.
+    // Planning only needs file metadata. Keep it in memory to avoid native Hadoop tools on Windows.
     private void seed(AbstractSplitEnumerator enumerator, String... paths) {
-        Table table =
-                enumerator.icebergCatalog.createTable(
-                        TableIdentifier.of("default", "source"), SCHEMA);
+        InMemoryCatalog catalog = (InMemoryCatalog) enumerator.icebergCatalog;
+        TableIdentifier id = TableIdentifier.of(PATH.getDatabaseName(), PATH.getTableName());
+        catalog.createNamespace(id.namespace());
+        Table table = catalog.createTable(id, SCHEMA);
         AppendFiles append = table.newAppend();
         for (String path : paths) {
             append.appendFile(
@@ -167,19 +169,30 @@ class IcebergSplitEnumeratorTest {
         readers.add(1);
         IcebergSplitEnumeratorState state;
         try (IcebergBatchSplitEnumerator enumerator = batch(null)) {
-            seed(enumerator, "0.parquet", "1.parquet");
+            // Both odd-numbered files hash to reader 1 and must survive as one failed batch.
+            seed(enumerator, "0.parquet", "1.parquet", "3.parquet");
             failingReader = 1;
             Assertions.assertSame(
                     failure, Assertions.assertThrows(IllegalStateException.class, enumerator::run));
             Assertions.assertEquals(List.of("0:0.parquet"), events);
             state = enumerator.snapshotState(1L);
-            Assertions.assertEquals("1.parquet", onlyPending(state, 1).splitId());
+            Assertions.assertTrue(state.getPendingTables().isEmpty());
+            Assertions.assertEquals(Set.of(1), state.getPendingSplits().keySet());
+            Assertions.assertEquals(
+                    List.of("1.parquet", "3.parquet"),
+                    state.getPendingSplits().get(1).stream()
+                            .map(IcebergFileScanTaskSplit::splitId)
+                            .sorted()
+                            .collect(Collectors.toList()));
         }
         try (IcebergBatchSplitEnumerator restored = batch(state)) {
             restored.open();
             restored.run();
+            Assertions.assertEquals(5, events.size());
             Assertions.assertEquals(
-                    List.of("0:0.parquet", "1:1.parquet", "end:0", "end:1"), events);
+                    List.of("1:1.parquet", "1:3.parquet"),
+                    events.subList(1, 3).stream().sorted().collect(Collectors.toList()));
+            Assertions.assertEquals(List.of("end:0", "end:1"), events.subList(3, 5));
             Assertions.assertTrue(restored.snapshotState(2L).getPendingSplits().isEmpty());
         }
     }

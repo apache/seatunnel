@@ -34,7 +34,7 @@ import ChangeLog from '../changelog/connector-iceberg.md';
 
 Source connector for Apache Iceberg. It can support batch and stream mode.
 
-If a reader fails to receive a split assignment, the source keeps those splits pending. In batch mode, the source reports the failure to the engine before signaling the end of input. In streaming mode, it retries the assignment on a subsequent scan.
+If split assignment fails, the source keeps the affected splits pending. In batch mode, it reports the failure to the engine without signaling the end of input. In streaming mode, it retries the assignment on a subsequent scan.
 
 ## Supported DataSource Info
 
