@@ -49,6 +49,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 
@@ -70,6 +71,13 @@ public abstract class AbstractResourceManager implements ResourceManager {
     @Getter private final SlotAllocationStrategy slotAllocationStrategy;
 
     private final FixedSlotReservations fixedSlotReservations = new FixedSlotReservations();
+
+    /**
+     * Refresh round opened by the caller for one resource pre-apply round. Handlers created on the
+     * same thread while a round is active share its gate, so all task-group requests and their
+     * retries perform at most one live-profile refresh sweep per round.
+     */
+    private final ThreadLocal<WorkerProfileRefreshRound> activeRefreshRound = new ThreadLocal<>();
 
     // Track master-side slot request cost without changing allocation behavior.
     private final AtomicLong requestSlotOperationSuccessCount = new AtomicLong();
@@ -143,6 +151,44 @@ public abstract class AbstractResourceManager implements ResourceManager {
         futures.forEach(CompletableFuture::join);
 
         log.info("registerWorker: {}", registerWorker);
+    }
+
+    /**
+     * Opens a round whose handlers share one live-profile refresh gate. The caller must invoke
+     * {@link #endWorkerProfileRefreshRound()} in a {@code finally} block. Calling this while a
+     * round is already active replaces it for the current thread.
+     *
+     * <p>Used by {@code JobMaster#preApplyResources} so a genuine shortage costs at most one sync
+     * sweep per scheduling round instead of one sweep per task group and retry attempt.
+     */
+    public void beginWorkerProfileRefreshRound() {
+        activeRefreshRound.set(new WorkerProfileRefreshRound());
+    }
+
+    /** Closes the round opened by {@link #beginWorkerProfileRefreshRound()}. */
+    public void endWorkerProfileRefreshRound() {
+        activeRefreshRound.remove();
+    }
+
+    /**
+     * Returns the gate for the refresh round active on this thread, or a fresh single-use gate when
+     * the caller did not open a round (direct {@link #applyResources} calls).
+     */
+    WorkerProfileRefreshRound currentWorkerProfileRefreshRound() {
+        WorkerProfileRefreshRound round = activeRefreshRound.get();
+        return round != null ? round : new WorkerProfileRefreshRound();
+    }
+
+    /**
+     * Once-only gate for live worker-profile refresh sweeps. Shared by every {@link
+     * ResourceRequestHandler} created inside one pre-apply round, including their retry attempts.
+     */
+    static final class WorkerProfileRefreshRound {
+        private final AtomicBoolean refreshed = new AtomicBoolean();
+
+        boolean tryStartRefresh() {
+            return refreshed.compareAndSet(false, true);
+        }
     }
 
     /**

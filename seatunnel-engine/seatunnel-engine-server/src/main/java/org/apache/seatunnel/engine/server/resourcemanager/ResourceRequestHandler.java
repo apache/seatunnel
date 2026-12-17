@@ -78,6 +78,12 @@ public class ResourceRequestHandler {
 
     private final AtomicBoolean completionStarted = new AtomicBoolean(false);
 
+    /**
+     * Once-only gate for live-profile refresh sweeps, shared with the other handlers of the same
+     * pre-apply round when the caller opened one.
+     */
+    private final AbstractResourceManager.WorkerProfileRefreshRound refreshRound;
+
     public ResourceRequestHandler(
             long jobId,
             List<ResourceProfile> resourceProfile,
@@ -93,6 +99,7 @@ public class ResourceRequestHandler {
         this.allocateStrategy =
                 resourceManager.getEngineConfig().getSlotServiceConfig().getAllocateStrategy();
         this.slotAllocationStrategy = slotAllocationStrategy;
+        this.refreshRound = resourceManager.currentWorkerProfileRefreshRound();
     }
 
     public CompletableFuture<List<SlotProfile>> request(Map<String, String> tags) {
@@ -196,6 +203,11 @@ public class ResourceRequestHandler {
      * unreserved fixed slot for an index, refreshes live worker profiles (outside the reservation
      * lock) and retries those indexes once in this attempt.
      *
+     * <p>The refresh sweep runs at most once per pre-apply round: later task-group handlers and
+     * retry attempts in the same round reuse the already published profiles instead of sending
+     * another {@code SyncWorkerProfileOperation} to every worker, so a genuine shortage does not
+     * multiply sync RPCs by groups and retries.
+     *
      * <p>Without that refresh, an empty {@code allOf} would complete immediately and burn {@link
      * #MAX_RETRY_TIMES} against a stale view that never asks the worker. A true shortage still
      * fails after the retries: the live sync returns the same free set and in-flight reservations
@@ -241,9 +253,13 @@ public class ResourceRequestHandler {
     /**
      * Replaces cached worker profiles with live ones from {@link
      * AbstractResourceManager#syncLiveWorkerProfile}. Runs outside {@link
-     * AbstractResourceManager#fixedSlotReservationLock()}.
+     * AbstractResourceManager#fixedSlotReservationLock()}. Only the first caller in a refresh round
+     * performs the sweep; other handlers and retries in that round skip it.
      */
     private void refreshWorkerProfilesFromLiveMembers() {
+        if (!refreshRound.tryStartRefresh()) {
+            return;
+        }
         for (Address address : new ArrayList<>(registerWorker.keySet())) {
             WorkerProfile fresh = resourceManager.syncLiveWorkerProfile(address);
             if (fresh != null) {

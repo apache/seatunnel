@@ -516,6 +516,16 @@ public class JobMaster {
      * @return true if apply resources successfully, otherwise false
      */
     public boolean preApplyResources(SubPlan subPlan) {
+        AbstractResourceManager abstractResourceManager = (AbstractResourceManager) resourceManager;
+        abstractResourceManager.beginWorkerProfileRefreshRound();
+        try {
+            return preApplyResourcesInRound(subPlan);
+        } finally {
+            abstractResourceManager.endWorkerProfileRefreshRound();
+        }
+    }
+
+    private boolean preApplyResourcesInRound(SubPlan subPlan) {
 
         // When starting to apply for task resources, reset the worker's slot allocation information
         // Mainly used in two scenarios:

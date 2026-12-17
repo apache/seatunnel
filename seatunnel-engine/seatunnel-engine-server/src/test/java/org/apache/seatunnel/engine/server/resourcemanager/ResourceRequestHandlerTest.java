@@ -709,9 +709,10 @@ class ResourceRequestHandlerTest {
                                         .get(10, TimeUnit.SECONDS));
 
         assertTrue(failure.getCause() instanceof NoEnoughResourceException);
-        // One sync per exhausted attempt (MAX_RETRY_TIMES == 3); no RequestSlotOperation for the
-        // third handler because every live free slot stayed reserved by the first two.
-        assertEquals(3, syncCalls.get());
+        // One sync sweep for the whole handler, not one per exhausted attempt (MAX_RETRY_TIMES ==
+        // 3); no RequestSlotOperation for the third handler because every live free slot stayed
+        // reserved by the first two.
+        assertEquals(1, syncCalls.get());
         assertEquals(2, requestSends.get());
         assertEquals(2, resourceManager.fixedSlotReservationCount());
 
@@ -719,6 +720,71 @@ class ResourceRequestHandlerTest {
         gates.get(1).complete(new SlotAndWorkerProfile(workers.get(workerAddress), slot1));
         assertEquals(Collections.singletonList(slot0), firstTwo.get(0).get(10, TimeUnit.SECONDS));
         assertEquals(Collections.singletonList(slot1), firstTwo.get(1).get(10, TimeUnit.SECONDS));
+        assertEquals(0, resourceManager.fixedSlotReservationCount());
+    }
+
+    @Test
+    void liveProfileRefreshRunsOncePerPreApplyRoundAcrossTaskGroups() throws Exception {
+        Address workerA = new Address("localhost", 5801);
+        Address workerB = new Address("localhost", 5802);
+        SlotProfile slotA = slot(workerA, 0);
+        SlotProfile slotB = slot(workerB, 0);
+        // Both workers already have every fixed slot assigned: a genuine shortage.
+        ConcurrentMap<Address, WorkerProfile> workers = new ConcurrentHashMap<>();
+        workers.putAll(workers(workerA, slotA));
+        workers.putAll(workers(workerB, slotB));
+        for (Address address : workers.keySet()) {
+            WorkerProfile cached = workers.get(address);
+            workers.put(
+                    address,
+                    new WorkerProfile(
+                            address,
+                            new ResourceProfile(),
+                            new ResourceProfile(),
+                            false,
+                            cached.getUnassignedSlots(),
+                            new SlotProfile[0],
+                            Collections.emptyMap()));
+        }
+        AtomicInteger syncCalls = new AtomicInteger();
+        AbstractResourceManager resourceManager =
+                new AbstractResourceManager(null, new EngineConfig()) {
+                    @Override
+                    WorkerProfile syncLiveWorkerProfile(Address worker) {
+                        syncCalls.incrementAndGet();
+                        return workers.get(worker);
+                    }
+
+                    @Override
+                    public void heartbeat(WorkerProfile workerProfile) {}
+                };
+
+        resourceManager.beginWorkerProfileRefreshRound();
+        try {
+            // Four task-group requests in one pre-apply round, each retrying MAX_RETRY_TIMES.
+            for (int i = 0; i < 4; i++) {
+                final long jobId = 800L + i;
+                ExecutionException failure =
+                        assertThrows(
+                                ExecutionException.class,
+                                () ->
+                                        new ResourceRequestHandler(
+                                                        jobId,
+                                                        Collections.singletonList(
+                                                                new ResourceProfile()),
+                                                        workers,
+                                                        resourceManager,
+                                                        new RandomStrategy())
+                                                .request(Collections.emptyMap())
+                                                .get(10, TimeUnit.SECONDS));
+                assertTrue(failure.getCause() instanceof NoEnoughResourceException);
+            }
+        } finally {
+            resourceManager.endWorkerProfileRefreshRound();
+        }
+
+        // One sweep (one sync per worker) covers every task group and every retry.
+        assertEquals(2, syncCalls.get());
         assertEquals(0, resourceManager.fixedSlotReservationCount());
     }
 
