@@ -212,15 +212,16 @@ ADD、DROP、RENAME COLUMN 前检查当前 Sink schema；其他 Sink 必须为�
 
 ### Zeta 引擎中 schema-change checkpoint 的超时时间
 
-在 Zeta 引擎上，schema change 会伴随一个专门的 schema-change checkpoint 一起生效。
-该 checkpoint 使用独立的超时时间，而不是通用的 `checkpoint.timeout`：
+Zeta 使用 `schema-change-timeout` 设置等待各任务确认 schema **变更后**的 checkpoint 的超时时间，
+默认值为 30,000 毫秒。周期性 checkpoint 和 schema **变更前**的 checkpoint 使用通用超时时间，
+可在作业的 `env` 中通过 `checkpoint.timeout` 覆盖该值。
 
 ```yaml
 seatunnel:
   engine:
     checkpoint:
-      # schema-change checkpoint 的超时时间（毫秒），默认 30000
-      schema-change-timeout: 30000
+      timeout: 45000
+      schema-change-timeout: 90000
 ```
 
 如果 pipeline 的任务在该窗口内没有完整确认 schema-change checkpoint，该 checkpoint 将像普通

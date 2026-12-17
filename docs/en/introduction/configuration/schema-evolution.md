@@ -237,15 +237,17 @@ the equivalent guarantee for the event types they advertise.
 
 ### Zeta engine timeout for schema-change checkpoints
 
-On the Zeta engine, a schema change is applied together with a dedicated schema-change checkpoint.
-The schema-change checkpoint uses its own timeout instead of the general `checkpoint.timeout`:
+Zeta uses `schema-change-timeout` to wait for tasks to acknowledge the checkpoint **after** a
+schema change. The default is 30,000 ms. Periodic checkpoints and the checkpoint **before** a
+schema change use the general timeout, which you can override with `checkpoint.timeout` in the
+job's `env` block.
 
 ```yaml
 seatunnel:
   engine:
     checkpoint:
-      # Timeout (ms) for a schema-change checkpoint, default 30000
-      schema-change-timeout: 30000
+      timeout: 45000
+      schema-change-timeout: 90000
 ```
 
 If the tasks of the pipeline do not fully acknowledge the schema-change checkpoint within this

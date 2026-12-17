@@ -457,6 +457,8 @@ public class JobMaster {
         Map<String, Object> jobEnv = jobConfig.getEnvOptions();
         CheckpointConfig jobCheckpointConfig = new CheckpointConfig();
         jobCheckpointConfig.setCheckpointTimeout(defaultCheckpointConfig.getCheckpointTimeout());
+        jobCheckpointConfig.setSchemaChangeCheckpointTimeout(
+                defaultCheckpointConfig.getSchemaChangeCheckpointTimeout());
         jobCheckpointConfig.setCheckpointInterval(defaultCheckpointConfig.getCheckpointInterval());
         jobCheckpointConfig.setCheckpointMinPause(defaultCheckpointConfig.getCheckpointMinPause());
         jobCheckpointConfig.setRetainAfterJobCancelled(
