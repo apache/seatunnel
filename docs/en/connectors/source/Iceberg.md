@@ -240,6 +240,8 @@ source {
 }
 ```
 
+> Hive metastore compatibility: the Hive catalog is supported with Hive 2.3.9 and 3.1.2, the versions listed under [Key features](#key-features). Standalone Hive Metastore 4.x is not supported yet. Against a standalone HMS 4.2.1, the table-level thrift calls fail with `TApplicationException: Invalid method name: 'get_table'` (wrapped by Iceberg as `Failed to get table info from metastore <db>.<table>`), because `get_table` was removed from the HMS 4 Thrift IDL while the connector's Iceberg HiveCatalog still uses the Hive 2.3.x client protocol. This is tracked in [apache/iceberg#12878](https://github.com/apache/iceberg/issues/12878); the connector will pick up HMS 4.x support once an HMS 4-capable Iceberg metastore client is released. HMS distributions that patch the removed methods back in may accept these calls, but that combination is not covered here.
+
 ### Kerberos Authentication
 
 The following example demonstrates how to configure Kerberos authentication for the Iceberg Source when using Hadoop Catalog and HDFS:
