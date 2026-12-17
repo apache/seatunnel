@@ -396,6 +396,24 @@ class ConnectorItShardingTest(unittest.TestCase):
         full = build_connector_it_legs("true", "false", "[]", "[]")
         self.assertEqual(full, build_connector_it_legs("false", "true", "[]", "[]"))
         self.assertEqual(62, len(full))
+        # Push-triggered full runs keep one JDK only; the capped full matrix
+        # cannot finish between cancelling pushes. The scheduled run keeps both.
+        push_full = build_connector_it_legs("true", "false", "[]", "[]", False)
+        self.assertEqual(31, len(push_full))
+        self.assertEqual({"17"}, {leg["java"] for leg in push_full})
+        self.assertEqual(
+            62, len(build_connector_it_legs("true", "false", "[]", "[]", True))
+        )
+        # Scoped selections are only a few legs and keep both JDKs.
+        self.assertEqual(
+            {("kafka", "11"), ("kafka", "17")},
+            {
+                (leg["name"], leg["java"])
+                for leg in build_connector_it_legs(
+                    "false", "false", '["connector-kafka-e2e"]', "[]", False
+                )
+            },
+        )
         self.assertEqual(
             {"all": 7, "fixed": 24},
             Counter(leg["kind"] for leg in full if leg["java"] == "11"),
@@ -441,12 +459,28 @@ class ConnectorItShardingTest(unittest.TestCase):
         )
 
     def matrix_caps(self):
+        # Returns the cap that applies on apache/seatunnel. connector-it caps
+        # forks higher with an expression, because forks do not share the ASF
+        # runner pool.
         caps = {}
         for name, block in self.job_blocks().items():
             if "matrix:" not in block:
                 continue
-            match = re.search(r"max-parallel: (\d+)", block)
-            caps[name] = int(match.group(1)) if match else None
+            match = re.search(r"max-parallel: (.+)", block)
+            if not match:
+                caps[name] = None
+                continue
+            value = match.group(1).strip()
+            expression = re.fullmatch(
+                r"\$\{\{ github\.repository == 'apache/seatunnel' && (\d+) \|\| (\d+) \}\}",
+                value,
+            )
+            if expression:
+                caps[name] = int(expression.group(1))
+            elif value.isdigit():
+                caps[name] = int(value)
+            else:
+                caps[name] = None
         return caps
 
     def test_every_matrix_job_is_capped(self) -> None:
@@ -475,6 +509,11 @@ class ConnectorItShardingTest(unittest.TestCase):
         self.assertLessEqual(matrix_total, 15)
         self.assertLessEqual(singletons + matrix_total, 20)
         self.assertEqual(4, caps["connector-it"])
+        self.assertIn(
+            "max-parallel: ${{ github.repository == 'apache/seatunnel' && 4 || 20 }}",
+            self.workflow_text(),
+            "fork connector runs must not be capped to the ASF pool limit",
+        )
 
     def test_failed_connector_leg_still_blocks_build(self) -> None:
         job = self.job_block("connector-it")
