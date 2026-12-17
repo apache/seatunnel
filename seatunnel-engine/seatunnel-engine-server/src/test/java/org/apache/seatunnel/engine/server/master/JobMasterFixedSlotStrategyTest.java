@@ -27,9 +27,7 @@ import org.apache.seatunnel.engine.server.TestUtils;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
-import org.apache.seatunnel.engine.server.resourcemanager.AbstractResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
-import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotRatioStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 
 import org.junit.jupiter.api.Assertions;
@@ -43,10 +41,11 @@ import java.util.concurrent.ForkJoinPool;
 
 /**
  * The fixed-slot declarative pre-apply routes slot requests through the same allocation strategies
- * as the dynamic mode, so the strategy's assigned-slot bookkeeping has to be initialized on every
- * pre-apply: the strategy classes never construct the map themselves, and a null map makes {@code
- * selectWorker} throw an NPE on the first allocation attempt — the pending-job-schedule thread then
- * keeps erroring forever and the job never starts.
+ * as the dynamic mode. The strategies keep their assigned-slot bookkeeping per job and create it
+ * lazily on the first job-scoped {@code selectWorker}, so a fixed-slot pre-apply must allocate and
+ * reset its own bookkeeping with nothing installed by any caller: before that laziness existed, a
+ * null bookkeeping map made {@code selectWorker} throw an NPE on the first allocation attempt — the
+ * pending-job-schedule thread then kept erroring forever and the job never started.
  */
 public class JobMasterFixedSlotStrategyTest
         extends AbstractSeaTunnelServerTest<JobMasterFixedSlotStrategyTest> {
@@ -65,22 +64,26 @@ public class JobMasterFixedSlotStrategyTest
     }
 
     @Test
-    void preApplyInitializesStrategyBookkeepingInFixedSlotMode() throws Exception {
+    void fixedSlotPreApplyAllocatesWithoutInstalledStrategyBookkeeping() throws Exception {
         long jobId = instance.getFlakeIdGenerator("fixed-slot-strategy-init").newId();
         JobMaster jobMaster = newJobMaster(jobId);
         jobMaster.init(System.currentTimeMillis(), false);
         SubPlan subPlan = jobMaster.getPhysicalPlan().getPipelineList().get(0);
+        ResourceManager resourceManager = server.getCoordinatorService().getResourceManager();
         try {
+            // The strategy holds no caller-installed bookkeeping here: this fresh coordinator's
+            // strategy was never handed a map, and no pre-apply installs one any more. The whole
+            // pre-apply therefore exercises the lazy per-job bookkeeping end to end — an NPE here
+            // is exactly the regression this test pins.
             Assertions.assertTrue(jobMaster.preApplyResources());
             Assertions.assertTrue(jobMaster.isPipelinePreApplied(subPlan));
 
-            AbstractResourceManager resourceManager =
-                    (AbstractResourceManager) server.getCoordinatorService().getResourceManager();
-            Assertions.assertNotNull(
-                    ((SlotRatioStrategy) resourceManager.getSlotAllocationStrategy())
-                            .getWorkerAssignedSlots(),
-                    "the allocation strategy bookkeeping must be initialized by the pre-apply");
+            // The per-job reset is a public no-throw contract of the resource manager: safe to
+            // call repeatedly, standalone and out of order with allocation rounds.
+            Assertions.assertDoesNotThrow(() -> resourceManager.resetSlotAllocationState(jobId));
+            Assertions.assertDoesNotThrow(() -> resourceManager.resetSlotAllocationState(jobId));
         } finally {
+            resourceManager.resetSlotAllocationState(jobId);
             releasePreAppliedSlots(jobMaster, jobId);
         }
     }
