@@ -113,6 +113,37 @@ public class JobExecutionIT {
         }
     }
 
+    @Test
+    public void testCancelDisruptorJobWithBackpressure() throws Exception {
+        Common.setDeployMode(DeployMode.CLIENT);
+        SEATUNNEL_CONFIG.getEngineConfig().setQueueType(QueueType.DISRUPTOR);
+        ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+        clientConfig.setClusterName(TestUtils.getClusterName("JobExecutionIT"));
+        try (SeaTunnelClient engineClient = new SeaTunnelClient(clientConfig)) {
+            String filePath =
+                    TestUtils.getResource(
+                            "stream_fast_fakesource_to_slow_inmemory_backpressure.conf");
+            ClientJobProxy job =
+                    engineClient
+                            .createExecutionContext(filePath, new JobConfig(), SEATUNNEL_CONFIG)
+                            .execute();
+            await().atMost(1, TimeUnit.MINUTES)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertEquals(JobStatus.RUNNING, job.getJobStatus());
+                                JobMetricsSummary metrics =
+                                        engineClient.getJobMetricsSummary(job.getJobId());
+                                Assertions.assertTrue(
+                                        metrics.getSourceReadCount() > metrics.getSinkWriteCount());
+                            });
+
+            CompletableFuture<JobResult> result = job.doWaitForJobComplete();
+            job.cancelJob();
+            Assertions.assertEquals(
+                    JobStatus.CANCELED, result.get(20, TimeUnit.SECONDS).getStatus());
+        }
+    }
+
     private static void runJobFileWithAssertEndStatus(
             String confFile, String name, JobStatus finished)
             throws ExecutionException, InterruptedException {

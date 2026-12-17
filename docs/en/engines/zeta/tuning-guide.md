@@ -305,6 +305,8 @@ seatunnel:
   is rarely the bottleneck compared with connectors themselves — measure before switching.
   With `DISRUPTOR`, Zeta registers the consumer before upstream tasks can publish. Records sent
   before the consumer starts processing stay in the ring buffer and are delivered in order.
+  If you cancel the job while the buffer is full, producers stop waiting for space even if the
+  consumer has yet to start.
 - `task_execution_thread_share_mode` decides whether the tasks of one task group run on one shared
   thread (`ALL`) or on dedicated threads (`OFF`). `OFF` gives each task its own thread and is the
   safest default; `ALL` trades isolation for fewer threads on workers with many small task groups;

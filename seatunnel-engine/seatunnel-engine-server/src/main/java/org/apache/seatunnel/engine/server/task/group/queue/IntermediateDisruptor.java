@@ -98,6 +98,9 @@ public class IntermediateDisruptor extends AbstractIntermediateQueue<Disruptor<R
 
     @Override
     public void close() throws IOException {
-        getIntermediateQueue().shutdown();
+        // Both ends share the Disruptor. Only the consumer that started it can drain the backlog.
+        if (started) {
+            getIntermediateQueue().shutdown();
+        }
     }
 }
