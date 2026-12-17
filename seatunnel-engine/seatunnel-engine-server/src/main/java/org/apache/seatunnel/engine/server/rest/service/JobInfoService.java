@@ -437,13 +437,10 @@ public class JobInfoService extends BaseService {
         JsonArray jsonResponse = new JsonArray();
         List<Map> jobList = JsonUtils.toList(requestHandle(requestBody).toString(), Map.class);
 
-        jobList.forEach(
-                job -> {
-                    handleStopJob(job, getSeaTunnelServer(false), nodeEngine.getNode());
-                    jsonResponse.add(
-                            new JsonObject()
-                                    .add(RestConstant.JOB_ID, (Long) job.get(RestConstant.JOB_ID)));
-                });
+        for (Map<String, Object> job : jobList) {
+            long jobId = stopJobAndGetId(job, getSeaTunnelServer(false), nodeEngine.getNode());
+            jsonResponse.add(new JsonObject().add(RestConstant.JOB_ID, jobId));
+        }
 
         return jsonResponse;
     }

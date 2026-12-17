@@ -1322,19 +1322,21 @@ curl --location 'http://127.0.0.1:8080/submit-job/upload?restoreMode=CHECKPOINT&
 ### Batch Stop Jobs
 
 <details>
-<summary><code>POST</code> <code><b>/stop-jobs</b></code> <code>(Returns jobId if the job is successfully stopped.)</code></summary>
+<summary><code>POST</code> <code><b>/stop-jobs</b></code> <code>(Stops multiple jobs.)</code></summary>
 
 #### Request Body
+
+Each `jobId` can be an integer or a string representing a signed 64-bit integer.
 
 ```json
 [
   {
-    "jobId": 881432421482889220,
+    "jobId": 101,
     "isStopWithSavePoint": false,
     "force": false
   },
   {
-    "jobId": 881432456517910529,
+    "jobId": "2147483648",
     "isStopWithSavePoint": false,
     "force": false
   }
@@ -1343,13 +1345,15 @@ curl --location 'http://127.0.0.1:8080/submit-job/upload?restoreMode=CHECKPOINT&
 
 #### Response
 
+When all stop requests are accepted, the API returns HTTP 200 with numeric job IDs in request order.
+
 ```json
 [
   {
-    "jobId": 881432421482889220
+    "jobId": 101
   },
   {
-    "jobId": 881432456517910529
+    "jobId": 2147483648
   }
 ]
 ```

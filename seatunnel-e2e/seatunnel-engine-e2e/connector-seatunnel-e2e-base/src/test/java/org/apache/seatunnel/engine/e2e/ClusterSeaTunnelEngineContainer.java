@@ -53,9 +53,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static io.restassured.RestAssured.given;
 import static org.apache.seatunnel.e2e.common.util.ContainerUtil.PROJECT_ROOT_PATH;
+import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
-import static org.hamcrest.Matchers.in;
 
 public class ClusterSeaTunnelEngineContainer extends SeaTunnelEngineContainer {
 
@@ -587,131 +588,48 @@ public class ClusterSeaTunnelEngineContainer extends SeaTunnelEngineContainer {
     }
 
     @Test
-    public void testStopJobs() {
-        Arrays.asList(server)
-                .forEach(
-                        container -> {
-                            Tuple3<Integer, String, Long> task = tasks.get(0);
-                            try {
-                                submitJobs(
-                                        "STREAMING",
-                                        container,
-                                        task._1(),
-                                        task._2(),
-                                        false,
-                                        task._3());
-
-                                String parameters =
-                                        "[{\"jobId\":"
-                                                + task._3()
-                                                + ",\"isStopWithSavePoint\":false},{\"jobId\":"
-                                                + (task._3() - 1)
-                                                + ",\"isStopWithSavePoint\":false}]";
-
-                                given().body(parameters)
-                                        .post(
-                                                http
-                                                        + container.getHost()
-                                                        + colon
-                                                        + task._1()
-                                                        + task._2()
-                                                        + RestConstant.REST_URL_STOP_JOBS)
-                                        .then()
-                                        .statusCode(200)
-                                        .body("[0].jobId", equalTo(task._3()))
-                                        .body("[1].jobId", equalTo(task._3() - 1));
-                                String[] jobIds =
-                                        new String[] {
-                                            String.valueOf(task._3() - 1), String.valueOf(task._3())
-                                        };
-
-                                Awaitility.await()
-                                        .atMost(2, TimeUnit.MINUTES)
-                                        .untilAsserted(
-                                                () ->
-                                                        given().get(
-                                                                        http
-                                                                                + container
-                                                                                        .getHost()
-                                                                                + colon
-                                                                                + task._1()
-                                                                                + task._2()
-                                                                                + RestConstant
-                                                                                        .REST_URL_FINISHED_JOBS
-                                                                                + "/CANCELED")
-                                                                .then()
-                                                                .statusCode(200)
-                                                                .body("[0].jobId", in(jobIds))
-                                                                .body("[1].jobId", in(jobIds)));
-
-                            } catch (IOException e) {
-                                throw new RuntimeException(e);
-                            }
-                        });
+    public void testStopJobs() throws IOException {
+        assertBatchStopAcrossIntegerBoundary(tasks.get(0));
     }
 
     @Test
-    public void testStopJobsV2() {
-        Arrays.asList(server)
-                .forEach(
-                        container -> {
-                            Tuple3<Integer, String, Long> task = tasks.get(1);
-                            try {
-                                submitJobs(
-                                        "STREAMING",
-                                        container,
-                                        task._1(),
-                                        task._2(),
-                                        false,
-                                        task._3());
+    public void testStopJobsV2() throws IOException {
+        assertBatchStopAcrossIntegerBoundary(tasks.get(1));
+    }
 
-                                String parameters =
-                                        "[{\"jobId\":"
-                                                + task._3()
-                                                + ",\"isStopWithSavePoint\":false},{\"jobId\":"
-                                                + (task._3() - 1)
-                                                + ",\"isStopWithSavePoint\":false}]";
+    private void assertBatchStopAcrossIntegerBoundary(Tuple3<Integer, String, Long> task)
+            throws IOException {
+        int smallId = Integer.MAX_VALUE;
+        long largeId = smallId + 1L;
+        String baseUrl = http + server.getHost() + colon + task._1() + task._2();
+        // submitJobs creates the given ID and its predecessor. Stop the smaller ID first.
+        submitJobs("STREAMING", server, task._1(), task._2(), false, largeId);
 
-                                given().body(parameters)
-                                        .post(
-                                                http
-                                                        + container.getHost()
-                                                        + colon
-                                                        + task._1()
-                                                        + task._2()
-                                                        + RestConstant.REST_URL_STOP_JOBS)
+        String parameters =
+                "[{\"jobId\":"
+                        + smallId
+                        + ",\"isStopWithSavePoint\":false},{\"jobId\":"
+                        + largeId
+                        + ",\"isStopWithSavePoint\":false}]";
+        given().body(parameters)
+                .post(baseUrl + RestConstant.REST_URL_STOP_JOBS)
+                .then()
+                .statusCode(200)
+                .body("jobId", contains(smallId, largeId));
+
+        String canceledJobsUrl = baseUrl + RestConstant.REST_URL_FINISHED_JOBS + "/CANCELED";
+        Awaitility.await()
+                .atMost(2, TimeUnit.MINUTES)
+                .untilAsserted(
+                        () ->
+                                given().get(canceledJobsUrl)
                                         .then()
                                         .statusCode(200)
-                                        .body("[0].jobId", equalTo(task._3()))
-                                        .body("[1].jobId", equalTo(task._3() - 1));
-
-                                String[] jobIds =
-                                        new String[] {
-                                            String.valueOf(task._3() - 1), String.valueOf(task._3())
-                                        };
-                                Awaitility.await()
-                                        .atMost(2, TimeUnit.MINUTES)
-                                        .untilAsserted(
-                                                () ->
-                                                        given().get(
-                                                                        http
-                                                                                + container
-                                                                                        .getHost()
-                                                                                + colon
-                                                                                + task._1()
-                                                                                + task._2()
-                                                                                + RestConstant
-                                                                                        .REST_URL_FINISHED_JOBS
-                                                                                + "/CANCELED")
-                                                                .then()
-                                                                .statusCode(200)
-                                                                .body("[0].jobId", in(jobIds))
-                                                                .body("[1].jobId", in(jobIds)));
-
-                            } catch (IOException e) {
-                                throw new RuntimeException(e);
-                            }
-                        });
+                                        .body(
+                                                "jobId",
+                                                containsInAnyOrder(
+                                                        String.valueOf(smallId),
+                                                        String.valueOf(largeId))));
     }
 
     @Test
