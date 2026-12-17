@@ -75,7 +75,7 @@ import ChangeLog from '../changelog/connector-file-ftp.md';
 | csv_string_quote_mode                 | enum    | 否    | MINIMAL                                    | 仅在 `file_format` 为 `csv` 时使用。                                             |
 | xml_root_tag                          | string  | 否    | RECORDS                                    | 仅在 `file_format` 为 `xml` 时使用。                                             |
 | xml_row_tag                           | string  | 否    | RECORD                                     | 仅在 `file_format` 为 `xml` 时使用。                                             |
-| xml_use_attr_format                   | boolean | 否    | -                                          | 仅在 `file_format` 为 `xml` 时使用。                                             |
+| xml_use_attr_format | boolean | 条件必填 | - | 仅在 `file_format` 为 `xml` 时使用。写入 `xml` 文件时必填。 |
 | single_file_mode                      | boolean | 否    | false                                      | 每个并行处理只会输出一个文件。当此参数开启时，`batch_size` 将不会生效。输出文件名不会有文件分块后缀。                 |
 | create_empty_file_when_no_data        | boolean | 否    | false                                      | 当上游没有数据同步时，仍然会生成相应的数据文件。                                                  |
 | parquet_avro_write_timestamp_as_int96 | boolean | 否    | false                                      | 仅在 `file_format` 为 `parquet` 时使用。                                         |
@@ -269,7 +269,7 @@ Sink 插件的通用参数，请参考[Sink通用选项](../common-options/sink-
 
 ### xml_use_attr_format [boolean]
 
-指定是否使用标签属性格式来处理数据。 
+指定是否使用标签属性格式来处理数据。写入 `xml` 文件时必填。
 
 ### parquet_avro_write_timestamp_as_int96 [boolean]
 

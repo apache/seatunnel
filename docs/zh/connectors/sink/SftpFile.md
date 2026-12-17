@@ -76,7 +76,7 @@ import ChangeLog from '../changelog/connector-file-sftp.md';
 | csv_string_quote_mode                 | enum    | 否    | MINIMAL                                    | 仅当file_format_type为csv时使用。                                |
 | xml_root_tag                          | string  | 否    | RECORDS                                    | 仅当file_format_type为xml时使用                                 |
 | xml_row_tag                           | string  | 否    | RECORD                                     | 仅当file_format_type为xml时使用                                 |
-| xml_use_attr_format                   | boolean | 否    | -                                          | 仅当file_format_type为xml时使用                                 |
+| xml_use_attr_format | boolean | 条件必填 | - | 仅当file_format_type为xml时使用。写入 `xml` 文件时必填。 |
 | single_file_mode                      | boolean | 否    | false                                      | 每个并行处理只会输出一个文件。启用此参数后，batch_size将不会生效。输出文件名没有文件块后缀。       |
 | create_empty_file_when_no_data        | boolean | 否    | false                                      | 当上游没有数据同步时，仍然会生成相应的数据文件。                                  |
 | parquet_avro_write_timestamp_as_int96 | boolean | 否    | false                                      | 仅当file_format_type为parquet时使用                             |
@@ -248,7 +248,7 @@ Sink插件常用参数，请参考[Sink common Options](../common-options/sink-c
 
 ### xml_use_attr_format [boolean]
 
-指定是否使用标记属性格式处理数据。
+指定是否使用标记属性格式处理数据。写入 `xml` 文件时必填。
 
 ### parquet_avro_write_timestamp_as_int96 [boolean]
 
