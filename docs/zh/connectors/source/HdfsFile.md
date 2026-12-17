@@ -52,7 +52,7 @@ import ChangeLog from '../changelog/connector-file-hadoop.md';
 
 | 名称                         | 类型      | 是否必须 | 默认值                 | 描述                                                                                                                                                                               |
 |----------------------------|---------|------|---------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| path                       | string  | 是    | -                   | 源文件路径。                                                                                                                                                                           |
+| path                       | string  | 视情况而定 | -                | 源文件路径。单表模式下必填；`path` 与 `tables_configs` 互斥，使用 `tables_configs` 时不应配置。                                                                                                                                             |
 | tables_configs             | list    | 否    | -                   | 在一个 Source 块中配置多张 HDFS 源表。每一项都使用与单表 `HdfsFile` Source 相同的参数，并可通过 `schema.table` 设置传递给下游的表名。                                                                 |
 | file_format_type           | string  | 视情况而定 | -                | 单表模式下必填。我们支持以下文件类型：`text` `csv` `parquet` `orc` `json` `excel` `xml` `binary` `markdown` `pdf`。请注意，最终文件名将以文件格式的后缀结束，文本文件的后缀是 `txt`。                                                            |
 | fs.defaultFS               | string  | 是    | -                   | 以 `hdfs://` 开头的 hadoop 集群地址，例如：`hdfs://hadoopcluster`                                                                                                                            |
@@ -81,7 +81,7 @@ import ChangeLog from '../changelog/connector-file-hadoop.md';
 | filename_extension         | string  | 否    | -                   | 过滤文件扩展名，用于过滤具有特定扩展名的文件。示例：`csv` `.txt` `json` `.xml`。                                                                                                                            |
 | compress_codec             | string  | 否    | none                | 文件的压缩编解码器                                                                                                                                                                        |
 | archive_compress_codec     | string  | 否    | none                | 文件使用的归档压缩编解码器。支持：`none` `zip` `tar` `tar.gz` `gz`。 |
-| encoding                   | string  | 否    | UTF-8               |                                                                                                                                                                                  |
+| encoding                   | string  | 否    | UTF-8               | 仅在 `file_format_type` 为 `json`、`text`、`csv` 或 `xml` 时使用。                                                                                                                               |
 | null_format                | string  | 否    | -                   | 当 `file_format_type` 为 `text` 或 `csv` 时使用。指定表示 null 的字段值。 对于配置了 `schema.columns[].defaultValue` 的 CSV，如果字段值匹配 `null_format`，或文件表头缺少该列，则使用配置的默认值。空 CSV 字段仍为 null，除非它与 `null_format` 匹配；未配置默认值的列保持原有行为。 CSV 默认值在创建读取器时转换为列类型。无法转换的默认值会导致作业失败，即使没有字段需要使用该默认值。DATE 和 TIMESTAMP 默认值可以使用与文件数据不同的受支持格式。 例如：`\N` |
 | excel_use_header_line      | boolean | 否    | false               | 使用 Excel 第一行作为表头按名称映射字段。仅在 file_format_type 为 `excel` 时使用。                                                                                                                       |
 | markdown_rag_metadata_enabled | boolean | 否 | false               | 读取 markdown 文件时是否追加面向 RAG 的元数据列。仅在 file_format_type 为 `markdown` 时有效。                                                                                                            |
@@ -278,10 +278,10 @@ POI 引擎允许读取的最大 Excel 文件大小，单位为字节。默认值
 
 | archive_compress_codec | file_format       | archive_compress_suffix |
 |------------------------|-------------------|-------------------------|
-| ZIP                    | txt,json,excel,xml | .zip                    |
-| TAR                    | txt,json,excel,xml | .tar                    |
-| TAR_GZ                 | txt,json,excel,xml | .tar.gz                 |
-| GZ                     | txt,json,excel,xml | .gz                     |
+| ZIP                    | txt,json,csv,excel,xml | .zip                    |
+| TAR                    | txt,json,csv,excel,xml | .tar                    |
+| TAR_GZ                 | txt,json,csv,excel,xml | .tar.gz                 |
+| GZ                     | txt,json,csv,excel,xml | .gz                     |
 | NONE                   | all                | .*                      |
 
 注意：gz 压缩的 excel 文件需要压缩原始文件或指定文件后缀，例如 e2e.xls ->e2e_test.xls.gz
@@ -444,7 +444,7 @@ POI 引擎允许读取的最大 Excel 文件大小，单位为字节。默认值
 
 ### schema [config]
 
-仅在文件格式类型为 text、json、excel、xml 或 csv（或其他无法从元数据中读取 schema 的格式）时需要配置。
+文件格式类型为 `json`、`excel` 或 `xml`（或其他无法从元数据中读取 schema 的格式）时必须配置。`text` 和 `csv` 时可选；不配置时每行文本将作为单个 string 类型的 `content` 字段读取，且不支持 `read_columns`。
 
 上游数据的 schema 信息。更多详情请参考 [Schema 特性](../../introduction/concepts/schema-feature.md)。
 

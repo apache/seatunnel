@@ -635,11 +635,7 @@ LN(A)
 
 ```LOG(baseNumeric, numeric) -> DOUBLE```
 
-Calculates the logarithm with specified base. Argument and base must be positive numeric values. Base cannot be equal to 1.
-
-The default base is e (natural logarithm), in the PostgreSQL mode the default base is base 10. In MSSQLServer mode the optional base is specified after the argument.
-
-Single-argument variant of LOG function is deprecated, use LN or LOG10 instead.
+Calculates the logarithm with the specified base. Both arguments must be positive numeric values and the base cannot be 1. `LOG` requires exactly two arguments; use `LN` for the natural logarithm and `LOG10` for base 10.
 
 Example:
 
@@ -699,7 +695,7 @@ POWER(A, B)
 
 ```RAND | RANDOM([ int ]) -> DOUBLE```
 
-Calling the function without parameter returns the next a pseudo random number. Calling it with an parameter seeds the session's random number generator. This method returns a double between 0 (including) and 1 (excluding).
+Returns a pseudo random double between 0 (including) and 1 (excluding). Each call uses a new generator; when an argument is provided it is used as the seed for that call, so the result is deterministic for the same seed.
 
 Example:
 
@@ -1342,6 +1338,17 @@ Example:
 NULLIF(A, B)
 
 
+### IF
+```IF(condition, trueValue, falseValue) -> type(of values)```
+
+Returns `trueValue` if the condition is true, otherwise `falseValue`. A null condition is treated as false, so a null condition returns `falseValue`. A non-boolean condition is an error. Only the selected branch is evaluated.
+
+The two value branches may have different types: the result type is their common type. When one branch is a string, the result is a string and the other branch value is converted following CAST semantics; otherwise the wider numeric type is used. A `NULL` branch keeps the other branch's type.
+
+Example:
+
+IF(A > 1, 'A', 'B')
+
 ### MULTI_IF
 ```MULTI_IF(condition1, value1, condition2, value2,... conditionN, valueN, bValue) -> type(of values)```
 
@@ -1429,7 +1436,7 @@ select ARRAY(1,2,3) as arrays
 select ARRAY('c_1',2,3.12) as arrays
 select ARRAY(column1,column2,column3) as arrays
 
-notes: Currently only string, double, long, int types are supported
+notes: Element types are unified following the numeric/string promotion rules, so string, tinyint, smallint, int, bigint, float and double elements are supported. See the [Collection expressions](sql.md) section for details.
 
 ### MAP
 
