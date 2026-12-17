@@ -79,8 +79,8 @@ import ChangeLog from '../changelog/connector-file-oss-jindo.md';
 | excel_use_header_line | boolean | 否 | false | 使用 Excel 第一行作为表头按列名映射字段，仅在 file_format_type 为 excel 时使用。 |
 | excel_engine              | string  | 否  | POI                         | 仅在 `file_format` 为 excel 时使用。支持的引擎包括 `POI` 和 `EasyExcel`。                                                                                                                                            |
 | poi_excel_max_file_size   | long    | 否  | 52428800                    | 仅在 `file_format` 为 excel 且 `excel_engine` 为 POI 时使用。POI 引擎允许读取的最大 Excel 文件大小（默认 50 MB）。                                                                                                                                            |
-| xml_row_tag               | string  | 否  | -                           | XML 行标签                                                                       |
-| xml_use_attr_format       | boolean | 否  | -                           | 是否使用 XML 属性格式                                                                 |
+| xml_row_tag               | string  | 条件必填 | -                        | XML 行标签。读取 `xml` 文件时必填。                                    |
+| xml_use_attr_format       | boolean | 条件必填 | -                        | 是否使用 XML 属性格式。读取 `xml` 文件时必填。                                    |
 | csv_use_header_line       | boolean | 否  | false                       | 是否使用 CSV 标题行                                                                  |
 | file_filter_pattern       | string  | 否  | -                           | 文件过滤模式                                                                        |
 | filename_extension        | string  | 否  | -                           | 使用指定的文件扩展名筛选文件，例如 `csv`、`.txt`、`json` 或 `.xml`。 |
