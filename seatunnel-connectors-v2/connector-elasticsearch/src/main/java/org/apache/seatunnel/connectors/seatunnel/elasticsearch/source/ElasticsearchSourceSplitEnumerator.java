@@ -59,6 +59,7 @@ public class ElasticsearchSourceSplitEnumerator
     private Map<Integer, List<ElasticsearchSourceSplit>> pendingSplit;
 
     private final Set<String> restoredSplitKeys = new HashSet<>();
+    private final Map<String, Integer> restoredSplitCounts = new HashMap<>();
 
     private final List<ElasticsearchConfig> elasticsearchConfigs;
 
@@ -86,11 +87,40 @@ public class ElasticsearchSourceSplitEnumerator
             sourceState
                     .getPendingSplit()
                     .forEach(
-                            (reader, splits) ->
-                                    this.pendingSplit.put(reader, new ArrayList<>(splits)));
+                            (reader, splits) -> {
+                                int targetReader = resolveTargetReader(reader);
+                                this.pendingSplit
+                                        .computeIfAbsent(targetReader, r -> new ArrayList<>())
+                                        .addAll(splits);
+                            });
             this.restoredSplitKeys.addAll(sourceState.getRestoredSplitKeys());
+            this.restoredSplitCounts.putAll(sourceState.getRestoredSplitCounts());
+            for (String key : this.restoredSplitKeys) {
+                this.restoredSplitCounts.putIfAbsent(key, 1);
+            }
+            if (this.shouldEnumerate) {
+                Map<String, Integer> pendingKeyCounts = new HashMap<>();
+                this.pendingSplit.values().stream()
+                        .flatMap(Collection::stream)
+                        .forEach(
+                                split -> {
+                                    String key = splitKey(split);
+                                    this.restoredSplitKeys.add(key);
+                                    pendingKeyCounts.merge(key, 1, Integer::sum);
+                                });
+                pendingKeyCounts.forEach(
+                        (key, count) -> this.restoredSplitCounts.merge(key, count, Math::max));
+            }
         }
         this.elasticsearchConfigs = elasticsearchConfigs;
+    }
+
+    private int resolveTargetReader(int reader) {
+        int parallelism = context.currentParallelism();
+        if (parallelism > 0 && (reader < 0 || reader >= parallelism)) {
+            return Math.floorMod(reader, parallelism);
+        }
+        return reader;
     }
 
     @Override
@@ -111,6 +141,7 @@ public class ElasticsearchSourceSplitEnumerator
                 addPendingSplit(newSplits);
                 shouldEnumerate = false;
                 restoredSplitKeys.clear();
+                restoredSplitCounts.clear();
             }
             assignSplit(readers);
         }
@@ -129,7 +160,7 @@ public class ElasticsearchSourceSplitEnumerator
                     splits.stream()
                             .filter(
                                     split ->
-                                            !isRestoredSplit(split)
+                                            !consumeRestoredSplit(split)
                                                     && existingKeys.add(splitKey(split)))
                             .sorted(
                                     Comparator.comparing(
@@ -145,19 +176,27 @@ public class ElasticsearchSourceSplitEnumerator
         }
     }
 
-    private void addPendingSplit(Collection<ElasticsearchSourceSplit> splits, int ownerReader) {
+    private Map<String, Integer> addPendingSplit(
+            Collection<ElasticsearchSourceSplit> splits, int ownerReader) {
         synchronized (stateLock) {
+            int targetReader = resolveTargetReader(ownerReader);
             List<ElasticsearchSourceSplit> ownerSplits =
-                    pendingSplit.computeIfAbsent(ownerReader, r -> new ArrayList<>());
-            Set<String> existingKeys =
-                    ownerSplits.stream()
-                            .map(ElasticsearchSourceSplitEnumerator::splitKey)
-                            .collect(Collectors.toSet());
+                    pendingSplit.computeIfAbsent(targetReader, r -> new ArrayList<>());
+            Map<String, Integer> existingCounts = new HashMap<>();
+            for (ElasticsearchSourceSplit existing : ownerSplits) {
+                existingCounts.merge(splitKey(existing), 1, Integer::sum);
+            }
+            Map<String, Integer> seenInBatch = new HashMap<>();
+            Map<String, Integer> addedCounts = new HashMap<>();
             for (ElasticsearchSourceSplit split : splits) {
-                if (existingKeys.add(splitKey(split))) {
+                String key = splitKey(split);
+                int seen = seenInBatch.merge(key, 1, Integer::sum);
+                if (seen > existingCounts.getOrDefault(key, 0)) {
                     ownerSplits.add(split);
+                    addedCounts.merge(key, 1, Integer::sum);
                 }
             }
+            return addedCounts;
         }
     }
 
@@ -168,15 +207,29 @@ public class ElasticsearchSourceSplitEnumerator
                 .collect(Collectors.toSet());
     }
 
-    private boolean isRestoredSplit(ElasticsearchSourceSplit split) {
-        if (restoredSplitKeys.contains(splitKey(split))) {
+    private boolean consumeRestoredSplit(ElasticsearchSourceSplit split) {
+        if (decrementRestoredCount(splitKey(split))) {
             return true;
         }
         // Preserve compatibility when restoring older checkpoints whose splits lacked
         // configIndexKey.
         if (split.getConfigIndexKey() != null && split.getElasticsearchConfig() != null) {
-            return restoredSplitKeys.contains(
+            return decrementRestoredCount(
                     legacySplitKey(split.splitId(), split.getElasticsearchConfig()));
+        }
+        return false;
+    }
+
+    private boolean decrementRestoredCount(String key) {
+        Integer count = restoredSplitCounts.get(key);
+        if (count != null && count > 0) {
+            if (count == 1) {
+                restoredSplitCounts.remove(key);
+                restoredSplitKeys.remove(key);
+            } else {
+                restoredSplitCounts.put(key, count - 1);
+            }
+            return true;
         }
         return false;
     }
@@ -381,16 +434,21 @@ public class ElasticsearchSourceSplitEnumerator
     public void addSplitsBack(List<ElasticsearchSourceSplit> splits, int subtaskId) {
         if (!splits.isEmpty()) {
             synchronized (stateLock) {
+                int targetReader = resolveTargetReader(subtaskId);
+                Map<String, Integer> addedCounts = addPendingSplit(splits, targetReader);
                 if (shouldEnumerate) {
-                    splits.forEach(split -> restoredSplitKeys.add(splitKey(split)));
+                    addedCounts.forEach(
+                            (key, count) -> {
+                                restoredSplitKeys.add(key);
+                                restoredSplitCounts.merge(key, count, Integer::sum);
+                            });
                 }
-                addPendingSplit(splits, subtaskId);
-                if (context.registeredReaders().contains(subtaskId)) {
-                    assignSplit(Collections.singletonList(subtaskId));
+                if (context.registeredReaders().contains(targetReader)) {
+                    assignSplit(Collections.singletonList(targetReader));
                 } else {
                     log.warn(
                             "Reader {} is not registered. Pending splits {} are not assigned.",
-                            subtaskId,
+                            targetReader,
                             splits);
                 }
             }
@@ -424,7 +482,8 @@ public class ElasticsearchSourceSplitEnumerator
     @Override
     public ElasticsearchSourceState snapshotState(long checkpointId) throws Exception {
         synchronized (stateLock) {
-            return new ElasticsearchSourceState(shouldEnumerate, pendingSplit, restoredSplitKeys);
+            return new ElasticsearchSourceState(
+                    shouldEnumerate, pendingSplit, restoredSplitKeys, restoredSplitCounts);
         }
     }
 

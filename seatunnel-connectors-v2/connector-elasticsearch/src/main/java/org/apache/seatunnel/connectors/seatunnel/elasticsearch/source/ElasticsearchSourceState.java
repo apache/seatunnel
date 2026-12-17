@@ -35,23 +35,45 @@ public class ElasticsearchSourceState implements Serializable {
     private boolean shouldEnumerate;
     private Map<Integer, List<ElasticsearchSourceSplit>> pendingSplit;
     private Set<String> restoredSplitKeys;
+    private Map<String, Integer> restoredSplitCounts;
 
     public ElasticsearchSourceState(
             boolean shouldEnumerate, Map<Integer, List<ElasticsearchSourceSplit>> pendingSplit) {
-        this(shouldEnumerate, pendingSplit, Collections.emptySet());
+        this(shouldEnumerate, pendingSplit, Collections.emptySet(), Collections.emptyMap());
     }
 
     public ElasticsearchSourceState(
             boolean shouldEnumerate,
             Map<Integer, List<ElasticsearchSourceSplit>> pendingSplit,
             Collection<String> restoredSplitKeys) {
+        this(shouldEnumerate, pendingSplit, restoredSplitKeys, Collections.emptyMap());
+    }
+
+    public ElasticsearchSourceState(
+            boolean shouldEnumerate,
+            Map<Integer, List<ElasticsearchSourceSplit>> pendingSplit,
+            Collection<String> restoredSplitKeys,
+            Map<String, Integer> restoredSplitCounts) {
         this.shouldEnumerate = shouldEnumerate;
         this.pendingSplit = copyPendingSplits(pendingSplit);
         this.restoredSplitKeys = copyRestoredSplitKeys(restoredSplitKeys);
+        this.restoredSplitCounts = copyRestoredSplitCounts(restoredSplitCounts);
     }
 
     public Set<String> getRestoredSplitKeys() {
         return restoredSplitKeys == null ? Collections.emptySet() : restoredSplitKeys;
+    }
+
+    public Map<String, Integer> getRestoredSplitCounts() {
+        return restoredSplitCounts == null ? Collections.emptyMap() : restoredSplitCounts;
+    }
+
+    private static Map<String, Integer> copyRestoredSplitCounts(
+            Map<String, Integer> restoredSplitCounts) {
+        if (restoredSplitCounts == null || restoredSplitCounts.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        return Collections.unmodifiableMap(new HashMap<>(restoredSplitCounts));
     }
 
     private static Set<String> copyRestoredSplitKeys(Collection<String> restoredSplitKeys) {

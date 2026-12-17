@@ -799,6 +799,113 @@ class EasysearchSourceSplitEnumeratorTest {
         Assertions.assertTrue(enumerator.snapshotState(1L).getPendingSplit().isEmpty());
     }
 
+    @Test
+    void restoreShouldRemapOutOfRangePendingSplitsOnScaleDown() throws Exception {
+        for (boolean shouldEnumerate : Arrays.asList(false, true)) {
+            Map<Integer, List<EasysearchSourceSplit>> pending = new HashMap<>();
+            pending.put(0, Collections.singletonList(newIndexSplit("idx-a")));
+            pending.put(1, Collections.singletonList(newIndexSplit("idx-b")));
+            EasysearchSourceState savedState =
+                    new EasysearchSourceState(shouldEnumerate, pending, 2);
+
+            DefaultSerializer<EasysearchSourceState> serializer = new DefaultSerializer<>();
+            EasysearchSourceState restoredState =
+                    serializer.deserialize(serializer.serialize(savedState));
+
+            TestingEnumeratorContext scaledContext =
+                    new TestingEnumeratorContext(1, new HashSet<>());
+            try (EasysearchSourceSplitEnumerator enumerator =
+                    openEnumerator(scaledContext, restoredState, "idx-a", "idx-b")) {
+                scaledContext.registeredReaders().add(0);
+                enumerator.registerReader(0);
+                enumerator.run();
+
+                List<String> deliveredIndices =
+                        scaledContext.getAssignedSplits(0).stream()
+                                .map(split -> split.getSourceIndexInfo().getIndex())
+                                .collect(Collectors.toList());
+                Assertions.assertEquals(Arrays.asList("idx-a", "idx-b"), deliveredIndices);
+                Assertions.assertEquals(
+                        Collections.singletonList(0), scaledContext.getCompletedReaders());
+                Assertions.assertTrue(enumerator.snapshotState(1L).getPendingSplit().isEmpty());
+            }
+        }
+    }
+
+    @Test
+    void restoreLegacyPendingWithShouldEnumerateTrueShouldNotDuplicateAfterRegistration()
+            throws Exception {
+        Map<Integer, List<EasysearchSourceSplit>> legacyPending = new HashMap<>();
+        legacyPending.put(0, Collections.singletonList(newIndexSplit("idx-a")));
+        legacyPending.put(1, Collections.singletonList(newIndexSplit("idx-b")));
+        EasysearchSourceState legacyState = new EasysearchSourceState(true, legacyPending, 2);
+        Field restoredSplitKeysField =
+                EasysearchSourceState.class.getDeclaredField("restoredSplitKeys");
+        restoredSplitKeysField.setAccessible(true);
+        restoredSplitKeysField.set(legacyState, null);
+
+        DefaultSerializer<EasysearchSourceState> serializer = new DefaultSerializer<>();
+        EasysearchSourceState restoredState =
+                serializer.deserialize(serializer.serialize(legacyState));
+        Assertions.assertTrue(restoredState.getRestoredSplitKeys().isEmpty());
+
+        TestingEnumeratorContext context = new TestingEnumeratorContext(2, new HashSet<>());
+        try (EasysearchSourceSplitEnumerator enumerator =
+                openEnumerator(context, restoredState, "idx-a", "idx-b")) {
+            context.registeredReaders().add(0);
+            enumerator.registerReader(0);
+            context.registeredReaders().add(1);
+            enumerator.registerReader(1);
+
+            Assertions.assertTrue(enumerator.snapshotState(1L).getPendingSplit().isEmpty());
+
+            enumerator.run();
+
+            Assertions.assertEquals(
+                    Collections.singletonList("idx-a"),
+                    context.getAssignedSplits(0).stream()
+                            .map(split -> split.getSourceIndexInfo().getIndex())
+                            .collect(Collectors.toList()));
+            Assertions.assertEquals(
+                    Collections.singletonList("idx-b"),
+                    context.getAssignedSplits(1).stream()
+                            .map(split -> split.getSourceIndexInfo().getIndex())
+                            .collect(Collectors.toList()));
+            Assertions.assertTrue(enumerator.snapshotState(2L).getPendingSplit().isEmpty());
+        }
+    }
+
+    @Test
+    void addSplitsBackShouldPreserveMultiplicityWithinBatchAndRemainIdempotentOnRetry()
+            throws Exception {
+        EasysearchSourceState state = new EasysearchSourceState(false, Collections.emptyMap(), 2);
+        TestingEnumeratorContext context = new TestingEnumeratorContext(1, new HashSet<>());
+        EasysearchSourceSplitEnumerator enumerator =
+                new EasysearchSourceSplitEnumerator(
+                        context, state, null, Collections.singletonList("field"));
+
+        List<EasysearchSourceSplit> batch =
+                Arrays.asList(newIndexSplit("idx-a"), newIndexSplit("idx-a"));
+        enumerator.addSplitsBack(batch, 0);
+        // Repeated retry before reader registration must remain idempotent.
+        enumerator.addSplitsBack(batch, 0);
+
+        Assertions.assertEquals(2, enumerator.currentUnassignedSplitSize());
+        context.registeredReaders().add(0);
+        enumerator.registerReader(0);
+        enumerator.run();
+
+        Assertions.assertEquals(2, context.getAssignedSplits(0).size());
+        Assertions.assertTrue(enumerator.snapshotState(1L).getPendingSplit().isEmpty());
+    }
+
+    private static EasysearchSourceSplit newIndexSplit(String indexName) {
+        return new EasysearchSourceSplit(
+                String.valueOf(indexName.hashCode()),
+                new SourceIndexInfo(
+                        indexName, Collections.emptyList(), Collections.emptyMap(), "1m", 10));
+    }
+
     private static void awaitThreadBlocked(Thread thread) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (thread.getState() != Thread.State.BLOCKED) {

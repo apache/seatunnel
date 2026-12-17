@@ -765,6 +765,192 @@ public class ElasticsearchSourceSplitEnumeratorTest {
         return (List<Object>) terms.get("tag");
     }
 
+    @Test
+    public void restoreShouldRemapOutOfRangePendingSplitsOnScaleDown() throws Exception {
+        for (boolean shouldEnumerate : Arrays.asList(false, true)) {
+            ElasticsearchConfig cfgA = createScrollConfig("idx-*");
+            cfgA.setIndex("idx-a");
+            ElasticsearchConfig cfgB = createScrollConfig("idx-*");
+            cfgB.setIndex("idx-b");
+
+            Map<Integer, List<ElasticsearchSourceSplit>> pending = new HashMap<>();
+            pending.put(
+                    0,
+                    Collections.singletonList(
+                            new ElasticsearchSourceSplit("idx-a", cfgA, "0:idx-*")));
+            pending.put(
+                    1,
+                    Collections.singletonList(
+                            new ElasticsearchSourceSplit("idx-b", cfgB, "0:idx-*")));
+            ElasticsearchSourceState savedState =
+                    new ElasticsearchSourceState(shouldEnumerate, pending);
+
+            DefaultSerializer<ElasticsearchSourceState> serializer = new DefaultSerializer<>();
+            ElasticsearchSourceState restoredState =
+                    serializer.deserialize(serializer.serialize(savedState));
+
+            IndexDocsCount docA = new IndexDocsCount();
+            docA.setIndex("idx-a");
+            docA.setDocsCount(10L);
+            IndexDocsCount docB = new IndexDocsCount();
+            docB.setIndex("idx-b");
+            docB.setDocsCount(20L);
+            EsRestClient client = Mockito.mock(EsRestClient.class);
+            Mockito.when(client.getIndexDocsCount("idx-*")).thenReturn(Arrays.asList(docA, docB));
+
+            TestingContext scaledContext = new TestingContext(1);
+            scaledContext.readers.clear();
+            try (ElasticsearchSourceSplitEnumerator enumerator =
+                    openEnumerator(
+                            scaledContext,
+                            restoredState,
+                            Collections.singletonList(createScrollConfig("idx-*")),
+                            client)) {
+                scaledContext.readers.add(0);
+                enumerator.registerReader(0);
+                enumerator.run();
+
+                Assertions.assertEquals(
+                        Arrays.asList("idx-a", "idx-b"),
+                        toSplitIds(scaledContext.getAssignedSplits(0)));
+                Assertions.assertEquals(
+                        Collections.singletonList(0), scaledContext.completedReaders);
+                Assertions.assertTrue(enumerator.snapshotState(1L).getPendingSplit().isEmpty());
+            }
+        }
+    }
+
+    @Test
+    public void restoreLegacyPendingWithShouldEnumerateTrueShouldNotDuplicateAfterRegistration()
+            throws Exception {
+        ElasticsearchConfig cfgA = createScrollConfig("idx-*");
+        cfgA.setIndex("idx-a");
+        ElasticsearchConfig cfgB = createScrollConfig("idx-*");
+        cfgB.setIndex("idx-b");
+
+        Map<Integer, List<ElasticsearchSourceSplit>> legacyPending = new HashMap<>();
+        legacyPending.put(
+                0, Collections.singletonList(new ElasticsearchSourceSplit("idx-a", cfgA)));
+        legacyPending.put(
+                1, Collections.singletonList(new ElasticsearchSourceSplit("idx-b", cfgB)));
+        ElasticsearchSourceState legacyState = new ElasticsearchSourceState(true, legacyPending);
+        Field restoredSplitKeysField =
+                ElasticsearchSourceState.class.getDeclaredField("restoredSplitKeys");
+        restoredSplitKeysField.setAccessible(true);
+        restoredSplitKeysField.set(legacyState, null);
+        Field restoredSplitCountsField =
+                ElasticsearchSourceState.class.getDeclaredField("restoredSplitCounts");
+        restoredSplitCountsField.setAccessible(true);
+        restoredSplitCountsField.set(legacyState, null);
+
+        DefaultSerializer<ElasticsearchSourceState> serializer = new DefaultSerializer<>();
+        ElasticsearchSourceState restoredState =
+                serializer.deserialize(serializer.serialize(legacyState));
+        Assertions.assertTrue(restoredState.getRestoredSplitKeys().isEmpty());
+
+        IndexDocsCount docA = new IndexDocsCount();
+        docA.setIndex("idx-a");
+        docA.setDocsCount(10L);
+        IndexDocsCount docB = new IndexDocsCount();
+        docB.setIndex("idx-b");
+        docB.setDocsCount(20L);
+        EsRestClient client = Mockito.mock(EsRestClient.class);
+        Mockito.when(client.getIndexDocsCount("idx-*")).thenReturn(Arrays.asList(docA, docB));
+
+        TestingContext context = new TestingContext(2);
+        context.readers.clear();
+        try (ElasticsearchSourceSplitEnumerator enumerator =
+                openEnumerator(
+                        context,
+                        restoredState,
+                        Collections.singletonList(createScrollConfig("idx-*")),
+                        client)) {
+            context.readers.add(0);
+            enumerator.registerReader(0);
+            context.readers.add(1);
+            enumerator.registerReader(1);
+
+            Assertions.assertTrue(enumerator.snapshotState(1L).getPendingSplit().isEmpty());
+
+            enumerator.run();
+
+            Assertions.assertEquals(
+                    Collections.singletonList("idx-a"), toSplitIds(context.getAssignedSplits(0)));
+            Assertions.assertEquals(
+                    Collections.singletonList("idx-b"), toSplitIds(context.getAssignedSplits(1)));
+            Assertions.assertTrue(enumerator.snapshotState(2L).getPendingSplit().isEmpty());
+        }
+    }
+
+    @Test
+    public void addSplitsBackShouldPreserveDuplicateLegacyIndexListQueriesAndStayIdempotent()
+            throws Exception {
+        ElasticsearchConfig cfgWildcard = createScrollConfig("idx-*");
+        ElasticsearchConfig cfgExact = createScrollConfig("idx-a");
+        List<ElasticsearchConfig> indexListConfigs = Arrays.asList(cfgWildcard, cfgExact);
+
+        IndexDocsCount docA = new IndexDocsCount();
+        docA.setIndex("idx-a");
+        docA.setDocsCount(10L);
+        EsRestClient client = Mockito.mock(EsRestClient.class);
+        Mockito.when(client.getIndexDocsCount("idx-*")).thenReturn(Collections.singletonList(docA));
+        Mockito.when(client.getIndexDocsCount("idx-a")).thenReturn(Collections.singletonList(docA));
+
+        ElasticsearchConfig legacyCfgA = cfgWildcard.clone();
+        legacyCfgA.setIndex("idx-a");
+        ElasticsearchConfig legacyCfgB = cfgExact.clone();
+        legacyCfgB.setIndex("idx-a");
+        DefaultSerializer<ElasticsearchSourceSplit> splitSerializer = new DefaultSerializer<>();
+        ElasticsearchSourceSplit legacyA =
+                splitSerializer.deserialize(
+                        splitSerializer.serialize(
+                                new ElasticsearchSourceSplit("idx-a", legacyCfgA)));
+        ElasticsearchSourceSplit legacyB =
+                splitSerializer.deserialize(
+                        splitSerializer.serialize(
+                                new ElasticsearchSourceSplit("idx-a", legacyCfgB)));
+
+        for (int retriesBeforeRegister : Arrays.asList(1, 2)) {
+            ElasticsearchSourceState state =
+                    new ElasticsearchSourceState(false, Collections.emptyMap());
+            TestingContext context = new TestingContext(1);
+            context.readers.clear();
+            try (ElasticsearchSourceSplitEnumerator enumerator =
+                    openEnumerator(context, state, indexListConfigs, client)) {
+                for (int i = 0; i < retriesBeforeRegister; i++) {
+                    enumerator.addSplitsBack(Arrays.asList(legacyA, legacyB), 0);
+                }
+                Assertions.assertEquals(2, enumerator.currentUnassignedSplitSize());
+                context.readers.add(0);
+                enumerator.registerReader(0);
+                enumerator.run();
+
+                Assertions.assertEquals(
+                        Arrays.asList("idx-a", "idx-a"), toSplitIds(context.getAssignedSplits(0)));
+                Assertions.assertTrue(enumerator.snapshotState(1L).getPendingSplit().isEmpty());
+            }
+        }
+
+        // Also when shouldEnumerate=true with one legacy split already restored, discovery only
+        // consumes one matching occurrence and still delivers the second config entry.
+        ElasticsearchSourceState discoveryState =
+                new ElasticsearchSourceState(true, Collections.emptyMap());
+        TestingContext discoveryContext = new TestingContext(1);
+        discoveryContext.readers.clear();
+        try (ElasticsearchSourceSplitEnumerator enumerator =
+                openEnumerator(discoveryContext, discoveryState, indexListConfigs, client)) {
+            enumerator.addSplitsBack(Collections.singletonList(legacyA), 0);
+            discoveryContext.readers.add(0);
+            enumerator.registerReader(0);
+            enumerator.run();
+
+            Assertions.assertEquals(
+                    Arrays.asList("idx-a", "idx-a"),
+                    toSplitIds(discoveryContext.getAssignedSplits(0)));
+            Assertions.assertTrue(enumerator.snapshotState(2L).getPendingSplit().isEmpty());
+        }
+    }
+
     private static void awaitThreadBlocked(Thread thread) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (thread.getState() != Thread.State.BLOCKED) {

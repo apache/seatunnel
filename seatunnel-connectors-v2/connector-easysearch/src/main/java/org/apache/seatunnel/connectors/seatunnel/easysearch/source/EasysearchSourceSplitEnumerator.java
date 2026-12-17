@@ -77,12 +77,30 @@ public class EasysearchSourceSplitEnumerator
             sourceState
                     .getPendingSplit()
                     .forEach(
-                            (reader, splits) ->
-                                    this.pendingSplit.put(reader, new ArrayList<>(splits)));
+                            (reader, splits) -> {
+                                int targetReader = resolveTargetReader(reader);
+                                this.pendingSplit
+                                        .computeIfAbsent(targetReader, r -> new ArrayList<>())
+                                        .addAll(splits);
+                            });
             this.restoredSplitKeys.addAll(sourceState.getRestoredSplitKeys());
+            if (this.shouldEnumerate) {
+                this.pendingSplit.values().stream()
+                        .flatMap(Collection::stream)
+                        .map(EasysearchSourceSplitEnumerator::splitKey)
+                        .forEach(this.restoredSplitKeys::add);
+            }
             this.assignCount.set(sourceState.getAssignCount());
         }
         this.source = source;
+    }
+
+    private int resolveTargetReader(int reader) {
+        int parallelism = context.currentParallelism();
+        if (parallelism > 0 && (reader < 0 || reader >= parallelism)) {
+            return Math.floorMod(reader, parallelism);
+        }
+        return reader;
     }
 
     private static int getSplitOwner(int assignCount, int numReaders) {
@@ -144,14 +162,18 @@ public class EasysearchSourceSplitEnumerator
 
     private void addPendingSplit(Collection<EasysearchSourceSplit> splits, int ownerReader) {
         synchronized (stateLock) {
+            int targetReader = resolveTargetReader(ownerReader);
             List<EasysearchSourceSplit> ownerSplits =
-                    pendingSplit.computeIfAbsent(ownerReader, r -> new ArrayList<>());
-            Set<String> existingKeys =
-                    ownerSplits.stream()
-                            .map(EasysearchSourceSplitEnumerator::splitKey)
-                            .collect(Collectors.toSet());
+                    pendingSplit.computeIfAbsent(targetReader, r -> new ArrayList<>());
+            Map<String, Integer> existingCounts = new HashMap<>();
+            for (EasysearchSourceSplit existing : ownerSplits) {
+                existingCounts.merge(splitKey(existing), 1, Integer::sum);
+            }
+            Map<String, Integer> seenInBatch = new HashMap<>();
             for (EasysearchSourceSplit split : splits) {
-                if (existingKeys.add(splitKey(split))) {
+                String key = splitKey(split);
+                int seen = seenInBatch.merge(key, 1, Integer::sum);
+                if (seen > existingCounts.getOrDefault(key, 0)) {
                     ownerSplits.add(split);
                 }
             }
@@ -235,16 +257,17 @@ public class EasysearchSourceSplitEnumerator
     public void addSplitsBack(List<EasysearchSourceSplit> splits, int subtaskId) {
         if (!splits.isEmpty()) {
             synchronized (stateLock) {
+                int targetReader = resolveTargetReader(subtaskId);
                 if (shouldEnumerate) {
                     splits.forEach(split -> restoredSplitKeys.add(splitKey(split)));
                 }
-                addPendingSplit(splits, subtaskId);
-                if (context.registeredReaders().contains(subtaskId)) {
-                    assignSplit(Collections.singletonList(subtaskId));
+                addPendingSplit(splits, targetReader);
+                if (context.registeredReaders().contains(targetReader)) {
+                    assignSplit(Collections.singletonList(targetReader));
                 } else {
                     log.warn(
                             "Reader {} is not registered. Pending splits {} are not assigned.",
-                            subtaskId,
+                            targetReader,
                             splits);
                 }
             }
