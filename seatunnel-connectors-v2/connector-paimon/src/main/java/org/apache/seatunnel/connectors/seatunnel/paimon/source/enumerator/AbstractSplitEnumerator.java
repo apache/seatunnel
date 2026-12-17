@@ -40,6 +40,7 @@ import javax.annotation.Nullable;
 
 import java.io.IOException;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -212,19 +213,16 @@ public abstract class AbstractSplitEnumerator
                 pendingReaderIterator.remove();
                 continue;
             }
-            LinkedList<PaimonSourceSplit> assignedTaskSplits = new LinkedList<>();
-            for (PaimonSourceSplit fileSourceSplit : pendingSplits) {
-                final int splitOwner =
-                        getSplitOwner(fileSourceSplit.splitId(), context.currentParallelism());
-                if (splitOwner == pendingReader) {
-                    assignedTaskSplits.add(fileSourceSplit);
+            int parallelism = context.currentParallelism();
+            Iterator<PaimonSourceSplit> splits = pendingSplits.iterator();
+            while (splits.hasNext()) {
+                PaimonSourceSplit split = splits.next();
+                if (getSplitOwner(split.splitId(), parallelism) == pendingReader) {
+                    // A context can deliver part of a list before throwing. Track each success.
+                    log.debug("Assign split {} to reader {}", split.splitId(), pendingReader);
+                    context.assignSplit(pendingReader, Collections.singletonList(split));
+                    splits.remove();
                 }
-            }
-
-            if (!assignedTaskSplits.isEmpty()) {
-                log.info("Assign splits {} to reader {}", assignedTaskSplits, pendingReader);
-                context.assignSplit(pendingReader, assignedTaskSplits);
-                assignedTaskSplits.forEach(pendingSplits::remove);
             }
         }
     }

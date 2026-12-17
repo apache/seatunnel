@@ -196,6 +196,54 @@ class PaimonSplitAssignmentTest {
         }
     }
 
+    @Test
+    void retryOnlyFailedSplitAfterPartialDeliveryToOneReader() throws Exception {
+        PaimonSourceSplit first = new PaimonSourceSplit("A", "db.t", mock(Split.class));
+        PaimonSourceSplit second = new PaimonSourceSplit("B", "db.t", mock(Split.class));
+        SourceSplitEnumerator.Context<PaimonSourceSplit> context =
+                mock(SourceSplitEnumerator.Context.class);
+        when(context.currentParallelism()).thenReturn(1);
+        when(context.registeredReaders()).thenReturn(Collections.singleton(0));
+        IllegalStateException failure = new IllegalStateException("Failed to deliver B");
+        AtomicBoolean failOnce = new AtomicBoolean(true);
+        List<PaimonSourceSplit> delivered = new ArrayList<>();
+        doAnswer(
+                        invocation -> {
+                            List<PaimonSourceSplit> splits = invocation.getArgument(1);
+                            // Flink forwards the splits in a single assignment one at a time.
+                            for (PaimonSourceSplit split : splits) {
+                                if (split == second && failOnce.getAndSet(false)) {
+                                    throw failure;
+                                }
+                                delivered.add(split);
+                            }
+                            return null;
+                        })
+                .when(context)
+                .assignSplit(anyInt(), anyList());
+
+        try (PaimonBatchSourceSplitEnumerator enumerator =
+                new PaimonBatchSourceSplitEnumerator(
+                        context,
+                        new LinkedList<>(Arrays.asList(first, second)),
+                        null,
+                        Collections.emptyMap(),
+                        2)) {
+            enumerator.registerReader(0);
+            assertSame(failure, assertThrows(IllegalStateException.class, enumerator::run));
+            verify(context, never()).signalNoMoreSplits(anyInt());
+            assertEquals(Collections.singletonList(first), delivered);
+            assertEquals(
+                    Collections.singletonList(second),
+                    new ArrayList<>(enumerator.snapshotState(1L).getAssignedSplits()));
+
+            enumerator.run();
+            assertEquals(Arrays.asList(first, second), delivered);
+            assertEquals(0, enumerator.currentUnassignedSplitSize());
+            verify(context).signalNoMoreSplits(0);
+        }
+    }
+
     @ParameterizedTest
     @CsvSource({"1, false", "2, false", "1, true", "2, true"})
     void independentJvmPlansAssignEveryRowExactlyOnce(int parallelism, boolean reverseCompletion)
