@@ -168,15 +168,24 @@ CONNECTOR_IT_SHARDS = (
 )
 
 
-def build_connector_it_legs(api, engine, it_modules, updated_shards):
+def build_connector_it_legs(
+    api, engine, it_modules, updated_shards, full_coverage=True
+):
     """Expand the connector-it shards selected by the changes outputs.
 
     Full API/engine runs select every non-updated shard. Scoped runs select
     dedicated shards whose trigger_module is in it_modules and updated shards
     whose part token is in updated_shards. Each selected shard expands to one
     leg per JDK, so unselected shards never consume a runner.
+
+    full_coverage is only true on the scheduled run. A push-triggered full run
+    keeps the JDK 17 leg only, because the capped full matrix cannot finish
+    between pushes, which cancel each other (cancel-in-progress); the nightly
+    run keeps both JDKs. Scoped selections are only a few legs and always
+    keep both JDKs.
     """
     full = api == "true" or engine == "true"
+    java_versions = ("11", "17") if full_coverage or not full else ("17",)
     module_names = set(json.loads(it_modules)) if it_modules else set()
     shard_tokens = set(json.loads(updated_shards)) if updated_shards else set()
     legs = []
@@ -188,13 +197,23 @@ def build_connector_it_legs(api, engine, it_modules, updated_shards):
         else:
             selected = shard.get("trigger_module") in module_names
         if selected:
-            for java in ("11", "17"):
+            for java in java_versions:
                 legs.append({**shard, "java": java})
     return legs
 
 
-def get_connector_it_legs(api, engine, it_modules, updated_shards):
-    print(json.dumps(build_connector_it_legs(api, engine, it_modules, updated_shards)))
+def get_connector_it_legs(api, engine, it_modules, updated_shards, full_coverage):
+    print(
+        json.dumps(
+            build_connector_it_legs(
+                api,
+                engine,
+                it_modules,
+                updated_shards,
+                full_coverage == "true",
+            )
+        )
+    )
 
 
 def build_standalone_modules(files):
@@ -478,7 +497,7 @@ def main(argv):
     elif argv[1] == "sub_update_it_shards":
         get_sub_update_it_shards(argv[2], argv[3])
     elif argv[1] == "connector_it_legs":
-        get_connector_it_legs(argv[2], argv[3], argv[4], argv[5])
+        get_connector_it_legs(argv[2], argv[3], argv[4], argv[5], argv[6])
 
 
 if __name__ == "__main__":

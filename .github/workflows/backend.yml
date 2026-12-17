@@ -520,12 +520,16 @@ jobs:
           ENGINE: ${{ steps.filter.outputs.engine }}
           IT_MODULES: ${{ steps.it-modules.outputs.modules || '[]' }}
           UPDATED_IT_SHARDS: ${{ steps.updated-it-shards.outputs.shards || '[]' }}
+          # Only the scheduled run keeps both JDKs of a full connector run: a
+          # capped full matrix cannot finish between pushes, which cancel each
+          # other (cancel-in-progress). See connector_it_legs.
+          FULL_COVERAGE: ${{ github.event_name == 'schedule' }}
         run: |
           # Expand only the selected connector-it shards so unselected shards
           # never consume a runner; connector_it_legs owns the selection rules.
-          if ! legs=$(python tools/update_modules_check/update_modules_check.py connector_it_legs "$API" "$ENGINE" "$IT_MODULES" "$UPDATED_IT_SHARDS"); then
+          if ! legs=$(python tools/update_modules_check/update_modules_check.py connector_it_legs "$API" "$ENGINE" "$IT_MODULES" "$UPDATED_IT_SHARDS" "$FULL_COVERAGE"); then
             echo "::warning::Could not compute connector-it legs; running the full connector set"
-            legs=$(python tools/update_modules_check/update_modules_check.py connector_it_legs "true" "$ENGINE" "[]" "[]")
+            legs=$(python tools/update_modules_check/update_modules_check.py connector_it_legs "true" "$ENGINE" "[]" "[]" "$FULL_COVERAGE")
           fi
           echo "$legs"
           echo "legs=$legs" >> "$GITHUB_OUTPUT"
@@ -990,15 +994,16 @@ jobs:
   # Dedicated connector ownership and shard rebalancing guidance are maintained in
   # tools/update_modules_check/update_modules_check.py.
   # ASF policy caps a workflow at 20 concurrent jobs (15 across matrices). The
-  # post-sanity-check budget is 7 singletons plus matrix caps of unit-test 2,
-  # transform-v2-it 2, connector-it 4, and 1 each for
+  # post-sanity-check budget on apache/seatunnel is 7 singletons plus matrix
+  # caps of unit-test 2, transform-v2-it 2, connector-it 4, and 1 each for
   # engine-resource-managers-it, benchmark-test, engine-v2-it, engine-k8s-it and
   # edge-agent-it: 20 worst case, 13 across matrices. Every matrix job must set
   # max-parallel; tools/update_modules_check enforces the budget. The changes
   # job emits only the selected connector-it legs (connector_it_legs in
   # tools/update_modules_check/update_modules_check.py, which also defines the
   # shards), so max-parallel caps simultaneous legs and unselected shards
-  # never consume a runner.
+  # never consume a runner. A full push-triggered connector run keeps only the
+  # JDK 17 legs; the scheduled run keeps both JDKs.
   connector-it:
     name: connector-it (${{ matrix.name }}, JDK ${{ matrix.java }})
     needs: [ changes, sanity-check ]
@@ -1008,7 +1013,10 @@ jobs:
       RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
     strategy:
       fail-fast: false
-      max-parallel: 4
+      # The ASF runner pool limit applies to apache/seatunnel runs only; fork
+      # runs do not share that pool, so they keep the matrix uncapped to stay
+      # within a PR's push cadence.
+      max-parallel: ${{ github.repository == 'apache/seatunnel' && 4 || 20 }}
       matrix: ${{ fromJSON(needs.changes.outputs.connector-it-legs) }}
     timeout-minutes: ${{ matrix.timeout }}
     steps:
