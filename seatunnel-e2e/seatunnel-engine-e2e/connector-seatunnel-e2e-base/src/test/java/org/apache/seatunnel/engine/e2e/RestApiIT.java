@@ -31,6 +31,7 @@ import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCloseReason;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
 import org.apache.seatunnel.engine.server.diagnostic.JobRuntimeDiagnostics;
+import org.apache.seatunnel.engine.server.master.JobHistoryService;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
 import org.apache.seatunnel.engine.server.rest.service.LogService;
 
@@ -48,6 +49,7 @@ import com.hazelcast.config.Config;
 import com.hazelcast.config.MemberAttributeConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import com.hazelcast.instance.impl.Node;
+import com.hazelcast.map.IMap;
 import io.restassured.common.mapper.TypeRef;
 import lombok.extern.slf4j.Slf4j;
 
@@ -527,6 +529,40 @@ public class RestApiIT {
                             .body()
                             .prettyPrint()
                             .contains("Init JobMaster for Job fake_to_file"));
+        }
+    }
+
+    @Test
+    public void testFinishedJobsWithSameFinishTimeAcrossPages() {
+        IMap<Long, JobHistoryService.JobState> history =
+                node1.getMap(Constant.IMAP_FINISHED_JOB_STATE);
+        long finishTime = System.currentTimeMillis();
+        for (long id : Arrays.asList(9L, 10L)) {
+            history.put(
+                    id,
+                    new JobHistoryService.JobState(
+                            id,
+                            "tied-job",
+                            JobStatus.FAILED,
+                            finishTime,
+                            finishTime,
+                            finishTime,
+                            Collections.emptyMap(),
+                            null));
+        }
+
+        String url =
+                buildHttpBaseUrl(httpPort(node1)) + RestConstant.REST_URL_FINISHED_JOBS + "/FAILED";
+        List<String> expected = Arrays.asList("10", "9");
+        given().get(url).then().statusCode(200).body("jobId", equalTo(expected));
+        for (int page = 1; page <= expected.size(); page++) {
+            given().queryParam("page", page)
+                    .queryParam("rows", 1)
+                    .get(url)
+                    .then()
+                    .statusCode(200)
+                    .body("total", equalTo(expected.size()))
+                    .body("data.jobId", equalTo(Collections.singletonList(expected.get(page - 1))));
         }
     }
 

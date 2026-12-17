@@ -162,11 +162,12 @@ public class JobInfoService extends BaseService {
         return new JobPage(data, matches.size());
     }
 
-    /** Finished jobs matching {@code state} (all of them when it is empty), newest first. */
+    /** Sort by finish time, then job ID so ties stay ordered across independent page reads. */
     private List<JobState> matchingJobStates(String state) {
         IMap<Long, JobState> finishedJob =
                 nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_FINISHED_JOB_STATE);
 
+        Comparator<Long> descending = Comparator.nullsLast(Comparator.reverseOrder());
         return finishedJob.values().stream()
                 .filter(java.util.Objects::nonNull)
                 .filter(
@@ -177,9 +178,8 @@ public class JobInfoService extends BaseService {
                             return jobState.getJobStatus().name().equals(state.toUpperCase());
                         })
                 .sorted(
-                        Comparator.comparing(
-                                JobState::getFinishTime,
-                                Comparator.nullsLast(Comparator.reverseOrder())))
+                        Comparator.comparing(JobState::getFinishTime, descending)
+                                .thenComparing(JobState::getJobId, descending))
                 .collect(Collectors.toList());
     }
 
