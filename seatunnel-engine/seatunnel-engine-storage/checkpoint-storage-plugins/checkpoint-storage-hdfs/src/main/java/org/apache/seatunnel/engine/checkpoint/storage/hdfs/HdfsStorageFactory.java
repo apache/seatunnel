@@ -78,9 +78,6 @@ public class HdfsStorageFactory implements CheckpointStorageFactory {
     @Override
     public CheckpointStorage create(Map<String, String> configuration)
             throws CheckpointStorageException {
-        if (HdfsFileStorageInstance.isFsNull()) {
-            return HdfsFileStorageInstance.getOrCreateStorage(configuration);
-        }
-        return HdfsFileStorageInstance.getHdfsStorage();
+        return HdfsFileStorageInstance.getOrCreateStorage(configuration);
     }
 }

@@ -41,7 +41,14 @@ seatunnel:
                   K2: V2 # plugin other configuration   
 ```
 
-Notice: namespace must end with "/".
+The `hdfs` plugin adds a trailing `/` to `namespace` if needed. For example, `/jobs/a` and
+`/jobs/a/` refer to the same checkpoint directory. An omitted or blank `namespace` defaults to
+`/seatunnel/checkpoint/`.
+
+Within one JVM, checkpoint services with equivalent `plugin-config` settings reuse the same
+storage instance. Changing `namespace`, `storage.type`, `fs.defaultFS` or a Hadoop property
+such as `seatunnel.hadoop.dfs.nameservices` creates a separate instance. To keep checkpoint
+files separate on the same filesystem, use distinct, non-overlapping namespaces.
 
 #### Credentials from environment variables
 
@@ -391,7 +398,9 @@ seatunnel:
 
 ### Enable cache
 
-When storage:type is hdfs, cache is disabled by default. If you want to enable it, set `disable.cache: false`
+For HDFS, `disable.cache` defaults to `true`. Set `disable.cache: false` to enable Hadoop
+filesystem caching. The `hdfs` plugin still isolates clients with different configurations,
+even when they use the same filesystem URI.
 
 ```yaml
 seatunnel:

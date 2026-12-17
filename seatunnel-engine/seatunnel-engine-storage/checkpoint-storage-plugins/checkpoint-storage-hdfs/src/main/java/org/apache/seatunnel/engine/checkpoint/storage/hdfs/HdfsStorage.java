@@ -40,8 +40,10 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.lang.ref.Cleaner;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -53,22 +55,41 @@ public class HdfsStorage extends AbstractCheckpointStorage {
     public FileSystem fs;
     private static final String STORAGE_TMP_SUFFIX = "tmp";
     private static final String STORAGE_TYPE_KEY = "storage.type";
+    private static final Cleaner CLEANER = Cleaner.create();
+    private Cleaner.Cleanable clientCleanup;
 
     public HdfsStorage(Map<String, String> configuration) throws CheckpointStorageException {
         this.initStorage(configuration);
     }
 
+    /** Initialize a dedicated client without modifying the caller's plugin configuration. */
     @Override
-    public void initStorage(Map<String, String> configuration) throws CheckpointStorageException {
-        if (StringUtils.isNotBlank(configuration.get(STORAGE_NAME_SPACE))) {
-            setStorageNameSpace(configuration.get(STORAGE_NAME_SPACE));
-            configuration.remove(STORAGE_NAME_SPACE);
-        }
+    public synchronized void initStorage(Map<String, String> configuration)
+            throws CheckpointStorageException {
+        String namespace = configuration.get(STORAGE_NAME_SPACE);
         Configuration hadoopConf = getConfiguration(configuration);
+        String scheme = FileSystem.getDefaultUri(hadoopConf).getScheme();
+        FileSystem client;
         try {
-            fs = FileSystem.get(hadoopConf);
+            // Hadoop's shared cache ignores client properties such as endpoints and credentials.
+            // Use a unique cache entry when the actual filesystem scheme enables caching.
+            client =
+                    hadoopConf.getBoolean("fs." + scheme + ".impl.disable.cache", false)
+                            ? FileSystem.get(hadoopConf)
+                            : FileSystem.newInstance(hadoopConf);
         } catch (IOException e) {
             throw new CheckpointStorageException("Failed to get file system", e);
+        }
+
+        // A failed reconfiguration must leave the previous namespace and client usable.
+        Cleaner.Cleanable previous = clientCleanup;
+        clientCleanup = CLEANER.register(this, () -> IOUtils.cleanupWithLogger(log, client));
+        fs = client;
+        if (StringUtils.isNotBlank(namespace)) {
+            setStorageNameSpace(namespace);
+        }
+        if (previous != null) {
+            previous.clean();
         }
     }
 
@@ -76,9 +97,8 @@ public class HdfsStorage extends AbstractCheckpointStorage {
             throws CheckpointStorageException {
         String storageType =
                 config.getOrDefault(STORAGE_TYPE_KEY, FileConfiguration.LOCAL.toString());
-        config.remove(STORAGE_TYPE_KEY);
         AbstractConfiguration configuration =
-                FileConfiguration.valueOf(storageType.toUpperCase()).getConfiguration();
+                FileConfiguration.valueOf(storageType.toUpperCase(Locale.ROOT)).getConfiguration();
         return configuration.buildConfiguration(config);
     }
 

@@ -20,38 +20,87 @@
 
 package org.apache.seatunnel.engine.checkpoint.storage.hdfs.common;
 
+import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
+
 import org.apache.seatunnel.engine.checkpoint.storage.exception.CheckpointStorageException;
 import org.apache.seatunnel.engine.checkpoint.storage.hdfs.HdfsStorage;
 
+import org.apache.hadoop.fs.FileSystem;
+
+import java.lang.ref.WeakReference;
+import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
+
+import static org.apache.hadoop.fs.CommonConfigurationKeysPublic.FS_DEFAULT_NAME_DEFAULT;
+import static org.apache.hadoop.fs.FileSystem.FS_DEFAULT_NAME_KEY;
+import static org.apache.seatunnel.engine.checkpoint.storage.constants.StorageConstants.STORAGE_NAME_SPACE;
+import static org.apache.seatunnel.engine.checkpoint.storage.hdfs.common.AbstractConfiguration.DISABLE_CACHE_DEFAULT_VALUE;
+import static org.apache.seatunnel.engine.checkpoint.storage.hdfs.common.AbstractConfiguration.DISABLE_CACHE_KEY;
 
 public class HdfsFileStorageInstance {
     private HdfsFileStorageInstance() {
         throw new IllegalStateException("Utility class");
     }
 
-    private static volatile HdfsStorage HDFS_STORAGE;
-    private static final Object LOCK = new Object();
+    private static final String STORAGE_TYPE_KEY = "storage.type";
+    private static final String DEFAULT_NAMESPACE = "/seatunnel/checkpoint/";
+    private static final Map<Map<String, String>, StorageReference> STORAGES = new HashMap<>();
+
+    // Preserve the first instance for callers of the original no-argument accessors.
+    private static volatile HdfsStorage firstStorage;
 
     public static boolean isFsNull() {
-        return HDFS_STORAGE == null;
+        return firstStorage == null;
     }
 
     public static HdfsStorage getHdfsStorage() {
-        return HDFS_STORAGE;
+        return firstStorage;
     }
 
-    public static HdfsStorage getOrCreateStorage(Map<String, String> config)
+    /** Reuse a live storage only when the entire normalized plugin configuration matches. */
+    public static synchronized HdfsStorage getOrCreateStorage(Map<String, String> config)
             throws CheckpointStorageException {
-        if (null != HDFS_STORAGE) {
-            return HDFS_STORAGE;
+        Map<String, String> key = normalize(config);
+        StorageReference reference = STORAGES.get(key);
+        HdfsStorage storage = reference == null ? null : reference.get();
+        // Both initStorage and setStorageNameSpace can reconfigure a previously returned instance.
+        if (storage != null
+                && storage.fs == reference.client.get()
+                && key.get(STORAGE_NAME_SPACE).equals(storage.getStorageParentDirectory())) {
+            return storage;
         }
-        synchronized (LOCK) {
-            if (null != HDFS_STORAGE) {
-                return HDFS_STORAGE;
-            }
-            HDFS_STORAGE = new HdfsStorage(config);
-            return HDFS_STORAGE;
+
+        STORAGES.values().removeIf(entry -> entry.get() == null);
+        storage = new HdfsStorage(key);
+        STORAGES.put(key, new StorageReference(storage));
+        if (firstStorage == null) {
+            firstStorage = storage;
         }
+        return storage;
+    }
+
+    private static final class StorageReference extends WeakReference<HdfsStorage> {
+        private final WeakReference<FileSystem> client;
+
+        private StorageReference(HdfsStorage storage) {
+            super(storage);
+            client = new WeakReference<>(storage.fs);
+        }
+    }
+
+    private static Map<String, String> normalize(Map<String, String> config) {
+        Map<String, String> snapshot = new HashMap<>(config);
+        String type = snapshot.getOrDefault(STORAGE_TYPE_KEY, FileConfiguration.LOCAL.name());
+        snapshot.put(STORAGE_TYPE_KEY, type.toUpperCase(Locale.ROOT));
+        if (FileConfiguration.LOCAL.name().equalsIgnoreCase(type)) {
+            snapshot.putIfAbsent(FS_DEFAULT_NAME_KEY, FS_DEFAULT_NAME_DEFAULT);
+        }
+        String namespace =
+                StringUtils.defaultIfBlank(snapshot.get(STORAGE_NAME_SPACE), DEFAULT_NAMESPACE);
+        snapshot.put(STORAGE_NAME_SPACE, StringUtils.appendIfMissing(namespace, "/"));
+        String disableCache = snapshot.getOrDefault(DISABLE_CACHE_KEY, DISABLE_CACHE_DEFAULT_VALUE);
+        snapshot.put(DISABLE_CACHE_KEY, Boolean.toString(Boolean.parseBoolean(disableCache)));
+        return snapshot;
     }
 }

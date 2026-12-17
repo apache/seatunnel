@@ -39,7 +39,12 @@ seatunnel:
                   K2: V2 # 插件其它配置  
 ```
 
-注意: namespace必须以"/"结尾。
+`hdfs` 插件会自动在 `namespace` 末尾补上 `/`。例如，`/jobs/a` 和 `/jobs/a/` 指向同一个检查点目录。
+省略 `namespace` 或将其设为空白时，默认使用 `/seatunnel/checkpoint/`。
+
+在同一个 JVM 中，`plugin-config` 配置等价的检查点服务会复用同一个存储实例。
+如果 `namespace`、`storage.type`、`fs.defaultFS` 或 `seatunnel.hadoop.dfs.nameservices` 等
+Hadoop 属性不同，插件会创建独立的存储实例。要在同一文件系统中隔离检查点文件，请使用互不重叠的命名空间。
 
 #### 使用环境变量提供凭据
 
@@ -383,7 +388,8 @@ seatunnel:
 
 ### 开启高速缓存
 
-当storage:type为hdfs时，默认关闭cache。如果您想启用它，请设置为`disable.cache: false`。
+使用 HDFS 时，`disable.cache` 默认为 `true`。设置 `disable.cache: false` 可启用 Hadoop 文件系统缓存。
+即使多个配置使用相同的文件系统 URI，`hdfs` 插件也会为不同配置分别创建客户端。
 
 ```yaml
 seatunnel:
