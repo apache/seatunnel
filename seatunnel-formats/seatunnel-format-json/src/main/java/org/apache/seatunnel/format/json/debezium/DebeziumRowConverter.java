@@ -297,6 +297,7 @@ public class DebeziumRowConverter implements Serializable {
                                 : decimalHandlingMode.name().toLowerCase(Locale.ROOT)));
     }
 
+    /** Identifies a sanitized decimal error whose enclosing record must also be redacted. */
     static final class InvalidDecimalException extends SeaTunnelJsonFormatException {
         private InvalidDecimalException(String message) {
             super(CommonErrorCodeDeprecated.UNSUPPORTED_DATA_TYPE, message);

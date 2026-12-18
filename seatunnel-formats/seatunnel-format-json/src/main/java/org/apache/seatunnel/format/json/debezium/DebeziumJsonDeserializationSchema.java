@@ -138,8 +138,8 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
         }
     }
 
+    /** Redacts the record for decimal errors so wrapping cannot expose the rejected value. */
     static SeaTunnelRuntimeException deserializationError(byte[] message, Exception cause) {
-        // Wrapping a sanitized decimal error with the original record would expose its value again.
         String payload =
                 cause instanceof DebeziumRowConverter.InvalidDecimalException
                         ? "[redacted]"
