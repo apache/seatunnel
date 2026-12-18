@@ -152,6 +152,7 @@ public final class JobLineageProjector {
                         pathsOmitted = true;
                         continue;
                     }
+                    checkPathLength(tablePath, limits);
                     String path = tablePath.toString();
                     int pathBytes = checkStringBytes(path, limits);
                     if (tablePaths.add(path)) {
@@ -298,6 +299,21 @@ public final class JobLineageProjector {
 
     private static void checkRetainedBytes(long retainedBytes, JobLineageLimits limits) {
         if (retainedBytes > limits.getMaxResponseBytes()) {
+            throw tooLarge();
+        }
+    }
+
+    // TablePath.toString() joins the non-null components with dots. Bound that allocation
+    // first, then checkStringBytes enforces the exact UTF-8 limit on the joined path.
+    private static void checkPathLength(TablePath path, JobLineageLimits limits) {
+        long length = path.getTableName().length();
+        if (path.getDatabaseName() != null) {
+            length += 1L + path.getDatabaseName().length();
+        }
+        if (path.getSchemaName() != null) {
+            length += 1L + path.getSchemaName().length();
+        }
+        if (length > limits.getMaxStringBytes()) {
             throw tooLarge();
         }
     }

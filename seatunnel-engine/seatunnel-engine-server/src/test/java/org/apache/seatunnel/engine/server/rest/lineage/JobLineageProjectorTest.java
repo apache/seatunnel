@@ -34,6 +34,7 @@ import org.apache.seatunnel.engine.server.dag.DAGUtils;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 import com.hazelcast.internal.serialization.impl.DefaultSerializationServiceBuilder;
 
@@ -532,6 +533,19 @@ class JobLineageProjectorTest {
         Assertions.assertDoesNotThrow(
                 () -> JobLineageProjector.project(dagInfo, limits(1, 1, 3, 64, 4096)));
         assertTooLarge(dagInfo, limits(1, 1, 2, 64, 4096));
+    }
+
+    @Test
+    void rejectsOversizedPathBeforeJoiningItsComponents() {
+        TablePath path = Mockito.spy(TablePath.of("database", "schema", "table"));
+        Mockito.doThrow(new AssertionError("joined an oversized path")).when(path).toString();
+        VertexInfo source =
+                new VertexInfo(1L, PluginType.SOURCE, "source", Collections.singletonList(path));
+
+        // The components fit individually, but with both separators the path needs 21 bytes.
+        assertTooLarge(
+                dag(1L, Collections.singletonMap(1L, source), Collections.emptyMap()),
+                limits(1, 1, 1, 20, 4096));
     }
 
     @Test
