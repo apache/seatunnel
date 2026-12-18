@@ -96,10 +96,14 @@ public class Condition<T> {
         return new Condition<>(option, op, expectValue, null);
     }
 
-    /** Include this option's value in validation errors. Only use for non-sensitive options. */
+    /**
+     * Returns a detached condition that includes this option's value in validation errors. Only use
+     * for non-sensitive options. Rules sharing the original condition are unchanged.
+     */
     public Condition<T> withValueInError() {
-        includeValueInError = true;
-        return this;
+        Condition<T> copy = copyChain();
+        copy.includeValueInError = true;
+        return copy;
     }
 
     String describeFailure(ReadonlyConfig config) {
@@ -162,10 +166,17 @@ public class Condition<T> {
         return hasNext() ? this.next.getTailCondition() : this;
     }
 
-    /** Copies the mutable chain links while retaining the options, operands and extensions. */
-    Condition<T> copyChain() {
+    /** Copies a single operand without its links to the rest of the expression. */
+    Condition<T> copyOperand() {
         Condition<T> copy =
                 new Condition<>(option, operator, expectValue, compareOption, extension);
+        copy.includeValueInError = includeValueInError;
+        return copy;
+    }
+
+    /** Copies the mutable chain links while retaining the options, operands and extensions. */
+    Condition<T> copyChain() {
+        Condition<T> copy = copyOperand();
         copy.and = and;
         copy.next = next == null ? null : next.copyChain();
         return copy;
