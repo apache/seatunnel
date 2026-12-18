@@ -1121,6 +1121,8 @@ INSERT INTO console_sink SELECT * FROM fake_source;
 
 #### Config variables
 
+Substitution runs once. If a submitted value contains `${other}`, that text stays literal even when `other` is also supplied.
+
 `${name}` placeholders in a job config can be filled when the job is submitted, the same way
 `-i` / `--variable` fills them on the command line. This lets a scheduler reuse one config for jobs
 that differ only in a date, a table or a connection setting. Pass the variables in the `variables`
