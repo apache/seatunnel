@@ -73,16 +73,13 @@ import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.PlanUtils;
 import org.apache.seatunnel.engine.server.dag.physical.ResourceUtils;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
+import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
-import org.apache.seatunnel.engine.server.resourcemanager.AbstractResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
-import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotAllocationStrategy;
-import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotRatioStrategy;
-import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SystemLoadStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.task.operation.CleanTaskGroupContextOperation;
 import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupMetricsOperation;
@@ -179,7 +176,19 @@ public class JobMaster {
 
     private final IMap<Long, JobInfo> runningJobInfoIMap;
 
-    @Getter private final Set<ExecutionAddress> historyExecutionAddress = new HashSet<>();
+    /**
+     * Workers this job has run task groups on, accumulated across restores.
+     *
+     * <p>Concurrent because the restore path is. Every restoring pipeline calls {@code add()} on
+     * this from its own thread in {@link #preApplyResources(SubPlan)}, holding only its own {@code
+     * SubPlan} monitor, and a restore that lands on a worker not seen before inserts a new element.
+     * Unlike the pre-applied futures map, whose keys are all installed before the job runs, this
+     * really does grow structurally under concurrent writers, which is the case an unsynchronized
+     * hash collection cannot survive. It is also read while that happens, by {@code DAGUtils}
+     * through the generated getter.
+     */
+    @Getter
+    private final Set<ExecutionAddress> historyExecutionAddress = ConcurrentHashMap.newKeySet();
 
     /** If the job or pipeline cancel by user, needRestore will be false */
     @Getter private volatile boolean needRestore = true;
@@ -527,23 +536,19 @@ public class JobMaster {
 
     private boolean preApplyResourcesInRound(SubPlan subPlan) {
 
-        // When starting to apply for task resources, reset the worker's slot allocation information
+        // When starting to apply for task resources, reset this job's slot allocation bookkeeping.
         // Mainly used in two scenarios:
         // 1. When based on the SYSTEM_LOAD strategy, the system load cannot change dynamically, and
         // the resources used by each slot need to be calculated and inferred
         // 2. When based on the SLOT_RATIO strategy, registerWorker is not updated in real time, and
         // is used to record the slot application status
-        //        ((AbstractResourceManager) resourceManager)
-        //                .setWorkerAssignedSlots(new ConcurrentHashMap<>());
-        SlotAllocationStrategy slotAllocationStrategy =
-                ((AbstractResourceManager) resourceManager).getSlotAllocationStrategy();
-        if (slotAllocationStrategy instanceof SlotRatioStrategy) {
-            ((SlotRatioStrategy) slotAllocationStrategy)
-                    .setWorkerAssignedSlots(new ConcurrentHashMap<>());
-        } else if (slotAllocationStrategy instanceof SystemLoadStrategy) {
-            ((SystemLoadStrategy) slotAllocationStrategy)
-                    .setWorkerAssignedSlots(new ConcurrentHashMap<>());
-        }
+        //
+        // The strategy instance is shared by every job on the master, and its bookkeeping is
+        // scoped per job, so this only drops the counters of the job being pre-applied. Replacing
+        // a global map here used to wipe the in-flight counters of every other job. The key is the
+        // job, not the pipeline: a single-pipeline pre-apply still drops the provisional counters
+        // this job's other pipelines recorded, which is the pre-existing behavior.
+        resourceManager.resetSlotAllocationState(jobImmutableInformation.getJobId());
 
         Map<TaskGroupLocation, CompletableFuture<SlotProfile>> preApplyResourceFutures =
                 new HashMap<>();
@@ -556,7 +561,8 @@ public class JobMaster {
         boolean isSubPlan = Objects.nonNull(subPlan);
 
         if (isSubPlan) {
-            preApplyResourcesForSubPlan(subPlan, preApplyResourceFutures, reusedSlotProfiles);
+            preApplyResourcesForSubPlan(
+                    subPlan, preApplyResourceFutures, reusedSlotProfiles, false);
         } else {
             preApplyResourcesForAll(preApplyResourceFutures, reusedSlotProfiles);
         }
@@ -684,7 +690,13 @@ public class JobMaster {
             Map<TaskGroupLocation, CompletableFuture<SlotProfile>> preApplyResourceFutures,
             Set<SlotProfile> reusedSlotProfiles) {
         for (SubPlan subPlan : physicalPlan.getPipelineList()) {
-            preApplyResourcesForSubPlan(subPlan, preApplyResourceFutures, reusedSlotProfiles);
+            // A running pipeline resumes its current attempt after master failover. Finished task
+            // groups are not deployed again unless the pipeline is later restarted.
+            boolean skipFinishedGroups =
+                    masterFailoverRestore
+                            && PipelineStatus.RUNNING.equals(subPlan.getPipelineState());
+            preApplyResourcesForSubPlan(
+                    subPlan, preApplyResourceFutures, reusedSlotProfiles, skipFinishedGroups);
         }
     }
 
@@ -696,14 +708,20 @@ public class JobMaster {
      *     place
      * @param reusedSlotProfiles set collecting slots retained from the previous master; these slots
      *     must not be released when part of the pre-apply operation fails
+     * @param skipFinishedGroups whether groups finished in the current attempt need no slot
      */
     private void preApplyResourcesForSubPlan(
             SubPlan subPlan,
             Map<TaskGroupLocation, CompletableFuture<SlotProfile>> preApplyResourceFutures,
-            Set<SlotProfile> reusedSlotProfiles) {
+            Set<SlotProfile> reusedSlotProfiles,
+            boolean skipFinishedGroups) {
 
         Map<TaskGroupLocation, CompletableFuture<SlotProfile>> coordinatorFutures = new HashMap<>();
-        subPlan.getCoordinatorVertexList()
+        subPlan.getCoordinatorVertexList().stream()
+                .filter(
+                        vertex ->
+                                !skipFinishedGroups
+                                        || vertex.getExecutionState() != ExecutionState.FINISHED)
                 .forEach(
                         coordinator -> {
                             SlotProfile reusableSlot =
@@ -720,7 +738,11 @@ public class JobMaster {
                         });
 
         Map<TaskGroupLocation, CompletableFuture<SlotProfile>> taskFutures = new HashMap<>();
-        subPlan.getPhysicalVertexList()
+        subPlan.getPhysicalVertexList().stream()
+                .filter(
+                        vertex ->
+                                !skipFinishedGroups
+                                        || vertex.getExecutionState() != ExecutionState.FINISHED)
                 .forEach(
                         task -> {
                             SlotProfile reusableSlot = getReusableSlot(task.getTaskGroupLocation());
@@ -1052,6 +1074,8 @@ public class JobMaster {
         checkpointManager.clearCheckpointIfNeed(physicalPlan.getJobStatus());
         jobHistoryService.storeJobInfo(jobImmutableInformation.getJobId(), getJobDAGInfo());
         jobHistoryService.storeFinishedJobState(this);
+        // The job cannot allocate again, so drop its job-scoped allocation bookkeeping.
+        resourceManager.resetSlotAllocationState(jobImmutableInformation.getJobId());
         scheduleRemoveJobStateMaps();
     }
 

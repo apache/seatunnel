@@ -23,6 +23,13 @@ SeaTunnel 还支持将 SeaTunnel 中的 INSERT/UPDATE/DELETE 消息编码为 Max
 
 > **注意：** 带前缀的 `maxwell_json.ignore-parse-errors`、`maxwell_json.database.include` 和 `maxwell_json.table.include` 不是有效的配置项，配置后不会生效。是否跳过无法解析的记录由各连接器自行决定（例如 Kafka 读取 Maxwell JSON 时始终跳过），format 模块的 `database.include`/`table.include` 过滤器目前也未接入任何连接器。
 
+:::warning
+
+在当前的 SeaTunnel 实现中，除 `format` 外的上述选项都不会从作业配置中读取。目前只有 Kafka source 支持 `maxwell_json` 格式，
+且它会始终跳过解析错误的行。`maxwell_json.database.include` / `maxwell_json.table.include` 的过滤功能不会被应用。
+
+:::
+
 # 如何使用 Maxwell 格式
 
 ## Kafka 使用示例
@@ -32,7 +39,7 @@ Maxwell 为变更日志提供了一种统一的格式，以下是一个从 MySQL
 ```bash
 {
     "database":"test",
-    "table":"product",
+    "table":"products",
     "type":"insert",
     "ts":1596684904,
     "xid":7201,
@@ -52,7 +59,7 @@ Maxwell 为变更日志提供了一种统一的格式，以下是一个从 MySQL
 注意：请参考 Maxwell 文档了解每个字段的含义。
 
 MySQL products 表有 4 列（id、name、description 和 weight）。
-上面的 JSON 消息是 products 表上的一个更新变更事件，其中 id = 111 的行的 weight 值从 5.18 更改为 5.15。
+上面的 JSON 消息是 products 表上的一个插入变更事件，插入了 id = 111、weight = 5.18 的行。
 假设消息已同步到 Kafka 主题 products_binlog，那么我们可以使用以下 SeaTunnel 来消费此主题并解释变更事件。
 
 ```bash

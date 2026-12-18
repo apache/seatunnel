@@ -23,4 +23,5 @@ export default {
   version: 'Version',
   commit: 'Commit',
   language: 'Language',
+  darkMode: 'Dark mode',
 }
