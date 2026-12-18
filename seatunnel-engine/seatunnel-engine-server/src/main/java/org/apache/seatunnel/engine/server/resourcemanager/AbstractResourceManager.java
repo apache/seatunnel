@@ -17,6 +17,9 @@
 
 package org.apache.seatunnel.engine.server.resourcemanager;
 
+import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
+
+import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
@@ -44,12 +47,21 @@ import lombok.extern.slf4j.Slf4j;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -66,6 +78,12 @@ public abstract class AbstractResourceManager implements ResourceManager {
     @Getter private final EngineConfig engineConfig;
 
     private volatile boolean isRunning = true;
+
+    private final Object retrySchedulerLock = new Object();
+
+    private ScheduledExecutorService retryScheduler;
+
+    private final Set<PendingSlotRequestRetry> pendingSlotRequestRetries = new HashSet<>();
 
     @Getter private final SlotAllocationStrategy slotAllocationStrategy;
 
@@ -151,13 +169,52 @@ public abstract class AbstractResourceManager implements ResourceManager {
         applyResources(jobId, Collections.singletonList(resourceProfile), tagFilter)
                 .whenComplete(
                         (profile, error) -> {
-                            if (error != null) {
-                                completableFuture.completeExceptionally(error);
-                            } else {
-                                completableFuture.complete(profile.get(0));
+                            try {
+                                if (error != null) {
+                                    completableFuture.completeExceptionally(error);
+                                    return;
+                                }
+                                if (profile == null
+                                        || profile.isEmpty()
+                                        || profile.get(0) == null) {
+                                    completableFuture.completeExceptionally(
+                                            new NoEnoughResourceException(
+                                                    "Empty slot allocation result for job "
+                                                            + jobId));
+                                    return;
+                                }
+                                SlotProfile slot = profile.get(0);
+                                if (!completableFuture.complete(slot)) {
+                                    releaseOrphanedSlot(jobId, slot);
+                                }
+                            } catch (Throwable t) {
+                                completableFuture.completeExceptionally(t);
                             }
                         });
         return completableFuture;
+    }
+
+    private void releaseOrphanedSlot(long jobId, SlotProfile slot) {
+        try {
+            ResourceRequestHandler.releaseResourceWithRetry(
+                            this, jobId, slot, Constant.OPERATION_RETRY_TIME)
+                    .whenComplete(
+                            (ignored, releaseError) -> {
+                                if (releaseError != null) {
+                                    log.warn(
+                                            "Failed to release slot {} after cancelled applyResource for job {}",
+                                            slot.getSlotID(),
+                                            jobId,
+                                            releaseError);
+                                }
+                            });
+        } catch (Throwable t) {
+            log.warn(
+                    "Failed to release slot {} after cancelled applyResource for job {}",
+                    slot.getSlotID(),
+                    jobId,
+                    t);
+        }
     }
 
     private void waitingWorkerRegister() {
@@ -193,14 +250,29 @@ public abstract class AbstractResourceManager implements ResourceManager {
             long jobId, List<ResourceProfile> resourceProfile, Map<String, String> tagFilter)
             throws NoEnoughResourceException {
         waitingWorkerRegister();
-        ConcurrentMap<Address, WorkerProfile> matchedWorker = filterWorkerByTag(tagFilter);
+        Map<String, String> frozenTagFilter = copyTagFilter(tagFilter);
+        ConcurrentMap<Address, WorkerProfile> matchedWorker = filterWorkerByTag(frozenTagFilter);
         if (matchedWorker.isEmpty()) {
-            log.error("No matched worker with tag filter {}.", tagFilter);
+            log.error("No matched worker with tag filter {}.", frozenTagFilter);
             throw new NoEnoughResourceException();
         }
         return new ResourceRequestHandler(
-                        jobId, resourceProfile, matchedWorker, this, slotAllocationStrategy)
-                .request(tagFilter);
+                        jobId,
+                        resourceProfile,
+                        () -> filterWorkerByTag(frozenTagFilter),
+                        this,
+                        slotAllocationStrategy)
+                .request(frozenTagFilter);
+    }
+
+    static Map<String, String> copyTagFilter(Map<String, String> tagFilter) {
+        if (tagFilter == null) {
+            return null;
+        }
+        if (tagFilter.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        return Collections.unmodifiableMap(new HashMap<>(tagFilter));
     }
 
     protected boolean supportDynamicWorker() {
@@ -218,16 +290,220 @@ public abstract class AbstractResourceManager implements ResourceManager {
                 "Unsupported operation to find new worker in " + this.getClass().getName());
     }
 
+    /**
+     * Detaches pending retries atomically with shutdown, then notifies callers outside both locks.
+     */
     @Override
-    public final synchronized void close() {
-        if (!isRunning) {
+    public final void close() {
+        List<PendingSlotRequestRetry> toCancel;
+        ScheduledExecutorService schedulerToShutdown;
+        // Both standalone and application managers synchronize init() on this instance.
+        synchronized (this) {
+            synchronized (retrySchedulerLock) {
+                if (!isRunning) {
+                    return;
+                }
+                isRunning = false;
+                toCancel = new ArrayList<>(pendingSlotRequestRetries);
+                pendingSlotRequestRetries.clear();
+                schedulerToShutdown = retryScheduler;
+            }
+        }
+
+        Throwable failure = null;
+        try {
+            for (PendingSlotRequestRetry pending : toCancel) {
+                try {
+                    pending.cancelScheduledFuture();
+                } catch (Throwable t) {
+                    failure = accumulateFailure(failure, t);
+                }
+            }
+            if (schedulerToShutdown != null) {
+                try {
+                    schedulerToShutdown.shutdown();
+                } catch (Throwable t) {
+                    failure = accumulateFailure(failure, t);
+                }
+            }
+            failure = failCancelledSlotRequestRetries(toCancel, failure);
+        } finally {
+            try {
+                synchronized (this) {
+                    closeResourceManager();
+                }
+            } catch (Throwable t) {
+                failure = accumulateFailure(failure, t);
+            }
+        }
+        if (failure instanceof Error) {
+            throw (Error) failure;
+        }
+        if (failure != null) {
+            throw new IllegalStateException("Could not close resource manager", failure);
+        }
+    }
+
+    private static Throwable accumulateFailure(Throwable primary, Throwable next) {
+        if (primary == null) {
+            return next;
+        }
+        if (primary != next) {
+            primary.addSuppressed(next);
+        }
+        return primary;
+    }
+
+    boolean isRunning() {
+        return isRunning;
+    }
+
+    /**
+     * Atomically verifies that this resource manager is still running and commits a terminal
+     * slot-allocation decision under {@code retrySchedulerLock}. Callers must publish external
+     * completions and execute rollback outside this lock.
+     *
+     * @param commitAction idempotent state transition executed only while this manager is running
+     * @return {@code true} if this manager was running and {@code commitAction} succeeded
+     */
+    boolean tryCommitSlotAllocation(BooleanSupplier commitAction) {
+        synchronized (retrySchedulerLock) {
+            if (!isRunning) {
+                return false;
+            }
+            return commitAction.getAsBoolean();
+        }
+    }
+
+    /**
+     * Schedules an asynchronous slot-request retry after the given backoff delay. If this resource
+     * manager is already closed or closes before the retry runs, {@code onClosed} is invoked
+     * instead so callers complete cleanly. Unexpected task failures also reach this callback.
+     *
+     * @param delayMillis backoff delay in milliseconds
+     * @param retryTask task that initiates the next slot-request attempt
+     * @param onClosed callback invoked if the resource manager closes before the retry executes
+     */
+    void scheduleSlotRequestRetry(
+            long delayMillis, Runnable retryTask, Consumer<Throwable> onClosed) {
+        PendingSlotRequestRetry pending = new PendingSlotRequestRetry(retryTask, onClosed);
+        synchronized (retrySchedulerLock) {
+            if (isRunning) {
+                if (retryScheduler == null) {
+                    retryScheduler = createRetryScheduler();
+                }
+                // A zero-delay task cannot claim the entry until this lock is released.
+                pending.scheduledFuture =
+                        retryScheduler.schedule(
+                                () -> runScheduledSlotRequestRetry(pending),
+                                Math.max(0L, delayMillis),
+                                TimeUnit.MILLISECONDS);
+                pendingSlotRequestRetries.add(pending);
+                return;
+            }
+        }
+        pending.onClosed.accept(
+                new IllegalStateException("Resource manager has already been closed"));
+    }
+
+    @VisibleForTesting
+    int getPendingSlotRequestRetryCount() {
+        synchronized (retrySchedulerLock) {
+            return pendingSlotRequestRetries.size();
+        }
+    }
+
+    private void runScheduledSlotRequestRetry(PendingSlotRequestRetry pending) {
+        boolean claimed;
+        boolean running;
+        synchronized (retrySchedulerLock) {
+            claimed = pendingSlotRequestRetries.remove(pending);
+            running = isRunning;
+        }
+        if (!claimed) {
+            // close() owns the notification for any retry it detached.
             return;
         }
-        isRunning = false;
+        if (!running) {
+            dispatchRetryFailure(
+                    pending, new IllegalStateException("Resource manager has already been closed"));
+            return;
+        }
         try {
-            closeResourceManager();
-        } catch (Exception e) {
-            throw new IllegalStateException("Could not close resource manager", e);
+            // Offload retry execution so user callbacks or synchronous completions never stall the
+            // single shared timer thread.
+            CompletableFuture.EXECUTOR.execute(
+                    () -> {
+                        if (!isRunning) {
+                            pending.onClosed.accept(
+                                    new IllegalStateException(
+                                            "Resource manager has already been closed"));
+                            return;
+                        }
+                        try {
+                            pending.retryTask.run();
+                        } catch (Throwable t) {
+                            pending.onClosed.accept(t);
+                        }
+                    });
+        } catch (Throwable t) {
+            pending.onClosed.accept(t);
+        }
+    }
+
+    private void dispatchRetryFailure(PendingSlotRequestRetry pending, Throwable failure) {
+        try {
+            CompletableFuture.EXECUTOR.execute(() -> pending.onClosed.accept(failure));
+        } catch (Throwable dispatchError) {
+            if (dispatchError != failure) {
+                failure.addSuppressed(dispatchError);
+            }
+            pending.onClosed.accept(failure);
+        }
+    }
+
+    private Throwable failCancelledSlotRequestRetries(
+            List<PendingSlotRequestRetry> toCancel, Throwable failure) {
+        for (PendingSlotRequestRetry pending : toCancel) {
+            try {
+                pending.onClosed.accept(
+                        new IllegalStateException("Resource manager has already been closed"));
+            } catch (Throwable t) {
+                failure = accumulateFailure(failure, t);
+            }
+        }
+        return failure;
+    }
+
+    private ScheduledExecutorService createRetryScheduler() {
+        ScheduledThreadPoolExecutor scheduler =
+                new ScheduledThreadPoolExecutor(
+                        1,
+                        runnable -> {
+                            Thread thread =
+                                    new Thread(
+                                            runnable, "seatunnel-resource-manager-retry-scheduler");
+                            thread.setDaemon(true);
+                            thread.setContextClassLoader(
+                                    AbstractResourceManager.class.getClassLoader());
+                            return thread;
+                        });
+        scheduler.setRemoveOnCancelPolicy(true);
+        return scheduler;
+    }
+
+    private static final class PendingSlotRequestRetry {
+        private final Runnable retryTask;
+        private final Consumer<Throwable> onClosed;
+        private ScheduledFuture<?> scheduledFuture;
+
+        private PendingSlotRequestRetry(Runnable retryTask, Consumer<Throwable> onClosed) {
+            this.retryTask = retryTask;
+            this.onClosed = onClosed;
+        }
+
+        private void cancelScheduledFuture() {
+            scheduledFuture.cancel(false);
         }
     }
 
