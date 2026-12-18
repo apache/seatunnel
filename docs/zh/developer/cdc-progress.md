@@ -13,6 +13,11 @@ Reader 和 Enumerator 报告不同类型的事实，且互不推断对方的状�
 
 split 分配完成并不能证明 Reader 已进入追赶或增量读取阶段。
 
+增量连接器通过 `IncrementalSource.cdcProgressPositionType()` 为 Reader 和 Enumerator 指定相同的位置类型。
+该方法默认返回 `getPluginName()`。如果原生偏移量格式需要单独命名，请重写该方法并返回稳定的非空类型。
+例如，MySQL 使用 `MYSQL_BINLOG`，schema 版本为 `1`，坐标包括 `file` 和 `pos`。
+回退值 `UNKNOWN` 不代表任何特定连接器的坐标格式。
+
 ## Provider 保证
 
 Source 通过 `SupportCdcProgress` 标记声明能力，其 Reader 或 Enumerator 实现

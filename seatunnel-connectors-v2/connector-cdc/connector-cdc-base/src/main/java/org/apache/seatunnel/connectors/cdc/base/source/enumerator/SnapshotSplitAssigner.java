@@ -393,7 +393,7 @@ public class SnapshotSplitAssigner<C extends SourceConfig>
                     "Unable to publish CDC assignment progress: {}", failure.getClass().getName());
             latestProgress =
                     new CdcEnumeratorProgressReport(
-                            "UNKNOWN",
+                            CdcProgressPositions.UNKNOWN_TYPE,
                             snapshotAssignmentStatus(),
                             CdcProgressValue.unavailable(),
                             CdcProgressValue.unavailable(),
@@ -420,10 +420,14 @@ public class SnapshotSplitAssigner<C extends SourceConfig>
         List<CdcSnapshotSplitProgress> activeSplitProgress =
                 activeSplits.entrySet().stream()
                         .limit(CdcEnumeratorProgressReport.MAX_ACTIVE_SPLITS)
-                        .map(entry -> activeSplitProgress(entry.getValue(), "UNKNOWN"))
+                        .map(
+                                entry ->
+                                        activeSplitProgress(
+                                                entry.getValue(),
+                                                CdcProgressPositions.UNKNOWN_TYPE))
                         .collect(Collectors.toList());
         return new CdcEnumeratorProgressReport(
-                "UNKNOWN",
+                CdcProgressPositions.UNKNOWN_TYPE,
                 snapshotAssignmentStatus(),
                 consistent
                         ? CdcProgressValue.exact(assignedCount)

@@ -16,6 +16,12 @@ Readers and enumerators report different facts, and neither infers the other's s
 
 Completing split assignment does not prove that a reader has entered catch-up or incremental mode.
 
+An incremental connector uses `IncrementalSource.cdcProgressPositionType()` for both reader and
+enumerator reports. It defaults to `getPluginName()`. Override it with a stable, non-null family
+when the native offset format needs its own name. For example, MySQL reports `MYSQL_BINLOG`
+with schema version `1` and coordinates such as `file` and `pos`. The `UNKNOWN` fallback carries
+no connector-specific interpretation.
+
 ## Provider guarantees
 
 A source opts in with the `SupportCdcProgress` marker. Its reader or enumerator then implements

@@ -25,6 +25,9 @@ import java.util.Map;
 /** Converts connector offsets into immutable experimental progress positions. */
 public final class CdcProgressPositions {
 
+    public static final String UNKNOWN_TYPE = "UNKNOWN";
+    private static final int SCHEMA_VERSION = 1;
+
     private CdcProgressPositions() {}
 
     public static CdcProgressPosition fromOffset(String positionType, Offset offset) {
@@ -36,7 +39,7 @@ public final class CdcProgressPositions {
             return null;
         }
         CdcProgressPosition position =
-                CdcProgressPosition.copyOfNonNullValues(positionType, 1, values);
+                CdcProgressPosition.copyOfNonNullValues(positionType, SCHEMA_VERSION, values);
         return position.getValues().isEmpty() ? null : position;
     }
 }

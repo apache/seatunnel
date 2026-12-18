@@ -22,6 +22,7 @@ import org.apache.seatunnel.api.cdc.CdcProgressLifecycle;
 import org.apache.seatunnel.api.cdc.CdcReaderProgressReport;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.serialization.DefaultSerializer;
+import org.apache.seatunnel.api.source.Boundedness;
 import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.source.SourceReader;
 import org.apache.seatunnel.api.source.SupportCdcProgress;
@@ -284,6 +285,42 @@ class IncrementalSourceReaderTest {
                     reader.getCdcProgress().getCurrentConsumedPosition().getAccuracy());
         } finally {
             reader.close();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @SuppressWarnings("unchecked")
+    void boundedReaderReportsCompletionOnlyAfterFinalFetchIsDrainedAndSignalled(boolean signalFails)
+            throws Exception {
+        SourceReader.Context context = Mockito.mock(SourceReader.Context.class);
+        Mockito.when(context.getBoundedness()).thenReturn(Boundedness.BOUNDED);
+        ArrayBlockingQueue<RecordsWithSplitIds<SourceRecords>> queue = new ArrayBlockingQueue<>(2);
+        // The reader is still busy on entry. The base reader drains the final empty fetch.
+        queue.add(new RecordsBySplits<>(Collections.emptyMap(), Collections.emptySet()));
+        try (IncrementalSourceReader<Object, SourceConfig> reader =
+                createReader(
+                        Mockito.mock(DataSourceDialect.class),
+                        Mockito.mock(SourceConfig.class),
+                        context,
+                        queue)) {
+            reader.handleNoMoreSplits();
+            if (signalFails) {
+                RuntimeException failure = new RuntimeException("Unable to signal completion");
+                Mockito.doThrow(failure).when(context).signalNoMoreElement();
+                Assertions.assertSame(
+                        failure,
+                        Assertions.assertThrows(
+                                RuntimeException.class,
+                                () -> reader.pollNext(Mockito.mock(Collector.class))));
+                Assertions.assertEquals(
+                        CdcProgressLifecycle.UNKNOWN, reader.getCdcProgress().getLifecycle());
+                return;
+            }
+            reader.pollNext(Mockito.mock(Collector.class));
+            Mockito.verify(context).signalNoMoreElement();
+            Assertions.assertEquals(
+                    CdcProgressLifecycle.COMPLETED, reader.getCdcProgress().getLifecycle());
         }
     }
 
@@ -951,6 +988,14 @@ class IncrementalSourceReaderTest {
             DataSourceDialect<SourceConfig> dialect,
             SourceConfig sourceConfig,
             SourceReader.Context context) {
+        return createReader(dialect, sourceConfig, context, new ArrayBlockingQueue<>(2));
+    }
+
+    private static IncrementalSourceReader<Object, SourceConfig> createReader(
+            DataSourceDialect<SourceConfig> dialect,
+            SourceConfig sourceConfig,
+            SourceReader.Context context,
+            ArrayBlockingQueue<RecordsWithSplitIds<SourceRecords>> queue) {
         Mockito.when(dialect.getName()).thenReturn("TestCDC");
         @SuppressWarnings("unchecked")
         IncrementalSourceSplitReader<SourceConfig> splitReader =
@@ -983,7 +1028,7 @@ class IncrementalSourceReaderTest {
 
         return new IncrementalSourceReader<>(
                 dialect,
-                new ArrayBlockingQueue<RecordsWithSplitIds<SourceRecords>>(2),
+                queue,
                 () -> splitReader,
                 recordEmitter,
                 new SourceReaderOptions(ReadonlyConfig.fromMap(Collections.emptyMap())),

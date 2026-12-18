@@ -17,6 +17,10 @@
 
 package org.apache.seatunnel.connectors.seatunnel.cdc.mysql;
 
+import org.apache.seatunnel.api.cdc.CdcProgressLifecycle;
+import org.apache.seatunnel.api.cdc.CdcProgressPosition;
+import org.apache.seatunnel.api.cdc.CdcProgressProvider;
+import org.apache.seatunnel.api.cdc.CdcReaderProgressReport;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.options.ConnectorCommonOptions;
 import org.apache.seatunnel.api.source.Collector;
@@ -536,6 +540,22 @@ public class MysqlCDCCheckpointRestoreIT extends TestSuiteBase implements TestRe
                             .sorted()
                             .collect(Collectors.toList()),
                     records.stream().sorted().collect(Collectors.toList()));
+
+            // The restored split belongs to reader 1 in both checkpoint formats.
+            CdcReaderProgressReport report =
+                    Assertions.assertInstanceOf(
+                            CdcReaderProgressReport.class,
+                            ((CdcProgressProvider<?>) readers.get(1)).getCdcProgress());
+            Assertions.assertEquals("MySQL-CDC", report.getConnectorType());
+            Assertions.assertEquals(CdcProgressLifecycle.COMPLETED, report.getLifecycle());
+            Assertions.assertTrue(report.getLastPositionChangeAt() > 0L);
+            CdcProgressPosition position = report.getCurrentConsumedPosition().getValue();
+            Assertions.assertNotNull(position);
+            Assertions.assertEquals("MYSQL_BINLOG", position.getType());
+            Assertions.assertEquals(1, position.getSchemaVersion());
+            Assertions.assertEquals(start.getFilename(), position.getValues().get("file"));
+            Assertions.assertTrue(
+                    Long.parseLong(position.getValues().get("pos")) >= start.getPosition());
         } finally {
             for (SourceReader<SeaTunnelRow, SourceSplitBase> reader : readers) {
                 reader.close();

@@ -27,6 +27,7 @@ import org.apache.seatunnel.connectors.cdc.base.source.event.CompletedSnapshotSp
 import org.apache.seatunnel.connectors.cdc.base.source.event.CompletedSnapshotSplitsReportEvent;
 import org.apache.seatunnel.connectors.cdc.base.source.event.SnapshotSplitWatermark;
 import org.apache.seatunnel.connectors.cdc.base.source.progress.CdcEnumeratorProgressSource;
+import org.apache.seatunnel.connectors.cdc.base.source.progress.CdcProgressPositions;
 import org.apache.seatunnel.connectors.cdc.base.source.split.SourceSplitBase;
 
 import org.slf4j.Logger;
@@ -72,7 +73,11 @@ public class IncrementalSourceEnumerator
 
     public IncrementalSourceEnumerator(
             SourceSplitEnumerator.Context<SourceSplitBase> context, SplitAssigner splitAssigner) {
-        this(context, splitAssigner, "UNKNOWN", "UNKNOWN");
+        this(
+                context,
+                splitAssigner,
+                CdcProgressPositions.UNKNOWN_TYPE,
+                CdcProgressPositions.UNKNOWN_TYPE);
     }
 
     public IncrementalSourceEnumerator(

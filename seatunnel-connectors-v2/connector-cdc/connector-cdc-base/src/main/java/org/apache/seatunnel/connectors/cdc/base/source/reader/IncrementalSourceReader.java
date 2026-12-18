@@ -36,6 +36,7 @@ import org.apache.seatunnel.connectors.cdc.base.source.event.CompletedSnapshotSp
 import org.apache.seatunnel.connectors.cdc.base.source.event.CompletedSnapshotSplitsReportEvent;
 import org.apache.seatunnel.connectors.cdc.base.source.event.SnapshotSplitWatermark;
 import org.apache.seatunnel.connectors.cdc.base.source.offset.Offset;
+import org.apache.seatunnel.connectors.cdc.base.source.progress.CdcProgressPositions;
 import org.apache.seatunnel.connectors.cdc.base.source.progress.CdcReaderProgressTracker;
 import org.apache.seatunnel.connectors.cdc.base.source.split.IncrementalSplit;
 import org.apache.seatunnel.connectors.cdc.base.source.split.SnapshotSplit;
@@ -145,7 +146,8 @@ public class IncrementalSourceReader<T, C extends SourceConfig>
         String connectorType = dataSourceDialect.getName();
         CdcReaderProgressTracker progressTracker =
                 new CdcReaderProgressTracker(
-                        connectorType == null ? "UNKNOWN" : connectorType, "UNKNOWN");
+                        connectorType == null ? CdcProgressPositions.UNKNOWN_TYPE : connectorType,
+                        CdcProgressPositions.UNKNOWN_TYPE);
         if (recordEmitter instanceof IncrementalSourceRecordEmitter) {
             ((IncrementalSourceRecordEmitter<?>) recordEmitter)
                     .setCdcProgressTracker(progressTracker);
@@ -168,16 +170,21 @@ public class IncrementalSourceReader<T, C extends SourceConfig>
 
         if (isNoMoreSplitsAssignment() && isNoMoreElement()) {
             log.info("Reader {} send NoMoreElement event", context.getIndexOfSubtask());
-            try {
-                cdcProgressTracker.recordCompleted();
-            } catch (RuntimeException failure) {
-                log.debug(
-                        "Unable to publish final CDC reader progress: {}",
-                        failure.getClass().getName());
-            }
-            context.signalNoMoreElement();
+            signalEndOfInput();
         } else {
             super.pollNext(output);
+        }
+    }
+
+    @Override
+    protected void signalEndOfInput() {
+        super.signalEndOfInput();
+        try {
+            cdcProgressTracker.recordCompleted();
+        } catch (RuntimeException failure) {
+            log.debug(
+                    "Unable to publish final CDC reader progress: {}",
+                    failure.getClass().getName());
         }
     }
 
