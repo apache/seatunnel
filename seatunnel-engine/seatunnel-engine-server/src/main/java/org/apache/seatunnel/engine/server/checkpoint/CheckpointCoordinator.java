@@ -407,21 +407,40 @@ public class CheckpointCoordinator {
     }
 
     private void handleCoordinatorError(CheckpointCloseReason reason, Throwable e) {
-        CheckpointException checkpointException = new CheckpointException(reason, e);
-        errorByPhysicalVertex.compareAndSet(null, ExceptionUtils.getMessage(checkpointException));
+        failCheckpoint(executionIds, null, reason, e);
+    }
 
-        if (checkpointCoordinatorFuture.isDone()) {
-            return;
+    private void failCheckpoint(
+            Map<TaskGroupLocation, Long> deployment,
+            PendingCheckpoint pending,
+            CheckpointCloseReason reason,
+            Throwable error) {
+        synchronized (this) {
+            if (deployment != executionIds
+                    || checkpointCoordinatorFuture.isDone()
+                    || (pending != null
+                            && (!isCurrentCheckpoint(deployment, pending)
+                                    || (reason == CheckpointCloseReason.CHECKPOINT_EXPIRED
+                                            && pending.isFullyAcknowledged())))) {
+                return;
+            }
+            CheckpointException failure = new CheckpointException(reason, error);
+            errorByPhysicalVertex.compareAndSet(null, ExceptionUtils.getMessage(failure));
+            updateStatus(CheckpointCoordinatorStatus.FAILED);
+            checkpointCoordinatorFuture.complete(
+                    new CheckpointCoordinatorState(
+                            CheckpointCoordinatorStatus.FAILED, errorByPhysicalVertex.get()));
         }
-        updateStatus(CheckpointCoordinatorStatus.FAILED);
-        checkpointCoordinatorFuture.complete(
-                new CheckpointCoordinatorState(
-                        CheckpointCoordinatorStatus.FAILED, errorByPhysicalVertex.get()));
-        checkpointManager.handleCheckpointError(pipelineId, false);
-        // we should wait the checkpoint manager handle the error to cancel other task by use
-        // checkpoint coordinator thread pool. So we killed the thread pool at the end of this
-        // method to avoid the thread be interrupted before handle checkpoint error finished.
-        cleanPendingCheckpoint(reason);
+        // The pipeline may be cancelling and waiting for the coordinator monitor.
+        try {
+            checkpointManager.handleCheckpointError(pipelineId, false);
+        } finally {
+            synchronized (this) {
+                if (deployment == executionIds) {
+                    cleanPendingCheckpoint(reason);
+                }
+            }
+        }
     }
 
     /**
@@ -656,20 +675,22 @@ public class CheckpointCoordinator {
     @VisibleForTesting
     protected void scheduleTriggerPendingCheckpoint(
             CheckpointType checkpointType, long delayMills) {
+        Map<TaskGroupLocation, Long> deployment = executionIds;
         try {
             scheduler.schedule(
                     () -> {
                         try {
-                            tryTriggerPendingCheckpoint(checkpointType);
+                            synchronized (lock) {
+                                if (!shutdown && deployment == executionIds) {
+                                    tryTriggerPendingCheckpoint(checkpointType);
+                                }
+                            }
                         } catch (Throwable e) {
-                            // A thrown trigger would otherwise drop the scheduled checkpoint chain
-                            // silently; fail the coordinator so the job can handle the error.
-                            handleCoordinatorError(
-                                    String.format(
-                                            "Failed to trigger %s for job id: %s, pipeline id: %s",
-                                            checkpointType, jobId, pipelineId),
-                                    e,
-                                    CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR);
+                            failCheckpoint(
+                                    deployment,
+                                    null,
+                                    CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR,
+                                    e);
                         }
                     },
                     delayMills,
@@ -823,7 +844,6 @@ public class CheckpointCoordinator {
         LOG.info("received restore CheckpointCoordinator with alreadyStarted: {}", alreadyStarted);
         errorByPhysicalVertex = new AtomicReference<>();
         checkpointCoordinatorFuture = new CompletableFuture<>();
-        executionIds = new ConcurrentHashMap<>();
         notifyAbortFuture = new CompletableFuture<>();
         updateStatus(CheckpointCoordinatorStatus.RUNNING);
 
@@ -1146,7 +1166,9 @@ public class CheckpointCoordinator {
 
     private void startTriggerPendingCheckpoint(
             CompletableFuture<PendingCheckpoint> pendingCompletableFuture) {
-        pendingCompletableFuture.thenAccept(
+        Map<TaskGroupLocation, Long> deployment = executionIds;
+        pendingCounter.incrementAndGet();
+        pendingCompletableFuture.thenAcceptAsync(
                 pendingCheckpoint -> {
                     LOG.info(
                             "wait checkpoint id: {} completed.",
@@ -1156,105 +1178,93 @@ public class CheckpointCoordinator {
                     completableFuture.whenCompleteAsync(
                             (completedCheckpoint, error) -> {
                                 if (error != null) {
-                                    handleCoordinatorError(
-                                            "trigger checkpoint failed",
-                                            error,
-                                            CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR);
+                                    failCheckpoint(
+                                            deployment,
+                                            pendingCheckpoint,
+                                            CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR,
+                                            error);
                                 } else if (completedCheckpoint != null) {
                                     try {
-                                        completePendingCheckpoint(completedCheckpoint);
+                                        synchronized (this) {
+                                            if (isCurrentCheckpoint(
+                                                    deployment, pendingCheckpoint)) {
+                                                completePendingCheckpoint(completedCheckpoint);
+                                            }
+                                        }
                                     } catch (Throwable e) {
-                                        handleCoordinatorError(
-                                                "complete checkpoint failed",
-                                                e,
-                                                CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR);
+                                        failCheckpoint(
+                                                deployment,
+                                                pendingCheckpoint,
+                                                CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR,
+                                                e);
                                     }
-                                } else {
-                                    LOG.info(
-                                            "skip this checkpoint cause by completedCheckpoint is null");
                                 }
                             },
                             executorService);
 
-                    // Trigger the barrier and wait for all tasks to ACK
-                    LOG.debug("trigger checkpoint barrier {}", pendingCheckpoint.getInfo());
-                    CompletableFuture<InvocationFuture<?>[]> completableFutureArray =
-                            CompletableFuture.supplyAsync(
-                                            () ->
-                                                    new CheckpointBarrier(
-                                                            pendingCheckpoint.getCheckpointId(),
-                                                            pendingCheckpoint
-                                                                    .getCheckpointTimestamp(),
-                                                            pendingCheckpoint.getCheckpointType(),
-                                                            new HashSet<>(readyToCloseIdleTask),
-                                                            new HashSet<>(closedIdleTask)),
-                                            executorService)
-                                    .thenApplyAsync(this::triggerCheckpoint, executorService);
-
                     try {
-                        CompletableFuture.allOf(completableFutureArray).get();
-                    } catch (InterruptedException e) {
-                        handleCoordinatorError(
-                                "triggering checkpoint barrier has been interrupted",
-                                e,
-                                CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR);
-                        return;
+                        synchronized (this) {
+                            if (!isCurrentCheckpoint(deployment, pendingCheckpoint)) {
+                                return;
+                            }
+                            triggerCheckpoint(
+                                    new CheckpointBarrier(
+                                            pendingCheckpoint.getCheckpointId(),
+                                            pendingCheckpoint.getCheckpointTimestamp(),
+                                            pendingCheckpoint.getCheckpointType(),
+                                            new HashSet<>(readyToCloseIdleTask),
+                                            new HashSet<>(closedIdleTask)));
+                            if (coordinatorConfig.isCheckpointEnable()) {
+                                scheduleCheckpointTimeout(deployment, pendingCheckpoint);
+                            }
+                        }
                     } catch (Exception e) {
-                        handleCoordinatorError(
-                                "triggering checkpoint barrier failed",
-                                e,
-                                CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR);
-                        return;
+                        failCheckpoint(
+                                deployment,
+                                pendingCheckpoint,
+                                CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR,
+                                e);
                     }
-                    if (coordinatorConfig.isCheckpointEnable()) {
-                        LOG.debug(
-                                "Start a scheduled task to prevent checkpoint timeouts for barrier {}",
-                                pendingCheckpoint.getInfo());
-                        long checkpointTimeout = coordinatorConfig.getCheckpointTimeout();
-                        if (pendingCheckpoint.getCheckpointType().isSchemaChangeAfterCheckpoint()) {
-                            checkpointTimeout =
-                                    coordinatorConfig.getSchemaChangeCheckpointTimeout();
-                        }
-                        try {
-                            pendingCheckpoint.setCheckpointTimeOutFuture(
-                                    scheduler.schedule(
-                                            () -> {
-                                                // If any task is not acked within the checkpoint
-                                                // timeout
-                                                if (pendingCheckpoints.get(
-                                                                        pendingCheckpoint
-                                                                                .getCheckpointId())
-                                                                != null
-                                                        && !pendingCheckpoint
-                                                                .isFullyAcknowledged()) {
-                                                    LOG.info(
-                                                            "timeout checkpoint: {}",
-                                                            pendingCheckpoint.getInfo());
-                                                    handleCoordinatorError(
-                                                            CheckpointCloseReason
-                                                                    .CHECKPOINT_EXPIRED,
-                                                            null);
-                                                }
-                                            },
-                                            checkpointTimeout,
-                                            TimeUnit.MILLISECONDS));
-                        } catch (RejectedExecutionException e) {
-                            // Terminal cleanup may finish while the asynchronous barrier RPC is in
-                            // flight.
-                            LOG.info(
-                                    "Job {} pipeline {} scheduler is already shut down, skip arming timeout for checkpoint {}.",
-                                    jobId,
-                                    pipelineId,
-                                    pendingCheckpoint.getCheckpointId());
-                        }
-                    }
-                });
-        pendingCounter.incrementAndGet();
+                },
+                executorService);
+    }
+
+    private void scheduleCheckpointTimeout(
+            Map<TaskGroupLocation, Long> deployment, PendingCheckpoint pending) {
+        long timeout =
+                pending.getCheckpointType().isSchemaChangeAfterCheckpoint()
+                        ? coordinatorConfig.getSchemaChangeCheckpointTimeout()
+                        : coordinatorConfig.getCheckpointTimeout();
+        try {
+            pending.setCheckpointTimeOutFuture(
+                    scheduler.schedule(
+                            () ->
+                                    failCheckpoint(
+                                            deployment,
+                                            pending,
+                                            CheckpointCloseReason.CHECKPOINT_EXPIRED,
+                                            null),
+                            timeout,
+                            TimeUnit.MILLISECONDS));
+        } catch (RejectedExecutionException e) {
+            LOG.info(
+                    "Scheduler shut down before arming timeout for checkpoint {}",
+                    pending.getInfo());
+        }
+    }
+
+    // The execution map is replaced on restore. A checkpoint ID alone can be reused.
+    private boolean isCurrentCheckpoint(
+            Map<TaskGroupLocation, Long> deployment, PendingCheckpoint checkpoint) {
+        return !shutdown
+                && executionIds == deployment
+                && pendingCheckpoints.get(checkpoint.getCheckpointId()) == checkpoint;
     }
 
     private CompletableFuture<PendingCheckpoint> createPendingCheckpoint(
             long triggerTimestamp, CheckpointType checkpointType) {
         synchronized (lock) {
+            Map<TaskGroupLocation, Long> deployment = executionIds;
             CompletableFuture<Long> idFuture;
             if (checkpointType.notCompletedCheckpoint()) {
                 idFuture =
@@ -1266,10 +1276,11 @@ public class CheckpointCoordinator {
                                         // (in HA mode) and may block for a while.
                                         return checkpointIdCounter.getAndIncrement();
                                     } catch (Throwable e) {
-                                        handleCoordinatorError(
-                                                "get checkpoint id failed",
-                                                e,
-                                                CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR);
+                                        failCheckpoint(
+                                                deployment,
+                                                null,
+                                                CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR,
+                                                e);
                                         throw new CompletionException(e);
                                     }
                                 },
@@ -1279,14 +1290,15 @@ public class CheckpointCoordinator {
                         CompletableFuture.supplyAsync(
                                 () -> Barrier.PREPARE_CLOSE_BARRIER_ID, executorService);
             }
-            return triggerPendingCheckpoint(triggerTimestamp, idFuture, checkpointType);
+            return triggerPendingCheckpoint(triggerTimestamp, idFuture, checkpointType, deployment);
         }
     }
 
     private CompletableFuture<PendingCheckpoint> triggerPendingCheckpoint(
             long triggerTimestamp,
             CompletableFuture<Long> idFuture,
-            CheckpointType checkpointType) {
+            CheckpointType checkpointType,
+            Map<TaskGroupLocation, Long> deployment) {
         if (!Thread.holdsLock(lock)) {
             throw new RuntimeException(
                     String.format(
@@ -1296,7 +1308,14 @@ public class CheckpointCoordinator {
 
         latestTriggerTimestamp.set(triggerTimestamp);
         return idFuture.thenApplyAsync(
-                        checkpointId ->
+                checkpointId -> {
+                    synchronized (this) {
+                        if (shutdown || executionIds != deployment) {
+                            throw new CompletionException(
+                                    new CheckpointException(
+                                            CheckpointCloseReason.CHECKPOINT_COORDINATOR_RESET));
+                        }
+                        PendingCheckpoint pendingCheckpoint =
                                 new PendingCheckpoint(
                                         this.jobId,
                                         this.plan.getPipelineId(),
@@ -1305,24 +1324,22 @@ public class CheckpointCoordinator {
                                         checkpointType,
                                         getNotYetAcknowledgedTasks(),
                                         getTaskStatistics(),
-                                        getActionStates()),
-                        executorService)
-                .thenApplyAsync(
-                        pendingCheckpoint -> {
-                            pendingCheckpoints.put(
-                                    pendingCheckpoint.getCheckpointId(), pendingCheckpoint);
-                            if (checkpointMonitorService != null) {
-                                checkpointMonitorService.onCheckpointTriggered(
-                                        jobId,
-                                        plan.getPipelineId(),
-                                        pendingCheckpoint.getCheckpointId(),
-                                        pendingCheckpoint.getCheckpointType(),
-                                        pendingCheckpoint.getCheckpointTimestamp(),
-                                        pendingCheckpoint.getTotalSubtasks());
-                            }
-                            return pendingCheckpoint;
-                        },
-                        executorService);
+                                        getActionStates());
+                        pendingCheckpoints.put(
+                                pendingCheckpoint.getCheckpointId(), pendingCheckpoint);
+                        if (checkpointMonitorService != null) {
+                            checkpointMonitorService.onCheckpointTriggered(
+                                    jobId,
+                                    plan.getPipelineId(),
+                                    pendingCheckpoint.getCheckpointId(),
+                                    pendingCheckpoint.getCheckpointType(),
+                                    pendingCheckpoint.getCheckpointTimestamp(),
+                                    pendingCheckpoint.getTotalSubtasks());
+                        }
+                        return pendingCheckpoint;
+                    }
+                },
+                executorService);
     }
 
     private Set<Long> getNotYetAcknowledgedTasks() {
@@ -1415,6 +1432,9 @@ public class CheckpointCoordinator {
         shutdown = true;
         isAllTaskReady.set(false);
         synchronized (lock) {
+            if (closedReason == CheckpointCloseReason.CHECKPOINT_COORDINATOR_RESET) {
+                executionIds = new ConcurrentHashMap<>();
+            }
             LOG.info("start clean pending checkpoint cause {}", closedReason.message());
             if (!pendingCheckpoints.isEmpty()) {
                 pendingCheckpoints
@@ -1717,16 +1737,18 @@ public class CheckpointCoordinator {
         // Release a completion notification that still waits for its workers before anything
         // below needs the coordinator monitor that the notifying thread holds.
         notifyAbortFuture.complete(null);
-        // checkpoint maybe already failed before all tasks complete.
-        if (checkpointCoordinatorFuture.isDone()) {
+        synchronized (this) {
+            // checkpoint maybe already failed before all tasks complete.
+            if (checkpointCoordinatorFuture.isDone()) {
+                return new PassiveCompletableFuture<>(checkpointCoordinatorFuture);
+            }
+            cleanPendingCheckpoint(CheckpointCloseReason.PIPELINE_END);
+            updateStatus(CheckpointCoordinatorStatus.CANCELED);
+            CheckpointCoordinatorState checkpointCoordinatorState =
+                    new CheckpointCoordinatorState(CheckpointCoordinatorStatus.CANCELED, null);
+            checkpointCoordinatorFuture.complete(checkpointCoordinatorState);
             return new PassiveCompletableFuture<>(checkpointCoordinatorFuture);
         }
-        cleanPendingCheckpoint(CheckpointCloseReason.PIPELINE_END);
-        updateStatus(CheckpointCoordinatorStatus.CANCELED);
-        CheckpointCoordinatorState checkpointCoordinatorState =
-                new CheckpointCoordinatorState(CheckpointCoordinatorStatus.CANCELED, null);
-        checkpointCoordinatorFuture.complete(checkpointCoordinatorState);
-        return new PassiveCompletableFuture<>(checkpointCoordinatorFuture);
     }
 
     private synchronized void updateStatus(@NonNull CheckpointCoordinatorStatus targetStatus) {

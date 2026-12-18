@@ -52,6 +52,8 @@ import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
@@ -64,6 +66,7 @@ import com.hazelcast.spi.impl.NodeEngine;
 import com.hazelcast.spi.impl.operationservice.OperationAccessor;
 import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 
+import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -87,6 +90,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
 import static org.apache.seatunnel.engine.common.Constant.IMAP_RUNNING_JOB_STATE;
@@ -1073,6 +1077,113 @@ public class CheckpointCoordinatorTest
                 mockIMap,
                 false,
                 null);
+    }
+
+    @Test
+    void scheduledRetryCannotStartCheckpointOnReplacement() throws Exception {
+        ExecutorService executor = Mockito.mock(ExecutorService.class);
+        CheckpointCoordinator coordinator = buildMinimalCoordinator(executor);
+        Field schedulerField = CheckpointCoordinator.class.getDeclaredField("scheduler");
+        schedulerField.setAccessible(true);
+        ((ScheduledExecutorService) schedulerField.get(coordinator)).shutdownNow();
+        ScheduledExecutorService scheduler = Mockito.mock(ScheduledExecutorService.class);
+        schedulerField.set(coordinator, scheduler);
+        try {
+            coordinator.scheduleTriggerPendingCheckpoint(
+                    CheckpointType.SCHEMA_CHANGE_BEFORE_POINT_TYPE, 500L);
+            ArgumentCaptor<Runnable> retry = ArgumentCaptor.forClass(Runnable.class);
+            Mockito.verify(scheduler)
+                    .schedule(retry.capture(), Mockito.eq(500L), Mockito.eq(TimeUnit.MILLISECONDS));
+            coordinator.restoreCoordinator(false);
+            retry.getValue().run();
+            Mockito.verifyNoInteractions(executor);
+            Assertions.assertFalse(coordinator.waitCheckpointCoordinatorComplete().isDone());
+        } finally {
+            coordinator.cancelCheckpoint();
+        }
+    }
+
+    private enum DelayedCheckpointStage {
+        REGISTRATION,
+        DISPATCH,
+        COMPLETION
+    }
+
+    @ParameterizedTest
+    @EnumSource(DelayedCheckpointStage.class)
+    void delayedCheckpointCannotAffectRestoredPipeline(DelayedCheckpointStage stage)
+            throws Exception {
+        ExecutorService executor = Mockito.mock(ExecutorService.class);
+        CheckpointCoordinator coordinator = buildMinimalCoordinator(executor);
+        TaskLocation task = new TaskLocation(new TaskGroupLocation(1L, 1, 1), 1, 1);
+        CheckpointManager manager =
+                (CheckpointManager)
+                        ReflectionUtils.getField(coordinator, "checkpointManager").get();
+        CheckpointStorage storage =
+                (CheckpointStorage)
+                        ReflectionUtils.getField(coordinator, "checkpointStorage").get();
+        Map<?, ?> pending =
+                (Map<?, ?>) ReflectionUtils.getField(coordinator, "pendingCheckpoints").get();
+        AtomicInteger pendingCounter =
+                (AtomicInteger) ReflectionUtils.getField(coordinator, "pendingCounter").get();
+        AtomicReference<Runnable> first = new AtomicReference<>();
+        AtomicBoolean reset = new AtomicBoolean();
+        AtomicBoolean acknowledged = new AtomicBoolean();
+        AtomicLong nextId = new AtomicLong(1L);
+        Mockito.when(coordinator.getCheckpointIdCounter().getAndIncrement())
+                .thenAnswer(call -> nextId.getAndIncrement());
+        // Hold ID allocation until the trigger returns. Run subsequent continuations inline,
+        // resetting immediately before the selected continuation runs.
+        Mockito.doAnswer(
+                        call -> {
+                            Runnable work = call.getArgument(0);
+                            if (first.compareAndSet(null, work)) {
+                                return null;
+                            }
+                            boolean due =
+                                    stage == DelayedCheckpointStage.REGISTRATION
+                                            || (stage == DelayedCheckpointStage.DISPATCH
+                                                    && pending.containsKey(1L))
+                                            || acknowledged.get();
+                            if (due && reset.compareAndSet(false, true)) {
+                                coordinator.restoreCoordinator(false);
+                                coordinator.registerDeployment(task.getTaskGroupLocation(), 2L);
+                                coordinator.tryTriggerPendingCheckpoint(
+                                        CheckpointType.SCHEMA_CHANGE_BEFORE_POINT_TYPE);
+                            }
+                            work.run();
+                            return null;
+                        })
+                .when(executor)
+                .execute(Mockito.any());
+        try {
+            coordinator.registerDeployment(task.getTaskGroupLocation(), 1L);
+            coordinator.tryTriggerPendingCheckpoint(CheckpointType.SCHEMA_CHANGE_BEFORE_POINT_TYPE);
+            first.get().run();
+            if (stage == DelayedCheckpointStage.COMPLETION) {
+                acknowledged.set(true);
+                coordinator.acknowledgeTask(
+                        new TaskAcknowledgeOperation(
+                                task,
+                                new CheckpointBarrier(
+                                        1L,
+                                        System.currentTimeMillis(),
+                                        CheckpointType.SCHEMA_CHANGE_BEFORE_POINT_TYPE),
+                                Collections.emptyList()));
+            }
+            Assertions.assertTrue(reset.get());
+            Assertions.assertEquals(Collections.singleton(2L), pending.keySet());
+            Mockito.verify(
+                            manager,
+                            Mockito.times(stage == DelayedCheckpointStage.COMPLETION ? 2 : 1))
+                    .sendOperationToMemberNode(
+                            Mockito.any(CheckpointBarrierTriggerOperation.class));
+            Mockito.verifyNoInteractions(storage);
+            Assertions.assertEquals(1, pendingCounter.get());
+            Assertions.assertFalse(coordinator.waitCheckpointCoordinatorComplete().isDone());
+        } finally {
+            coordinator.cancelCheckpoint();
+        }
     }
 
     @Test
