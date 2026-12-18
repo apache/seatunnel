@@ -190,10 +190,10 @@ public class CheckpointCoordinator {
     private volatile boolean shutdown;
 
     /**
-     * Completed when this run of the coordinator is cancelled, and replaced on restore. A
-     * completion notification that is still waiting for its workers returns as soon as it
-     * completes, because the notification is sent while holding the coordinator monitor and a
-     * departed worker only answers after the invocation retries are exhausted.
+     * Completed when this run fails or is cancelled, and replaced on restore. A completion
+     * notification that is still waiting for its workers returns as soon as it completes, because
+     * the notification is sent while holding the coordinator monitor and a departed worker only
+     * answers after the invocation retries are exhausted.
      */
     private volatile CompletableFuture<Void> notifyAbortFuture = new CompletableFuture<>();
 
@@ -210,7 +210,7 @@ public class CheckpointCoordinator {
 
     private final ExecutorService executorService;
 
-    private CompletableFuture<CheckpointCoordinatorState> checkpointCoordinatorFuture;
+    private volatile CompletableFuture<CheckpointCoordinatorState> checkpointCoordinatorFuture;
 
     private AtomicReference<String> errorByPhysicalVertex = new AtomicReference<>();
 
@@ -437,6 +437,10 @@ public class CheckpointCoordinator {
                 }
                 terminalClaimed = true;
             }
+            // The pipeline callback can block before cleanup removes pending checkpoints.
+            // Fence late ACKs and queued completions before publishing the failure.
+            shutdown = true;
+            notifyAbortFuture.complete(null);
             errorByPhysicalVertex.compareAndSet(null, message);
             updateStatus(CheckpointCoordinatorStatus.FAILED);
             checkpointCoordinatorFuture.complete(
@@ -1524,7 +1528,7 @@ public class CheckpointCoordinator {
     protected void acknowledgeTask(TaskAcknowledgeOperation ackOperation) {
         final long checkpointId = ackOperation.getBarrier().getId();
         final PendingCheckpoint pendingCheckpoint = pendingCheckpoints.get(checkpointId);
-        if (pendingCheckpoint == null) {
+        if (shutdown || pendingCheckpoint == null) {
             LOG.info("skip already ack checkpoint id: {}", checkpointId);
             return;
         }
@@ -1746,6 +1750,16 @@ public class CheckpointCoordinator {
     public PassiveCompletableFuture<CheckpointCoordinatorState>
             waitCheckpointCoordinatorComplete() {
         return new PassiveCompletableFuture<>(checkpointCoordinatorFuture);
+    }
+
+    /** A restore replaces the future, so each failed run has a distinct result. */
+    CheckpointCoordinatorState currentFailure() {
+        CheckpointCoordinatorState state = checkpointCoordinatorFuture.getNow(null);
+        return state != null
+                        && state.getCheckpointCoordinatorStatus()
+                                == CheckpointCoordinatorStatus.FAILED
+                ? state
+                : null;
     }
 
     public PassiveCompletableFuture<CheckpointCoordinatorState> cancelCheckpoint() {

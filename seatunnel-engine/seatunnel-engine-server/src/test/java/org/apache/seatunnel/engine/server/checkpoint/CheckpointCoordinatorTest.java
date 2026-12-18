@@ -40,6 +40,8 @@ import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskStartOp
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskReportStatusOperation;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
+import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
+import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.execution.TaskGroup;
@@ -53,6 +55,7 @@ import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
@@ -84,6 +87,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -1079,6 +1083,63 @@ public class CheckpointCoordinatorTest
                 null);
     }
 
+    @ParameterizedTest
+    @CsvSource({"false,false", "true,false", "false,true"})
+    void notificationFailureDoesNotBlockOrCancelRestoredPipeline(boolean restore, boolean reject)
+            throws Exception {
+        ExecutorService executor = Mockito.mock(ExecutorService.class);
+        CheckpointCoordinator coordinator = buildMinimalCoordinator(executor);
+        CheckpointManager manager =
+                (CheckpointManager)
+                        ReflectionUtils.getField(coordinator, "checkpointManager").get();
+        JobMaster master = Mockito.mock(JobMaster.class);
+        PhysicalPlan plan = Mockito.mock(PhysicalPlan.class);
+        SubPlan pipeline = Mockito.mock(SubPlan.class);
+        Mockito.when(pipeline.getPipelineId()).thenReturn(1);
+        Mockito.when(plan.getPipelineList()).thenReturn(Collections.singletonList(pipeline));
+        Mockito.when(master.getPhysicalPlan()).thenReturn(plan);
+        Mockito.when(master.getExecutorService()).thenReturn(executor);
+        CompletableFuture<Boolean> callbackHeldCoordinator = new CompletableFuture<>();
+        Mockito.doAnswer(
+                        call -> {
+                            callbackHeldCoordinator.complete(Thread.holdsLock(coordinator));
+                            return null;
+                        })
+                .when(master)
+                .handleCheckpointError(1, false);
+        if (reject) {
+            Mockito.doThrow(new RejectedExecutionException("coordinator pool full"))
+                    .when(executor)
+                    .execute(Mockito.any());
+        }
+        ReflectionUtils.setField(manager, "jobMaster", master);
+        Mockito.when(manager.getCheckpointCoordinator(1)).thenReturn(coordinator);
+        Mockito.doCallRealMethod().when(manager).handleCheckpointError(1, false);
+        Mockito.when(manager.sendOperationToMemberNode(Mockito.any()))
+                .thenThrow(new IllegalStateException("worker left"));
+        coordinator.registerDeployment(new TaskGroupLocation(1L, 1, 1), 1L);
+
+        // Notification fails under the coordinator monitor. Restore takes the pipeline
+        // monitor first, so acquiring it inline here would invert the lock order.
+        coordinator.completePendingCheckpoint(newCompletedCheckpoint(1L));
+        if (!reject) {
+            Mockito.verify(master, Mockito.never()).handleCheckpointError(1, false);
+            ArgumentCaptor<Runnable> callback = ArgumentCaptor.forClass(Runnable.class);
+            Mockito.verify(executor).execute(callback.capture());
+            if (restore) {
+                coordinator.restoreCoordinator(false);
+            }
+            callback.getValue().run();
+        }
+        if (restore) {
+            Mockito.verify(master, Mockito.never()).handleCheckpointError(1, false);
+        } else {
+            Assertions.assertFalse(callbackHeldCoordinator.get(5, TimeUnit.SECONDS));
+            Mockito.verify(master).handleCheckpointError(1, false);
+        }
+        coordinator.cancelCheckpoint();
+    }
+
     @Test
     void cancelDoesNotWaitForFailedPipelineCallback() throws Exception {
         ExecutorService executor = Executors.newFixedThreadPool(2);
@@ -1121,15 +1182,76 @@ public class CheckpointCoordinatorTest
         }
     }
 
-    @Test
-    void scheduledRetryCannotStartCheckpointOnReplacement() throws Exception {
-        ExecutorService executor = Mockito.mock(ExecutorService.class);
-        CheckpointCoordinator coordinator = buildMinimalCoordinator(executor);
+    private ScheduledExecutorService captureScheduler(CheckpointCoordinator coordinator)
+            throws Exception {
         Field schedulerField = CheckpointCoordinator.class.getDeclaredField("scheduler");
         schedulerField.setAccessible(true);
         ((ScheduledExecutorService) schedulerField.get(coordinator)).shutdownNow();
         ScheduledExecutorService scheduler = Mockito.mock(ScheduledExecutorService.class);
         schedulerField.set(coordinator, scheduler);
+        return scheduler;
+    }
+
+    @Test
+    void timeoutRejectsFinalAcknowledgementBeforePipelineCleanup() throws Exception {
+        ExecutorService executor = Mockito.mock(ExecutorService.class);
+        Mockito.doAnswer(
+                        call -> {
+                            ((Runnable) call.getArgument(0)).run();
+                            return null;
+                        })
+                .when(executor)
+                .execute(Mockito.any());
+        CheckpointCoordinator coordinator = buildMinimalCoordinator(executor);
+        ScheduledExecutorService scheduler = captureScheduler(coordinator);
+        CheckpointManager manager =
+                (CheckpointManager)
+                        ReflectionUtils.getField(coordinator, "checkpointManager").get();
+        CheckpointStorage storage =
+                (CheckpointStorage)
+                        ReflectionUtils.getField(coordinator, "checkpointStorage").get();
+        TaskLocation task = new TaskLocation(new TaskGroupLocation(1L, 1, 1), 1, 1);
+        CheckpointType type = CheckpointType.SCHEMA_CHANGE_BEFORE_POINT_TYPE;
+        Mockito.when(coordinator.getCheckpointIdCounter().getAndIncrement()).thenReturn(1L);
+        coordinator.registerDeployment(task.getTaskGroupLocation(), 1L);
+
+        // Deliver the last ACK while the pipeline is handling failure and the pending
+        // checkpoint still exists. Run the completion continuation inline before cleanup.
+        Mockito.doAnswer(
+                        call -> {
+                            coordinator.acknowledgeTask(
+                                    new TaskAcknowledgeOperation(
+                                            task,
+                                            new CheckpointBarrier(
+                                                    1L, System.currentTimeMillis(), type),
+                                            Collections.emptyList()));
+                            return null;
+                        })
+                .when(manager)
+                .handleCheckpointError(1, false);
+
+        coordinator.tryTriggerPendingCheckpoint(type);
+        ArgumentCaptor<Runnable> timeout = ArgumentCaptor.forClass(Runnable.class);
+        Mockito.verify(scheduler)
+                .schedule(timeout.capture(), Mockito.anyLong(), Mockito.eq(TimeUnit.MILLISECONDS));
+        timeout.getValue().run();
+
+        Mockito.verify(manager).handleCheckpointError(1, false);
+        Mockito.verifyNoInteractions(storage);
+        Mockito.verify(manager)
+                .sendOperationToMemberNode(Mockito.any(CheckpointBarrierTriggerOperation.class));
+        Mockito.verify(manager).sendOperationToMemberNode(Mockito.any());
+        Assertions.assertEquals(
+                CheckpointCoordinatorStatus.FAILED,
+                coordinator.cancelCheckpoint().join().getCheckpointCoordinatorStatus());
+        Mockito.verify(scheduler).shutdownNow();
+    }
+
+    @Test
+    void scheduledRetryCannotStartCheckpointOnReplacement() throws Exception {
+        ExecutorService executor = Mockito.mock(ExecutorService.class);
+        CheckpointCoordinator coordinator = buildMinimalCoordinator(executor);
+        ScheduledExecutorService scheduler = captureScheduler(coordinator);
         try {
             coordinator.scheduleTriggerPendingCheckpoint(
                     CheckpointType.SCHEMA_CHANGE_BEFORE_POINT_TYPE, 500L);
