@@ -66,6 +66,8 @@ import org.apache.kafka.connect.source.SourceRecord;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
@@ -104,9 +106,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class IncrementalSourceReaderTest {
 
-    @Test
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
     @SuppressWarnings("unchecked")
-    void realEmitterAndReaderReportSnapshotCatchUpAndIncrementalProgress() throws Exception {
+    void realEmitterAndReaderReportSnapshotCatchUpAndIncrementalProgress(boolean metadataBoundary)
+            throws Exception {
         SourceReader.Context context =
                 Mockito.mock(SourceReader.Context.class, Mockito.RETURNS_DEEP_STUBS);
         DebeziumDeserializationSchema<Object> schema =
@@ -179,12 +183,33 @@ class IncrementalSourceReaderTest {
                     "MYSQL_BINLOG", caughtUp.getCurrentConsumedPosition().getValue().getType());
             Assertions.assertTrue(caughtUp.getLastPositionChangeAt() > 0);
 
+            Schema signal = SchemaBuilder.struct().name("transaction.Metadata").build();
+            SourceRecord boundary =
+                    new SourceRecord(
+                            Collections.emptyMap(),
+                            Collections.singletonMap("pos", 19L),
+                            "transaction",
+                            null,
+                            null,
+                            signal,
+                            new Struct(signal));
             emitter.emitRecord(
-                    SourceRecords.fromSingleRecord(progressRecord(15)), collector, catchUp);
+                    SourceRecords.fromSingleRecord(
+                            metadataBoundary ? boundary : progressRecord(15)),
+                    collector,
+                    catchUp);
+            if (metadataBoundary) {
+                Assertions.assertEquals(
+                        caughtUp.getLastPositionChangeAt(),
+                        reader.getCdcProgress().getLastPositionChangeAt());
+                Assertions.assertEquals(
+                        CdcProgressAccuracy.EXACT,
+                        reader.getCdcProgress().getCurrentConsumedPosition().getAccuracy());
+            }
             Assertions.assertEquals(
                     CdcProgressLifecycle.INCREMENTAL, reader.getCdcProgress().getLifecycle());
             Assertions.assertEquals(
-                    "15",
+                    metadataBoundary ? "10" : "15",
                     reader.getCdcProgress()
                             .getCurrentConsumedPosition()
                             .getValue()
@@ -200,16 +225,6 @@ class IncrementalSourceReaderTest {
                     CdcProgressAccuracy.BEST_EFFORT,
                     reader.getCdcProgress().getCurrentConsumedPosition().getAccuracy());
             Assertions.assertEquals(0L, reader.getCdcProgress().getLastPositionChangeAt());
-            Schema signal = SchemaBuilder.struct().name("transaction.Metadata").build();
-            SourceRecord boundary =
-                    new SourceRecord(
-                            Collections.emptyMap(),
-                            Collections.singletonMap("pos", 19L),
-                            "transaction",
-                            null,
-                            null,
-                            signal,
-                            new Struct(signal));
             emitter.emitRecord(SourceRecords.fromSingleRecord(boundary), collector, restored);
             Assertions.assertEquals(
                     CdcProgressAccuracy.BEST_EFFORT,
@@ -229,7 +244,7 @@ class IncrementalSourceReaderTest {
                     CdcProgressAccuracy.BEST_EFFORT,
                     reader.getCdcProgress().getCurrentConsumedPosition().getAccuracy());
             Assertions.assertEquals(
-                    "15",
+                    metadataBoundary ? "10" : "15",
                     reader.getCdcProgress()
                             .getCurrentConsumedPosition()
                             .getValue()

@@ -111,8 +111,8 @@ public final class CdcReaderProgressReport implements CdcProgressReport {
     }
 
     /**
-     * Returns the source event timestamp in epoch milliseconds, or {@code null} when the connector
-     * cannot extract one from the latest record.
+     * Returns the last known source event timestamp for this split in epoch milliseconds, or {@code
+     * null} when no timestamp has been observed.
      */
     public Long getLastSourceEventAt() {
         return lastSourceEventAt;

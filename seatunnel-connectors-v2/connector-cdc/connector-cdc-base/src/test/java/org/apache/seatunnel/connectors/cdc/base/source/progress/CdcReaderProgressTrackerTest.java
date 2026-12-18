@@ -45,6 +45,12 @@ import java.util.concurrent.atomic.AtomicLong;
 class CdcReaderProgressTrackerTest {
 
     @Test
+    void rejectsMissingPositionFamilyAtConstruction() {
+        Assertions.assertThrows(
+                NullPointerException.class, () -> new CdcReaderProgressTracker("Test-CDC", null));
+    }
+
+    @Test
     void publicationBudgetDoesNotReadCoordinatesBetweenSuccessfulSamples() {
         AtomicLong nanos = new AtomicLong();
         CdcReaderProgressTracker tracker =

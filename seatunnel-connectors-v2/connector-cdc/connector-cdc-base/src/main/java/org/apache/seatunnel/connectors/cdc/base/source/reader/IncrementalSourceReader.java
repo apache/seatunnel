@@ -335,7 +335,13 @@ public class IncrementalSourceReader<T, C extends SourceConfig>
             }
             splitState = incrementalSplitState;
         }
-        cdcProgressTracker.recordSplitState(splitState);
+        try {
+            cdcProgressTracker.recordSplitState(splitState);
+        } catch (RuntimeException failure) {
+            log.debug(
+                    "Unable to publish initial CDC reader progress: {}",
+                    failure.getClass().getName());
+        }
         return splitState;
     }
 
