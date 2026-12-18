@@ -27,5 +27,7 @@ import lombok.NoArgsConstructor;
 @NoArgsConstructor
 @AllArgsConstructor
 public class SinkConfig implements Config {
+    private static final long serialVersionUID = -2655538728523048634L;
+
     private TablePath tablePath;
 }
