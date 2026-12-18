@@ -114,7 +114,8 @@ For CDC `ADD COLUMN` / `MODIFY COLUMN` events, the connector generates DDL throu
 ### Initial Table Creation (Save Mode)
 
 When `schema_save_mode` creates the target table, `DatabendCatalog.buildCreateTableSql` uses its own
-conversion, which differs from the table above: `STRING` maps to `VARCHAR`, `TIME` maps to `TIME`,
+conversion, which differs from the table above: `STRING` maps to `VARCHAR`, `TIME` maps to `STRING`
+(Databend has no TIME type, so the column is created as text),
 and the `ARRAY`, `MAP`, `ROW`, and `NULL` types are not supported (table creation fails with an
 unsupported data type error).
 
