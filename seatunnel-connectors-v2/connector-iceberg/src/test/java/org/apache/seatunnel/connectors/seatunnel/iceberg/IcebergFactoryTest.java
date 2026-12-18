@@ -17,40 +17,47 @@
 
 package org.apache.seatunnel.connectors.seatunnel.iceberg;
 
+import org.apache.seatunnel.api.common.JobContext;
 import org.apache.seatunnel.api.configuration.Option;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.configuration.util.ConfigValidator;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
 import org.apache.seatunnel.api.configuration.util.OptionValidationException;
 import org.apache.seatunnel.api.configuration.util.RequiredOption;
+import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.factory.TableSourceFactoryContext;
+import org.apache.seatunnel.common.constants.JobMode;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.config.IcebergCommonOptions;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.config.IcebergSinkOptions;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.config.IcebergSourceOptions;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.exception.IcebergConnectorException;
+import org.apache.seatunnel.connectors.seatunnel.iceberg.sink.IcebergSink;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.sink.IcebergSinkFactory;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.source.IcebergSourceFactory;
 
-import org.apache.hadoop.conf.Configuration;
 import org.apache.iceberg.PartitionSpec;
 import org.apache.iceberg.Schema;
+import org.apache.iceberg.catalog.Namespace;
 import org.apache.iceberg.catalog.TableIdentifier;
-import org.apache.iceberg.hadoop.HadoopCatalog;
+import org.apache.iceberg.inmemory.InMemoryCatalog;
 import org.apache.iceberg.types.Types;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.MockedConstruction;
+import org.mockito.Mockito;
 
-import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
+
+import static org.mockito.Mockito.mock;
 
 class IcebergFactoryTest {
 
@@ -110,6 +117,27 @@ class IcebergFactoryTest {
     void sinkCatalogPropsIsRequired() {
         Assertions.assertTrue(
                 absolutelyRequiredOptions(SINK_RULE).contains(IcebergSinkOptions.CATALOG_PROPS));
+    }
+
+    @ParameterizedTest
+    @EnumSource(JobMode.class)
+    void overwriteRejectsJobsWithCheckpoints(JobMode mode) {
+        Map<String, Object> config = new HashMap<>();
+        config.put(IcebergCommonOptions.CATALOG_PROPS.key(), Collections.emptyMap());
+        config.put(IcebergSinkOptions.TABLE_OVERWRITE_MODE_ENABLED_PROP.key(), true);
+        IcebergSink sink =
+                new IcebergSink(ReadonlyConfig.fromMap(config), mock(CatalogTable.class));
+
+        IllegalArgumentException error =
+                Assertions.assertThrows(
+                        IllegalArgumentException.class,
+                        () ->
+                                sink.setJobContext(
+                                        new JobContext()
+                                                .setJobMode(mode)
+                                                .setEnableCheckpoint(true)));
+
+        Assertions.assertTrue(error.getMessage().contains("without periodic checkpoints"));
     }
 
     @Test
@@ -196,65 +224,49 @@ class IcebergFactoryTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"_row_id", "_last_updated_sequence_number"})
-    void sourceRejectsRowLineageQueryWithExplicitSchema(
-            String lineageColumn, @TempDir Path warehouse) throws Exception {
-        createSourceTable(
-                warehouse,
-                new Schema(Types.NestedField.required(1, "id", Types.LongType.get())),
-                "3");
+    void sourceRejectsRowLineageQueryWithExplicitSchema(String lineageColumn) {
         IcebergConnectorException exception =
                 Assertions.assertThrows(
                         IcebergConnectorException.class,
-                        () ->
-                                new IcebergSourceFactory()
-                                        .createSource(
-                                                explicitSchemaContext(
-                                                        "id, " + lineageColumn,
-                                                        Map.of("id", "BIGINT"),
-                                                        warehouse))
-                                        .createSource());
+                        () -> explicitSchemaTables("id", "3", "id, " + lineageColumn));
         Assertions.assertTrue(exception.getMessage().contains("an inferred schema"));
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"_row_id", "_last_updated_sequence_number"})
-    void sourceAcceptsPhysicalColumnWithLineageName(String column, @TempDir Path warehouse)
-            throws Exception {
-        createSourceTable(
-                warehouse,
-                new Schema(Types.NestedField.required(1, column, Types.LongType.get())),
-                "2");
-        var source =
-                new IcebergSourceFactory()
-                        .createSource(
-                                explicitSchemaContext(column, Map.of(column, "BIGINT"), warehouse))
-                        .createSource();
+    void sourceAcceptsPhysicalColumnWithLineageName(String column) throws Exception {
+        List<CatalogTable> tables = explicitSchemaTables(column, "2", column);
         Assertions.assertArrayEquals(
-                new String[] {column},
-                source.getProducedCatalogTables().get(0).getTableSchema().getFieldNames());
+                new String[] {column}, tables.get(0).getTableSchema().getFieldNames());
     }
 
-    private void createSourceTable(Path warehouse, Schema schema, String version) throws Exception {
-        try (HadoopCatalog catalog =
-                new HadoopCatalog(new Configuration(), warehouse.toUri().toString())) {
+    private List<CatalogTable> explicitSchemaTables(
+            String column, String version, String projection) throws Exception {
+        // Use a real Iceberg table without requiring Hadoop native tools on Windows.
+        try (InMemoryCatalog catalog = new InMemoryCatalog();
+                MockedConstruction<IcebergCatalogLoader> ignored =
+                        Mockito.mockConstruction(
+                                IcebergCatalogLoader.class,
+                                (loader, context) ->
+                                        Mockito.when(loader.loadCatalog()).thenReturn(catalog))) {
+            catalog.initialize("seatunnel", Collections.emptyMap());
+            catalog.createNamespace(Namespace.of("database1"));
             catalog.createTable(
                     TableIdentifier.of("database1", "source_table"),
-                    schema,
+                    new Schema(Types.NestedField.required(1, column, Types.LongType.get())),
                     PartitionSpec.unpartitioned(),
                     Map.of("format-version", version));
+            Map<String, Object> config = sourceConfigWithTable();
+            config.put("schema", Map.of("fields", Map.of(column, "BIGINT")));
+            config.put("query", "SELECT " + projection + " FROM source_table");
+            TableSourceFactoryContext context =
+                    new TableSourceFactoryContext(
+                            ReadonlyConfig.fromMap(config), getClass().getClassLoader());
+            return new IcebergSourceFactory()
+                    .createSource(context)
+                    .createSource()
+                    .getProducedCatalogTables();
         }
-    }
-
-    private TableSourceFactoryContext explicitSchemaContext(
-            String projection, Map<String, String> fields, Path warehouse) {
-        Map<String, Object> config = sourceConfigWithTable();
-        config.put(
-                "iceberg.catalog.config",
-                Map.of("type", "hadoop", "warehouse", warehouse.toUri().toString()));
-        config.put("schema", Map.of("fields", fields));
-        config.put("query", "SELECT " + projection + " FROM source_table");
-        return new TableSourceFactoryContext(
-                ReadonlyConfig.fromMap(config), getClass().getClassLoader());
     }
 
     // rejected configs

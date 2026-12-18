@@ -127,7 +127,7 @@ public class IcebergSourceIT extends TestSuiteBase implements TestResource {
     /** Snapshot ids of the seeded appends, captured in commit order. */
     private static final List<Long> APPEND_SNAPSHOT_IDS = new ArrayList<>();
 
-    /** Prefix of every row printed by the {@code Console} sink of the two snapshot jobs. */
+    /** Prefix of every row printed by the {@code Console} sink of the snapshot jobs. */
     private static final String ROW_MARKER = "SeaTunnelRow#kind=INSERT : ";
 
     /** Number of trailing container-log lines used to locate the snapshot taken before the job. */
@@ -188,6 +188,23 @@ public class IcebergSourceIT extends TestSuiteBase implements TestResource {
             throws IOException, InterruptedException {
         Container.ExecResult execResult = container.executeJob("/iceberg/iceberg_source.conf");
         Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
+    }
+
+    @TestTemplate
+    public void testAllFilesAtLatestSnapshot(TestContainer container)
+            throws IOException, InterruptedException {
+        long latestId = APPEND_SNAPSHOT_IDS.get(APPEND_SNAPSHOT_IDS.size() - 1);
+        String logsBefore = container.getServerLogs();
+        Container.ExecResult result =
+                container.executeJob(
+                        "/iceberg/iceberg_snapshot_use_snapshot_id.conf",
+                        Collections.singletonList("snapshot_id=" + latestId));
+        assertEmittedRowIds(
+                container,
+                logsBefore,
+                result,
+                range(0, ROWS_PER_SNAPSHOT * SNAPSHOT_COUNT),
+                "A bounded read must deliver every row from all snapshot files exactly once");
     }
 
     @TestTemplate
