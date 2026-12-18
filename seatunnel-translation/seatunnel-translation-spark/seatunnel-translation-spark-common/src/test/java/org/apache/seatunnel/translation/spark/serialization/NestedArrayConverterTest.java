@@ -252,8 +252,10 @@ class NestedArrayConverterTest {
     static Stream<Arguments> schemaArrays() {
         SeaTunnelRowType nestedRow =
                 new SeaTunnelRowType(
-                        new String[] {"values"},
-                        new SeaTunnelDataType<?>[] {ArrayType.STRING_ARRAY_TYPE});
+                        new String[] {"values", TypeConverterUtils.ROW_KIND_FIELD},
+                        new SeaTunnelDataType<?>[] {
+                            ArrayType.STRING_ARRAY_TYPE, BasicType.BYTE_TYPE
+                        });
         return Stream.of(
                 Arguments.of(ArrayType.INT_ARRAY_TYPE, new Integer[] {1, null, 2}),
                 Arguments.of(ArrayType.STRING_ARRAY_TYPE, new String[] {"a", null, "b"}),
@@ -281,8 +283,8 @@ class NestedArrayConverterTest {
                 Arguments.of(
                         ArrayType.of(nestedRow),
                         new SeaTunnelRow[] {
-                            new SeaTunnelRow(new Object[] {new String[] {"a", null}}),
-                            new SeaTunnelRow(new Object[] {new String[0]}),
+                            new SeaTunnelRow(new Object[] {new String[] {"a", null}, (byte) 42}),
+                            new SeaTunnelRow(new Object[] {new String[0], null}),
                             null
                         }),
                 Arguments.of(
