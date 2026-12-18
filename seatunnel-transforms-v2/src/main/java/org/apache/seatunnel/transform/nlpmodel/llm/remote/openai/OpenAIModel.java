@@ -83,8 +83,8 @@ public class OpenAIModel extends AbstractModel {
             if (status != 200) {
                 throw ModelInvocationException.fromHttpStatus("LLM", "[omitted]", status, null);
             }
+            String responseStr = EntityUtils.toString(response.getEntity());
             try {
-                String responseStr = EntityUtils.toString(response.getEntity());
                 JsonNode result = OBJECT_MAPPER.readTree(responseStr);
                 String resultData =
                         result.get("choices").get(0).get("message").get("content").asText();

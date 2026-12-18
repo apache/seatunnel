@@ -99,8 +99,8 @@ public class CustomModel extends AbstractModel {
             if (status != 200) {
                 throw ModelInvocationException.fromHttpStatus("LLM", "[omitted]", status, null);
             }
+            String responseStr = EntityUtils.toString(response.getEntity());
             try {
-                String responseStr = EntityUtils.toString(response.getEntity());
                 return readResponse(responseStr);
             } catch (Exception failure) {
                 throw LLMDiagnostics.sanitize(

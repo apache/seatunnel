@@ -27,6 +27,8 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.api.table.type.SqlType;
 import org.apache.seatunnel.format.json.RowToJsonConverters;
+import org.apache.seatunnel.transform.nlpmodel.ModelInvocationErrorType;
+import org.apache.seatunnel.transform.nlpmodel.ModelInvocationException;
 import org.apache.seatunnel.transform.nlpmodel.llm.remote.Model;
 import org.apache.seatunnel.transform.nlpmodel.llm.remote.custom.CustomModel;
 import org.apache.seatunnel.transform.nlpmodel.llm.remote.kimiai.KimiAIModel;
@@ -48,6 +50,7 @@ import org.mockito.Mockito;
 
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
+import okhttp3.mockwebserver.SocketPolicy;
 
 import java.io.IOException;
 import java.io.PrintWriter;
@@ -237,7 +240,19 @@ public class LLMRequestJsonTest {
                     Assertions.assertNull(failure.getCause());
                     Assertions.assertEquals(0, failure.getSuppressed().length);
                 }
-                Assertions.assertEquals(2, server.getRequestCount());
+                // A truncated HTTP 200 body is a transport error. Treating it as malformed
+                // output would replay every row of the batch as an individual request.
+                server.enqueue(
+                        new MockResponse()
+                                .setBody("private-response-marker")
+                                .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY));
+                ModelInvocationException truncated =
+                        Assertions.assertThrows(
+                                ModelInvocationException.class, () -> ownedModel.inference(rows));
+                Assertions.assertEquals(
+                        ModelInvocationErrorType.UNKNOWN_REMOTE_ERROR, truncated.getErrorType());
+                Assertions.assertNull(truncated.getCause());
+                Assertions.assertEquals(3, server.getRequestCount());
             }
         }
     }
