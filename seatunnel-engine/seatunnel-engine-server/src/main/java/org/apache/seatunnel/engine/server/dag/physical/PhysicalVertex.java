@@ -39,6 +39,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroup;
 import org.apache.seatunnel.engine.server.execution.TaskGroupDefaultImpl;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.observability.cdc.CdcProgressReportSource;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
@@ -234,11 +235,18 @@ public class PhysicalVertex {
                             .getOperationService()
                             .createInvocationBuilder(
                                     SeaTunnelServer.SERVICE_NAME,
-                                    new CheckTaskGroupIsExecutingOperation(taskGroupLocation),
+                                    new CheckTaskGroupIsExecutingOperation(
+                                            taskGroupLocation, hasCdcSource()),
                                     worker)
                             .invoke();
             try {
-                return (Boolean) invoke.get();
+                Object response = invoke.get();
+                if (response instanceof Long) {
+                    // Adopt the worker's running deployment only after confirming its slot.
+                    jobMaster.bindCdcProgressTasks(taskGroup, worker, (Long) response);
+                    return true;
+                }
+                return Boolean.TRUE.equals(response);
             } catch (InterruptedException | ExecutionException e) {
                 log.error(
                         String.format(
@@ -263,6 +271,7 @@ public class PhysicalVertex {
 
     private TaskDeployState deployOnLocal(@NonNull SlotProfile slotProfile) throws Exception {
         return deployInternal(
+                slotProfile,
                 taskGroupImmutableInformation -> {
                     SeaTunnelServer server = nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
                     return server.getSlotService()
@@ -274,6 +283,7 @@ public class PhysicalVertex {
 
     private TaskDeployState deployOnRemote(@NonNull SlotProfile slotProfile) {
         return deployInternal(
+                slotProfile,
                 taskGroupImmutableInformation -> {
                     try {
                         return (TaskDeployState)
@@ -319,11 +329,27 @@ public class PhysicalVertex {
         }
     }
 
+    private boolean hasCdcSource() {
+        return taskGroup.getTasks().stream()
+                .anyMatch(
+                        task ->
+                                task instanceof CdcProgressReportSource
+                                        && ((CdcProgressReportSource<?>) task)
+                                                .supportsCdcProgress());
+    }
+
     private TaskDeployState deployInternal(
+            SlotProfile slotProfile,
             Function<TaskGroupImmutableInformation, TaskDeployState> taskGroupConsumer) {
         TaskGroupImmutableInformation taskGroupImmutableInformation =
                 getTaskGroupImmutableInformation();
         TaskDeployState state = taskGroupConsumer.apply(taskGroupImmutableInformation);
+        if (state.isSuccess() && hasCdcSource()) {
+            jobMaster.bindCdcProgressTasks(
+                    taskGroup,
+                    slotProfile.getWorker(),
+                    taskGroupImmutableInformation.getExecutionId());
+        }
         return finishDeployment(state);
     }
 

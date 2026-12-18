@@ -20,6 +20,9 @@ package org.apache.seatunnel.engine.server.observability.cdc;
 import org.apache.seatunnel.api.cdc.CdcEnumeratorProgressReport;
 import org.apache.seatunnel.api.cdc.CdcReaderProgressReport;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
+import org.apache.seatunnel.engine.server.execution.TaskLocation;
+
+import com.hazelcast.cluster.Address;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -88,6 +91,69 @@ public class CdcProgressService {
         PipelineReports current = pipelines.get(pipelineLocation);
         if (current == null || current.owner.sequence < owner.sequence) {
             pipelines.put(pipelineLocation, new PipelineReports(owner));
+        }
+    }
+
+    /**
+     * Binds one coordinator-owned task to its worker and deployment. A stale job master cannot
+     * register into a replacement owner's pipeline. Only the deployed tasks allocate report keys.
+     */
+    public synchronized void bindTask(
+            Generation expected,
+            Owner owner,
+            TaskLocation task,
+            CdcProgressOwner role,
+            long sourceVertexId,
+            Address worker,
+            long executionId) {
+        if (expected != generation || generation.closed) {
+            return;
+        }
+        PipelineReports reports =
+                pipelines.get(new PipelineLocation(task.getJobId(), task.getPipelineId()));
+        if (reports == null || reports.owner != owner) {
+            return;
+        }
+        ReportKey key =
+                new ReportKey(
+                        role,
+                        task.getJobId(),
+                        task.getPipelineId(),
+                        sourceVertexId,
+                        role == CdcProgressOwner.READER ? task.getTaskIndex() : -1);
+        Binding prior = reports.bindings.put(key, new Binding(task, worker, executionId));
+        if (prior != null && prior.executionId != executionId) {
+            reports.values.remove(key);
+        }
+    }
+
+    /** Accepts only reports from the worker and deployment assigned to the source task. */
+    public synchronized void acceptReports(
+            Generation expected,
+            Address worker,
+            CdcProgressOwner role,
+            Collection<? extends CdcProgressEnvelope<?>> candidates) {
+        if (expected != generation || generation.closed || worker == null) {
+            return;
+        }
+        for (CdcProgressEnvelope<?> report : candidates) {
+            if (report.getOwner() != role) {
+                continue;
+            }
+            TaskLocation task = report.getTaskLocation();
+            PipelineReports reports =
+                    pipelines.get(new PipelineLocation(task.getJobId(), task.getPipelineId()));
+            if (reports != null) {
+                ReportKey key = ReportKey.from(report);
+                Binding binding = reports.bindings.get(key);
+                if (binding != null
+                        && binding.executionId == report.getExecutionAttemptId()
+                        && worker.equals(binding.worker)
+                        && binding.task.equals(task)
+                        && binding.task.getTaskIndex() == task.getTaskIndex()) {
+                    reports.values.compute(key, (ignored, current) -> newerReport(current, report));
+                }
+            }
         }
     }
 
@@ -180,7 +246,20 @@ public class CdcProgressService {
         return reports == null ? Collections.emptyMap() : reports.values;
     }
 
+    private static final class Binding {
+        private final TaskLocation task;
+        private final Address worker;
+        private final long executionId;
+
+        private Binding(TaskLocation task, Address worker, long executionId) {
+            this.task = task;
+            this.worker = worker;
+            this.executionId = executionId;
+        }
+    }
+
     private static final class PipelineReports {
+        private final Map<ReportKey, Binding> bindings = new HashMap<>();
         private final Owner owner;
         private final Map<ReportKey, CdcProgressEnvelope<?>> values = new HashMap<>();
 

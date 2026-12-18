@@ -33,6 +33,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import com.hazelcast.cluster.Address;
+
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.stream.Stream;
@@ -273,6 +275,51 @@ class CdcProgressServiceTest {
                 Arguments.of(100L, 3L, CdcProgressValue.unsupported()),
                 Arguments.of(101L, 1L, CdcProgressValue.bestEffort(7)),
                 Arguments.of(101L, 1L, CdcProgressValue.unsupported()));
+    }
+
+    @Test
+    void acceptsOnlyAssignedWorkerTaskRoleAndAttemptAcrossReplacement() throws Exception {
+        CdcProgressService store = new CdcProgressService();
+        CdcProgressService.Generation generation = store.getGeneration();
+        CdcProgressService.Owner owner = store.newOwner();
+        PipelineLocation pipeline = new PipelineLocation(1L, 2);
+        TaskLocation task = taskLocation(1L, 2, 0);
+        Address worker = new Address("127.0.0.1", 5801);
+        store.registerPipeline(generation, pipeline, owner);
+        store.bindTask(generation, owner, task, CdcProgressOwner.READER, 41L, worker, 7L);
+        CdcProgressEnvelope<CdcReaderProgressReport> sample =
+                readerEnvelope(task, 41L, 7L, 1L, "sample");
+        store.acceptReports(
+                generation,
+                new Address("127.0.0.1", 5802),
+                CdcProgressOwner.READER,
+                Collections.singletonList(sample));
+        store.acceptReports(
+                generation, worker, CdcProgressOwner.ENUMERATOR, Collections.singletonList(sample));
+        store.acceptReports(
+                generation,
+                worker,
+                CdcProgressOwner.READER,
+                Arrays.asList(
+                        readerEnvelope(task, 41L, 8L, 1L, "unknown-attempt"),
+                        readerEnvelope(taskLocation(1L, 2, 1), 41L, 7L, 1L, "unknown-task"),
+                        readerEnvelope(
+                                new TaskLocation(task.getTaskGroupLocation(), 2L, 0),
+                                41L,
+                                7L,
+                                1L,
+                                "other-id"),
+                        readerEnvelope(task, 42L, 7L, 1L, "unknown-source")));
+        Assertions.assertTrue(store.getReaderReports(1L, 2, 41L).isEmpty());
+        Assertions.assertTrue(store.getReaderReports(1L, 2, 42L).isEmpty());
+        store.acceptReports(
+                generation, worker, CdcProgressOwner.READER, Collections.singletonList(sample));
+        Assertions.assertSame(sample, store.getReaderReports(1L, 2, 41L).get(0));
+        store.registerPipeline(generation, pipeline, store.newOwner());
+        store.bindTask(generation, owner, task, CdcProgressOwner.READER, 41L, worker, 7L);
+        store.acceptReports(
+                generation, worker, CdcProgressOwner.READER, Collections.singletonList(sample));
+        Assertions.assertTrue(store.getReaderReports(1L, 2, 41L).isEmpty());
     }
 
     private CdcProgressEnvelope<CdcReaderProgressReport> readerEnvelope(

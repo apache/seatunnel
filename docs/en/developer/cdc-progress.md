@@ -1,3 +1,20 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one or more
+contributor license agreements.  See the NOTICE file distributed with
+this work for additional information regarding copyright ownership.
+The ASF licenses this file to You under the Apache License, Version 2.0
+(the "License"); you may not use this file except in compliance with
+the License.  You may obtain a copy of the License at
+
+   http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
 # Experimental CDC Progress Contract
 
 SeaTunnel CDC sources can expose their latest runtime progress through the experimental types in
@@ -118,6 +135,9 @@ latest report per reader and enumerator on the active coordinator:
 - Enumerator reports use a coordinator-owned path. The coordinator finds the enumerator's task group
   from the job plan and slot assignments and asks the hosting member, which may be itself, for the
   report. Sources that do not implement `SupportCdcProgress` are not polled.
+- The coordinator binds each source task to its assigned worker and deployment. After a master
+  switch, it recovers the active deployment ID from that worker. Reports cannot create new task
+  entries. Replacing the pipeline owner removes its bindings and samples.
 - Every accepted report carries task identity, source vertex, execution attempt, an attempt-local
   sequence and the observation time. For the same owner and task, a lower attempt or a
   non-increasing sequence within an attempt is ignored.

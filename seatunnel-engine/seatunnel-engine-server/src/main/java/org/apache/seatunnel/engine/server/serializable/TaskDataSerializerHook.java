@@ -121,6 +121,7 @@ public class TaskDataSerializerHook implements DataSerializerHook {
     public static final int COLLECT_CDC_ENUMERATOR_PROGRESS_OPERATION = 31;
 
     public static final int CDC_PROGRESS_REPORT_BATCH = 32;
+    public static final int CHECK_CDC_TASK_EXECUTION = 33;
 
     public static final int FACTORY_ID =
             FactoryIdHelper.getFactoryId(
@@ -184,6 +185,8 @@ public class TaskDataSerializerHook implements DataSerializerHook {
                     return new SourceReaderEventOperation();
                 case SOURCE_ENUMERATOR_EVENT_TYPE:
                     return new SourceEnumeratorEventOperation();
+                case CHECK_CDC_TASK_EXECUTION:
+                    return new CheckTaskGroupIsExecutingOperation(null, true);
                 case CHECK_TASKGROUP_IS_EXECUTING:
                     return new CheckTaskGroupIsExecutingOperation();
                 case GET_METRICS_OPERATION:

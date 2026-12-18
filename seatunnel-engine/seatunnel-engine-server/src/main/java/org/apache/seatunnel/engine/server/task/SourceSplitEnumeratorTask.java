@@ -240,6 +240,7 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
                 : null;
     }
 
+    @Override
     public boolean supportsCdcProgress() {
         return source.getSource() instanceof SupportCdcProgress;
     }

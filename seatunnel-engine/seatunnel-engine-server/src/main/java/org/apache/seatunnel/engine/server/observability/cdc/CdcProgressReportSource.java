@@ -29,6 +29,11 @@ import org.apache.seatunnel.engine.server.execution.TaskLocation;
  */
 public interface CdcProgressReportSource<R extends CdcProgressReport> {
 
+    /** Whether the source opted into progress reporting in its serialized plan. */
+    default boolean supportsCdcProgress() {
+        return false;
+    }
+
     /** Returns the runtime component that owns the report payload. */
     CdcProgressOwner getCdcProgressOwner();
 

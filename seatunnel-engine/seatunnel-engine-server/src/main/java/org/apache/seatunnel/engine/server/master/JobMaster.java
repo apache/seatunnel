@@ -75,10 +75,12 @@ import org.apache.seatunnel.engine.server.dag.physical.ResourceUtils;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
+import org.apache.seatunnel.engine.server.execution.TaskGroup;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
+import org.apache.seatunnel.engine.server.observability.cdc.CdcProgressReportSource;
 import org.apache.seatunnel.engine.server.observability.cdc.CdcProgressService;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
@@ -1383,6 +1385,30 @@ public class JobMaster {
         }
     }
 
+    /** Registers only reports from tasks in the job master's own physical plan. */
+    public void bindCdcProgressTasks(TaskGroup group, Address worker, long executionId) {
+        group.getTasks()
+                .forEach(
+                        task -> {
+                            if (task instanceof CdcProgressReportSource
+                                    && ((CdcProgressReportSource<?>) task).supportsCdcProgress()) {
+                                CdcProgressReportSource<?> source =
+                                        (CdcProgressReportSource<?>) task;
+                                seaTunnelServer
+                                        .getCdcProgressService()
+                                        .bindTask(
+                                                cdcProgressGeneration,
+                                                cdcProgressOwner,
+                                                source.getTaskLocation(),
+                                                source.getCdcProgressOwner(),
+                                                source.getCdcProgressSourceVertexId(),
+                                                worker,
+                                                executionId);
+                            }
+                        });
+    }
+
+    /** Opens the pipeline observation scope before deployment or adoption of running tasks. */
     public void registerCdcProgressContext(PipelineLocation pipelineLocation) {
         synchronized (cdcProgressOwner) {
             if (!cdcProgressClosed) {
@@ -1394,6 +1420,7 @@ public class JobMaster {
         }
     }
 
+    /** Retires this pipeline's reports and deployment bindings together. */
     public void closeCdcProgressContext(PipelineLocation pipelineLocation) {
         seaTunnelServer
                 .getCdcProgressService()

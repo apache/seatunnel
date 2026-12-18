@@ -25,6 +25,7 @@ import org.apache.seatunnel.api.source.Boundedness;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
 import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.api.source.SourceSplit;
+import org.apache.seatunnel.api.source.SupportCdcProgress;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
@@ -196,6 +197,13 @@ public class SourceSeaTunnelTask<T, SplitT extends SourceSplit> extends SeaTunne
     }
 
     @Override
+    public boolean supportsCdcProgress() {
+        return sourceFlow != null
+                && sourceFlow.getAction() != null
+                && sourceFlow.getAction().getSource() instanceof SupportCdcProgress;
+    }
+
+    @Override
     public CdcReaderProgressReport getCdcProgressReport() {
         SourceFlowLifeCycle<T, SplitT> flow = cdcProgressFlow;
         return flow == null ? null : flow.getCdcReaderProgress();
@@ -208,7 +216,7 @@ public class SourceSeaTunnelTask<T, SplitT extends SourceSplit> extends SeaTunne
 
     @Override
     public long getCdcProgressSourceVertexId() {
-        return ((SourceFlowLifeCycle<T, SplitT>) startFlowLifeCycle).getSourceVertexId();
+        return sourceFlow.getAction().getId();
     }
 
     @Override
