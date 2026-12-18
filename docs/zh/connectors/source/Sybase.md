@@ -170,6 +170,7 @@ partition_column 扫描的最小值，如果未设置，SeaTunnel 将查询数�
 
 > 读取数据表的简单单个任务
 
+```
 定义运行时环境
 env {
 parallelism = 1
@@ -193,12 +194,13 @@ transform {
 sink {
 Console {}
 }
-
+```
 
 ### 并行示例
 
 > 使用您配置的分片字段并行读取查询表和分片数据。如果您想读取整个表，可以这样做
 
+```
 env {
 parallelism = 10
 job.mode = "BATCH"
@@ -227,12 +229,13 @@ transform {
 sink {
 Console {}
 }
-
+```
 
 ### 分割并行读取简单示例
 
 > 这是一个快速并行读取数据的分割
 
+```
 env {
 
 您可以在这里设置引擎配置
@@ -271,7 +274,7 @@ Console {}
 如果你想了解更多关于如何配置 seatunnel 的信息，并查看汇插件的完整列表，
 请前往 https://seatunnel.apache.org/docs/connectors/sink/Jdbc
 }
-
+```
 
 ## 变更日志
 
