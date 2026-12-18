@@ -63,6 +63,7 @@ import ChangeLog from '../changelog/connector-clickhouse.md';
 | table_list        | Array  | 否       | -                      | 要读取的数据表列表，支持配置多表.                                                                 |
 | clickhouse.config | Map    | 否       | -                      | 除了上述必须由 `clickhouse-jdbc` 指定的必填参数外，用户还可以指定多个可选参数，这些参数涵盖了 `clickhouse-jdbc` 提供的所有[参数](https://github.com/ClickHouse/clickhouse-jdbc/tree/master/clickhouse-client#configuration). |
 | server_time_zone  | String | 否       | ZoneId.systemDefault() | 数据库服务中的会话时区。如果未设置，则使用ZoneId.systemDefault（）设置服务时区.                                                                                                                                                                                |
+| read_timestamp_tz | Boolean | 否 | false | 将显式指定时区的标量 `DateTime64` 列读取为 UTC 的 `TIMESTAMP_TZ`。 |
 | split.size        | Int    | 否       | Integer.MAX_VALUE      | 配置在 source 外层时，每个 SeaTunnel split 包含的 ClickHouse part 数量。仅在单个表的 `table_list` 配置展平到外层时使用；在 `table_list` 条目内部请配置 `split_size`。最小值为 `1`，值越小，拆分越多，并行读取粒度越细。 |
 | common-options    |        | 否       | -                      | 源插件常用参数，详见 [源通用选项](../common-options/source-common-options.md).                                                                                                                                                                                          |
 
@@ -80,6 +81,10 @@ import ChangeLog from '../changelog/connector-clickhouse.md';
 注意: 当此配置对应于单个表时，您可以将table_list中的配置项展平到外层。展开到外层时，分片大小参数使用 `split.size`，而不是 `split_size`。
 
 注意: 每一个 `table_list` 条目（或展平后的外层配置）必须至少配置 `table_path` 和 `sql` 中的一个。如果两者都为空，连接器会抛出 `table_path` and `sql` parameter cannot be both empty. 错误。
+
+### 带时区的时间戳
+
+启用 `read_timestamp_tz = true` 后，显式指定时区的标量 `DateTime64` 列会保留原始时刻和小数秒精度，包括可空列。ClickHouse 在发送数据前将值转换为 UTC。未显式指定时区的列仍按 `TIMESTAMP` 读取。此选项对源中的所有表生效。如果启用此选项的列是可空排序键，则源会以流式方式读取查询结果，以包含所有空值键。恢复作业时请使用相同的设置。Spark 的时间戳转换精度为毫秒。
 
 ## 并行读取
 

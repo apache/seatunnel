@@ -382,11 +382,10 @@ sink {
   "key": "dGVzdF9ieXRlc19kYXRh",
   "partition": 3,
   "timestamp": 1672531200000,
-  "timestampType": "CREATE_TIME",
   "value": "dGVzdF9ieXRlc19kYXRh"
 }
 ```
-Note：key/value 需要 byte[]类型.
+Note：key/value 需要 byte[] 类型。sink 的 NATIVE schema 只使用 `headers`、`key`、`partition`、`timestamp` 和 `value` 这五个字段；`timestampType` 由 source 端产生，不属于 sink 的输入。
 
 ### 流式 EXACTLY_ONCE 与 Checkpoint 协同
 
@@ -468,7 +467,7 @@ SeaTunnel Kafka Sink 本身不会主动创建 Kafka topic，只是向配置的 `
 
 ### 不配置 `partition_key_fields` 会怎样？
 
-若未设置 `partition_key_fields`，SeaTunnel 将以 **null** 作为 Kafka 消息 key 发送记录，Kafka 会使用默认的轮询策略将记录分散到各分区。
+若未设置 `partition_key_fields`，SeaTunnel 将以 **null** 作为 Kafka 消息 key 发送记录，Kafka 会使用默认的分区策略（null key 记录使用粘性分区器，而非严格轮询）将记录分散到各分区。
 
 这适合做负载均衡，但**不适合**需要相同业务 key 的记录落入同一分区以保证顺序的场景。如有顺序要求，请配置 `partition_key_fields`。
 

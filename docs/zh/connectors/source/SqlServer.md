@@ -61,7 +61,7 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 | BIGINT | BIGINT |
 | NUMERIC(p,s) / DECIMAL(p,s) / MONEY / SMALLMONEY | DECIMAL(p,s) |
 | FLOAT(1~24) / REAL | FLOAT |
-| DOUBLE / FLOAT(>24) | DOUBLE |
+| FLOAT(>24) | DOUBLE |
 | CHAR / NCHAR / VARCHAR / NTEXT / NVARCHAR / TEXT / XML | STRING |
 | DATE | DATE |
 | TIME(s) | TIME(s) |
