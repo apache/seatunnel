@@ -361,7 +361,9 @@ Deprecated. Use `table` with table placeholders instead. For example, use `table
 
 The target key columns used to generate database-native UPSERT, UPDATE, and DELETE statements. If omitted, SeaTunnel attempts to inherit a primary key or the first unique key from upstream catalog metadata. If no key is available, generated SQL uses plain INSERT.
 
-With `is_exactly_once = false`, generated writes and multi-table routing follow column renames for a primary key inferred from the schema. Each JDBC writer rejects a change that removes a key required by its generated SQL before that writer applies the destination DDL. Restoring a schema with a missing required key also fails before the writer reopens.
+With `is_exactly_once = false`, JDBC refreshes the routing column position after the schema-change barrier drains earlier rows. When an inherited primary key is renamed or restored from a checkpoint, generated statements and routing use the current key even if an ordinary column reuses the old name. Explicit `primary_keys` still refer to the configured target columns.
+
+In non-XA mode, each writer rejects a change that removes a key required by generated SQL before applying the destination DDL. Restoring a schema without a required key also fails before the writer reopens. For custom SQL or COPY, removing a routing column can instead leave the writer without key-based routing.
 
 With `multi_table_sink_replica` above 1 and `is_exactly_once = false`, the sink sends each row to one of the writers of its table by the first column of the table's primary key, or, when the table has none, by the first column of `primary_keys`, configured or inherited from a unique key. The changes of one key then reach the same writer, in order. When the routing column holds binary values (SeaTunnel type `BYTES`, for example `BINARY`, `VARBINARY` or `BYTEA`), rows with equal bytes go to the same writer. Rows of a table without such a key, and all rows with `is_exactly_once = true`, are spread over the writers without regard to the key. An update that changes the key value can move the record to another writer, and rows in different writers have no order.
 
@@ -456,8 +458,6 @@ Only used by the Oracle catalog when the sink creates or inspects tables (`schem
 ### common options
 
 Sink plugin common parameters, please refer to [Sink Common Options](../common-options/sink-common-options.md) for details
-
-When `multi_table_sink_replica > 1`, rows are routed by the first primary-key field so changes for one key reach the same writer. `BINARY` and `VARBINARY` keys are hashed by their byte contents. After a schema-change barrier drains earlier rows, JDBC refreshes the key position from the resulting schema. For the non-XA JDBC sink, a primary key inherited from upstream follows the schema through rename and restore. Generated statements and routing both use that key even when the old name becomes an ordinary field. Explicit `primary_keys` remain the configured target columns. If a routing column is removed, the writer logs a warning and stops routing by that column. This does not provide ordering between different keys.
 
 ### schema_save_mode [Enum]
 
