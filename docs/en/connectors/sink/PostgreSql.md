@@ -321,6 +321,9 @@ the target table constraints.
 INSERT / UPSERT path. In other words, COPY still wins even if `primary_keys` is configured and
 `enable_upsert = true`.
 
+COPY writes `BYTES` values in PostgreSQL's `BYTEA` hex format (`\x` followed by two hex digits per byte).
+An empty byte array is stored as a zero-length `BYTEA`, distinct from SQL `NULL`.
+
 COPY is a good fit when:
 
 - the target is PostgreSQL
