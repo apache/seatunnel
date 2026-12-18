@@ -20,6 +20,7 @@ package org.apache.seatunnel.transform.copy;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.Column;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.type.ArrayType;
 import org.apache.seatunnel.api.table.type.MapType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
@@ -124,6 +125,15 @@ public class CopyFieldTransform extends MultipleFieldOutputTransform {
                             inputRow.getField(fieldOriginalIndexes.get(i)));
         }
         return fieldValues;
+    }
+
+    @Override
+    protected TableSchema transformTableSchema() {
+        SeaTunnelRowType seaTunnelRowType =
+                this.inputCatalogTable.getTableSchema().toPhysicalRowDataType();
+        LinkedHashMap<String, String> fields = this.config.getFields();
+        this.initOutputFields(seaTunnelRowType, fields);
+        return super.transformTableSchema();
     }
 
     private Object clone(String field, SeaTunnelDataType<?> dataType, Object value) {
