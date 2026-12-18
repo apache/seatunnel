@@ -42,6 +42,11 @@ public final class CdcReaderProgressTracker {
     private final AtomicReference<ReaderState> latestState = new AtomicReference<>();
     private final LongSupplier nanoClock;
 
+    @VisibleForTesting
+    public static long publicationIntervalNanos() {
+        return PUBLICATION_INTERVAL_NANOS;
+    }
+
     public CdcReaderProgressTracker(String connectorType, String positionType) {
         this(connectorType, positionType, System::nanoTime);
     }

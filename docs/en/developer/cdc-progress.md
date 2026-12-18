@@ -56,14 +56,15 @@ contain credentials, connection URLs, or other authentication material.
 
 ## Runtime collection
 
-Reader reports are sampled on execution members, batched, and sent to the active coordinator.
+Execution members sample and batch reader reports at the `job-metrics-backup-interval` cadence
+and send them to the active coordinator.
 Enumerator reports use a separate coordinator-owned collection path. The active coordinator derives
 enumerator task group locations from running job plans and coordinator-owned slot assignments. It
 requests reports from the assigned members, including itself when applicable, and writes accepted
 reports to the coordinator-side latest-only store.
 
 Sources opt in through `SupportCdcProgress`. The coordinator filters for this capability before
-reading slot assignments, so non-CDC enumerators are not polled. Collection follows the existing
+reading slot assignments, so non-CDC enumerators are not polled. Enumerator collection follows the existing
 `print-execution-info-interval` monitor cadence and allows at most one outstanding request per
 worker. A failed provider is isolated from other tasks and a failed collection does not stop later
 monitor ticks. Providers publish immutable snapshots; polling does not acquire the chunk-generation
@@ -86,9 +87,10 @@ entries. Replacing the pipeline owner removes its bindings and samples.
 
 Every accepted report carries task identity, source vertex identity, execution attempt, an
 attempt-local sequence, and observation time. Relative to the stored report for the same owner and
-task, lower attempts and non-increasing sequences within an attempt are ignored. This ordering is
-not a check against an authoritative deployment identity: an empty, reopened scope can receive an
-older reader observation before its first newer report. Reader task details remain separate;
+task, lower attempts and non-increasing sequences within an attempt are ignored. Before comparing
+sequences, the coordinator checks the reporting worker, task identity, role and execution against
+the active deployment binding. A report from a previous deployment cannot populate a newly
+registered pipeline. Reader task details remain separate;
 reports from parallel readers are not treated as one atomic distributed snapshot.
 
 ## Lifecycle and cleanup

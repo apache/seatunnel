@@ -53,13 +53,13 @@ payload 只能包含 binlog position、GTID、LSN 或时间戳等 offset 坐标�
 
 ## 运行时采集
 
-Reader 报告在执行节点上定期采样、批量发送到活动 Coordinator。Enumerator 报告使用独立的
+执行节点按 `job-metrics-backup-interval` 的周期采样 Reader 报告，并批量发送到活动 Coordinator。Enumerator 报告使用独立的
 Coordinator 所有采集路径。活动 Coordinator 根据运行中的作业计划和自身管理的 slot 分配，确定
 Enumerator Task Group 所在的节点，并向这些节点请求报告，包括 Enumerator 运行在自身节点上的
 情况。通过校验的报告会写入 Coordinator 侧的最新值存储。
 
 Source 通过 `SupportCdcProgress` 声明能力。Coordinator 在读取 slot 分配前先过滤该能力，
-因此不会轮询非 CDC Enumerator。采集沿用 `print-execution-info-interval` 的监控周期，
+因此不会轮询非 CDC Enumerator。Enumerator 采集沿用 `print-execution-info-interval` 的监控周期，
 每个 Worker 最多存在一个未完成请求。单个 Provider 失败不会丢弃其他 Task 的报告，
 单次采集失败也不会停止后续监控。Provider 发布不可变快照；轮询不会获取 chunk 生成锁或访问数据源。
 
@@ -77,8 +77,8 @@ Worker 获取活动部署 ID。报告不能创建新任务条目。替换 Pipeli
 
 每个被接受的报告都包含 Task 标识、Source Vertex 标识、执行 attempt、attempt 内单调递增的序列号
 和观测时间。相对于相同 owner 和 Task 已存储的报告，更低的 attempt 或同一 attempt 内不递增的
-序列号会被忽略。这不是与权威部署标识的校验：重新打开且为空的作用域可能先收到旧 Reader 的
-观测，然后才收到首个更新报告。并行 Reader 的 Task 明细保持独立，不会被当作一个原子的分布式快照。
+序列号会被忽略。比较序列号之前，Coordinator 会根据当前部署绑定校验报告所属的 Worker、
+任务标识、角色和执行实例。旧部署的报告无法写入新注册的 Pipeline。并行 Reader 的 Task 明细保持独立，不会被当作一个原子的分布式快照。
 
 ## 生命周期和清理
 

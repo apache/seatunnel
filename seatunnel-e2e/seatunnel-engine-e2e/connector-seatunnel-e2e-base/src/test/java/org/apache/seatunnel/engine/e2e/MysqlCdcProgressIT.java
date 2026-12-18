@@ -25,6 +25,7 @@ import org.apache.seatunnel.api.cdc.CdcReaderProgressReport;
 import org.apache.seatunnel.api.cdc.CdcSnapshotAssignmentStatus;
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
+import org.apache.seatunnel.connectors.cdc.base.source.progress.CdcReaderProgressTracker;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.source.offset.BinlogOffset;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
@@ -202,12 +203,15 @@ public class MysqlCdcProgressIT {
                                 + filePosition(beforePosition)
                                 + " must precede "
                                 + batchStart);
-        // Reader progress is sampled at most once per second. Let that interval pass so the
-        // batch's first record is sampled; nothing else emits afterwards to refresh it.
-        long lastSampleAt = before.getReport().getLastPositionChangeAt();
+        // Wait a full sampling interval after observing the report. The last DML batch has no
+        // subsequent emission to refresh a sample that was skipped by the tracker.
+        long observedAt = System.nanoTime();
         Awaitility.await()
                 .atMost(1, TimeUnit.MINUTES)
-                .until(() -> System.currentTimeMillis() - lastSampleAt >= 1500);
+                .until(
+                        () ->
+                                System.nanoTime() - observedAt
+                                        >= CdcReaderProgressTracker.publicationIntervalNanos());
 
         log.info("Checking insert, update, and delete with incremental progress for job {}", jobId);
         executeSql(
