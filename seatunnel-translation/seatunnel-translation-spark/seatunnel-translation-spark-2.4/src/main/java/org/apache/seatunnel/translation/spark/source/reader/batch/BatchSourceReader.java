@@ -21,6 +21,7 @@ import org.apache.seatunnel.api.source.SeaTunnelSource;
 import org.apache.seatunnel.api.source.SupportCoordinate;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.translation.spark.execution.MultiTableManager;
+import org.apache.seatunnel.translation.spark.source.SparkDriverSplitEnumerator;
 import org.apache.seatunnel.translation.spark.source.partition.batch.BatchPartition;
 
 import org.apache.spark.sql.catalyst.InternalRow;
@@ -39,6 +40,8 @@ public class BatchSourceReader implements DataSourceReader {
     protected final Integer parallelism;
     private Map<String, String> envOptions;
     private final MultiTableManager multiTableManager;
+
+    private List<InputPartition<InternalRow>> plannedPartitions;
 
     public BatchSourceReader(
             SeaTunnelSource<SeaTunnelRow, ?, ?> source,
@@ -59,13 +62,31 @@ public class BatchSourceReader implements DataSourceReader {
     }
 
     @Override
-    public List<InputPartition<InternalRow>> planInputPartitions() {
+    public synchronized List<InputPartition<InternalRow>> planInputPartitions() {
+        if (plannedPartitions != null) {
+            return plannedPartitions;
+        }
         List<InputPartition<InternalRow>> virtualPartitions;
         if (source instanceof SupportCoordinate) {
             virtualPartitions = new ArrayList<>(1);
             virtualPartitions.add(
                     new BatchPartition(
                             source, parallelism, jobId, 0, envOptions, multiTableManager));
+        } else if (SparkDriverSplitEnumerator.supportsDriverSideEnumeration(source)) {
+            List<SparkDriverSplitEnumerator.AssignedSplitPartition> assignedPartitions =
+                    SparkDriverSplitEnumerator.enumerate(source, parallelism, jobId);
+            virtualPartitions = new ArrayList<>(assignedPartitions.size());
+            for (SparkDriverSplitEnumerator.AssignedSplitPartition assigned : assignedPartitions) {
+                virtualPartitions.add(
+                        new BatchPartition(
+                                source,
+                                parallelism,
+                                jobId,
+                                assigned.getSubtaskId(),
+                                envOptions,
+                                multiTableManager,
+                                assigned.getSerializedSplits()));
+            }
         } else {
             virtualPartitions = new ArrayList<>(parallelism);
             for (int subtaskId = 0; subtaskId < parallelism; subtaskId++) {
@@ -79,6 +100,7 @@ public class BatchSourceReader implements DataSourceReader {
                                 multiTableManager));
             }
         }
-        return virtualPartitions;
+        plannedPartitions = virtualPartitions;
+        return plannedPartitions;
     }
 }

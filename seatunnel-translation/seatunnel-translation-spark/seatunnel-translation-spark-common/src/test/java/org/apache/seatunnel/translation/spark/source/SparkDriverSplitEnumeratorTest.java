@@ -1,0 +1,446 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.seatunnel.translation.spark.source;
+
+import org.apache.seatunnel.api.serialization.Serializer;
+import org.apache.seatunnel.api.source.Boundedness;
+import org.apache.seatunnel.api.source.Collector;
+import org.apache.seatunnel.api.source.SeaTunnelSource;
+import org.apache.seatunnel.api.source.SourceReader;
+import org.apache.seatunnel.api.source.SourceSplit;
+import org.apache.seatunnel.api.source.SourceSplitEnumerator;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Queue;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
+class SparkDriverSplitEnumeratorTest {
+
+    @Test
+    void shouldEnumeratePushSplitsOnceSkipEmptySubtasksAndCloseEnumerator() throws Exception {
+        AtomicInteger enumeratorCreations = new AtomicInteger();
+        AtomicBoolean closed = new AtomicBoolean();
+        List<String> registeredOrder = new ArrayList<>();
+
+        TestSource source =
+                new TestSource(
+                        Boundedness.BOUNDED,
+                        context -> {
+                            enumeratorCreations.incrementAndGet();
+                            return new BaseTestEnumerator(context) {
+                                @Override
+                                public void registerReader(int subtaskId) {
+                                    registeredOrder.add(String.valueOf(subtaskId));
+                                }
+
+                                @Override
+                                public void run() {
+                                    context.assignSplit(0, new TextSplit("s0"));
+                                    context.assignSplit(2, new TextSplit("s2"));
+                                    for (int i = 0; i < context.currentParallelism(); i++) {
+                                        context.signalNoMoreSplits(i);
+                                    }
+                                }
+
+                                @Override
+                                public void handleSplitRequest(int subtaskId) {
+                                    throw new IllegalStateException(
+                                            "Push enumerator must not receive handleSplitRequest");
+                                }
+
+                                @Override
+                                public void close() {
+                                    closed.set(true);
+                                }
+                            };
+                        });
+
+        List<SparkDriverSplitEnumerator.AssignedSplitPartition> partitions =
+                SparkDriverSplitEnumerator.enumerate(source, 4, "job-push");
+
+        Assertions.assertEquals(1, enumeratorCreations.get());
+        Assertions.assertTrue(closed.get());
+        Assertions.assertEquals(Arrays.asList("0", "1", "2", "3"), registeredOrder);
+        Assertions.assertEquals(2, partitions.size());
+        Assertions.assertEquals(0, partitions.get(0).getSubtaskId());
+        Assertions.assertEquals(2, partitions.get(1).getSubtaskId());
+        Assertions.assertEquals(
+                "s0",
+                source.getSplitSerializer()
+                        .deserialize(partitions.get(0).getSerializedSplits().get(0))
+                        .splitId());
+        Assertions.assertEquals(
+                "s2",
+                source.getSplitSerializer()
+                        .deserialize(partitions.get(1).getSerializedSplits().get(0))
+                        .splitId());
+    }
+
+    @Test
+    void shouldDrainPullBasedBoundedEnumeratorWithoutRpc() throws Exception {
+        Queue<TextSplit> pending =
+                new ArrayDeque<>(
+                        Arrays.asList(
+                                new TextSplit("p0"),
+                                new TextSplit("p1"),
+                                new TextSplit("p2"),
+                                new TextSplit("p3"),
+                                new TextSplit("p4")));
+
+        TestSource source =
+                new TestSource(
+                        Boundedness.BOUNDED,
+                        context ->
+                                new BaseTestEnumerator(context) {
+                                    @Override
+                                    public int currentUnassignedSplitSize() {
+                                        return pending.size();
+                                    }
+
+                                    @Override
+                                    public void handleSplitRequest(int subtaskId) {
+                                        TextSplit next = pending.poll();
+                                        if (next != null) {
+                                            context.assignSplit(subtaskId, next);
+                                        } else {
+                                            context.signalNoMoreSplits(subtaskId);
+                                        }
+                                    }
+                                });
+
+        List<SparkDriverSplitEnumerator.AssignedSplitPartition> partitions =
+                SparkDriverSplitEnumerator.enumerate(source, 2, "job-pull");
+
+        Assertions.assertEquals(2, partitions.size());
+        List<String> allIds = new ArrayList<>();
+        for (SparkDriverSplitEnumerator.AssignedSplitPartition partition : partitions) {
+            for (byte[] bytes : partition.getSerializedSplits()) {
+                allIds.add(source.getSplitSerializer().deserialize(bytes).splitId());
+            }
+        }
+        Collections.sort(allIds);
+        Assertions.assertEquals(Arrays.asList("p0", "p1", "p2", "p3", "p4"), allIds);
+    }
+
+    @Test
+    void shouldHandleSingleSplitEnumeratorWithoutSignalNoMoreSplits() {
+        TestSource source =
+                new TestSource(
+                        Boundedness.BOUNDED,
+                        context ->
+                                new BaseTestEnumerator(context) {
+                                    @Override
+                                    public void run() {
+                                        Integer first =
+                                                context.registeredReaders().iterator().next();
+                                        context.assignSplit(first, new TextSplit("single"));
+                                    }
+
+                                    @Override
+                                    public void handleSplitRequest(int subtaskId) {
+                                        throw new IllegalStateException(
+                                                "Single-split enumerator must not be polled");
+                                    }
+                                });
+
+        List<SparkDriverSplitEnumerator.AssignedSplitPartition> partitions =
+                SparkDriverSplitEnumerator.enumerate(source, 3, "job-single");
+
+        Assertions.assertEquals(1, partitions.size());
+        Assertions.assertEquals(0, partitions.get(0).getSubtaskId());
+        Assertions.assertEquals(1, partitions.get(0).getSerializedSplits().size());
+    }
+
+    @Test
+    void shouldCloseEnumeratorAndPreservePrimaryExceptionOnFailure() {
+        AtomicBoolean closed = new AtomicBoolean();
+        TestSource source =
+                new TestSource(
+                        Boundedness.BOUNDED,
+                        context ->
+                                new BaseTestEnumerator(context) {
+                                    @Override
+                                    public void run() {
+                                        throw new IllegalStateException("enumeration failed");
+                                    }
+
+                                    @Override
+                                    public void close() throws IOException {
+                                        closed.set(true);
+                                        throw new IOException("close failed");
+                                    }
+                                });
+
+        RuntimeException thrown =
+                Assertions.assertThrows(
+                        RuntimeException.class,
+                        () -> SparkDriverSplitEnumerator.enumerate(source, 2, "job-fail"));
+
+        Assertions.assertTrue(closed.get());
+        Assertions.assertNotNull(thrown.getCause());
+        Assertions.assertEquals("enumeration failed", thrown.getCause().getMessage());
+        Assertions.assertEquals(1, thrown.getCause().getSuppressed().length);
+        Assertions.assertEquals("close failed", thrown.getCause().getSuppressed()[0].getMessage());
+    }
+
+    @Test
+    void shouldReadAssignedSplitsOnExecutorWithoutCreatingEnumerator() throws Exception {
+        AtomicInteger enumeratorCreations = new AtomicInteger();
+        AtomicBoolean readerClosed = new AtomicBoolean();
+        AtomicBoolean noMoreElementSignaled = new AtomicBoolean();
+
+        TestSource source =
+                new TestSource(
+                        Boundedness.BOUNDED,
+                        context -> {
+                            enumeratorCreations.incrementAndGet();
+                            return new BaseTestEnumerator(context) {
+                                @Override
+                                public void run() {
+                                    context.assignSplit(
+                                            0,
+                                            Arrays.asList(
+                                                    new TextSplit("row-a"),
+                                                    new TextSplit("row-b")));
+                                    context.signalNoMoreSplits(0);
+                                }
+                            };
+                        },
+                        readerClosed);
+
+        List<SparkDriverSplitEnumerator.AssignedSplitPartition> partitions =
+                SparkDriverSplitEnumerator.enumerate(source, 2, "job-exec");
+        Assertions.assertEquals(1, enumeratorCreations.get());
+        Assertions.assertEquals(1, partitions.size());
+
+        AssignedSplitsSource<SeaTunnelRow, TextSplit> assignedSource =
+                new AssignedSplitsSource<>(
+                        source,
+                        partitions.get(0).getSerializedSplits(),
+                        "job-exec",
+                        partitions.get(0).getSubtaskId(),
+                        () -> noMoreElementSignaled.set(true));
+
+        List<String> collected = new ArrayList<>();
+        assignedSource.open();
+        assignedSource.run(
+                new Collector<SeaTunnelRow>() {
+                    private final Object lock = new Object();
+
+                    @Override
+                    public void collect(SeaTunnelRow record) {
+                        collected.add((String) record.getField(0));
+                    }
+
+                    @Override
+                    public Object getCheckpointLock() {
+                        return lock;
+                    }
+                });
+        assignedSource.close();
+
+        Assertions.assertEquals(1, enumeratorCreations.get());
+        Assertions.assertEquals(Arrays.asList("row-a", "row-b"), collected);
+        Assertions.assertTrue(noMoreElementSignaled.get());
+        Assertions.assertTrue(readerClosed.get());
+    }
+
+    @FunctionalInterface
+    private interface EnumeratorFactory {
+        SourceSplitEnumerator<TextSplit, Integer> create(
+                SourceSplitEnumerator.Context<TextSplit> context);
+    }
+
+    private static final class TextSplit implements SourceSplit {
+        private static final long serialVersionUID = 1L;
+        private final String id;
+
+        private TextSplit(String id) {
+            this.id = id;
+        }
+
+        @Override
+        public String splitId() {
+            return id;
+        }
+    }
+
+    private static final class TextSplitSerializer implements Serializer<TextSplit> {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        public byte[] serialize(TextSplit obj) {
+            return ("custom:" + obj.splitId()).getBytes(StandardCharsets.UTF_8);
+        }
+
+        @Override
+        public TextSplit deserialize(byte[] serialized) {
+            String text = new String(serialized, StandardCharsets.UTF_8);
+            Assertions.assertTrue(text.startsWith("custom:"));
+            return new TextSplit(text.substring("custom:".length()));
+        }
+    }
+
+    private static class BaseTestEnumerator implements SourceSplitEnumerator<TextSplit, Integer> {
+        protected final Context<TextSplit> context;
+
+        private BaseTestEnumerator(Context<TextSplit> context) {
+            this.context = context;
+        }
+
+        @Override
+        public void open() {}
+
+        @Override
+        public void run() {}
+
+        @Override
+        public void close() throws IOException {}
+
+        @Override
+        public void addSplitsBack(List<TextSplit> splits, int subtaskId) {}
+
+        @Override
+        public int currentUnassignedSplitSize() {
+            return 0;
+        }
+
+        @Override
+        public void handleSplitRequest(int subtaskId) {}
+
+        @Override
+        public void registerReader(int subtaskId) {}
+
+        @Override
+        public Integer snapshotState(long checkpointId) {
+            return 0;
+        }
+
+        @Override
+        public void notifyCheckpointComplete(long checkpointId) {}
+    }
+
+    private static final class TestSource
+            implements SeaTunnelSource<SeaTunnelRow, TextSplit, Integer> {
+
+        private final Boundedness boundedness;
+        private final transient EnumeratorFactory enumeratorFactory;
+        private final transient AtomicBoolean readerClosed;
+
+        private TestSource(Boundedness boundedness, EnumeratorFactory enumeratorFactory) {
+            this(boundedness, enumeratorFactory, new AtomicBoolean());
+        }
+
+        private TestSource(
+                Boundedness boundedness,
+                EnumeratorFactory enumeratorFactory,
+                AtomicBoolean readerClosed) {
+            this.boundedness = boundedness;
+            this.enumeratorFactory = enumeratorFactory;
+            this.readerClosed = readerClosed;
+        }
+
+        @Override
+        public Boundedness getBoundedness() {
+            return boundedness;
+        }
+
+        @Override
+        public Serializer<TextSplit> getSplitSerializer() {
+            return new TextSplitSerializer();
+        }
+
+        @Override
+        public SourceReader<SeaTunnelRow, TextSplit> createReader(
+                SourceReader.Context readerContext) {
+            return new SourceReader<SeaTunnelRow, TextSplit>() {
+                private final Queue<TextSplit> splits = new ArrayDeque<>();
+                private boolean noMoreSplits;
+
+                @Override
+                public void open() {}
+
+                @Override
+                public void close() {
+                    readerClosed.set(true);
+                }
+
+                @Override
+                public void pollNext(Collector<SeaTunnelRow> output) {
+                    TextSplit split = splits.poll();
+                    if (split != null) {
+                        output.collect(new SeaTunnelRow(new Object[] {split.splitId()}));
+                        return;
+                    }
+                    if (noMoreSplits) {
+                        readerContext.signalNoMoreElement();
+                    } else {
+                        readerContext.sendSplitRequest();
+                    }
+                }
+
+                @Override
+                public List<TextSplit> snapshotState(long checkpointId) {
+                    return new ArrayList<>(splits);
+                }
+
+                @Override
+                public void addSplits(List<TextSplit> assigned) {
+                    splits.addAll(assigned);
+                }
+
+                @Override
+                public void handleNoMoreSplits() {
+                    noMoreSplits = true;
+                }
+
+                @Override
+                public void notifyCheckpointComplete(long checkpointId) {}
+            };
+        }
+
+        @Override
+        public SourceSplitEnumerator<TextSplit, Integer> createEnumerator(
+                SourceSplitEnumerator.Context<TextSplit> enumeratorContext) {
+            return enumeratorFactory.create(enumeratorContext);
+        }
+
+        @Override
+        public SourceSplitEnumerator<TextSplit, Integer> restoreEnumerator(
+                SourceSplitEnumerator.Context<TextSplit> enumeratorContext,
+                Integer checkpointState) {
+            return enumeratorFactory.create(enumeratorContext);
+        }
+
+        @Override
+        public String getPluginName() {
+            return "test-driver-source";
+        }
+    }
+}

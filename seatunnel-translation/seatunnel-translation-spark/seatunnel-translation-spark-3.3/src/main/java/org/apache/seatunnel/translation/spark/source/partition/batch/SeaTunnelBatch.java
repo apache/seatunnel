@@ -21,11 +21,13 @@ import org.apache.seatunnel.api.source.SeaTunnelSource;
 import org.apache.seatunnel.api.source.SupportCoordinate;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.translation.spark.execution.MultiTableManager;
+import org.apache.seatunnel.translation.spark.source.SparkDriverSplitEnumerator;
 
 import org.apache.spark.sql.connector.read.Batch;
 import org.apache.spark.sql.connector.read.InputPartition;
 import org.apache.spark.sql.connector.read.PartitionReaderFactory;
 
+import java.util.List;
 import java.util.Map;
 
 /** A physical plan of SeaTunnel source */
@@ -38,6 +40,8 @@ public class SeaTunnelBatch implements Batch {
     private final Map<String, String> envOptions;
 
     private final MultiTableManager multiTableManager;
+
+    private InputPartition[] plannedPartitions;
 
     public SeaTunnelBatch(
             SeaTunnelSource<SeaTunnelRow, ?, ?> source,
@@ -53,18 +57,33 @@ public class SeaTunnelBatch implements Batch {
     }
 
     @Override
-    public InputPartition[] planInputPartitions() {
+    public synchronized InputPartition[] planInputPartitions() {
+        if (plannedPartitions != null) {
+            return plannedPartitions;
+        }
         InputPartition[] partitions;
         if (source instanceof SupportCoordinate) {
             partitions = new SeaTunnelBatchInputPartition[1];
             partitions[0] = new SeaTunnelBatchInputPartition(0);
+        } else if (SparkDriverSplitEnumerator.supportsDriverSideEnumeration(source)) {
+            List<SparkDriverSplitEnumerator.AssignedSplitPartition> assignedPartitions =
+                    SparkDriverSplitEnumerator.enumerate(source, parallelism, jobId);
+            partitions = new SeaTunnelBatchInputPartition[assignedPartitions.size()];
+            for (int i = 0; i < assignedPartitions.size(); i++) {
+                SparkDriverSplitEnumerator.AssignedSplitPartition assigned =
+                        assignedPartitions.get(i);
+                partitions[i] =
+                        new SeaTunnelBatchInputPartition(
+                                assigned.getSubtaskId(), assigned.getSerializedSplits());
+            }
         } else {
             partitions = new SeaTunnelBatchInputPartition[parallelism];
             for (int partitionId = 0; partitionId < parallelism; partitionId++) {
                 partitions[partitionId] = new SeaTunnelBatchInputPartition(partitionId);
             }
         }
-        return partitions;
+        plannedPartitions = partitions;
+        return plannedPartitions;
     }
 
     @Override

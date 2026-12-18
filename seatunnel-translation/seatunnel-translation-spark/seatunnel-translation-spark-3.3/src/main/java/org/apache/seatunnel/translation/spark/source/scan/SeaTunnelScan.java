@@ -43,6 +43,8 @@ public class SeaTunnelScan implements Scan {
 
     private final MultiTableManager multiTableManager;
 
+    private SeaTunnelBatch batch;
+
     public SeaTunnelScan(
             SeaTunnelSource<SeaTunnelRow, ?, ?> source,
             int parallelism,
@@ -62,9 +64,12 @@ public class SeaTunnelScan implements Scan {
     }
 
     @Override
-    public Batch toBatch() {
-        Map<String, String> envOptions = caseInsensitiveStringMap.asCaseSensitiveMap();
-        return new SeaTunnelBatch(source, parallelism, jobId, envOptions, multiTableManager);
+    public synchronized Batch toBatch() {
+        if (batch == null) {
+            Map<String, String> envOptions = caseInsensitiveStringMap.asCaseSensitiveMap();
+            batch = new SeaTunnelBatch(source, parallelism, jobId, envOptions, multiTableManager);
+        }
+        return batch;
     }
 
     @Override
