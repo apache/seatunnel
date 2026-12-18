@@ -45,6 +45,7 @@ import io.debezium.relational.Column;
 import io.debezium.relational.Table;
 import io.debezium.relational.TableId;
 import io.debezium.util.Clock;
+import io.debezium.util.DelayStrategy;
 import io.debezium.util.Metronome;
 import io.debezium.util.Stopwatch;
 
@@ -86,6 +87,7 @@ public class LogMinerStreamingChangeEventSource
     private static final int MAXIMUM_NAME_LENGTH = 30;
     private static final String ALL_COLUMN_LOGGING = "ALL COLUMN LOGGING";
     private static final int MINING_START_RETRIES = 5;
+    private static final int DUPLICATE_LOG_FILE_ERROR_CODE = 1289;
 
     private final OracleConnection jdbcConnection;
     private final EventDispatcher<OraclePartition, TableId> dispatcher;
@@ -414,16 +416,7 @@ public class LogMinerStreamingChangeEventSource
                 buildDataDictionary(connection);
             }
             if (!isContinuousMining) {
-                currentLogFiles =
-                        setLogFilesForMining(
-                                connection,
-                                startScn,
-                                archiveLogRetention,
-                                archiveLogOnlyMode,
-                                archiveDestinationName,
-                                logFileQueryMaxRetries,
-                                initialDelay,
-                                maxDelay);
+                currentLogFiles = setLogFilesForMiningWithRetry(connection, startScn);
                 currentRedoLogSequences = getCurrentLogFileSequences(currentLogFiles);
             }
         } else {
@@ -431,16 +424,7 @@ public class LogMinerStreamingChangeEventSource
                 if (OracleConnectorConfig.LogMiningStrategy.CATALOG_IN_REDO.equals(strategy)) {
                     buildDataDictionary(connection);
                 }
-                currentLogFiles =
-                        setLogFilesForMining(
-                                connection,
-                                startScn,
-                                archiveLogRetention,
-                                archiveLogOnlyMode,
-                                archiveDestinationName,
-                                logFileQueryMaxRetries,
-                                initialDelay,
-                                maxDelay);
+                currentLogFiles = setLogFilesForMiningWithRetry(connection, startScn);
                 currentRedoLogSequences = getCurrentLogFileSequences(currentLogFiles);
             }
         }
@@ -703,6 +687,79 @@ public class LogMinerStreamingChangeEventSource
             LogMinerDatabaseStateWriter.write(connection);
             throw e;
         }
+    }
+
+    /**
+     * Adds the logs that cover {@code startScn} to the mining session, and reads the log list again
+     * when Oracle rejects a log as already added (ORA-01289).
+     *
+     * <p>Debezium 1.9.8 reads V$LOG and V$ARCHIVED_LOG in one query. When the logs switch while
+     * that query runs, the result can list an online log that was already reused, next to the
+     * archived copy of the same log, so the same file is added twice. Every attempt starts by
+     * removing the logs that are already in the session, so reading the list again is safe.
+     *
+     * @param connection database connection, should not be {@code null}
+     * @param startScn mining session's starting system change number (exclusive)
+     * @return the logs added to the mining session
+     * @throws SQLException if the logs cannot be added, or ORA-01289 persists after all retries
+     */
+    private List<LogFile> setLogFilesForMiningWithRetry(OracleConnection connection, Scn startScn)
+            throws SQLException {
+        return retryOnDuplicateLogFile(
+                () ->
+                        setLogFilesForMining(
+                                connection,
+                                startScn,
+                                archiveLogRetention,
+                                archiveLogOnlyMode,
+                                archiveDestinationName,
+                                logFileQueryMaxRetries,
+                                initialDelay,
+                                maxDelay),
+                logFileQueryMaxRetries,
+                DelayStrategy.exponential(initialDelay.toMillis(), maxDelay.toMillis()));
+    }
+
+    /** Loads and adds the logs to mine, see {@link #setLogFilesForMiningWithRetry}. */
+    @FunctionalInterface
+    interface LogFileLoader {
+        List<LogFile> load() throws SQLException;
+    }
+
+    /**
+     * Runs {@code loader} and runs it again after ORA-01289, at most {@code maxRetries} more times.
+     * Other errors are thrown at once.
+     */
+    static List<LogFile> retryOnDuplicateLogFile(
+            LogFileLoader loader, int maxRetries, DelayStrategy delayStrategy) throws SQLException {
+        final int maxAttempts = Math.max(maxRetries, 0) + 1;
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return loader.load();
+            } catch (SQLException e) {
+                if (!isDuplicateLogFileError(e)) {
+                    throw e;
+                }
+                if (attempt >= maxAttempts) {
+                    LOGGER.error(
+                            "Oracle still rejects a duplicate log file after {} attempts to add the logs to mine.",
+                            maxAttempts);
+                    throw e;
+                }
+                LOGGER.warn(
+                        "Oracle rejected a duplicate log file while adding the logs to mine (attempt {} of {}). "
+                                + "The logs most likely switched while the log query ran; reading the log list again. {}",
+                        attempt,
+                        maxAttempts,
+                        e.getMessage());
+                delayStrategy.sleepWhen(true);
+            }
+        }
+    }
+
+    static boolean isDuplicateLogFileError(SQLException e) {
+        return e.getErrorCode() == DUPLICATE_LOG_FILE_ERROR_CODE
+                || (e.getMessage() != null && e.getMessage().startsWith("ORA-01289"));
     }
 
     /**
