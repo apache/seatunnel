@@ -1,3 +1,20 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one or more
+contributor license agreements.  See the NOTICE file distributed with
+this work for additional information regarding copyright ownership.
+The ASF licenses this file to You under the Apache License, Version 2.0
+(the "License"); you may not use this file except in compliance with
+the License.  You may obtain a copy of the License at
+
+   http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
 # 实验性 CDC 进度契约
 
 SeaTunnel CDC Source 可以通过 `org.apache.seatunnel.api.cdc` 中的实验性类型提供最新运行进度。
@@ -54,6 +71,9 @@ WARN 日志；进行中的请求结束后，后续监控周期可以重试。Tas
 Enumerator Task 可能运行在活动 Coordinator 之外的节点上。这一传输细节不会把所有权交给 Worker
 采样器：由 Coordinator 选择要轮询的 Enumerator、发起采集并负责排序和存储。Master 故障转移后，
 恢复的 JobMaster 和 slot 分配会重新构建采集集合。
+
+Coordinator 将每个 Source Task 绑定到指定的 Worker 和部署实例。Master 切换后，从对应的
+Worker 获取活动部署 ID。报告不能创建新任务条目。替换 Pipeline 所有者时会清除原绑定和样本。
 
 每个被接受的报告都包含 Task 标识、Source Vertex 标识、执行 attempt、attempt 内单调递增的序列号
 和观测时间。相对于相同 owner 和 Task 已存储的报告，更低的 attempt 或同一 attempt 内不递增的

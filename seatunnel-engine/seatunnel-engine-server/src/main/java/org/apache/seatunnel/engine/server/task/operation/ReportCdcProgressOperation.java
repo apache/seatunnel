@@ -19,6 +19,8 @@ package org.apache.seatunnel.engine.server.task.operation;
 
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.observability.cdc.CdcProgressEnvelope;
+import org.apache.seatunnel.engine.server.observability.cdc.CdcProgressOwner;
+import org.apache.seatunnel.engine.server.observability.cdc.CdcProgressService;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 
 import com.hazelcast.nio.ObjectDataInput;
@@ -44,7 +46,9 @@ public class ReportCdcProgressOperation extends TracingOperation
     @Override
     public void runInternal() throws Exception {
         SeaTunnelServer seaTunnelServer = getService();
-        seaTunnelServer.getCdcProgressService().updateReports(reports);
+        CdcProgressService service = seaTunnelServer.getCdcProgressService();
+        service.acceptReports(
+                service.getGeneration(), getCallerAddress(), CdcProgressOwner.READER, reports);
     }
 
     @Override

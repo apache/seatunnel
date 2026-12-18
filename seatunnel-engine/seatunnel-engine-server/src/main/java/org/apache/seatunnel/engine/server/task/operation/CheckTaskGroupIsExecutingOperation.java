@@ -32,21 +32,37 @@ public class CheckTaskGroupIsExecutingOperation extends TracingOperation
         implements IdentifiedDataSerializable {
 
     private TaskGroupLocation taskGroupLocation;
-    private Boolean response;
+    private Object response;
+    private boolean includeExecutionId;
 
     public CheckTaskGroupIsExecutingOperation() {}
 
     public CheckTaskGroupIsExecutingOperation(TaskGroupLocation taskGroupLocation) {
+        this(taskGroupLocation, false);
+    }
+
+    /** A separate serialization ID keeps the existing boolean liveness probe unchanged. */
+    public CheckTaskGroupIsExecutingOperation(
+            TaskGroupLocation taskGroupLocation, boolean includeExecutionId) {
         this.taskGroupLocation = taskGroupLocation;
+        this.includeExecutionId = includeExecutionId;
     }
 
     @Override
     public void runInternal() {
         SeaTunnelServer server = getService();
         try {
-            response =
-                    server.getTaskExecutionService().getActiveExecutionContext(taskGroupLocation)
-                            != null;
+            if (includeExecutionId) {
+                response =
+                        server.getTaskExecutionService()
+                                .getActiveExecutionContext(taskGroupLocation)
+                                .getExecutionId();
+            } else {
+                response =
+                        server.getTaskExecutionService()
+                                        .getActiveExecutionContext(taskGroupLocation)
+                                != null;
+            }
         } catch (TaskGroupContextNotFoundException e) {
             response = false;
         }
@@ -81,6 +97,8 @@ public class CheckTaskGroupIsExecutingOperation extends TracingOperation
 
     @Override
     public int getClassId() {
-        return TaskDataSerializerHook.CHECK_TASKGROUP_IS_EXECUTING;
+        return includeExecutionId
+                ? TaskDataSerializerHook.CHECK_CDC_TASK_EXECUTION
+                : TaskDataSerializerHook.CHECK_TASKGROUP_IS_EXECUTING;
     }
 }

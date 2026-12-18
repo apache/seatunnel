@@ -77,6 +77,7 @@ import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
 import org.apache.seatunnel.engine.server.observability.cdc.CdcProgressEnvelope;
+import org.apache.seatunnel.engine.server.observability.cdc.CdcProgressOwner;
 import org.apache.seatunnel.engine.server.observability.cdc.CdcProgressService;
 import org.apache.seatunnel.engine.server.resourcemanager.NoEnoughResourceException;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
@@ -133,7 +134,6 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
-import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -2299,11 +2299,15 @@ public class CoordinatorService {
                                 nodeEngine,
                                 new CollectCdcEnumeratorProgressOperation(taskGroupLocations),
                                 worker),
-                reports -> {
+                (worker, reports) -> {
                     if (isCoordinatorActive() && pendingJobScheduleEpoch.get() == collectionEpoch) {
                         seaTunnelServer
                                 .getCdcProgressService()
-                                .updateReports(cdcGeneration, reports);
+                                .acceptReports(
+                                        cdcGeneration,
+                                        worker,
+                                        CdcProgressOwner.ENUMERATOR,
+                                        reports);
                     }
                 },
                 (worker, error) ->
@@ -2355,7 +2359,7 @@ public class CoordinatorService {
             ConcurrentMap<Address, Object> inFlight,
             BiFunction<Address, List<TaskGroupLocation>, CompletionStage<CdcProgressReportBatch>>
                     collect,
-            Consumer<List<CdcProgressEnvelope<?>>> update,
+            BiConsumer<Address, List<CdcProgressEnvelope<?>>> update,
             BiConsumer<Address, Throwable> onFailure) {
         Map<Address, CompletionStage<CdcProgressReportBatch>> requests = new HashMap<>();
         Map<Address, Object> tokens = new HashMap<>();
@@ -2385,7 +2389,7 @@ public class CoordinatorService {
                                         if (error != null) {
                                             onFailure.accept(worker, error);
                                         } else if (batch != null && !batch.getReports().isEmpty()) {
-                                            update.accept(batch.getReports());
+                                            update.accept(worker, batch.getReports());
                                         }
                                     });
                         } catch (Exception error) {

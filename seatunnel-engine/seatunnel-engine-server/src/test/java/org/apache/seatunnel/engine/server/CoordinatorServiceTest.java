@@ -1141,7 +1141,7 @@ public class CoordinatorServiceTest {
                     requests.put(worker, request);
                     return request;
                 },
-                collectedReports::addAll,
+                (worker, batch) -> collectedReports.addAll(batch),
                 (worker, ignored) -> failedWorkers.add(worker));
 
         Assertions.assertEquals(taskGroupsByWorker.keySet(), requestedWorkers);
@@ -1199,7 +1199,7 @@ public class CoordinatorServiceTest {
                                     requests.add(future);
                                     return future;
                                 },
-                                reports::addAll,
+                                (address, batch) -> reports.addAll(batch),
                                 (address, error) -> Assertions.fail(error));
         tick.run();
         tick.run();
@@ -1313,7 +1313,7 @@ public class CoordinatorServiceTest {
                             worker, Collections.singletonList(new TaskGroupLocation(1L, 1, 2L))),
                     inFlight,
                     (address, tasks) -> request,
-                    reports -> {
+                    (address, reports) -> {
                         admitted.countDown();
                         try {
                             Assertions.assertTrue(release.await(10, TimeUnit.SECONDS));

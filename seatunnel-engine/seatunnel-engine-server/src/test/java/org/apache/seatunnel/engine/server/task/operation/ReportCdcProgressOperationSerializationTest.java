@@ -57,6 +57,20 @@ class ReportCdcProgressOperationSerializationTest {
     }
 
     @Test
+    void preservesLegacyAndDeploymentAwareLivenessProbes() {
+        TaskGroupLocation group = new TaskGroupLocation(1L, 2, 3L);
+        CheckTaskGroupIsExecutingOperation legacy = new CheckTaskGroupIsExecutingOperation(group);
+        CheckTaskGroupIsExecutingOperation progress =
+                new CheckTaskGroupIsExecutingOperation(group, true);
+        Assertions.assertNotEquals(legacy.getClassId(), progress.getClassId());
+        for (CheckTaskGroupIsExecutingOperation probe : Arrays.asList(legacy, progress)) {
+            CheckTaskGroupIsExecutingOperation restored =
+                    serializationService.toObject(serializationService.toData(probe));
+            Assertions.assertEquals(probe.getClassId(), restored.getClassId());
+        }
+    }
+
+    @Test
     void testReportsArePreservedAfterSerialization() {
         TaskLocation location = new TaskLocation(new TaskGroupLocation(1L, 2, 3L), 4L, 0);
         CdcProgressPosition position =
