@@ -56,7 +56,7 @@ import ChangeLog from '../changelog/connector-iotdb-v2.md';
 | key_measurement_fields      | Array   | 否    | 见描述    | IoTDB 树模型：在 SeaTunnelRow 中指定 IoTDB 测量列表的字段名（如未指定，则包括排除`key_device`&`key_timestamp`后的其余字段）；<br/> IoTDB 表模型：在 SeaTunnelRow 中指定 IoTDB 测点列（FIELD）的字段名（如未指定，则包括排除`key_device`&`key_timestamp`&`key_tag_fields`&`key_attribute_fields`后的其余字段） |
 | key_tag_fields              | Array   | 否    | -      | IoTDB 树模型：不生效；<br/> IoTDB 表模型：在 SeaTunnelRow 中指定 IoTDB 标签列（TAG）的字段名                                                                                                                                                                     |
 | key_attribute_fields        | Array   | 否    | -      | IoTDB 树模型：不生效；<br/> IoTDB 表模型：在 SeaTunnelRow 中指定 IoTDB 属性列（ATTRIBUTE）的字段名                                                                                                                                                               |
-| batch_size                  | Integer | 否    | 1024（见说明） | 缓存的记录数达到 `batch_size` 时，连接器会把数据刷新到 IoTDB；在 checkpoint 提交前和写入器关闭时也会刷新。注意：未配置该选项时，内置默认值目前不会生效——此时数据只会在 checkpoint/关闭时刷新。如需按条数刷新，请显式配置 `batch_size`。 |
+| batch_size                  | Integer | 否    | 1024   | 每个写入器缓存的记录数达到 `batch_size` 时，会将数据写入 IoTDB。在 checkpoint 提交前和写入器关闭时也会写入缓存的数据。设置 `batch_size = 0` 可禁用按条数触发的写入，此时仅在 checkpoint 提交前和写入器关闭时写入缓存的数据。 |
 | max_retries                 | Integer | 否    | -      | 刷新失败时的最大重试次数。                                                                                                                                                                                                                           |
 | retry_backoff_multiplier_ms | Integer | 否    | -      | 计算重试等待时间的退避倍数，单位为毫秒。                                                                                                                                                                                                                   |
 | max_retry_backoff_ms        | Integer | 否    | -      | 最大重试等待时间，单位为毫秒。                                                                                                                                                                                                                         |
@@ -71,6 +71,7 @@ import ChangeLog from '../changelog/connector-iotdb-v2.md';
 
 表模型下，`storage_group` 表示数据库，`key_device` 表示目标表名字段，`key_tag_fields` 表示 TAG 列，`key_attribute_fields` 表示 ATTRIBUTE 列，`key_measurement_fields` 表示 FIELD 列。未配置 `key_measurement_fields` 时，除表名、时间、TAG 和 ATTRIBUTE 字段之外的所有字段都会写成 FIELD 列。
 
+表模型下，`batch_size` 统计单个写入器中所有目标表的缓存总行数。某张表的 `Tablet` 写满后，写入器会在同一批次内为该表创建新的 `Tablet`，继续缓存后续数据。
 
 ## 示例
 

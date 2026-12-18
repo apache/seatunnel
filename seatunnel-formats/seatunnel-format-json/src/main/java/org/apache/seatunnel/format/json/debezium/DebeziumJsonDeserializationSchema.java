@@ -123,6 +123,7 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
         }
     }
 
+    /** Truncate events and logical messages carry no row to deserialize. */
     static boolean isRowlessOperation(String op) {
         return OP_TRUNCATE.equals(op) || OP_MESSAGE.equals(op);
     }
