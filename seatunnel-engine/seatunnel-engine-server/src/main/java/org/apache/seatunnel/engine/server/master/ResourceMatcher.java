@@ -87,6 +87,9 @@ public class ResourceMatcher {
     // Package-visible so the fairness test drives exactly these round counts.
     static final int RESERVATION_ROUNDS = 20;
 
+    /** Minimum interval between two INFO-level no-grant round summaries; see logNoGrantSummary. */
+    private static final long NO_GRANT_INFO_INTERVAL_NANOS = TimeUnit.MINUTES.toNanos(1);
+
     /** One pipeline waiting in SCHEDULED for slots, with its owning job master. */
     private static final class WaitingPipeline {
         private final JobMaster jobMaster;
@@ -115,6 +118,9 @@ public class ResourceMatcher {
 
     // Matcher-thread only: the round number the reservation bookkeeping counts in.
     private long roundCounter;
+
+    // Matcher-thread only: the last time the no-grant summary was logged at INFO.
+    private long lastNoGrantInfoNanos;
 
     private volatile ExecutorService matcherExecutor;
 
@@ -344,7 +350,7 @@ public class ResourceMatcher {
             }
         }
         if (waiters > 0 && grantedCount == 0) {
-            LOGGER.info(
+            String summary =
                     String.format(
                             "resource match round granted nothing: waiters=%d ending=%d"
                                     + " notScheduled=%d viewGate=%d reservation=%d allocating=%d"
@@ -356,7 +362,26 @@ public class ResourceMatcher {
                             skippedReservation,
                             skippedAllocating,
                             allocFailed,
-                            String.valueOf(firstFailReason)));
+                            String.valueOf(firstFailReason));
+            logNoGrantSummary(summary);
+        }
+    }
+
+    /**
+     * Emits the no-grant round summary at INFO at most once per minute, and at FINE otherwise.
+     * Rounds are triggered by every worker heartbeat (and every slot response or release ack), so
+     * on a saturated cluster with waiting pipelines — exactly the stall this diagnostic exists for
+     * — an unconditional INFO would log at heartbeat rate. The stall state barely changes between
+     * consecutive heartbeats, and a minute-long stall is still reported long before anyone reads
+     * the log, so the throttle keeps the production visibility without the volume.
+     */
+    private void logNoGrantSummary(String summary) {
+        long now = System.nanoTime();
+        if (now - lastNoGrantInfoNanos >= NO_GRANT_INFO_INTERVAL_NANOS) {
+            lastNoGrantInfoNanos = now;
+            LOGGER.info(summary);
+        } else {
+            LOGGER.fine(summary);
         }
     }
 

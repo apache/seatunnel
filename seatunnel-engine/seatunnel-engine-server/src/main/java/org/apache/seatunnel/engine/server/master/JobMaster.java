@@ -904,9 +904,12 @@ public class JobMaster {
     }
 
     /**
-     * Whether every task group of the pipeline holds an unfailed pre-applied future. Absent
-     * (waiting in the matcher), null (synchronously rejected) and exceptionally completed futures
-     * all count as not pre-applied; none of them hold slots thanks to the all-or-nothing request.
+     * Whether every task group that still needs a slot holds an unfailed pre-applied future.
+     * Diagnostic/test helper only. Absent (waiting in the matcher), null (synchronously rejected)
+     * and exceptionally completed futures all count as not pre-applied; none of them hold slots
+     * thanks to the all-or-nothing request. Task groups the {@code taskGroupNeedsSlot} gate exempts
+     * (the FINISHED vertices of a RUNNING pipeline) are skipped, so the printed meaning stays
+     * aligned with what the pre-apply actually requests.
      */
     public boolean isPipelinePreApplied(SubPlan subPlan) {
         Map<TaskGroupLocation, CompletableFuture<SlotProfile>> futures =
@@ -914,6 +917,7 @@ public class JobMaster {
         return Stream.concat(
                         subPlan.getCoordinatorVertexList().stream(),
                         subPlan.getPhysicalVertexList().stream())
+                .filter(vertex -> taskGroupNeedsSlot(subPlan, vertex))
                 .allMatch(
                         vertex -> {
                             CompletableFuture<SlotProfile> future =
