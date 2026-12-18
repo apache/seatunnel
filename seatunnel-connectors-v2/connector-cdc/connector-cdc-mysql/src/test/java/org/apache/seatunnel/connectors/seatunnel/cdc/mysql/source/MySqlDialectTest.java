@@ -87,7 +87,7 @@ public class MySqlDialectTest {
         Assertions.assertTrue(configured.isIncluded(NEW_TABLE));
 
         Tables.TableFilter captured =
-                dialect.createCapturedTablesConnectorConfig(factory.create(0))
+                dialect.createCapturedTablesConnectorConfig(factory.create(0), false)
                         .getTableFilters()
                         .dataCollectionFilter();
         Assertions.assertTrue(captured.isIncluded(CATALOG_TABLE));
@@ -95,6 +95,30 @@ public class MySqlDialectTest {
         // the table name is taken literally: `shard_1` is no pattern for `shard_10`
         Assertions.assertFalse(captured.isIncluded(TableId.parse("db1.shard_10")));
         Assertions.assertFalse(captured.isIncluded(TableId.parse("db1xshard_1")));
+    }
+
+    @Test
+    public void testChangeStreamRespectsTableNameCase() {
+        MySqlSourceConfigFactory factory = createConfigFactory();
+        MySqlDialect dialect = new MySqlDialect(factory, Collections.singletonList(catalogTable()));
+        TableId otherTable = TableId.parse("db1.SHARD_1");
+        TableId otherDatabase = TableId.parse("DB1.shard_1");
+
+        Tables.TableFilter captured =
+                dialect.createCapturedTablesConnectorConfig(factory.create(0), false)
+                        .getTableFilters()
+                        .dataCollectionFilter();
+        Assertions.assertTrue(captured.isIncluded(CATALOG_TABLE));
+        Assertions.assertFalse(captured.isIncluded(otherTable));
+        Assertions.assertFalse(captured.isIncluded(otherDatabase));
+
+        Tables.TableFilter caseInsensitive =
+                dialect.createCapturedTablesConnectorConfig(factory.create(0), true)
+                        .getTableFilters()
+                        .dataCollectionFilter();
+        Assertions.assertTrue(caseInsensitive.isIncluded(otherTable));
+        Assertions.assertTrue(caseInsensitive.isIncluded(otherDatabase));
+        Assertions.assertFalse(caseInsensitive.isIncluded(NEW_TABLE));
     }
 
     @Test
@@ -106,7 +130,7 @@ public class MySqlDialectTest {
                         factory, Arrays.asList(catalogTable(CATALOG_TABLE), catalogTable(special)));
 
         Tables.TableFilter captured =
-                dialect.createCapturedTablesConnectorConfig(factory.create(0))
+                dialect.createCapturedTablesConnectorConfig(factory.create(0), false)
                         .getTableFilters()
                         .dataCollectionFilter();
         Assertions.assertTrue(captured.isIncluded(CATALOG_TABLE));
@@ -122,7 +146,7 @@ public class MySqlDialectTest {
         MySqlDialect dialect = new MySqlDialect(factory, Collections.emptyList());
 
         Tables.TableFilter filter =
-                dialect.createCapturedTablesConnectorConfig(factory.create(0))
+                dialect.createCapturedTablesConnectorConfig(factory.create(0), false)
                         .getTableFilters()
                         .dataCollectionFilter();
         Assertions.assertTrue(filter.isIncluded(CATALOG_TABLE));

@@ -102,7 +102,7 @@ public class MySqlDialect implements JdbcDataSourceDialect {
      * the table filter but was created later has no catalog table, so its rows cannot be converted.
      * It is not captured until the job is submitted again, and is then read from its snapshot like
      * any other new table. The change stream leaves it out as well, see {@link
-     * #createCapturedTablesConnectorConfig(JdbcSourceConfig)}.
+     * #createCapturedTablesConnectorConfig(JdbcSourceConfig, boolean)}.
      */
     @Override
     public List<TableId> discoverDataCollections(JdbcSourceConfig sourceConfig) {
@@ -140,24 +140,28 @@ public class MySqlDialect implements JdbcDataSourceDialect {
      * the pattern without being a catalog table are dropped where the binlog is read: its schema is
      * never needed and its rows never reach the row converter.
      */
-    public MySqlConnectorConfig createCapturedTablesConnectorConfig(JdbcSourceConfig sourceConfig) {
+    public MySqlConnectorConfig createCapturedTablesConnectorConfig(
+            JdbcSourceConfig sourceConfig, boolean tableIdCaseInsensitive) {
         Configuration dbzConfiguration = sourceConfig.getDbzConfiguration();
         if (tableMap.isEmpty()) {
             return new MySqlConnectorConfig(dbzConfiguration);
         }
         String capturedTables =
                 tableMap.keySet().stream()
-                        .map(
-                                tableId ->
-                                        literal(tableId.catalog())
-                                                + "\\."
-                                                + literal(tableId.table()))
+                        .map(tableId -> capturedTablePattern(tableId, tableIdCaseInsensitive))
                         .collect(Collectors.joining(","));
         return new MySqlConnectorConfig(
                 dbzConfiguration
                         .edit()
                         .with(MySqlConnectorConfig.TABLE_INCLUDE_LIST, capturedTables)
                         .build());
+    }
+
+    /** Match one catalog table literally in both the change stream and snapshot backfill. */
+    public static String capturedTablePattern(TableId tableId, boolean tableIdCaseInsensitive) {
+        // Debezium compiles each include-list expression case-insensitively by default.
+        String prefix = tableIdCaseInsensitive ? "" : "(?-i)";
+        return prefix + literal(tableId.catalog()) + "\\." + literal(tableId.table());
     }
 
     /** The table filter is a comma separated list of regular expressions. */

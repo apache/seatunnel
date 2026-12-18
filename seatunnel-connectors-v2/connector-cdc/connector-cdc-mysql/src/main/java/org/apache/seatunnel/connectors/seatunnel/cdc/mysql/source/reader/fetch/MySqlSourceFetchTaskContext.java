@@ -108,15 +108,12 @@ public class MySqlSourceFetchTaskContext extends JdbcSourceFetchTaskContext {
     private MySqlPartition mySqlPartition;
     private ChangeEventQueue<DataChangeEvent> queue;
     private MySqlErrorHandler errorHandler;
-    private final MySqlConnectorConfig capturedTablesConnectorConfig;
+    private MySqlConnectorConfig capturedTablesConnectorConfig;
+    private boolean tableIdCaseInsensitive;
 
     public MySqlSourceFetchTaskContext(
             JdbcSourceConfig sourceConfig, JdbcDataSourceDialect dataSourceDialect) {
         super(sourceConfig, dataSourceDialect);
-        // The change stream is read with this config, so it only sees the tables of the job.
-        this.capturedTablesConnectorConfig =
-                ((MySqlDialect) dataSourceDialect)
-                        .createCapturedTablesConnectorConfig(sourceConfig);
         this.connection = createMySqlConnection(sourceConfig.getDbzConfiguration());
         this.binaryLogClient = createBinaryClient(sourceConfig.getDbzConfiguration());
         this.metadataProvider = new MySqlEventMetadataProvider();
@@ -126,9 +123,15 @@ public class MySqlSourceFetchTaskContext extends JdbcSourceFetchTaskContext {
     public void configure(SourceSplitBase sourceSplitBase) {
         super.registerDatabaseHistory(sourceSplitBase, connection);
 
-        // initial stateful objects
+        // Debezium returns true for nonzero lower_case_table_names despite the method name.
+        boolean caseInsensitive = connection.isTableIdCaseSensitive();
+        if (capturedTablesConnectorConfig == null || tableIdCaseInsensitive != caseInsensitive) {
+            capturedTablesConnectorConfig =
+                    ((MySqlDialect) dataSourceDialect)
+                            .createCapturedTablesConnectorConfig(sourceConfig, caseInsensitive);
+            tableIdCaseInsensitive = caseInsensitive;
+        }
         final MySqlConnectorConfig connectorConfig = getDbzConnectorConfig();
-        final boolean tableIdCaseInsensitive = connection.isTableIdCaseSensitive();
         this.topicSelector = MySqlTopicSelector.defaultSelector(connectorConfig);
 
         this.databaseSchema =
@@ -222,6 +225,10 @@ public class MySqlSourceFetchTaskContext extends JdbcSourceFetchTaskContext {
 
     public MySqlTaskContextImpl getTaskContext() {
         return taskContext;
+    }
+
+    public String getTableIncludePattern(TableId tableId) {
+        return MySqlDialect.capturedTablePattern(tableId, tableIdCaseInsensitive);
     }
 
     @Override
