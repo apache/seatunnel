@@ -99,7 +99,10 @@ public final class ConfigParserUtil {
             checkEdge(source, sink);
         } else {
             ReadonlyConfig transform = ReadonlyConfig.fromConfig(transforms.get(0));
-            checkEdge(source, transform);
+            // An explicit empty input binds to the sole source. There is no input ID to compare.
+            if (!getInputIds(transform).isEmpty()) {
+                checkEdge(source, transform);
+            }
             checkEdge(transform, sink);
         }
     }

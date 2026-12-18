@@ -227,6 +227,27 @@ public class MultipleTableJobConfigParserTest {
     }
 
     @Test
+    public void testSingleTransformWithEmptyInputUsesSource() {
+        Common.setDeployMode(DeployMode.CLIENT);
+        Config config =
+                ConfigFactory.parseString(
+                        "env { execution.parallelism = 1, job.mode = BATCH }\n"
+                                + "source { FakeSource { plugin_output = src, schema = { fields { name = string } } } }\n"
+                                + "transform { sql { plugin_input = [], plugin_output = t1, query = \"select * from dual\" } }\n"
+                                + "sink { console { plugin_input = [t1] } }");
+        JobConfig jobConfig = new JobConfig();
+        jobConfig.setJobContext(new JobContext());
+
+        ImmutablePair<List<Action>, Set<URL>> parsed =
+                new MultipleTableJobConfigParser(config, new IdGenerator(), jobConfig).parse(null);
+
+        Action transform = parsed.getLeft().get(0).getUpstream().get(0);
+        Assertions.assertEquals("Transform[0]-sql", transform.getName());
+        Assertions.assertEquals(1, transform.getUpstream().size());
+        Assertions.assertEquals("Source[0]-FakeSource", transform.getUpstream().get(0).getName());
+    }
+
+    @Test
     public void testExplicitEmptyInputTransformUsesResolvedTerminalUpstream() {
         Common.setDeployMode(DeployMode.CLIENT);
         Config config =
