@@ -34,6 +34,7 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.util.Arrays;
 import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 
 /** Starts one fixed-slot application worker without Kubernetes API access. */
 @Slf4j
@@ -79,6 +80,11 @@ public final class SeatunnelKubernetesApplicationWorker {
     }
 
     static void awaitMasterService(String masterAddress, long timeoutMillis) {
+        awaitMasterService(masterAddress, timeoutMillis, System::nanoTime);
+    }
+
+    static void awaitMasterService(
+            String masterAddress, long timeoutMillis, LongSupplier nanoTime) {
         int separator = masterAddress.lastIndexOf(':');
         if (separator <= 0 || separator != masterAddress.indexOf(':') || timeoutMillis <= 0) {
             throw new IllegalArgumentException(
@@ -93,10 +99,10 @@ public final class SeatunnelKubernetesApplicationWorker {
                 "Waiting up to {} ms for application master service {}",
                 timeoutMillis,
                 masterAddress);
-        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+        long deadline = nanoTime.getAsLong() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
         IOException failure = null;
         while (true) {
-            long remaining = deadline - System.nanoTime();
+            long remaining = deadline - nanoTime.getAsLong();
             if (remaining <= 0) {
                 throw new IllegalStateException(
                         "Application master service "
@@ -117,7 +123,7 @@ public final class SeatunnelKubernetesApplicationWorker {
             } catch (IOException e) {
                 failure = e;
             }
-            remaining = deadline - System.nanoTime();
+            remaining = deadline - nanoTime.getAsLong();
             if (remaining > 0) {
                 try {
                     TimeUnit.NANOSECONDS.sleep(

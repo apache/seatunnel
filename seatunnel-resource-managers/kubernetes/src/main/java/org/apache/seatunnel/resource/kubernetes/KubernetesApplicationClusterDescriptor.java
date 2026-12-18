@@ -410,6 +410,11 @@ final class KubernetesApplicationClusterDescriptor implements ClusterDescriptor<
                         && secret.getInternalResource().getStringData().containsKey(key));
     }
 
+    /**
+     * Deletes only the owner UID from creation. After an ambiguous create, first verify that the
+     * suspended, unsubmitted Job matches the expected digest and job ID. An unconfirmed deletion is
+     * reported to the caller after at most four attempts.
+     */
     private static void rollbackHa(
             KubernetesHaClient api, String id, KubernetesJob created, String digest, long jobId)
             throws InterruptedException {

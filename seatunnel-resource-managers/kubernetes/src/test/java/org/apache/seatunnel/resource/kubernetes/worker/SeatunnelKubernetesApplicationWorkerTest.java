@@ -27,6 +27,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketAddress;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -69,18 +70,22 @@ class SeatunnelKubernetesApplicationWorkerTest {
 
     @Test
     void failsWithinStartupDeadlineWhenMasterServiceNeverStarts() {
-        try (MockedConstruction<Socket> ignored = refusingSockets()) {
-            long started = System.nanoTime();
+        AtomicLong clock = new AtomicLong();
+        try (MockedConstruction<Socket> sockets =
+                mockConstruction(
+                        Socket.class,
+                        (socket, context) -> {
+                            assertEquals(1, context.getCount());
+                            refuseConnections(socket);
+                            clock.set(TimeUnit.MILLISECONDS.toNanos(150));
+                        })) {
             IllegalStateException failure =
                     assertThrows(
                             IllegalStateException.class,
                             () ->
                                     SeatunnelKubernetesApplicationWorker.awaitMasterService(
-                                            ADDRESS, 150));
-            long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
-            assertTrue(
-                    elapsedMillis >= 100, "The worker should allow its configured startup window");
-            assertTrue(elapsedMillis < 3000, "The worker must not wait indefinitely");
+                                            ADDRESS, 150, clock::get));
+            assertEquals(1, sockets.constructed().size());
             assertTrue(failure.getMessage().contains(ADDRESS));
             assertTrue(failure.getMessage().contains("150 ms"));
             assertInstanceOf(ConnectException.class, failure.getCause());

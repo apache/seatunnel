@@ -329,6 +329,10 @@ public final class SeatunnelKubernetesHaApplication {
         return details.toString();
     }
 
+    /**
+     * Retries transient API failures until success or interruption, with backoff capped at 30
+     * seconds. Callers must tolerate a replay when the server applied a request but lost its reply.
+     */
     private static <T> T retryTransient(String id, Supplier<T> operation)
             throws InterruptedException {
         long delay = 1;

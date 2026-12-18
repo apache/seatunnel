@@ -101,6 +101,10 @@ public final class HaApplicationState {
         return claimSubmission(api, owner, null);
     }
 
+    /**
+     * Claims an unsubmitted Job using its resource version. After a lost response, the caller must
+     * read back the same claim ID before submitting. A conflict alone proves no ownership.
+     */
     public static boolean claimSubmission(
             KubernetesHaClient api, KubernetesJob owner, String claimId) {
         if (terminal(owner) != null || !unsubmitted(owner)) {
