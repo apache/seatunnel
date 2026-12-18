@@ -27,14 +27,9 @@ import org.apache.flink.api.connector.sink.Sink;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
-import java.lang.ref.Reference;
-import java.lang.ref.ReferenceQueue;
-import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.stream.Collectors;
 
 /**
@@ -53,23 +48,23 @@ public class FlinkGlobalCommitter<CommT, GlobalCommT>
 
     private MultiTableResourceManager resourceManager;
     private final RecoveredCommitTracker tracker;
-    private final ReferenceQueue<GlobalCommT> recoveredQueue = new ReferenceQueue<>();
-    private final Map<IdentityReference<GlobalCommT>, Boolean> recovered = new HashMap<>();
+    private final java.lang.ref.ReferenceQueue<GlobalCommT> recoveredQueue =
+            new java.lang.ref.ReferenceQueue<>();
+    private final java.util.Map<IdentityReference<GlobalCommT>, List<CommitWrapper<CommT>>>
+            recovered = new java.util.HashMap<>();
 
-    private static final class IdentityReference<T> extends WeakReference<T> {
+    private static final class IdentityReference<T> extends java.lang.ref.WeakReference<T> {
         private final int hash;
 
-        IdentityReference(T value, ReferenceQueue<T> queue) {
+        IdentityReference(T value, java.lang.ref.ReferenceQueue<T> queue) {
             super(value, queue);
             hash = System.identityHashCode(value);
         }
 
-        @Override
         public int hashCode() {
             return hash;
         }
 
-        @Override
         public boolean equals(Object other) {
             return this == other
                     || (other instanceof IdentityReference
@@ -79,7 +74,7 @@ public class FlinkGlobalCommitter<CommT, GlobalCommT>
     }
 
     private void cleanRecovered() {
-        Reference<? extends GlobalCommT> reference;
+        java.lang.ref.Reference<? extends GlobalCommT> reference;
         while ((reference = recoveredQueue.poll()) != null) {
             recovered.remove(reference);
         }
@@ -87,7 +82,7 @@ public class FlinkGlobalCommitter<CommT, GlobalCommT>
 
     private void markRecovered(GlobalCommT value) {
         cleanRecovered();
-        recovered.put(new IdentityReference<>(value, recoveredQueue), Boolean.TRUE);
+        recovered.put(new IdentityReference<>(value, recoveredQueue), Collections.emptyList());
     }
 
     private boolean isRecovered(GlobalCommT value) {
@@ -132,22 +127,20 @@ public class FlinkGlobalCommitter<CommT, GlobalCommT>
 
     @Override
     public GlobalCommT combine(List<CommitWrapper<CommT>> committables) throws IOException {
-        // Flink can restore a partially completed end-of-input batch and add live transactions
-        // from the remaining writers. Keep restored transactions before live transactions so the
-        // connector can reconcile an already-resolved prefix without seeing a false gap.
-        boolean replay = committables.stream().anyMatch(CommitWrapper::isRecovered);
-        List<CommT> ordered =
-                committables.stream()
-                        .filter(CommitWrapper::isRecovered)
-                        .map(CommitWrapper::getCommit)
-                        .collect(Collectors.toList());
-        committables.stream()
-                .filter(committable -> !committable.isRecovered())
-                .map(CommitWrapper::getCommit)
-                .forEach(ordered::add);
-        GlobalCommT combined = aggregatedCommitter.combine(ordered);
-        if (replay) {
-            markRecovered(combined);
+        GlobalCommT combined =
+                aggregatedCommitter.combine(
+                        committables.stream()
+                                .map(CommitWrapper::getCommit)
+                                .collect(Collectors.toList()));
+        if (committables.stream().anyMatch(CommitWrapper::isRecovered)) {
+            // SinkV1Adapter checkpoints the original committables and recombines them on retry.
+            // Keep their writer boundaries: independently committed writers need not form a prefix
+            // of this aggregate. The aggregate itself remains compatible with the legacy
+            // serializer.
+            cleanRecovered();
+            recovered.put(
+                    new IdentityReference<>(combined, recoveredQueue),
+                    new ArrayList<>(committables));
         } else if (isRecovered(combined)) {
             throw new IOException("Aggregated committer reused a pending restored transaction");
         }
@@ -159,21 +152,48 @@ public class FlinkGlobalCommitter<CommT, GlobalCommT>
         List<GlobalCommT> replay = new ArrayList<>();
         List<GlobalCommT> live = new ArrayList<>();
         for (GlobalCommT committable : globalCommittables) {
-            (isRecovered(committable) ? replay : live).add(committable);
+            if (!isRecovered(committable)) {
+                live.add(committable);
+                continue;
+            }
+            List<CommitWrapper<CommT>> writers =
+                    recovered.get(new IdentityReference<>(committable, null));
+            if (writers.isEmpty()) {
+                replay.add(committable);
+                continue;
+            }
+            List<CommT> liveWriters = new ArrayList<>();
+            for (CommitWrapper<CommT> writer : writers) {
+                if (writer.isRecovered()) {
+                    replay.add(
+                            aggregatedCommitter.combine(
+                                    Collections.singletonList(writer.getCommit())));
+                } else {
+                    liveWriters.add(writer.getCommit());
+                }
+            }
+            if (!liveWriters.isEmpty()) {
+                live.add(aggregatedCommitter.combine(liveWriters));
+            }
         }
         if (!replay.isEmpty()) {
             List<GlobalCommT> retry = aggregatedCommitter.restoreCommit(replay);
             if (retry != null && !retry.isEmpty()) {
                 retry.forEach(this::markRecovered);
-                failIfPending(retry, "restoreCommit=" + retry.size() + ", commit=0");
+                failIfPending(
+                        retry,
+                        live.isEmpty()
+                                ? "restoreCommit"
+                                : "restoreCommit=" + retry.size() + ", commit=deferred");
             }
         }
-        List<GlobalCommT> pending =
-                live.isEmpty() ? Collections.emptyList() : aggregatedCommitter.commit(live);
-        replay.forEach(value -> recovered.remove(new IdentityReference<>(value, null)));
-        if (pending != null) {
-            failIfPending(pending, "restoreCommit=0, commit=" + pending.size());
+        if (!live.isEmpty()) {
+            List<GlobalCommT> pending = aggregatedCommitter.commit(live);
+            if (pending != null && !pending.isEmpty()) {
+                failIfPending(pending, "restoreCommit=0, commit=" + pending.size());
+            }
         }
+        globalCommittables.forEach(value -> recovered.remove(new IdentityReference<>(value, null)));
         return Collections.emptyList();
     }
 
