@@ -633,6 +633,35 @@ public class MySqlTypeConverterTest {
         Assertions.assertEquals(typeDefine.getColumnType(), column.getSourceType());
     }
 
+    /**
+     * Catalog discovery must map VECTOR to raw bytes before a MySQL 9.0 job starts, preserving both
+     * the declared storage width and the default width when no dimension metadata is available.
+     */
+    @Test
+    public void testConvertVector() {
+        BasicTypeDefine<Object> typeDefine =
+                BasicTypeDefine.builder()
+                        .name("test")
+                        .columnType("vector(3)")
+                        .dataType("vector")
+                        .length(12L)
+                        .build();
+        Column column = MySqlTypeConverter.DEFAULT_INSTANCE.convert(typeDefine);
+        Assertions.assertEquals(PrimitiveByteArrayType.INSTANCE, column.getDataType());
+        Assertions.assertEquals(12, column.getColumnLength());
+        Assertions.assertEquals(typeDefine.getColumnType(), column.getSourceType());
+
+        typeDefine =
+                BasicTypeDefine.builder()
+                        .name("test")
+                        .columnType("vector")
+                        .dataType("vector")
+                        .build();
+        column = MySqlTypeConverter.DEFAULT_INSTANCE.convert(typeDefine);
+        Assertions.assertEquals(PrimitiveByteArrayType.INSTANCE, column.getDataType());
+        Assertions.assertEquals(8192, column.getColumnLength());
+    }
+
     @Test
     public void testConvertBlob() {
         BasicTypeDefine<Object> typeDefine =
