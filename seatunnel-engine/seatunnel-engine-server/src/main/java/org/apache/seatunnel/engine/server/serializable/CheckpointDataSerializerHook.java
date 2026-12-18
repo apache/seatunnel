@@ -62,6 +62,7 @@ public final class CheckpointDataSerializerHook implements DataSerializerHook {
     public static final int DEPLOYMENT_TASK_REPORT_OPERATOR = 15;
 
     public static final int GET_TASK_EXECUTION_ID = 16;
+    public static final int FENCED_CHECKPOINT_BARRIER_TRIGGER_OPERATOR = 17;
 
     public static final int FACTORY_ID =
             FactoryIdHelper.getFactoryId(
@@ -83,6 +84,8 @@ public final class CheckpointDataSerializerHook implements DataSerializerHook {
         @Override
         public IdentifiedDataSerializable create(int typeId) {
             switch (typeId) {
+                case FENCED_CHECKPOINT_BARRIER_TRIGGER_OPERATOR:
+                    return new CheckpointBarrierTriggerOperation().forExecution(0L);
                 case CHECKPOINT_BARRIER_TRIGGER_OPERATOR:
                     return new CheckpointBarrierTriggerOperation();
                 case FENCED_CHECKPOINT_FINISHED_OPERATOR:

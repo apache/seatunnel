@@ -31,6 +31,7 @@ import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
+import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointBarrierTriggerOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointEndOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.DeploymentCheckpointOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.GetTaskExecutionIdOperation;
@@ -56,6 +57,7 @@ import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
 import com.hazelcast.cluster.Address;
+import com.hazelcast.internal.serialization.impl.DefaultSerializationServiceBuilder;
 import com.hazelcast.jet.datamodel.Tuple2;
 import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngine;
@@ -534,6 +536,7 @@ public class CheckpointCoordinatorTest
         CheckpointBarrier barrier =
                 new CheckpointBarrier(
                         1L, System.currentTimeMillis(), CheckpointType.CHECKPOINT_TYPE);
+        coordinator.registerDeployment(task1.getTaskGroupLocation(), 1L);
         coordinator.triggerCheckpoint(barrier);
         Assertions.assertEquals(1, checkpointManager.operations.size());
 
@@ -1237,6 +1240,17 @@ public class CheckpointCoordinatorTest
         }
     }
 
+    private static <T> T roundTrip(T operation) {
+        com.hazelcast.internal.serialization.InternalSerializationService service =
+                (com.hazelcast.internal.serialization.InternalSerializationService)
+                        new DefaultSerializationServiceBuilder().build();
+        try {
+            return service.toObject(service.toData(operation));
+        } finally {
+            service.dispose();
+        }
+    }
+
     @Test
     void delayedMasterCannotNotifyReplacementAtTheSameLocation() throws Exception {
         ExecutorService executor = Executors.newCachedThreadPool();
@@ -1247,8 +1261,12 @@ public class CheckpointCoordinatorTest
             CheckpointCoordinator newOwner = buildMinimalCoordinator(executor);
             oldOwner.registerDeployment(group, 10L);
             newOwner.registerDeployment(group, 20L);
-            newOwner.reportedTask(
-                    new TaskReportStatusOperation(location, SeaTunnelTaskState.READY_START, 10L));
+            TaskReportStatusOperation staleReport =
+                    roundTrip(
+                            new TaskReportStatusOperation(
+                                    location, SeaTunnelTaskState.READY_START, 10L));
+            Assertions.assertEquals(Long.valueOf(10L), staleReport.getExecutionId());
+            newOwner.reportedTask(staleReport);
             Assertions.assertTrue(newOwner.getPipelineTaskStatus().isEmpty());
 
             SeaTunnelServer server = Mockito.mock(SeaTunnelServer.class);
@@ -1273,7 +1291,7 @@ public class CheckpointCoordinatorTest
                 owner.notifyCheckpointCompleted(newCompletedCheckpoint(5L));
                 ArgumentCaptor<TaskOperation> sent = ArgumentCaptor.forClass(TaskOperation.class);
                 Mockito.verify(manager).sendOperationToMemberNode(sent.capture());
-                TaskOperation message = sent.getValue();
+                TaskOperation message = roundTrip(sent.getValue());
                 message.setService(server);
                 message.setNodeEngine(engine);
                 // Same current master address exercises the deployment fence independently.
@@ -1287,12 +1305,15 @@ public class CheckpointCoordinatorTest
                 }
             }
 
-            for (DeploymentCheckpointOperation message :
+            for (DeploymentCheckpointOperation original :
                     Arrays.asList(
+                            new CheckpointBarrierTriggerOperation(
+                                    new CheckpointBarrier(5L, 1L, CheckpointType.CHECKPOINT_TYPE),
+                                    location),
                             new NotifyTaskStartOperation(location),
                             new NotifyTaskRestoreOperation(location, Collections.emptyList()),
                             new CheckpointEndOperation(location, 5L, true))) {
-                message.forExecution(10L);
+                DeploymentCheckpointOperation message = roundTrip(original.forExecution(10L));
                 message.setService(server);
                 message.setNodeEngine(engine);
                 OperationAccessor.setCallerAddress(message, master);

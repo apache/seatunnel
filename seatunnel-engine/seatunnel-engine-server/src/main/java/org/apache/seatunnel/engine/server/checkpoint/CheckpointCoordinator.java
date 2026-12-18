@@ -192,6 +192,7 @@ public class CheckpointCoordinator {
      */
     private volatile CompletableFuture<Void> notifyAbortFuture = new CompletableFuture<>();
 
+    // Replaced on reset. Late reports must never populate a successor deployment.
     private volatile Map<TaskGroupLocation, Long> executionIds = new ConcurrentHashMap<>();
 
     /**
@@ -352,6 +353,10 @@ public class CheckpointCoordinator {
         CompletableFuture<Void> attempt = notifyAbortFuture;
         if (!executionId.equals(executionIds.get(operation.getLocation().getTaskGroupLocation()))
                 || attempt.isDone()) {
+            LOG.debug(
+                    "Ignoring stale task status for {} from deployment {}",
+                    operation.getLocation(),
+                    executionId);
             return;
         }
         pipelineTaskStatus.put(operation.getLocation().getTaskID(), operation.getStatus());
@@ -1370,7 +1375,8 @@ public class CheckpointCoordinator {
                 .map(
                         taskLocation ->
                                 new CheckpointBarrierTriggerOperation(
-                                        checkpointBarrier, taskLocation))
+                                                checkpointBarrier, taskLocation)
+                                        .forExecution(executionId(taskLocation)))
                 .map(checkpointManager::sendOperationToMemberNode)
                 .toArray(InvocationFuture[]::new);
     }
@@ -1661,6 +1667,7 @@ public class CheckpointCoordinator {
         return new InvocationFuture[0];
     }
 
+    /** Registers the worker deployment before its first task status report can arrive. */
     public void registerDeployment(TaskGroupLocation group, long executionId) {
         executionIds.put(group, executionId);
     }

@@ -39,6 +39,7 @@ public class TaskExecutionContext {
     private final SeaTunnelEngineContext engineContext;
     private final TaskExecutionService taskExecutionService;
 
+    /** For contexts outside a deployed task group. Deployed tasks must pass their execution ID. */
     public TaskExecutionContext(
             Task task,
             NodeEngineImpl nodeEngine,

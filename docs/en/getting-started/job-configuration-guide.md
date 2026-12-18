@@ -140,9 +140,9 @@ SeaTunnel supports three formats out of the box, selected by the config file ext
 The submit command is the same for all of them:
 
 ```shell
-bin/seatunnel.sh --config job.conf -e local
-bin/seatunnel.sh --config job.json -e local
-bin/seatunnel.sh --config job.sql -e local
+bin/seatunnel.sh --config job.conf -m local
+bin/seatunnel.sh --config job.json -m local
+bin/seatunnel.sh --config job.sql -m local
 ```
 
 The selection is implemented through the `ConfigAdapter` SPI, so other formats can be added without
