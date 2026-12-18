@@ -880,7 +880,19 @@ public class JobMaster {
         for (Map.Entry<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> entry :
                 profilesByPipeline.entrySet()) {
             try {
-                if (setOwnedSlotProfiles(entry.getKey(), entry.getValue())) {
+                // A failover pre-apply skips task groups that already finished, for example an
+                // idle-closed reader. Their ownership records still tell the restored master which
+                // worker hosts the task group, so a checkpoint notification can reach it. Merge the
+                // existing records instead of replacing the pipeline map with this round's entries
+                // only, which would erase the address of every skipped finished group.
+                Map<TaskGroupLocation, SlotProfile> mergedProfiles =
+                        new HashMap<>(entry.getValue());
+                Map<TaskGroupLocation, SlotProfile> existingProfiles =
+                        ownedSlotProfilesIMap.get(entry.getKey());
+                if (existingProfiles != null) {
+                    existingProfiles.forEach(mergedProfiles::putIfAbsent);
+                }
+                if (setOwnedSlotProfiles(entry.getKey(), mergedProfiles)) {
                     confirmedPipelines.add(entry.getKey());
                 } else {
                     LOGGER.warning(
