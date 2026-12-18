@@ -352,6 +352,10 @@ class IcebergCatalogTest {
         Assertions.assertEquals(List.of(1L, 2L), columnValues(rows, "_row_id"));
         Assertions.assertEquals(
                 List.of(1L, 2L), columnValues(rows, "_last_updated_sequence_number"));
+        List<Record> sequences =
+                readRows(table, task, new Schema(MetadataColumns.LAST_UPDATED_SEQUENCE_NUMBER));
+        Assertions.assertEquals(
+                List.of(1L, 2L), columnValues(sequences, "_last_updated_sequence_number"));
     }
 
     @Test
@@ -387,6 +391,52 @@ class IcebergCatalogTest {
             Assertions.assertEquals(List.of(avro ? 101L : 202L), columnValues(rows, "id"));
             Assertions.assertNull(rows.get(0).getField("_row_id"));
             Assertions.assertNull(rows.get(0).getField("_last_updated_sequence_number"));
+
+            Schema sequenceOnly = new Schema(MetadataColumns.LAST_UPDATED_SEQUENCE_NUMBER);
+            List<Record> sequences = readRows(table, task, sequenceOnly);
+            Assertions.assertEquals(1, sequences.size());
+            Assertions.assertNull(sequences.get(0).getField("_last_updated_sequence_number"));
+        }
+    }
+
+    @Test
+    void readsPhysicalLineageNames(@TempDir Path warehouse) throws Exception {
+        Table table = newLineageTable(warehouse, "2");
+        table.updateSchema()
+                .addColumn("_row_id", Types.LongType.get())
+                .addColumn("_last_updated_sequence_number", Types.LongType.get())
+                .commit();
+        table.newAppend()
+                .appendFile(
+                        writeLineageFile(
+                                table,
+                                table.schema(),
+                                FileFormat.AVRO,
+                                0,
+                                new long[] {101, 41, 71}))
+                .appendFile(
+                        writeLineageFile(
+                                table,
+                                table.schema(),
+                                FileFormat.PARQUET,
+                                1,
+                                new long[] {202, 42, 72}))
+                .commit();
+
+        TableSchema selected =
+                sourceSchema(table, "select _row_id, _last_updated_sequence_number from table");
+        Assertions.assertArrayEquals(
+                new String[] {"_row_id", "_last_updated_sequence_number"},
+                selected.getFieldNames());
+        Schema projection = table.schema().select(selected.getFieldNames());
+        List<FileScanTask> tasks = scanTasks(table, table.currentSnapshot().snapshotId());
+        Assertions.assertEquals(2, tasks.size());
+        for (FileScanTask task : tasks) {
+            boolean avro = task.file().format() == FileFormat.AVRO;
+            List<Record> rows = readRows(table, task, projection);
+            Assertions.assertEquals(List.of(avro ? 41L : 42L), columnValues(rows, "_row_id"));
+            Assertions.assertEquals(
+                    List.of(avro ? 71L : 72L), columnValues(rows, "_last_updated_sequence_number"));
         }
     }
 
@@ -505,12 +555,16 @@ class IcebergCatalogTest {
     }
 
     private static List<Record> readLineage(Table table, FileScanTask task) throws IOException {
+        return readRows(table, task, MetadataColumns.schemaWithRowLineage(table.schema()));
+    }
+
+    private static List<Record> readRows(Table table, FileScanTask task, Schema projection)
+            throws IOException {
         try (IcebergFileScanTaskReader reader =
                         IcebergFileScanTaskReader.builder()
                                 .fileIO(new HadoopFileIO(new Configuration()))
                                 .tableSchema(table.schema())
-                                .projectedSchema(
-                                        MetadataColumns.schemaWithRowLineage(table.schema()))
+                                .projectedSchema(projection)
                                 .build();
                 CloseableIterator<Record> records = reader.open(task)) {
             List<Record> rows = new ArrayList<>();
