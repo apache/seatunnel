@@ -171,7 +171,7 @@ partition_column 扫描的最小值，如果未设置，SeaTunnel 将查询数�
 > 读取数据表的简单单个任务
 
 ```
-定义运行时环境
+# 定义运行时环境
 env {
 parallelism = 1
 job.mode = "BATCH"
@@ -238,13 +238,13 @@ Console {}
 ```
 env {
 
-您可以在这里设置引擎配置
+# 您可以在这里设置引擎配置
 parallelism = 10
 }
 
 source {
 
-这是一个示例源插件 仅用于测试和演示源插件功能
+# 这是一个示例源插件 仅用于测试和演示源插件功能
 Jdbc {
 driver = "net.sourceforge.jtds.jdbc.Driver"
 url = "jdbc:jtds:sybase://localhost:5000/master"
@@ -258,21 +258,21 @@ partition_num = 10
 
 }
 
-如果你想了解更多关于如何配置 seatunnel 的信息，并查看源插件的完整列表，
-请前往 https://seatunnel.apache.org/docs/connectors/source/Jdbc
+# 如果你想了解更多关于如何配置 seatunnel 的信息，并查看源插件的完整列表，
+# 请前往 https://seatunnel.apache.org/docs/connectors/source/Jdbc
 }
 
 transform {
 
-如果你想了解更多关于如何配置 seatunnel 的信息，并查看转换插件的完整列表，
-请前往 https://seatunnel.apache.org/docs/transforms/sql
+# 如果你想了解更多关于如何配置 seatunnel 的信息，并查看转换插件的完整列表，
+# 请前往 https://seatunnel.apache.org/docs/transforms/sql
 }
 
 sink {
 Console {}
 
-如果你想了解更多关于如何配置 seatunnel 的信息，并查看汇插件的完整列表，
-请前往 https://seatunnel.apache.org/docs/connectors/sink/Jdbc
+# 如果你想了解更多关于如何配置 seatunnel 的信息，并查看汇插件的完整列表，
+# 请前往 https://seatunnel.apache.org/docs/connectors/sink/Jdbc
 }
 ```
 
