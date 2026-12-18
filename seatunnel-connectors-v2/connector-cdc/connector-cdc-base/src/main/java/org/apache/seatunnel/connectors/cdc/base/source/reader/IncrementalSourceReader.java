@@ -168,7 +168,13 @@ public class IncrementalSourceReader<T, C extends SourceConfig>
 
         if (isNoMoreSplitsAssignment() && isNoMoreElement()) {
             log.info("Reader {} send NoMoreElement event", context.getIndexOfSubtask());
-            cdcProgressTracker.recordCompleted();
+            try {
+                cdcProgressTracker.recordCompleted();
+            } catch (RuntimeException failure) {
+                log.debug(
+                        "Unable to publish final CDC reader progress: {}",
+                        failure.getClass().getName());
+            }
             context.signalNoMoreElement();
         } else {
             super.pollNext(output);
@@ -336,7 +342,13 @@ public class IncrementalSourceReader<T, C extends SourceConfig>
             }
             splitState = incrementalSplitState;
         }
-        cdcProgressTracker.recordSplitState(splitState);
+        try {
+            cdcProgressTracker.recordSplitState(splitState);
+        } catch (RuntimeException failure) {
+            log.debug(
+                    "Unable to publish initial CDC reader progress: {}",
+                    failure.getClass().getName());
+        }
         return splitState;
     }
 

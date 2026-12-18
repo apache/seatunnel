@@ -50,7 +50,7 @@ public final class CdcReaderProgressTracker {
     public CdcReaderProgressTracker(
             String connectorType, String positionType, LongSupplier nanoClock) {
         this.connectorType = connectorType;
-        this.positionType = positionType;
+        this.positionType = Objects.requireNonNull(positionType, "positionType must not be null");
         this.nanoClock = nanoClock;
         this.initialReport =
                 new CdcReaderProgressReport(
@@ -65,6 +65,29 @@ public final class CdcReaderProgressTracker {
     /** Records a configured/restored start, not evidence that this reader consumed a record. */
     public void recordSplitState(SourceSplitStateBase splitState) {
         recordState(splitState, null, false, 0L);
+    }
+
+    /**
+     * A metadata record can end catch-up without advancing the consumed position. Change only the
+     * lifecycle so the detached sample, its accuracy and its timestamps stay together.
+     */
+    public void recordCatchUpCompleted(SourceSplitStateBase splitState) {
+        String splitId = splitState.splitId();
+        latestState.updateAndGet(
+                previous ->
+                        previous != null
+                                        && Objects.equals(previous.splitId, splitId)
+                                        && previous.lifecycle == CdcProgressLifecycle.CATCH_UP
+                                ? new ReaderState(
+                                        splitId,
+                                        CdcProgressLifecycle.INCREMENTAL,
+                                        previous.position,
+                                        previous.lastPositionChangeAt,
+                                        previous.latestSourceEventAt,
+                                        previous.emissionObserved,
+                                        previous.superseded,
+                                        previous.publishedAtNanos)
+                                : previous);
     }
 
     /**

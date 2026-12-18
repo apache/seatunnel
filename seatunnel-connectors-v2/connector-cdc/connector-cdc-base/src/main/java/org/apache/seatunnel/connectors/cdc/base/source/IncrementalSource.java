@@ -332,6 +332,10 @@ public abstract class IncrementalSource<T, C extends SourceConfig>
         return new IncrementalSourceRecordEmitter<>(deserializationSchema, offsetFactory, context);
     }
 
+    /**
+     * Returns the non-null position family shared by reader and enumerator reports. Override this
+     * for connectors that expose a more specific offset format than the plugin name.
+     */
     protected String cdcProgressPositionType() {
         return getPluginName();
     }

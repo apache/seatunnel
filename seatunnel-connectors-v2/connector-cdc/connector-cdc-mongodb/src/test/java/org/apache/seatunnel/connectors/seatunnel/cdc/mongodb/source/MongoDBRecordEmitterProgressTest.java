@@ -122,6 +122,9 @@ class MongoDBRecordEmitterProgressTest {
                             .get(RESUME_TOKEN_FIELD));
             Assertions.assertEquals(
                     (sampleFirstRow ? 2 : 1) * 1000L, actual.getLastSourceEventAt());
+            Assertions.assertEquals(
+                    sampleFirstRow ? CdcProgressAccuracy.EXACT : CdcProgressAccuracy.BEST_EFFORT,
+                    beforeFailure.get().getCurrentConsumedPosition().getAccuracy());
             assertPositionUnchanged(beforeFailure.get(), actual);
             Assertions.assertEquals(beforeFailure.get().getLifecycle(), actual.getLifecycle());
             Assertions.assertEquals(
@@ -255,7 +258,8 @@ class MongoDBRecordEmitterProgressTest {
     private static void assertPositionUnchanged(
             CdcReaderProgressReport expected, CdcReaderProgressReport actual) {
         Assertions.assertEquals(
-                CdcProgressAccuracy.EXACT, actual.getCurrentConsumedPosition().getAccuracy());
+                expected.getCurrentConsumedPosition().getAccuracy(),
+                actual.getCurrentConsumedPosition().getAccuracy());
         Assertions.assertEquals(
                 expected.getCurrentConsumedPosition().getValue().getValues(),
                 actual.getCurrentConsumedPosition().getValue().getValues());

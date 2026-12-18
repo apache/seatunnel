@@ -136,7 +136,7 @@ public class IncrementalSourceRecordEmitter<T>
                     try {
                         if (stream != null && stream.getPositionRevision() == previousRevision) {
                             if (wasCatchingUp && stream.isEnterPureIncrementPhase()) {
-                                cdcProgressTracker.recordSplitState(splitState);
+                                cdcProgressTracker.recordCatchUpCompleted(splitState);
                             }
                         } else if (cdcProgressTracker.shouldRecordEmission(splitState)) {
                             cdcProgressTracker.recordEmission(
