@@ -26,11 +26,10 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
-import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.Container;
 import org.testcontainers.containers.GenericContainer;
 
-import com.github.dockerjava.api.command.InspectImageResponse;
+import com.github.dockerjava.api.model.ContainerConfig;
 
 import java.io.IOException;
 
@@ -93,19 +92,6 @@ public class PythonIT extends SeaTunnelContainer {
     public void testPreparedImageWithoutRuntimeNetwork() throws Exception {
         String sourceImage = super.getDockerImage();
         String preparedImage = PythonTestImage.withPython(sourceImage);
-        InspectImageResponse source =
-                DockerClientFactory.lazyClient().inspectImageCmd(sourceImage).exec();
-        InspectImageResponse prepared =
-                DockerClientFactory.lazyClient().inspectImageCmd(preparedImage).exec();
-
-        Assertions.assertEquals(source.getArch(), prepared.getArch());
-        Assertions.assertArrayEquals(
-                source.getConfig().getEntrypoint(), prepared.getConfig().getEntrypoint());
-        Assertions.assertArrayEquals(source.getConfig().getEnv(), prepared.getConfig().getEnv());
-        Assertions.assertEquals(
-                source.getConfig().getWorkingDir(), prepared.getConfig().getWorkingDir());
-        Assertions.assertEquals(source.getConfig().getUser(), prepared.getConfig().getUser());
-
         try (GenericContainer<?> baseline =
                         new GenericContainer<>(sourceImage)
                                 .withNetworkMode("none")
@@ -116,6 +102,18 @@ public class PythonIT extends SeaTunnelContainer {
                                 .withCommand("sleep", "infinity")) {
             baseline.start();
             runtime.start();
+            // Compare the selected variants, since an image index may omit platform and config.
+            ContainerConfig source = baseline.getContainerInfo().getConfig();
+            ContainerConfig prepared = runtime.getContainerInfo().getConfig();
+            Assertions.assertArrayEquals(source.getEntrypoint(), prepared.getEntrypoint());
+            Assertions.assertArrayEquals(source.getEnv(), prepared.getEnv());
+            Assertions.assertEquals(source.getWorkingDir(), prepared.getWorkingDir());
+            Assertions.assertEquals(source.getUser(), prepared.getUser());
+            Container.ExecResult sourceArch = baseline.execInContainer("uname", "-m");
+            Container.ExecResult preparedArch = runtime.execInContainer("uname", "-m");
+            Assertions.assertEquals(0, sourceArch.getExitCode(), sourceArch.getStderr());
+            Assertions.assertEquals(0, preparedArch.getExitCode(), preparedArch.getStderr());
+            Assertions.assertEquals(sourceArch.getStdout(), preparedArch.getStdout());
             Container.ExecResult python =
                     runtime.execInContainer(
                             "python3",

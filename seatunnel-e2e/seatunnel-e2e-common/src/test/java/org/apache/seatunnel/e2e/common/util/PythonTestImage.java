@@ -18,6 +18,8 @@
 package org.apache.seatunnel.e2e.common.util;
 
 import org.testcontainers.DockerClientFactory;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.startupcheck.OneShotStartupCheckStrategy;
 import org.testcontainers.images.RemoteDockerImage;
 import org.testcontainers.images.builder.ImageFromDockerfile;
 import org.testcontainers.utility.DockerImageName;
@@ -48,22 +50,56 @@ public final class PythonTestImage {
     }
 
     /**
-     * Pulls the trusted engine image and builds for its inspected OS/architecture, retaining its
-     * configured user. Pull or build failures propagate to test setup. Package mirrors are needed
-     * at build time when Python is absent; this does not promise offline image preparation.
+     * Pulls the trusted engine image and uses its inspected OS/architecture when available,
+     * retaining its configured user. Pull or build failures propagate to test setup. Package
+     * mirrors are needed at build time when Python is absent; this does not promise offline image
+     * preparation.
      */
     private static String build(String sourceImage) {
         String pulledImage = new RemoteDockerImage(DockerImageName.parse(sourceImage)).get();
         InspectImageResponse image =
                 DockerClientFactory.lazyClient().inspectImageCmd(pulledImage).exec();
-        return new ImageFromDockerfile()
-                .withFileFromString(
-                        "Dockerfile",
+        String recipe;
+        if (image.getOs() != null
+                && !image.getOs().isEmpty()
+                && image.getArch() != null
+                && !image.getArch().isEmpty()) {
+            recipe =
+                    dockerfile(
+                            pulledImage,
+                            image.getOs() + "/" + image.getArch(),
+                            image.getConfig().getUser());
+        } else {
+            // Docker can return an image index without platform or user metadata. Its locally
+            // runnable variant may differ from the build host (for example amd64 on arm64).
+            try (GenericContainer<?> probe =
+                    new GenericContainer<>(DockerImageName.parse(pulledImage))
+                            .withNetworkMode("none")
+                            .withCreateContainerCmdModifier(
+                                    cmd -> cmd.withEntrypoint("uname").withCmd("-m"))
+                            .withStartupCheckStrategy(new OneShotStartupCheckStrategy())) {
+                probe.start();
+                recipe =
                         dockerfile(
                                 pulledImage,
-                                image.getOs() + "/" + image.getArch(),
-                                image.getConfig().getUser()))
-                .get();
+                                linuxPlatform(probe.getLogs().trim()),
+                                probe.getContainerInfo().getConfig().getUser());
+            }
+        }
+        return new ImageFromDockerfile().withFileFromString("Dockerfile", recipe).get();
+    }
+
+    static String linuxPlatform(String machine) {
+        switch (machine) {
+            case "x86_64":
+                return "linux/amd64";
+            case "aarch64":
+                return "linux/arm64";
+            case "armv7l":
+                return "linux/arm/v7";
+            default:
+                return "linux/" + machine;
+        }
     }
 
     /**
