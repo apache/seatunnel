@@ -628,7 +628,9 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
 
         final TaskDeployState taskDeployState = taskExecutionService.deployTask(data);
 
-        Assertions.assertEquals(TaskDeployState.success(), taskDeployState);
+        Assertions.assertEquals(
+                TaskDeployState.success(taskGroupImmutableInformation.getExecutionId()),
+                taskDeployState);
 
         TaskGroupContext taskGroupContext =
                 taskExecutionService.getActiveExecutionContext(location);
@@ -929,8 +931,8 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
      * may still be executing on the worker. Before this fix a second {@code deployTask()} call for
      * the same location threw {@code RuntimeException("TaskGroupLocation: ... already exists")},
      * causing the job to enter an infinite FAILED/restore loop. After this fix the call returns
-     * {@link TaskDeployState#success()} without interrupting the running task, allowing the master
-     * to reconnect normally.
+     * {@link TaskDeployState#success(long)} without interrupting the running task, allowing the
+     * master to reconnect normally.
      */
     @Test
     public void testDeployTaskIdempotentWhenAlreadyRunning() {
@@ -960,16 +962,23 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
 
         // First deploy — must succeed normally.
         TaskDeployState firstResult = taskExecutionService.deployTask(data);
-        assertEquals(TaskDeployState.success(), firstResult);
+        long runningId = info.getExecutionId();
+        assertTrue(firstResult.isSuccess());
         Assertions.assertNotNull(taskExecutionService.getActiveExecutionContext(location));
 
         // Second deploy while task is still active — simulates master-failover re-deploy.
         // Before this fix this threw RuntimeException("TaskGroupLocation: ... already exists").
-        TaskDeployState secondResult = taskExecutionService.deployTask(data);
-        assertEquals(TaskDeployState.success(), secondResult);
+        assertEquals(firstResult, taskExecutionService.deployTask(data));
 
-        // The original task group must still be active — not interrupted by the second deploy.
-        Assertions.assertNotNull(taskExecutionService.getActiveExecutionContext(location));
+        // A new master creates a fresh deployment ID even when the worker keeps the old task.
+        info.setExecutionId(FLAKE_ID_GENERATOR.newId());
+        Data retry = nodeEngine.getSerializationService().toData(info);
+        TaskDeployState secondResult = taskExecutionService.deployTask(retry);
+        assertEquals(TaskDeployState.success(runningId), secondResult);
+        assertEquals(TaskDeployState.success(runningId), firstResult);
+        assertEquals(
+                runningId,
+                taskExecutionService.getActiveExecutionContext(location).getExecutionId());
 
         stop.set(true);
         taskExecutionService.cancelTaskGroup(location);

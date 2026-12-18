@@ -344,11 +344,11 @@ public class PhysicalVertex {
         TaskGroupImmutableInformation taskGroupImmutableInformation =
                 getTaskGroupImmutableInformation();
         TaskDeployState state = taskGroupConsumer.apply(taskGroupImmutableInformation);
-        if (state.isSuccess() && hasCdcSource()) {
+        // A reconnect may keep an existing execution. Legacy and synthetic replies do not
+        // confirm a new execution and must not replace an observed binding.
+        if (state.isSuccess() && state.getExecutionId() != null && hasCdcSource()) {
             jobMaster.bindCdcProgressTasks(
-                    taskGroup,
-                    slotProfile.getWorker(),
-                    taskGroupImmutableInformation.getExecutionId());
+                    taskGroup, slotProfile.getWorker(), state.getExecutionId());
         }
         return finishDeployment(state);
     }
