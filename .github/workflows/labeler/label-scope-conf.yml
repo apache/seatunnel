@@ -80,7 +80,9 @@ mixpanel:
           - any-glob-to-any-file:
               - seatunnel-connectors-v2/connector-http/connector-http-mixpanel/**
               - seatunnel-e2e/seatunnel-connector-v2-e2e/connector-mixpanel-e2e/**
-          - all-globs-to-all-files: '!seatunnel-connectors-v2/connector-http/connector-http-!(mixpanel)/**'
+          - all-globs-to-all-files:
+              - '!seatunnel-connectors-v2/connector-http/connector-http-!(mixpanel)/**'
+              - '!seatunnel-e2e/seatunnel-connector-v2-e2e/connector-!(mixpanel)-e2e/**'
 amazondocumentdb:
   - all:
       - changed-files:

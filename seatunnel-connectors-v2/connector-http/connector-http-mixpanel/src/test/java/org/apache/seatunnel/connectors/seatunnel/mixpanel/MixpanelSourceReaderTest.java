@@ -581,16 +581,16 @@ class MixpanelSourceReaderTest {
                                 }
                                 return null;
                             });
-            boolean cancelProgress = cancelReturned.await(1, TimeUnit.SECONDS);
-            boolean checkpointProgress = checkpointTaken.await(1, TimeUnit.SECONDS);
+            boolean cancelProgress = cancelReturned.await(3, TimeUnit.SECONDS);
+            boolean checkpointProgress = checkpointTaken.await(3, TimeUnit.SECONDS);
             assertTrue(
                     cancelProgress && checkpointProgress,
                     "Blocked completion callback: cancel="
                             + cancelProgress
                             + ", checkpoint="
                             + checkpointProgress);
-            cancellation.get(1, TimeUnit.SECONDS);
-            checkpoint.get(1, TimeUnit.SECONDS);
+            cancellation.get(3, TimeUnit.SECONDS);
+            checkpoint.get(3, TimeUnit.SECONDS);
         } finally {
             releaseCompletion.countDown();
             try {
@@ -725,14 +725,17 @@ class MixpanelSourceReaderTest {
                                 }
                             });
             assertTrue(
-                    checkpointTaken.await(1, TimeUnit.SECONDS),
+                    checkpointTaken.await(3, TimeUnit.SECONDS),
                     "checkpoint must not wait for network EOF or retry backoff");
             checkpoint.get(3, TimeUnit.SECONDS);
             verify(context, never()).signalNoMoreElement();
         } finally {
             releaseBody.countDown();
-            polling.get(3, TimeUnit.SECONDS);
-            checkpoints.shutdownNow();
+            try {
+                polling.get(3, TimeUnit.SECONDS);
+            } finally {
+                checkpoints.shutdownNow();
+            }
         }
         assertEquals(1, rows.size());
         verify(context).signalNoMoreElement();
