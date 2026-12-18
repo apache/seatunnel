@@ -191,6 +191,16 @@ public class CheckpointCoordinator {
     private final AtomicInteger pendingCounter = new AtomicInteger(0);
 
     /**
+     * Whether a natural-completion checkpoint has been scheduled and has not yet settled.
+     *
+     * <p>{@link #isCompleted()} only becomes true after the final checkpoint is published. A
+     * savepoint requested during the preceding trigger and acknowledgement phase must still see
+     * that this pipeline is already finishing, so this flag is set when the checkpoint is created
+     * instead of when it appears in {@link #pendingCheckpoints}.
+     */
+    private volatile boolean completedCheckpointInFlight = false;
+
+    /**
      * Indicates whether a schema change operation (e.g., DDL event) is currently in progress.
      *
      * <p>When set to {@code true}, normal periodic checkpoint triggering is temporarily suspended
@@ -1142,6 +1152,7 @@ public class CheckpointCoordinator {
     private CompletableFuture<PendingCheckpoint> createPendingCheckpoint(
             long triggerTimestamp, CheckpointType checkpointType) {
         synchronized (lock) {
+            completedCheckpointInFlight = checkpointType == CheckpointType.COMPLETED_POINT_TYPE;
             CompletableFuture<Long> idFuture;
             if (checkpointType.notCompletedCheckpoint()) {
                 idFuture =
@@ -1330,6 +1341,7 @@ public class CheckpointCoordinator {
             readyToCloseIdleTask.clear();
             closedIdleTask.clear();
             pendingCounter.set(0);
+            completedCheckpointInFlight = false;
             schemaChanging.set(false);
             // Only remove the persisted ready-to-close state when the coordinator truly ends
             // (completed/failed/cancelled). During pipeline restore or master failover, RESET
@@ -1508,6 +1520,7 @@ public class CheckpointCoordinator {
             pendingCheckpoint.abortCheckpointTimeoutFutureWhenIsCompleted();
         }
         pendingCounter.decrementAndGet();
+        completedCheckpointInFlight = false;
 
         if (isCompleted()) {
             cleanPendingCheckpoint(CheckpointCloseReason.CHECKPOINT_COORDINATOR_COMPLETED);
@@ -1572,12 +1585,12 @@ public class CheckpointCoordinator {
      * Waits until this pipeline's in-flight completion finalization settles, so a savepoint of the
      * job decides on the settled outcome instead of racing it.
      *
-     * <p>{@link #completePendingCheckpoint(CompletedCheckpoint)} publishes the final checkpoint
-     * before it blocks in the completion notification, and only sets {@code cleanlyCompleted} after
-     * the notification and the terminal transition succeeded. Inside that window {@link
-     * #isCompleted()} is already {@code true} while {@link #isCleanlyCompleted()} is not, and the
-     * pipeline's rejection would otherwise fail the request and force-stop the healthy siblings
-     * even though the pipeline is about to end {@code FINISHED}.
+     * <p>The final checkpoint can be in flight before its publication, and {@link
+     * #completePendingCheckpoint(CompletedCheckpoint)} then publishes it before blocking in the
+     * completion notification. Only after the notification and the terminal transition succeeded is
+     * {@code cleanlyCompleted} set. During both windows the pipeline's rejection would otherwise
+     * fail the request and force-stop the healthy siblings even though the pipeline is about to end
+     * {@code FINISHED}.
      *
      * @param timeoutMillis the bounded wait budget
      * @return {@code true} when the pipeline finished cleanly and may be skipped; {@code false}
@@ -1697,6 +1710,16 @@ public class CheckpointCoordinator {
         }
         return latestCompletedCheckpoint.getCheckpointType().isFinalCheckpoint()
                 && !latestCompletedCheckpoint.isRestored();
+    }
+
+    /**
+     * Returns whether a natural-completion checkpoint is scheduled or being acknowledged.
+     *
+     * <p>This covers the phase before {@link #isCompleted()} becomes true: a savepoint selected in
+     * that phase must wait for this checkpoint instead of rejecting the pipeline after it settles.
+     */
+    boolean hasPendingCompletedCheckpoint() {
+        return completedCheckpointInFlight;
     }
 
     /**

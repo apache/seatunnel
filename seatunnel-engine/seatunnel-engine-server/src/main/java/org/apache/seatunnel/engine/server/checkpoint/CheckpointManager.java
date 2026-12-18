@@ -206,11 +206,16 @@ public class CheckpointManager {
                                         // exist for this job, not only when periodic checkpoints
                                         // are enabled; otherwise the stored savepoint and the
                                         // completion markers of finished sibling pipelines are
-                                        // ignored and the restored job deploys them again.
+                                        // ignored and the restored job deploys them again. A
+                                        // master switch also has to read a completion marker even
+                                        // when periodic checkpointing is off, because finalization
+                                        // stores that marker independently of the checkpoint
+                                        // interval.
                                         boolean canRestoreCheckpointData =
                                                 isRestoreJob
                                                         && (checkpointConfig.isCheckpointEnable()
-                                                                || restoreSourceJobId != null);
+                                                                || restoreSourceJobId != null
+                                                                || masterFailoverRestore);
                                         if (canRestoreCheckpointData) {
                                             if (masterFailoverRestore) {
                                                 pipelineState =
@@ -550,13 +555,15 @@ public class CheckpointManager {
     private static final long SAVEPOINT_FINALIZATION_WAIT_MILLIS = 30_000L;
 
     /**
-     * Waits for pipelines whose final checkpoint is published but whose completion notification is
-     * still in flight, so the fan-out decides on the settled outcome.
+     * Waits for pipelines whose natural-completion checkpoint is in flight or published but whose
+     * completion notification is still in flight, so the fan-out decides on the settled outcome.
      *
-     * <p>Inside that window {@code isCompleted()} is already {@code true} while {@code
-     * isCleanlyCompleted()} is not: the coordinator would reject the savepoint request although the
-     * pipeline is about to end {@code FINISHED}, and the healthy siblings that already suspended
-     * would drag the job into the force-stop path. Waiting closes that window:
+     * <p>Before the checkpoint is published {@code isCompleted()} is still {@code false} although a
+     * completed-point checkpoint is in flight; after publication {@code isCompleted()} is {@code
+     * true} while {@code isCleanlyCompleted()} is not. In both phases the coordinator would reject
+     * the savepoint request although the pipeline is about to end {@code FINISHED}, and the healthy
+     * siblings that already suspended would drag the job into the force-stop path. Waiting closes
+     * both windows:
      *
      * <ul>
      *   <li>a pipeline that ends {@code FINISHED} settles {@code cleanlyCompleted} and is skipped
@@ -571,12 +578,13 @@ public class CheckpointManager {
     private void waitPipelinesFinishingCleanCompletion() throws CheckpointException {
         for (Map.Entry<Integer, CheckpointCoordinator> entry : coordinatorMap.entrySet()) {
             CheckpointCoordinator coordinator = entry.getValue();
-            if (!coordinator.isCompleted() || coordinator.isCleanlyCompleted()) {
+            if ((!coordinator.isCompleted() && !coordinator.hasPendingCompletedCheckpoint())
+                    || coordinator.isCleanlyCompleted()) {
                 continue;
             }
             log.info(
-                    "pipeline({}) of job {} published its final checkpoint while a savepoint is"
-                            + " requested, waiting for the settled finalization",
+                    "pipeline({}) of job {} is finishing its final checkpoint while a savepoint"
+                            + " is requested, waiting for the settled outcome",
                     entry.getKey(),
                     jobId);
             boolean settledCleanly =

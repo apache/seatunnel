@@ -332,6 +332,50 @@ public class CheckpointManagerTest extends AbstractSeaTunnelServerTest {
     }
 
     /**
+     * A BATCH job without 'checkpoint.interval' disables periodic checkpointing, but natural
+     * finalization still persists the completion marker. A master switch must therefore read the
+     * job's own latest state for the skip decision even though periodic checkpoints are off.
+     */
+    @Test
+    public void testMasterFailoverRebuildSkipsNaturallyFinishedPipelineWithoutPeriodicCheckpoints()
+            throws Exception {
+        long jobId = (long) (Math.random() * 1000000L);
+        CheckpointStorage checkpointStorage = createCheckpointStorage();
+        CheckpointConfig checkpointConfig = new CheckpointConfig();
+        checkpointConfig.setCheckpointEnable(false);
+        CheckpointManager checkpointManager =
+                createCheckpointManager(jobId, false, checkpointStorage, checkpointConfig, 2);
+        checkpointManager
+                .getCheckpointCoordinator(1)
+                .completePendingCheckpoint(
+                        completedCheckpoint(
+                                jobId,
+                                1,
+                                Barrier.PREPARE_CLOSE_BARRIER_ID,
+                                CheckpointType.COMPLETED_POINT_TYPE));
+
+        CheckpointManager rebuiltManager =
+                createCheckpointManager(
+                        jobId,
+                        true,
+                        RestoreMode.NONE,
+                        null,
+                        true,
+                        checkpointStorage,
+                        checkpointConfig,
+                        2);
+
+        Assertions.assertTrue(
+                rebuiltManager.isCompletedBeforeRestore(1),
+                "the completion marker of a naturally finished pipeline must still be loaded"
+                        + " after a master switch when periodic checkpoints are disabled");
+        Assertions.assertEquals(
+                new HashSet<>(Collections.singletonList(2)),
+                rebuiltManager.selectSavepointCoordinators().keySet(),
+                "the first savepoint after a master switch must skip the finished pipeline");
+    }
+
+    /**
      * A savepoint requested while a sibling pipeline is inside its completion-notification window
      * must wait for the settled outcome instead of rejecting the pipeline: the pipeline is about to
      * end {@code FINISHED}, and rejecting it would fail the request and force-stop the healthy
@@ -479,6 +523,125 @@ public class CheckpointManagerTest extends AbstractSeaTunnelServerTest {
             Assertions.assertFalse(
                     finishing.isCleanlyCompleted(),
                     "a pipeline whose final notification failed is not cleanly completed");
+        } finally {
+            executorService.shutdownNow();
+        }
+    }
+
+    /**
+     * A savepoint requested while a sibling's natural-completion checkpoint is still waiting for
+     * task acknowledgements must wait for it instead of letting it turn into a coordinator shutdown
+     * rejection after a healthy sibling has already suspended.
+     */
+    @Test
+    public void testSavepointFanOutWaitsForPendingFinalCheckpointToSettleCleanly()
+            throws Exception {
+        long jobId = (long) (Math.random() * 1000000L);
+        CheckpointStorage checkpointStorage = createCheckpointStorage();
+        CheckpointManager checkpointManager =
+                createCheckpointManager(jobId, false, checkpointStorage, new CheckpointConfig(), 2);
+        CheckpointCoordinator finishing =
+                Mockito.spy(checkpointManager.getCheckpointCoordinator(1));
+        Mockito.doReturn(true).when(finishing).hasPendingCompletedCheckpoint();
+        replaceCoordinator(checkpointManager, 1, finishing);
+        Assertions.assertFalse(
+                finishing.isCompleted(), "the final checkpoint is not published while tasks ack");
+        Assertions.assertTrue(
+                finishing.hasPendingCompletedCheckpoint(),
+                "the in-flight completion checkpoint must be visible before publication");
+
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        try {
+            Future<Map<Integer, CheckpointCoordinator>> selection =
+                    executorService.submit(checkpointManager::selectSavepointCoordinators);
+            Assertions.assertThrows(
+                    TimeoutException.class,
+                    () -> selection.get(500, TimeUnit.MILLISECONDS),
+                    "the fan-out selection must wait for the in-flight final checkpoint");
+
+            finishing.completePendingCheckpoint(
+                    completedCheckpoint(
+                            jobId,
+                            1,
+                            Barrier.PREPARE_CLOSE_BARRIER_ID,
+                            CheckpointType.COMPLETED_POINT_TYPE));
+
+            Map<Integer, CheckpointCoordinator> selected = selection.get(30, TimeUnit.SECONDS);
+            Assertions.assertEquals(
+                    new HashSet<>(Collections.singletonList(2)),
+                    selected.keySet(),
+                    "the pipeline that settled its final checkpoint cleanly is skipped");
+            Assertions.assertTrue(
+                    finishing.isCleanlyCompleted(),
+                    "the pending final checkpoint must settle as a clean completion");
+        } finally {
+            executorService.shutdownNow();
+        }
+    }
+
+    /**
+     * A savepoint requested while a sibling's natural-completion checkpoint is still being
+     * acknowledged must fail before any sibling barrier is issued when that checkpoint fails.
+     */
+    @Test
+    public void testSavepointFanOutFailsBeforeAnyBarrierWhenPendingFinalCheckpointFails()
+            throws Exception {
+        long jobId = (long) (Math.random() * 1000000L);
+        CheckpointStorage checkpointStorage = createCheckpointStorage();
+        CheckpointManager checkpointManager =
+                createCheckpointManager(jobId, false, checkpointStorage, new CheckpointConfig(), 2);
+        CheckpointCoordinator finishing =
+                Mockito.spy(checkpointManager.getCheckpointCoordinator(1));
+        Mockito.doReturn(true).when(finishing).hasPendingCompletedCheckpoint();
+        Mockito.doThrow(new IllegalStateException("worker lost"))
+                .when(finishing)
+                .notifyCheckpointCompleted(Mockito.any());
+        replaceCoordinator(checkpointManager, 1, finishing);
+
+        Assertions.assertFalse(
+                finishing.isCompleted(), "the final checkpoint is not published while tasks ack");
+        Assertions.assertTrue(
+                finishing.hasPendingCompletedCheckpoint(),
+                "the in-flight completion checkpoint must be visible before publication");
+
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        try {
+            Future<Map<Integer, CheckpointCoordinator>> selection =
+                    executorService.submit(checkpointManager::selectSavepointCoordinators);
+            Assertions.assertThrows(
+                    TimeoutException.class,
+                    () -> selection.get(500, TimeUnit.MILLISECONDS),
+                    "the fan-out selection must wait for the in-flight final checkpoint");
+
+            executorService.submit(
+                    () ->
+                            finishing.completePendingCheckpoint(
+                                    completedCheckpoint(
+                                            jobId,
+                                            1,
+                                            Barrier.PREPARE_CLOSE_BARRIER_ID,
+                                            CheckpointType.COMPLETED_POINT_TYPE)));
+
+            ExecutionException selectionFailure =
+                    Assertions.assertThrows(
+                            ExecutionException.class,
+                            () -> selection.get(30, TimeUnit.SECONDS),
+                            "the savepoint fan-out must fail when the in-flight final checkpoint"
+                                    + " ends FAILED");
+            Assertions.assertTrue(
+                    selectionFailure.getCause() instanceof CheckpointException,
+                    "the fan-out failure must carry the checkpoint failure of the finishing"
+                            + " pipeline: "
+                            + selectionFailure.getCause());
+            Assertions.assertEquals(
+                    CheckpointCloseReason.CHECKPOINT_NOTIFY_COMPLETE_FAILED,
+                    ((CheckpointException) selectionFailure.getCause())
+                            .getCheckpointFailureReason(),
+                    "the request must fail with the finalization failure before any sibling"
+                            + " barrier is irreversible");
+            Assertions.assertFalse(
+                    finishing.isCleanlyCompleted(),
+                    "a pipeline whose final checkpoint failed is not cleanly completed");
         } finally {
             executorService.shutdownNow();
         }

@@ -39,6 +39,7 @@ import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -1193,6 +1194,33 @@ public class CheckpointCoordinatorTest
                     spy.waitCheckpointCoordinatorComplete().get().getCheckpointCoordinatorStatus(),
                     "a clean completion must publish the FINISHED terminal state");
         } finally {
+            executorService.shutdownNow();
+        }
+    }
+
+    /**
+     * A savepoint that arrives before the natural-completion checkpoint is published must already
+     * see that the completed-point checkpoint is in flight, so the fan-out can wait for its settled
+     * outcome instead of accepting the coordinator and getting its later shutdown rejection.
+     */
+    @Test
+    void testPendingCompletedCheckpointIsVisibleBeforePublication() throws Exception {
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        CheckpointCoordinator coordinator = Mockito.spy(buildMinimalCoordinator(executorService));
+        Mockito.doReturn(new InvocationFuture<?>[0])
+                .when(coordinator)
+                .triggerCheckpoint(Mockito.any());
+        try {
+            coordinator.tryTriggerPendingCheckpoint(CheckpointType.COMPLETED_POINT_TYPE);
+            Awaitility.await()
+                    .atMost(30, TimeUnit.SECONDS)
+                    .until(coordinator::hasPendingCompletedCheckpoint);
+            Assertions.assertFalse(
+                    coordinator.isCompleted(),
+                    "the completion checkpoint must not be published while tasks still ack");
+            Assertions.assertFalse(coordinator.isCleanlyCompleted());
+        } finally {
+            coordinator.cancelCheckpoint().join();
             executorService.shutdownNow();
         }
     }
