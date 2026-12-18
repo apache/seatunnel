@@ -651,7 +651,7 @@ public class OrcReadStrategy extends AbstractReadStrategy {
                     listValues = readLongListValues(listVector, childType, rowNum);
                     break;
                 case DOUBLE:
-                    listValues = readDoubleListValues(listVector, colType, rowNum);
+                    listValues = readDoubleListValues(listVector, childType, rowNum);
                     break;
                 case BYTES:
                     listValues = readBytesListValues(listVector, childType, rowNum);

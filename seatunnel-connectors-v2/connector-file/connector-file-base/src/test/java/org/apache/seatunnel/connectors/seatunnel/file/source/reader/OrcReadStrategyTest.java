@@ -31,13 +31,17 @@ import org.apache.orc.OrcFile;
 import org.apache.orc.Reader;
 import org.apache.orc.RecordReader;
 import org.apache.orc.TypeDescription;
+import org.apache.orc.Writer;
 import org.apache.orc.storage.common.type.HiveDecimal;
 import org.apache.orc.storage.ql.exec.vector.ColumnVector;
 import org.apache.orc.storage.ql.exec.vector.DecimalColumnVector;
+import org.apache.orc.storage.ql.exec.vector.DoubleColumnVector;
+import org.apache.orc.storage.ql.exec.vector.ListColumnVector;
 import org.apache.orc.storage.ql.exec.vector.VectorizedRowBatch;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -74,6 +78,58 @@ public class OrcReadStrategyTest {
             Assertions.assertEquals(row.getField(0).getClass(), Boolean.class);
             Assertions.assertEquals(row.getField(1).getClass(), Byte.class);
             Assertions.assertEquals(row.getField(16).getClass(), SeaTunnelRow.class);
+        }
+    }
+
+    @Test
+    public void testReadFloatAndDoubleArrays(@TempDir File directory) throws Exception {
+        File file = new File(directory, "arrays.orc");
+        TypeDescription schema =
+                TypeDescription.fromString("struct<f:array<float>,d:array<double>>");
+        VectorizedRowBatch batch = schema.createRowBatch();
+        batch.size = 3;
+        for (ColumnVector column : batch.cols) {
+            ListColumnVector lists = (ListColumnVector) column;
+            lists.offsets[0] = 0;
+            lists.lengths[0] = 2;
+            lists.offsets[1] = 2;
+            lists.lengths[1] = 3;
+            lists.offsets[2] = 5;
+            lists.lengths[2] = 0;
+            lists.childCount = 5;
+            DoubleColumnVector elements = (DoubleColumnVector) lists.child;
+            elements.vector[0] = 1.25;
+            elements.vector[1] = -2.5;
+            elements.vector[2] = 3.5;
+            elements.noNulls = false;
+            elements.isNull[3] = true;
+            elements.vector[4] = 4.75;
+        }
+        try (Writer writer =
+                OrcFile.createWriter(
+                        new org.apache.hadoop.fs.Path(file.toURI()),
+                        OrcFile.writerOptions(new Configuration()).setSchema(schema))) {
+            writer.addRowBatch(batch);
+        }
+
+        OrcReadStrategy strategy = new OrcReadStrategy();
+        strategy.init(new LocalFileSystemConf.LocalConf(FS_DEFAULT_NAME_DEFAULT));
+        SeaTunnelRowType rowType = strategy.getSeaTunnelRowTypeInfo(file.getPath());
+        TestCollector collector = new TestCollector();
+        strategy.read(file.getPath(), "", collector);
+
+        List<SeaTunnelRow> rows = collector.getRows();
+        Assertions.assertEquals(3, rows.size());
+        Float[][] floats = {{1.25f, -2.5f}, {3.5f, null, 4.75f}, {}};
+        Double[][] doubles = {{1.25, -2.5}, {3.5, null, 4.75}, {}};
+        int[] sizes = {24, 24, 0};
+        for (int index = 0; index < rows.size(); index++) {
+            SeaTunnelRow row = rows.get(index);
+            Assertions.assertEquals(sizes[index], row.getBytesSize(rowType));
+            Assertions.assertArrayEquals(
+                    floats[index], Assertions.assertInstanceOf(Float[].class, row.getField(0)));
+            Assertions.assertArrayEquals(
+                    doubles[index], Assertions.assertInstanceOf(Double[].class, row.getField(1)));
         }
     }
 

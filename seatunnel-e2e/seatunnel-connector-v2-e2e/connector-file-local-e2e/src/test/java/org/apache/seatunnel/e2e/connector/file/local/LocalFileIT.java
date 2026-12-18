@@ -484,6 +484,9 @@ public class LocalFileIT extends TestSuiteBase {
             throws IOException, InterruptedException {
         TestHelper helper = new TestHelper(container);
         helper.execute("/orc/fake_to_local_file_orc.conf");
+        if (container.identifier().getEngineType() == EngineType.SEATUNNEL) {
+            helper.execute("/orc/local_file_orc_arrays_to_assert.conf");
+        }
         helper.execute("/orc/local_file_orc_to_assert.conf");
         helper.execute("/orc/local_file_orc_projection_to_assert.conf");
         helper.execute("/orc/local_file_orc_to_assert_with_time_and_cast.conf");
