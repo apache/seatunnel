@@ -237,9 +237,10 @@ public class TestLLMIT extends TestSuiteBase implements TestResource {
                 "Malformed response leaked into job output");
         Assertions.assertTrue(
                 output.contains("LLM inference failed"), "Missing LLM failure diagnostic boundary");
+        String model = "CUSTOM".equals(provider) ? "[omitted]" : "test-model";
         Assertions.assertTrue(
                 output.contains(
-                        "provider=" + provider + ", model=test-model, errorType=" + errorType),
+                        "provider=" + provider + ", model=" + model + ", errorType=" + errorType),
                 "Missing safe provider, model, and error type metadata");
         if (httpStatus != null) {
             Assertions.assertTrue(
