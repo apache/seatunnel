@@ -1376,6 +1376,31 @@ public class CheckpointCoordinatorTest
     }
 
     @Test
+    void testDelayedAcknowledgementDoesNotRegressCheckpointProgress() {
+        CheckpointMonitorService monitor = server.getCheckpointMonitorService();
+        long jobId = System.nanoTime();
+        try {
+            monitor.onCheckpointTriggered(
+                    jobId, 1, 1L, CheckpointType.CHECKPOINT_TYPE, System.currentTimeMillis(), 3);
+            // Concurrent acknowledgements can publish their counts in reverse order.
+            monitor.onCheckpointAcknowledge(jobId, 1, 1L, 2, 3);
+            monitor.onCheckpointAcknowledge(jobId, 1, 1L, 1, 3);
+
+            Assertions.assertEquals(
+                    2,
+                    monitor.getOverview(jobId)
+                            .get()
+                            .getPipelines()
+                            .get(1)
+                            .getInProgress()
+                            .get(0)
+                            .getAcknowledgedSubtasks());
+        } finally {
+            monitor.cleanupJob(jobId);
+        }
+    }
+
+    @Test
     void testMonitorCountsEverySubtaskAndStateByteOfAParallelAction() throws Exception {
         ExecutorService executorService = Executors.newCachedThreadPool();
         try {
