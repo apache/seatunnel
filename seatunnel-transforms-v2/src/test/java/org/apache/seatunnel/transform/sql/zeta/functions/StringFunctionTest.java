@@ -280,6 +280,16 @@ public class StringFunctionTest {
     }
 
     @Test
+    public void testHexToRawWithInvalidHexCharacterThrowsTransformException() {
+        List<Object> args = new ArrayList<>();
+        // 'ZZZZ' has a valid length (multiple of 4) but contains non-hex characters.
+        // It must be reported as a TransformException, consistent with the length check,
+        // instead of leaking a raw NumberFormatException to the SQL engine.
+        args.add("ZZZZ");
+        Assertions.assertThrows(TransformException.class, () -> StringFunction.hextoraw(args));
+    }
+
+    @Test
     public void testToBase64() {
         List<Object> args = new ArrayList<>();
         args.add("SeaTunnel");
