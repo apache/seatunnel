@@ -487,6 +487,26 @@ public class SubPlan {
                 return;
             }
 
+            // A backoff-then-restore cycle has already reset the pipeline to CREATED and owns
+            // its next transition. Vertex callbacks from the previous attempt can still arrive
+            // while the waiter has released the monitor; reject their stale FAILING/FAILED/
+            // FINISHED transition before it mutates the map. A cancellation-driven CANCELED
+            // transition is authoritative and must still be processed below.
+            if (restoreBackoffInFlight
+                    && (targetState == PipelineStatus.FAILING
+                            || targetState == PipelineStatus.FAILED
+                            || targetState == PipelineStatus.FINISHED
+                            || (targetState == PipelineStatus.CANCELED
+                                    && !cancelRequested
+                                    && !PipelineStatus.CANCELING.equals(current)))) {
+                log.info(
+                        "{} waits out its restore backoff; ignore stale transition from {} to {}",
+                        pipelineFullName,
+                        current,
+                        targetState);
+                return;
+            }
+
             // now do the actual state transition
             // we must update runningJobStateTimestampsIMap first and then can update
             // runningJobStateIMap
@@ -1004,21 +1024,22 @@ public class SubPlan {
             case FAILED:
             case CANCELED:
                 if (restoreBackoffInFlight) {
-                    // A backoff-then-restore cycle is already in flight for this pipeline: its
-                    // waiter released the SubPlan monitor inside wait(), so this re-entrant
-                    // stateProcess (typically a vertex-end callback computing the previous
-                    // attempt's terminal state) can observe FAILED/CANCELED again. Preparing a
-                    // second restore here would consume the retry budget twice, register a
-                    // second pipeline-end callback, and block this thread on restoreLock while
-                    // the waiter needs this monitor to return from its wait(). The in-flight
-                    // cycle owns this restore.
+                    if (!PipelineStatus.CANCELED.equals(state)) {
+                        log.info(
+                                "{} waits out its restore backoff; skip the stale terminal state {}"
+                                        + " after its transition was rejected",
+                                getPipelineFullName(),
+                                state);
+                        return;
+                    }
+                    // Cancellation became terminal while the restore was waiting: that transition
+                    // is authoritative, so still run the normal terminal cleanup and complete the
+                    // pipeline future instead of leaving it in CANCELED without a consumer.
                     log.info(
-                            "{} waits out its restore backoff; skip the re-entrant restore"
-                                    + " prepare",
+                            "{} reached CANCELED while its restore backoff was in flight;"
+                                    + " completing terminal bookkeeping",
                             getPipelineFullName());
-                    return;
-                }
-                if (checkNeedRestore(state) && prepareRestorePipeline()) {
+                } else if (checkNeedRestore(state) && prepareRestorePipeline()) {
                     if (isRestoreRevoked()) {
                         // The backoff was cut short by a cancel or a stop: do not allocate slots
                         // or deploy tasks for a job the user already ended. A cancellation may
