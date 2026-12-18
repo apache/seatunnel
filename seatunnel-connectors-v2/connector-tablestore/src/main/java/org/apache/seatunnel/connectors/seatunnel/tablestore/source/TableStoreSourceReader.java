@@ -28,18 +28,21 @@ import com.alicloud.openservices.tablestore.TunnelClient;
 import com.alicloud.openservices.tablestore.model.tunnel.CreateTunnelRequest;
 import com.alicloud.openservices.tablestore.model.tunnel.DeleteTunnelRequest;
 import com.alicloud.openservices.tablestore.model.tunnel.DescribeTunnelRequest;
+import com.alicloud.openservices.tablestore.model.tunnel.DescribeTunnelResponse;
+import com.alicloud.openservices.tablestore.model.tunnel.StreamTunnelConfig;
 import com.alicloud.openservices.tablestore.model.tunnel.TunnelInfo;
 import com.alicloud.openservices.tablestore.model.tunnel.TunnelStage;
 import com.alicloud.openservices.tablestore.model.tunnel.TunnelType;
 import com.alicloud.openservices.tablestore.tunnel.worker.TunnelWorker;
 import com.alicloud.openservices.tablestore.tunnel.worker.TunnelWorkerConfig;
-import lombok.RequiredArgsConstructor;
+import lombok.AllArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedDeque;
 
 @Slf4j
@@ -52,6 +55,7 @@ public class TableStoreSourceReader implements SourceReader<SeaTunnelRow, TableS
             new ConcurrentLinkedDeque<>();
     private final List<ActiveTunnel> activeTunnels = new ArrayList<>();
     private volatile boolean noMoreSplit;
+    private volatile boolean refreshStreamProgress = true;
     private TunnelClient tunnelClient;
 
     public TableStoreSourceReader(
@@ -76,7 +80,7 @@ public class TableStoreSourceReader implements SourceReader<SeaTunnelRow, TableS
 
     @Override
     public void close() throws IOException {
-        activeTunnels.forEach(ActiveTunnel::close);
+        activeTunnels.forEach(this::closeTunnel);
         activeTunnels.clear();
         if (tunnelClient != null) {
             tunnelClient.shutdown();
@@ -101,6 +105,12 @@ public class TableStoreSourceReader implements SourceReader<SeaTunnelRow, TableS
                 context.signalNoMoreElement();
                 return;
             }
+        } else if (refreshStreamProgress) {
+            // Sample outside the checkpoint lock. A later snapshot may safely replay extra rows.
+            refreshStreamProgress = false;
+            for (ActiveTunnel tunnel : activeTunnels) {
+                tunnel.split = streamProgress(tunnel.split);
+            }
         }
         // Avoid polling the service in a tight loop. Worker callbacks need the checkpoint lock.
         Thread.sleep(1000L);
@@ -111,8 +121,9 @@ public class TableStoreSourceReader implements SourceReader<SeaTunnelRow, TableS
         while (tunnels.hasNext()) {
             ActiveTunnel tunnel = tunnels.next();
             // A BaseData tunnel enters ProcessStream after the last channel checkpoints.
-            if (describeTunnel(tunnel.split).getStage() == TunnelStage.ProcessStream) {
-                tunnel.close();
+            if (describeTunnel(tunnel.split).getTunnelInfo().getStage()
+                    == TunnelStage.ProcessStream) {
+                closeTunnel(tunnel);
                 tunnel.processor.checkError();
                 synchronized (output.getCheckpointLock()) {
                     tunnels.remove();
@@ -121,16 +132,21 @@ public class TableStoreSourceReader implements SourceReader<SeaTunnelRow, TableS
         }
     }
 
+    private void closeTunnel(ActiveTunnel tunnel) {
+        tunnel.close();
+        if (tunnel.split.getReplayTunnelName() != null) {
+            deleteTunel(tunnel.split);
+        }
+    }
+
     private void startTunnel(TableStoreSourceSplit split, Collector<SeaTunnelRow> output)
             throws Exception {
-        String tunnelId = getTunel(split);
+        TableStoreSourceSplit activeSplit = createTunnel(split);
         TableStoreProcessor processor =
                 new TableStoreProcessor(split.getTableName(), split.getPrimaryKey(), output);
         TunnelWorkerConfig workerConfig = new TunnelWorkerConfig(processor);
-        TunnelWorker worker = new TunnelWorker(tunnelId, tunnelClient, workerConfig);
-        TableStoreSourceSplit activeSplit =
-                new TableStoreSourceSplit(
-                        split.getSplitId(), split.getTableName(), split.getPrimaryKey(), tunnelId);
+        TunnelWorker worker =
+                new TunnelWorker(activeSplit.getTunnelId(), tunnelClient, workerConfig);
         ActiveTunnel tunnel = new ActiveTunnel(activeSplit, processor, workerConfig, worker);
         // The first callback may run before connectAndWorking returns. Publish its tunnel ID first.
         synchronized (output.getCheckpointLock()) {
@@ -144,17 +160,16 @@ public class TableStoreSourceReader implements SourceReader<SeaTunnelRow, TableS
                 activeTunnels.remove(tunnel);
                 pendingSplits.addFirst(activeSplit);
             }
-            tunnel.close();
+            closeTunnel(tunnel);
             throw e;
         }
     }
 
-    private TunnelInfo describeTunnel(TableStoreSourceSplit split) {
+    private DescribeTunnelResponse describeTunnel(TableStoreSourceSplit split) {
         String table = split.getTableName();
-        TunnelInfo info =
-                tunnelClient
-                        .describeTunnel(new DescribeTunnelRequest(table, tunnelName(split)))
-                        .getTunnelInfo();
+        DescribeTunnelResponse response =
+                tunnelClient.describeTunnel(new DescribeTunnelRequest(table, tunnelName(split)));
+        TunnelInfo info = response.getTunnelInfo();
         if (!split.getTunnelId().equals(info.getTunnelId()) || info.isExpired()) {
             throw new IllegalStateException(
                     "Tablestore tunnel "
@@ -163,26 +178,80 @@ public class TableStoreSourceReader implements SourceReader<SeaTunnelRow, TableS
                             + table
                             + " expired or changed");
         }
-        return info;
+        return response;
+    }
+
+    private TableStoreSourceSplit streamProgress(TableStoreSourceSplit split) {
+        DescribeTunnelResponse response = describeTunnel(split);
+        long start = split.getStreamStartMillis();
+        if (start == 0) {
+            start = streamStart(split, response.getTunnelInfo());
+        }
+        boolean baseComplete =
+                split.isBaseReadComplete()
+                        || response.getTunnelInfo().getStage() == TunnelStage.ProcessStream;
+        // The tunnel's consume point is the minimum across its stream channels.
+        if (baseComplete && response.getTunnelConsumePoint() != null) {
+            start = Math.max(start, response.getTunnelConsumePoint().getTime());
+        }
+        return split.withProgress(start, baseComplete);
+    }
+
+    private static long streamStart(TableStoreSourceSplit split, TunnelInfo info) {
+        if (info.getCreateTime() <= 0) {
+            throw new IllegalStateException(
+                    "Missing Tablestore stream start time for table " + split.getTableName());
+        }
+        return info.getCreateTime();
     }
 
     public String getTunel(TableStoreSourceSplit split) {
-        // Reconnect to the checkpointed tunnel so its channel positions survive reassignment.
-        if (split.getTunnelId() != null) {
-            return describeTunnel(split).getTunnelId();
+        return createTunnel(split).getTunnelId();
+    }
+
+    private TableStoreSourceSplit createTunnel(TableStoreSourceSplit split) {
+        boolean bounded = context.getBoundedness() == Boundedness.BOUNDED;
+        TunnelType type = bounded ? TunnelType.BaseData : TunnelType.BaseAndStream;
+        if (split.getTunnelId() == null) {
+            deleteTunel(split);
+            CreateTunnelRequest request =
+                    new CreateTunnelRequest(split.getTableName(), tunnelName(split), type);
+            return split.withTunnel(tunnelClient.createTunnel(request).getTunnelId(), null);
         }
-        deleteTunel(split);
-        TunnelType type =
-                context.getBoundedness() == Boundedness.BOUNDED
-                        ? TunnelType.BaseData
-                        : TunnelType.BaseAndStream;
-        return tunnelClient
-                .createTunnel(
-                        new CreateTunnelRequest(split.getTableName(), tunnelName(split), type))
-                .getTunnelId();
+
+        // An early or ID-only snapshot has no sample yet. Only the original creation time
+        // is safe here, because the service's current consume point can be ahead of the sink.
+        if (split.getReplayTunnelName() == null && split.getStreamStartMillis() == 0) {
+            TunnelInfo original = describeTunnel(split).getTunnelInfo();
+            if (!bounded) {
+                split = split.withProgress(streamStart(split, original), false);
+            }
+        }
+        if (!bounded && split.isBaseReadComplete()) {
+            type = TunnelType.Stream;
+        }
+        // Give each attempt its own name so a late shutdown cannot delete its successor.
+        String name = "seatunnel_" + UUID.randomUUID().toString().replace("-", "");
+        CreateTunnelRequest request = new CreateTunnelRequest(split.getTableName(), name, type);
+        if (!bounded) {
+            if (split.getStreamStartMillis() <= 0) {
+                throw new IllegalStateException(
+                        "Missing Tablestore replay timestamp for table " + split.getTableName());
+            }
+            request.setStreamTunnelConfig(new StreamTunnelConfig(split.getStreamStartMillis(), 0));
+        }
+        String tunnelId = tunnelClient.createTunnel(request).getTunnelId();
+        if (split.getReplayTunnelName() != null) {
+            // A crashed reader may have left its private replay tunnel behind.
+            deleteTunel(split);
+        }
+        return split.withTunnel(tunnelId, name);
     }
 
     private static String tunnelName(TableStoreSourceSplit split) {
+        if (split.getReplayTunnelName() != null) {
+            return split.getReplayTunnelName();
+        }
         return split.getTableName() + "_migration2aws_tunnel4" + split.getSplitId();
     }
 
@@ -202,6 +271,7 @@ public class TableStoreSourceReader implements SourceReader<SeaTunnelRow, TableS
             splits.add(tunnel.split);
         }
         splits.addAll(pendingSplits);
+        refreshStreamProgress = true;
         return splits;
     }
 
@@ -219,9 +289,9 @@ public class TableStoreSourceReader implements SourceReader<SeaTunnelRow, TableS
     @Override
     public void notifyCheckpointComplete(long checkpointId) throws Exception {}
 
-    @RequiredArgsConstructor
+    @AllArgsConstructor
     private static class ActiveTunnel {
-        private final TableStoreSourceSplit split;
+        private volatile TableStoreSourceSplit split;
         private final TableStoreProcessor processor;
         private final TunnelWorkerConfig config;
         private final TunnelWorker worker;

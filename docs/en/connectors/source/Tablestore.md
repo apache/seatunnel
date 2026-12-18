@@ -39,14 +39,24 @@ Read existing data and subsequent changes from Alibaba Cloud Tablestore using Ta
 ## Usage notes
 
 - `job.mode = "BATCH"` uses `BaseData` tunnels. Each reader waits for `DescribeTunnel` to confirm that all its tables have finished the full read. Readers with no assigned tables finish as soon as split assignment completes.
-- `job.mode = "STREAMING"` uses `BaseAndStream` tunnels and keeps consuming changes after the full read.
+- A new `job.mode = "STREAMING"` job uses `BaseAndStream` tunnels and keeps consuming changes after the full read.
 - If split assignment fails, the source reports the error to the engine. Failed and unassigned splits remain pending for recovery.
-- Reader checkpoints retain the tunnel ID for each active table. Recovery reconnects to that tunnel and fails if it has expired or been replaced. Tablestore tracks channel positions independently of SeaTunnel checkpoints, so recovery does not guarantee exactly-once delivery.
 - `end_point`, `instance_name`, `access_key_id`, `access_key_secret`, and `table` must be non-blank, and `primary_keys` must contain at least one entry. Missing, empty, or whitespace-only values are rejected during configuration validation before any connection is made.
 - When `table` contains multiple table names, `primary_keys` must contain the same number of entries. For example, `table = "orders,users"` can use `primary_keys = ["id", "id"]` when both tables use `id` as the primary key field.
 - Multi-table reads use one `schema` block for the source, so the listed tables should have compatible output fields.
 - The source emits `INSERT`, `UPDATE_AFTER`, and `DELETE` row kinds according to Tablestore stream records.
 - Keep `access_key_id` and `access_key_secret` out of committed job files. Prefer runtime variable substitution or a secret manager supported by your deployment environment.
+
+### Recovery
+
+Tablestore can advance its channel positions after the last successful SeaTunnel checkpoint. Reconnecting by tunnel ID alone could skip records that the sink rolled back. The reader creates a new tunnel to replay data. Replay can produce duplicates, so use an idempotent sink or deduplicate downstream.
+
+- `BATCH` rescans the current contents of each unfinished table with `BaseData`. A rescan cannot recover previous values of rows that have since changed or disappeared.
+- `STREAMING` checkpoints a replay timestamp in milliseconds for each table. It uses the slowest channel's consumption time, starting with the original tunnel creation time until progress is available. If the checkpoint includes the completed full read, recovery uses `Stream`. Otherwise, `BaseAndStream` repeats the full read. Both replay changes from the saved timestamp.
+
+For an early checkpoint that contains only a tunnel ID, keep the original tunnel available. The reader validates its identity and uses its creation time to replay the stream.
+
+At recovery, the age of the replay timestamp must be at most the table's Stream retention period minus five minutes. Recovery fails if Tablestore rejects the timestamp. Allow enough retention for any repeated full read and for the reader to catch up before the changes expire.
 
 ## Example
 
