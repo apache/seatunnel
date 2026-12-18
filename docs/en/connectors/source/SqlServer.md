@@ -64,7 +64,7 @@ parallel SeaTunnel split.
 | BIGINT                                                               | BIGINT              |
 | NUMERIC(p,s)<br/>DECIMAL(p,s)<br/>MONEY<br/>SMALLMONEY               | DECIMAL(p,s)        |
 | FLOAT(1~24)<br/>REAL                                                 | FLOAT               |
-| DOUBLE<br/>FLOAT(>24)                                                | DOUBLE              |
+| FLOAT(>24)                                                           | DOUBLE              |
 | CHAR<br/>NCHAR<br/>VARCHAR<br/>NTEXT<br/>NVARCHAR<br/>TEXT<br/>XML   | STRING              |
 | DATE                                                                 | DATE                |
 | TIME(s)                                                              | TIME(s)             |
