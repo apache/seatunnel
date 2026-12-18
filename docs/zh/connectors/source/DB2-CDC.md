@@ -50,7 +50,7 @@ Debezium DB2，在初始快照完成后会继续读取已提交的 INSERT、UPDA
 | DB2 数据类型 | SeaTunnel 数据类型 |
 |--------------|---------------------|
 | BOOLEAN | BOOLEAN |
-| SMALLINT | SHORT |
+| SMALLINT | SMALLINT |
 | INT<br/>INTEGER | INT |
 | BIGINT | BIGINT |
 | DECIMAL<br/>DEC<br/>NUMERIC<br/>NUM | DECIMAL |
@@ -71,7 +71,7 @@ Debezium DB2，在初始快照完成后会继续读取已提交的 INSERT、UPDA
 | url | String | 是 | - | DB2 JDBC URL。该值不能为空或仅包含空白字符。URL 必须包含数据库名，例如 `jdbc:db2://127.0.0.1:50000/testdb`。 |
 | database-names | List | 否 | 从 `url` 中解析出的数据库 | 要监控的数据库名。DB2 CDC 一个 source 监控一个数据库。 |
 | table-names | List | 未设置 `table-pattern` 时必填 | - | 要监控的表名，格式为 `databaseName.schemaName.tableName`，例如 `testdb.DB2INST1.CUSTOMERS`。 |
-| table-pattern | String | 未设置 `table-names` 时必填 | - | 用于发现已开启 capture mode 的表的正则表达式。注意：当前只有 `table-names` 会应用到 Debezium 捕获列表；`table-pattern` 仅用于快照阶段的表发现，不会限制捕获范围。 |
+| table-pattern | String | 未设置 `table-names` 时必填 | - | 未设置 `table-names` 时，用于 catalog 表发现的正则表达式。JDBC catalog 在快照表发现阶段使用该模式匹配全限定表路径（`databaseName.schemaName.tableName`）。注意：只有 `table-names` 会应用到 Debezium 捕获过滤器（`table.include.list`）；`table-pattern` 仅限制快照阶段的表发现，不限制捕获范围。 |
 | table-names-config | List | 否 | - | 表配置列表。例如：`[{"table": "testdb.DB2INST1.CUSTOMERS","primaryKeys": ["ID"],"snapshotSplitColumn": "ID"}]`。 |
 | startup.mode | Enum | 否 | INITIAL | DB2 CDC 的可选启动模式，有效值为 `initial`、`earliest` 和 `latest`。 |
 | stop.mode | Enum | 否 | NEVER | DB2 CDC 的可选停止模式，有效值为 `never`。 |
