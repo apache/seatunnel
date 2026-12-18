@@ -171,8 +171,8 @@ public class JdbcSink
      * first column of the key the sink writes by: {@code primary_keys}, which the factory also
      * fills from a UNIQUE key of the table. Without either, there is no routing key.
      *
-     * <p>The multi-table sink hashes {@code byte[]} keys by content and uses {@code hashCode()}
-     * for other non-null keys. After a schema change, the writer reports the updated column index.
+     * <p>The multi-table sink hashes {@code byte[]} keys by content and uses {@code hashCode()} for
+     * other non-null keys. After a schema change, the writer reports the updated column index.
      *
      * @param tableSchema the schema of the rows this sink receives
      * @param sinkPrimaryKeys the {@code primary_keys} the sink upserts by, may be {@code null}

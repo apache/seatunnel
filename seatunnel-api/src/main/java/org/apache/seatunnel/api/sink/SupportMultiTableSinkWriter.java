@@ -23,9 +23,9 @@ import java.util.Optional;
 public interface SupportMultiTableSinkWriter<T> extends SupportResourceShare<T> {
 
     /**
-     * Returns the current routing column index in the row, or empty if no key is available.
-     * Writers that support schema changes must update the index before accepting new rows.
-     * The multi-table sink hashes byte arrays by content so equal keys reach the same writer.
+     * Returns the current routing column index in the row, or empty if no key is available. Writers
+     * that support schema changes must update the index before accepting new rows. The multi-table
+     * sink hashes byte arrays by content so equal keys reach the same writer.
      */
     default Optional<Integer> primaryKey() {
         return Optional.empty();
