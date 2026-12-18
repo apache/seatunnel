@@ -167,6 +167,8 @@ When a job finishes, the SeaTunnel Engine (Zeta) client prints a job statistic t
 - Rows that a Transform filters out, for example with a SQL `WHERE`, are not failed rows and are not counted.
 - Rows that a Transform rejects as row-level errors are not counted either. They are recorded in the logs and, with `ROUTE`, in the error table.
 - A system-level error fails the job. A failed job is reported as failed and does not print the statistic table.
+- A row that fails at more than one sink is counted once for each of those sinks.
+- A server that reports no Sink error counters, for example one older than 3.1.0, which has no Sink row-level error handling, gives 0.
 
 ## Configuration and Parameter Description
 
