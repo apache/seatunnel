@@ -22,6 +22,7 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.core.type.TypeReference;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
 
+import org.apache.seatunnel.api.common.metrics.MetricNames;
 import org.apache.seatunnel.engine.client.SeaTunnelHazelcastClient;
 import org.apache.seatunnel.engine.client.util.ContentFormatUtil;
 import org.apache.seatunnel.engine.common.Constant;
@@ -50,7 +51,9 @@ import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelSavePointJobCode
 import lombok.NonNull;
 
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 
 public class JobClient {
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
@@ -162,10 +165,17 @@ public class JobClient {
                                 SeaTunnelGetJobInfoCodec::decodeResponse));
     }
 
+    /**
+     * Sums the job metrics that the client prints when a job finishes. The sink error counts add up
+     * the {@code SinkErrorRecordsRouted#<sinkId>} and {@code SinkErrorRecordsDropped#<sinkId>}
+     * counters of every sink.
+     */
     public JobMetricsRunner.JobMetricsSummary getJobMetricsSummary(Long jobId) {
         long sourceReadCount = 0L;
         long sinkWriteCount = 0L;
         long sinkCommittedCount = 0L;
+        long sinkErrorRecordsRouted = 0L;
+        long sinkErrorRecordsDropped = 0L;
         String jobMetrics = getJobMetrics(jobId);
         try {
             JsonNode jsonNode = OBJECT_MAPPER.readTree(jobMetrics);
@@ -200,12 +210,46 @@ public class JobClient {
                 }
             }
 
+            Iterator<Map.Entry<String, JsonNode>> metrics = jsonNode.fields();
+            while (metrics.hasNext()) {
+                Map.Entry<String, JsonNode> metric = metrics.next();
+                if (isPerSinkMetric(metric.getKey(), MetricNames.SINK_ERROR_RECORDS_ROUTED)) {
+                    sinkErrorRecordsRouted += sumValues(metric.getValue());
+                } else if (isPerSinkMetric(
+                        metric.getKey(), MetricNames.SINK_ERROR_RECORDS_DROPPED)) {
+                    sinkErrorRecordsDropped += sumValues(metric.getValue());
+                }
+            }
+
             return new JobMetricsRunner.JobMetricsSummary(
-                    sourceReadCount, sinkWriteCount, sinkCommittedCount);
+                    sourceReadCount,
+                    sinkWriteCount,
+                    sinkCommittedCount,
+                    sinkErrorRecordsRouted,
+                    sinkErrorRecordsDropped);
         } catch (JsonProcessingException | NullPointerException e) {
             return new JobMetricsRunner.JobMetricsSummary(
-                    sourceReadCount, sinkWriteCount, sinkCommittedCount);
+                    sourceReadCount,
+                    sinkWriteCount,
+                    sinkCommittedCount,
+                    sinkErrorRecordsRouted,
+                    sinkErrorRecordsDropped);
         }
+    }
+
+    private static boolean isPerSinkMetric(String metricName, String metricPrefix) {
+        return metricName.startsWith(metricPrefix + "#");
+    }
+
+    private static long sumValues(JsonNode measurements) {
+        long sum = 0L;
+        for (JsonNode measurement : measurements) {
+            JsonNode value = measurement == null ? null : measurement.get("value");
+            if (value != null) {
+                sum += value.asLong();
+            }
+        }
+        return sum;
     }
 
     public List<JobPipelineCheckpointData> getCheckpointData(Long jobId) {
