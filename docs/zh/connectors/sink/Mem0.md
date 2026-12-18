@@ -21,7 +21,7 @@ Mem0 Sink 将 SeaTunnel 行写入托管版 Mem0 Platform V3 异步添加接口�
 | app_id_field     | String | 否       | -                      | 映射到 Mem0 `app_id` 的行字段。                                                          |
 | run_id_field     | String | 否       | -                      | 映射到 Mem0 `run_id` 的行字段。                                                          |
 | metadata_field   | String | 否       | -                      | 映射到 Mem0 `metadata` 的行字段，必须解析为 JSON 对象。                                  |
-| retry                       | Integer | 否       | -                      | HTTP 请求以 `IOException` 失败时的最大重试次数。                                            |
+| retry                        | Integer | 否       | -                     | 失败请求的最大重试次数。对于 `IOException` 失败，共享的 HTTP 重试器会将首次请求计入该次数；对于可重试的 HTTP 响应（`408`、`429`、`5xx`），该值表示额外的最大重试次数。 |
 | retry_backoff_multiplier_ms | Integer | 否       | `100`                  | 请求失败时的重试退避间隔（毫秒），作为退避倍率使用。                                        |
 | retry_backoff_max_ms        | Integer | 否       | `10000`                | 请求失败时的重试退避上限（毫秒）。                                                          |
 | common-options   |        | 否       | -                      | Sink 插件通用参数，请参考 [Sink 通用选项](../common-options/sink-common-options.md)。     |
