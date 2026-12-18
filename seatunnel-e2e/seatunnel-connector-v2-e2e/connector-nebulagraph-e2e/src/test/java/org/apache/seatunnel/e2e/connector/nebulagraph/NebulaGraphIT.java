@@ -39,7 +39,6 @@ import com.vesoft.nebula.client.graph.data.ResultSet;
 import com.vesoft.nebula.client.graph.net.NebulaPool;
 import com.vesoft.nebula.client.graph.net.Session;
 
-import java.io.IOException;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.concurrent.ExecutorService;
@@ -172,8 +171,7 @@ public class NebulaGraphIT extends TestSuiteBase implements TestResource {
     }
 
     @TestTemplate
-    public void writesAndUpdatesVertices(TestContainer container)
-            throws IOException, InterruptedException {
+    public void writesAndUpdatesVertices(TestContainer container) throws Exception {
         execute("DELETE VERTEX \"person-1\", \"person-2\"");
 
         Container.ExecResult insert =
@@ -286,9 +284,15 @@ public class NebulaGraphIT extends TestSuiteBase implements TestResource {
     }
 
     private static Container.ExecResult executeBatchJob(
-            TestContainer container, String config, String... variables) {
-        // Each invocation owns its engine. On timeout JUnit interrupts the submitter and the
-        // template's after-test callback stops that engine, including its client-mode driver.
+            TestContainer container, String config, String... variables) throws Exception {
+        if (container.identifier().getEngineType() == EngineType.SEATUNNEL) {
+            String jobId = String.valueOf(JobIdGenerator.newJobId());
+            try (JobSubmission job = new JobSubmission(container, config, jobId, variables)) {
+                return job.awaitResult(BATCH_JOB_TIMEOUT.getSeconds());
+            }
+        }
+        // Spark and Flink do not implement job-ID cancellation. The test template tears down
+        // their per-invocation containers, including the Spark client-mode driver.
         return assertTimeoutPreemptively(
                 BATCH_JOB_TIMEOUT,
                 () -> container.executeJob(config, Arrays.asList(variables)),
