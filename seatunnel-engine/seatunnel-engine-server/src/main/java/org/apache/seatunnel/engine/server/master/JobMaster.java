@@ -156,8 +156,11 @@ public class JobMaster {
 
     private SeaTunnelServer seaTunnelServer;
 
+    // Captured before job initialization. A coordinator switch invalidates this generation.
     private final CdcProgressService.Generation cdcProgressGeneration;
+    // Distinguishes replacement job masters in the same generation during registration and cleanup.
     private final CdcProgressService.Owner cdcProgressOwner;
+    // Guarded by cdcProgressOwner so late initialization cannot reopen closed observation scopes.
     private boolean cdcProgressClosed;
 
     /**

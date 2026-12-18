@@ -103,7 +103,9 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
 
     private volatile boolean prepareCloseTriggered;
 
+    // Recreated in init for each execution attempt. Sequence numbers order reports within it.
     private transient AtomicLong cdcProgressSequence;
+    // Publishes the provider to coordinator polling only after the enumerator opens.
     private transient volatile CdcProgressProvider<?> cdcProgressProvider;
 
     @Override

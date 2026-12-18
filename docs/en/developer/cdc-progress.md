@@ -127,12 +127,12 @@ complete state.
 
 ## Runtime collection in Zeta
 
-Zeta collects reports on the `print-execution-info-interval` monitor cadence and keeps only the
-latest report per reader and enumerator on the active coordinator:
+The active coordinator keeps only the latest report per reader and enumerator. Reader and
+enumerator collection run on separate schedules.
 
-- Reader reports are sampled on each worker by `TaskExecutionService`, batched per worker and sent
-  to the coordinator in one operation. At most one request per worker is outstanding.
-- Enumerator reports use a coordinator-owned path. The coordinator finds the enumerator's task group
+- `TaskExecutionService` samples readers every `job-metrics-backup-interval` and sends one batch
+  per worker to the coordinator. At most one request per worker is outstanding.
+- The coordinator polls enumerators every `print-execution-info-interval`. It finds each task group
   from the job plan and slot assignments and asks the hosting member, which may be itself, for the
   report. Sources that do not implement `SupportCdcProgress` are not polled.
 - The coordinator binds each source task to its assigned worker and deployment. After a master

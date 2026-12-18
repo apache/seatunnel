@@ -114,12 +114,11 @@ Reader 的已消费位置是其最近观测到的位置，不是已完成 checkp
 
 ## Zeta 中的运行时采集
 
-Zeta 按 `print-execution-info-interval` 的监控周期采集报告，并在活动 Coordinator 上只保留每个
-Reader 和 Enumerator 的最新报告：
+活动 Coordinator 只保留每个 Reader 和 Enumerator 的最新报告，两类报告的采集周期相互独立。
 
-- Reader 报告由各 Worker 上的 `TaskExecutionService` 采样，按 Worker 合并后通过一次操作发送到
+- 各 Worker 上的 `TaskExecutionService` 按 `job-metrics-backup-interval` 的周期采样 Reader 报告，批量发送到
   Coordinator。每个 Worker 最多存在一个未完成请求。
-- Enumerator 报告使用 Coordinator 所有的采集路径。Coordinator 根据作业计划和 slot 分配确定
+- Coordinator 按 `print-execution-info-interval` 的周期轮询 Enumerator，根据作业计划和 slot 分配确定
   Enumerator Task Group 所在的成员（可能是自身），并向其请求报告。未实现 `SupportCdcProgress` 的
   Source 不会被轮询。
 - Coordinator 将每个 Source Task 绑定到指定的 Worker 和部署实例。Master 切换后，从对应的

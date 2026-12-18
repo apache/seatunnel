@@ -65,7 +65,9 @@ public class SourceSeaTunnelTask<T, SplitT extends SourceSplit> extends SeaTunne
     private transient SeaTunnelSourceCollector<T> collector;
 
     private transient Object checkpointLock;
+    // Recreated in init for each execution attempt. Sequence numbers order reports within it.
     private transient AtomicLong cdcProgressSequence;
+    // Publishes the reader flow to the worker sampler after the source flow is selected.
     private transient volatile SourceFlowLifeCycle<T, SplitT> cdcProgressFlow;
     @Getter private transient Serializer<SplitT> splitSerializer;
     private final Map<String, Object> envOption;
