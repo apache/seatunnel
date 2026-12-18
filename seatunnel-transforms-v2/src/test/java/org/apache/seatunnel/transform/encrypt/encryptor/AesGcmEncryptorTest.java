@@ -97,6 +97,16 @@ class AesGcmEncryptorTest {
     }
 
     @Test
+    void testDecryptWithInvalidBase64CipherText() {
+        SeaTunnelRuntimeException ex =
+                assertThrows(
+                        SeaTunnelRuntimeException.class,
+                        () -> encryptor.decrypt("not-base64!!!"));
+
+        assertTrue(ex.getMessage().contains("Invalid Base64 encoding in encrypted value"));
+    }
+
+    @Test
     void testDecryptWithWrongKey() {
         String plain = "hello";
 

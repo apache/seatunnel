@@ -77,7 +77,13 @@ public class AesGcmEncryptor extends AbstractAesEncryptor {
 
     @Override
     public String decrypt(String cipherText) {
-        byte[] decoded = Base64.getDecoder().decode(cipherText);
+        byte[] decoded;
+        try {
+            decoded = Base64.getDecoder().decode(cipherText);
+        } catch (IllegalArgumentException e) {
+            throw CommonError.illegalArgument(
+                    cipherText, "Invalid Base64 encoding in encrypted value");
+        }
 
         if (decoded.length < IV_SIZE + (TAG_BIT_LENGTH / 8)) {
             throw CommonError.illegalArgument(cipherText, "Invalid encrypted value (too short)");

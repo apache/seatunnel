@@ -75,7 +75,13 @@ public class AesCbcEncryptor extends AbstractAesEncryptor {
 
     @Override
     public String decrypt(String cipherText) {
-        byte[] decoded = Base64.getDecoder().decode(cipherText);
+        byte[] decoded;
+        try {
+            decoded = Base64.getDecoder().decode(cipherText);
+        } catch (IllegalArgumentException e) {
+            throw CommonError.illegalArgument(
+                    cipherText, "Invalid Base64 encoding in encrypted value");
+        }
         byte[] iv = new byte[IV_SIZE];
         if (decoded.length < IV_SIZE) {
             throw CommonError.illegalArgument(cipherText, "Invalid encrypted value (too short)");
