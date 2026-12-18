@@ -231,6 +231,47 @@ class RecoveryTopologyTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
+    void testPendingRestoreDefersLiveWriterAtEndOfInput(boolean localCommitter) throws Exception {
+        RecordingCommitter.reset();
+        OperatorSubtaskState snapshot;
+        try (OneInputStreamOperatorTestHarness<CommittableMessage<CommitWrapper<String>>, Void>
+                harness = openHarness(null, localCommitter)) {
+            // Two restored writers and one live writer share the end-of-input aggregate.
+            receive(harness, "first", null, 0, 3);
+            receive(harness, "second", null, 1, 3);
+            snapshot = harness.snapshot(1L, 1L);
+        }
+        RecordingCommitter.failRestore = true;
+        try (OneInputStreamOperatorTestHarness<CommittableMessage<CommitWrapper<String>>, Void>
+                restored = openHarness(snapshot, localCommitter)) {
+            receive(restored, "live", null, 2, 3);
+
+            IOException failure = Assertions.assertThrows(IOException.class, restored::endInput);
+
+            Assertions.assertTrue(
+                    failure.getMessage()
+                            .contains(
+                                    "1 unresolved committable (restoreCommit=1, commit=deferred)"),
+                    failure.getMessage());
+            Assertions.assertEquals(
+                    Collections.singletonList("first"), RecordingCommitter.commitHistory);
+            Assertions.assertTrue(RecordingCommitter.live.isEmpty());
+        }
+
+        RecordingCommitter.failRestore = false;
+        try (OneInputStreamOperatorTestHarness<CommittableMessage<CommitWrapper<String>>, Void>
+                retry = openHarness(snapshot, localCommitter)) {
+            receive(retry, "live", null, 2, 3);
+
+            retry.endInput();
+            Assertions.assertEquals(
+                    Arrays.asList("first", "second", "live"), RecordingCommitter.commitHistory);
+            Assertions.assertEquals(Collections.singletonList("live"), RecordingCommitter.live);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
     void testRealOperatorPermanentEndOfInputFailureStopsWithoutBusyLoop(boolean localCommitter)
             throws Exception {
         RecordingCommitter.reset();

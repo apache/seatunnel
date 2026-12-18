@@ -45,7 +45,7 @@ class FlinkGlobalCommitterTest {
                 Assertions.assertThrows(
                         IOException.class, () -> committer.filterRecoveredCommittables(restored));
         Assertions.assertTrue(
-                failure.getMessage().contains("1 unresolved transactions (restoreCommit)"));
+                failure.getMessage().contains("1 unresolved committable (restoreCommit)"));
         verify(delegate).restoreCommit(restored);
         committer.close();
     }

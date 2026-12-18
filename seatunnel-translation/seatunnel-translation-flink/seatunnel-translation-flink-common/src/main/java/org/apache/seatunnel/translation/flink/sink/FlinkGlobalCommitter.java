@@ -205,7 +205,9 @@ public class FlinkGlobalCommitter<CommT, GlobalCommT>
             throw new IOException(
                     "Aggregated commit has "
                             + pending.size()
-                            + " unresolved transactions ("
+                            + (pending.size() == 1
+                                    ? " unresolved committable ("
+                                    : " unresolved committables (")
                             + operation
                             + "); recovery is required");
         }
