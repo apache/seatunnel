@@ -156,11 +156,28 @@ public class SourceRecordUtils {
             SchemaNameAdjuster nameAdjuster) {
         // the split key field contains single field now
         String splitFieldName = nameAdjuster.adjust(splitBoundaryType.getFieldNames()[0]);
+        return getSplitKey(dataRecord, splitFieldName);
+    }
+
+    /**
+     * Reads the split key of the record with an already adjusted field name.
+     *
+     * <p>The name adjustment runs a regular expression and only depends on the table schema, so
+     * callers that check many records of the same table resolve the adjusted name once and reuse it
+     * here.
+     */
+    public static Object[] getSplitKey(SourceRecord dataRecord, String splitFieldName) {
         Struct key = (Struct) dataRecord.key();
         return new Object[] {key.get(splitFieldName)};
     }
 
-    /** Returns the specific key contains in the split key range or not. */
+    /**
+     * Returns the specific key contains in the split key range or not.
+     *
+     * <p>The comparisons are evaluated in plain loops instead of collecting them into arrays and
+     * streaming over them, because this runs for every change record while a table switches from
+     * snapshot to incremental reading.
+     */
     public static boolean splitKeyRangeContains(
             Object[] key, Object[] splitKeyStart, Object[] splitKeyEnd) {
         // for all range
@@ -169,32 +186,45 @@ public class SourceRecordUtils {
         }
         // first split
         if (splitKeyStart == null) {
-            int[] upperBoundRes = new int[key.length];
+            boolean anyBelowUpperBound = false;
+            boolean allAtOrBelowUpperBound = true;
             for (int i = 0; i < key.length; i++) {
-                upperBoundRes[i] = compareObjects(key[i], splitKeyEnd[i]);
+                int upperBoundRes = compareObjects(key[i], splitKeyEnd[i]);
+                if (upperBoundRes < 0) {
+                    anyBelowUpperBound = true;
+                } else if (upperBoundRes > 0) {
+                    allAtOrBelowUpperBound = false;
+                }
             }
-            return Arrays.stream(upperBoundRes).anyMatch(value -> value < 0)
-                    && Arrays.stream(upperBoundRes).allMatch(value -> value <= 0);
+            return anyBelowUpperBound && allAtOrBelowUpperBound;
         }
         // last split
         else if (splitKeyEnd == null) {
-            int[] lowerBoundRes = new int[key.length];
+            boolean allAtOrAboveLowerBound = true;
             for (int i = 0; i < key.length; i++) {
-                lowerBoundRes[i] = compareObjects(key[i], splitKeyStart[i]);
+                if (compareObjects(key[i], splitKeyStart[i]) < 0) {
+                    allAtOrAboveLowerBound = false;
+                }
             }
-            return Arrays.stream(lowerBoundRes).allMatch(value -> value >= 0);
+            return allAtOrAboveLowerBound;
         }
         // other split
         else {
-            int[] lowerBoundRes = new int[key.length];
-            int[] upperBoundRes = new int[key.length];
+            boolean anyAtOrAboveLowerBound = false;
+            boolean anyBelowUpperBound = false;
+            boolean allAtOrBelowUpperBound = true;
             for (int i = 0; i < key.length; i++) {
-                lowerBoundRes[i] = compareObjects(key[i], splitKeyStart[i]);
-                upperBoundRes[i] = compareObjects(key[i], splitKeyEnd[i]);
+                if (compareObjects(key[i], splitKeyStart[i]) >= 0) {
+                    anyAtOrAboveLowerBound = true;
+                }
+                int upperBoundRes = compareObjects(key[i], splitKeyEnd[i]);
+                if (upperBoundRes < 0) {
+                    anyBelowUpperBound = true;
+                } else if (upperBoundRes > 0) {
+                    allAtOrBelowUpperBound = false;
+                }
             }
-            return Arrays.stream(lowerBoundRes).anyMatch(value -> value >= 0)
-                    && Arrays.stream(upperBoundRes).anyMatch(value -> value < 0)
-                    && Arrays.stream(upperBoundRes).allMatch(value -> value <= 0);
+            return anyAtOrAboveLowerBound && anyBelowUpperBound && allAtOrBelowUpperBound;
         }
     }
 

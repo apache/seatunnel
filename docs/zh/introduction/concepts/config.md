@@ -124,7 +124,7 @@ sink {
 }
 ```
 
-和 source 一样，每个 transform 也有自己的专属参数。完整列表请查看 [数据转换目录](../../transforms)。
+和 source 一样，每个 transform 也有自己的专属参数。完整列表请查看 [数据转换目录](../../transforms/overview.md)。
 
 ### `sink`：数据写入目标
 
