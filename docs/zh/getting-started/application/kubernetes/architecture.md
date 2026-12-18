@@ -134,6 +134,7 @@ owner 不再是仅观察元数据的进程，它接收作业配置、所需环�
   API 删除失败会重试，清理同时校验 owner UID 和资源 UID，只删除本应用生成的资源。
   用户 PVC 和引用配置不删除；生成的挂载配置保留至 owner Job TTL。
 - Worker 为固定且不重启的 Pod，不自动补充。提交之后，Pod 处于 Unknown 或终止处理中不会单独触发终态，owner 会继续观察原有作业。已终止或缺失的固定 Worker 仍可导致部署失败。
+  运维人员需要检查应用状态，必要时取消应用以清理剩余资源，并决定是否使用保留的检查点启动新应用。
 - HA 清理使用 Worker Pod 配置的终止宽限期，并等待 Kubernetes API 中的计算资源对象消失。删除 API 对象无法阻止隔离节点上的写入。节点不可达或 Pod 被外部强制删除后，向同一目标重新提交前，应先确认旧 Worker 已停止写入，或在 sink 端隔离旧写入者。
 - owner 观察作业时会重试短暂的 Kubernetes API 故障。owner Job 被删除或替换时停止观察，不会因提交确认丢失而重提作业。
 - 观察到 HA owner 后，应用 cancel 以该 UID 为前置条件并使用 foreground 传播删除该 Job；删除确认不等于已观察到全部依赖消失。
@@ -195,4 +196,6 @@ kubectl -n seatunnel-apps create rolebinding seatunnel-application-ha-owner \
 
 在仅平台变更的分支运行 `KubernetesApplicationHaIT`，验证 active/standby Master 丢失、相同作业和
 Worker UID、新检查点、LocalFile 精确输出、原生取消、成功/失败清理、API 删除重试及用户资源保留。
-本地临时 Kubernetes 测试不证明物理主机 HA 或网络分区安全。
+故障切换后，使用过期的 owner UID 取消应用应返回 HTTP 409。确认原 Job 没有删除时间戳且检查点
+继续推进后，再使用当前身份取消应用。该检查仅验证 Kubernetes 资源的归属，无法证明物理主机
+高可用性，也无法阻止网络分区节点继续写入。

@@ -148,7 +148,9 @@ Masters and workers do not mount Kubernetes API tokens. Only the owner needs in-
   remain. Created mounted configuration remains until owner Job TTL.
 - Workers are fixed `Never`-restart Pods. After submission, a Pod that is Unknown or terminating
   does not by itself cause a terminal result. The owner keeps observing the same native job.
-  A terminated or missing fixed worker can fail the deployment. There is no automatic replacement.
+  A terminated or missing fixed worker can fail the deployment. The provider does not create a
+  replacement. An operator must check the application status, cancel any remaining resources
+  if necessary and decide whether to start a new application from a retained checkpoint.
 - HA cleanup uses each worker Pod's configured termination grace period and waits for the owned
   compute objects to disappear from the Kubernetes API. API deletion cannot fence a writer on a
   partitioned node. After an unreachable node or an external force deletion, confirm the old writer
@@ -226,4 +228,7 @@ permission to manage RBAC or provision user PVCs; administrators retain those re
 Run `KubernetesApplicationHaIT` against the provider-only branch. Check active and standby master
 loss, same native job and worker UID, renewed checkpoint progress, exact LocalFile output, native
 cancellation, success/failure cleanup, API deletion retries and preservation of user resources.
-These are local disposable Kubernetes checks, not a physical-host HA or partition-safety claim.
+After failover, cancellation with a stale owner UID must return HTTP 409. Verify that the original
+Job has no deletion timestamp and checkpoints continue before cancelling with the current identity.
+This check covers Kubernetes ownership only. It cannot establish physical-host HA or prevent
+writes from a partitioned node.

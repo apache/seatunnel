@@ -27,6 +27,7 @@ import org.apache.seatunnel.resource.kubernetes.config.KubernetesOptions;
 import org.apache.seatunnel.resource.kubernetes.exception.KubernetesClientException;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.KubernetesClient;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.KubernetesClientFactory;
+import org.apache.seatunnel.resource.kubernetes.kubeclient.KubernetesHaClient;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -71,6 +72,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -86,6 +88,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -387,6 +390,8 @@ public class KubernetesApplicationHaIT extends AbstractKubernetesApplicationIT {
                                                         .equals(lost.getMetadata().getUid()))
                                 .findFirst()
                                 .get();
+                String lostMember = memberUid(before, lost);
+                String survivingMember = memberUid(before, survivor);
                 core.deleteNamespacedPod(
                         lost.getMetadata().getName(),
                         namespace,
@@ -437,6 +442,10 @@ public class KubernetesApplicationHaIT extends AbstractKubernetesApplicationIT {
                                 Math.max(Long.parseLong(before[1]), recoveredCheckpoint));
                 assertEquals(Long.toString(specification.getJobId()), after[6]);
                 assertFixedWorker(application, worker, nativeWorkerUid, after);
+                assertEquals(survivingMember, memberUid(after, survivor));
+                assertFalse(
+                        Arrays.asList(after[5].split(",")).contains(lostMember),
+                        "The departed master must not remain in the recovered cluster");
                 assertEquals(
                         serviceUid,
                         core.readNamespacedService(application.getClusterId(), namespace, null)
@@ -523,6 +532,7 @@ public class KubernetesApplicationHaIT extends AbstractKubernetesApplicationIT {
                                             .get();
                             assertTrue(survivingUids.contains(promoted.getMetadata().getUid()));
                         });
+                assertStaleCancellationRejected(application.getClusterId());
                 long baseline = Long.parseLong(probe(application, specification.getJobId())[1]);
                 awaitProgress(application, specification.getJobId(), baseline);
                 assertEquals(
@@ -546,6 +556,23 @@ public class KubernetesApplicationHaIT extends AbstractKubernetesApplicationIT {
             } finally {
                 cancelAndAwait(application);
             }
+        }
+    }
+
+    private static void assertStaleCancellationRejected(String id) throws Exception {
+        try (KubernetesClient client = KubernetesClientFactory.create(haOptions(), false)) {
+            KubernetesHaClient ha = KubernetesHaClient.require(client);
+            String ownerUid = batch.readNamespacedJob(id, namespace, null).getMetadata().getUid();
+            // Simulate a caller whose cached UID belongs to a previous Job with the same name.
+            String staleUid = UUID.randomUUID().toString();
+            KubernetesClientException conflict =
+                    assertThrows(
+                            KubernetesClientException.class,
+                            () -> ha.deleteApplication(id, staleUid));
+            assertEquals(409, conflict.getCode());
+            V1ObjectMeta current = batch.readNamespacedJob(id, namespace, null).getMetadata();
+            assertEquals(ownerUid, current.getUid());
+            assertNull(current.getDeletionTimestamp());
         }
     }
 
@@ -695,9 +722,10 @@ public class KubernetesApplicationHaIT extends AbstractKubernetesApplicationIT {
         return exec(worker, new String[] {"bash", "-c", command});
     }
 
-    private static String memberUid(String[] state, V1Pod worker) {
-        int index = Arrays.asList(state[4].split(",")).indexOf(worker.getStatus().getPodIP());
-        assertTrue(index >= 0, "Fixed worker must be a native cluster member");
+    private static String memberUid(String[] state, V1Pod pod) {
+        int index = Arrays.asList(state[4].split(",")).indexOf(pod.getStatus().getPodIP());
+        assertTrue(
+                index >= 0, () -> "Missing native member for Pod " + pod.getMetadata().getName());
         return state[5].split(",")[index];
     }
 
@@ -749,19 +777,17 @@ public class KubernetesApplicationHaIT extends AbstractKubernetesApplicationIT {
                 Awaitility.await()
                         .atMost(180, TimeUnit.SECONDS)
                         .pollInterval(1, TimeUnit.SECONDS)
-                        .untilAsserted(
+                        // A replacement observed during cleanup must fail even if it later
+                        // disappears.
+                        .until(
                                 () -> {
-                                    assertTrue(
-                                            workers(application).stream()
-                                                    .allMatch(
-                                                            pod ->
-                                                                    worker.getMetadata()
-                                                                            .getUid()
-                                                                            .equals(
-                                                                                    pod.getMetadata()
-                                                                                            .getUid())),
-                                            "The deployment must not replace a lost fixed worker");
-                                    assertEquals(ApplicationStatus.FAILED, application.getStatus());
+                                    for (V1Pod current : workers(application)) {
+                                        assertEquals(
+                                                worker.getMetadata().getUid(),
+                                                current.getMetadata().getUid(),
+                                                "The deployment must not replace a lost fixed worker");
+                                    }
+                                    return application.getStatus() == ApplicationStatus.FAILED;
                                 });
                 awaitHaClean(application);
                 assertUserResourcesPreserved();
