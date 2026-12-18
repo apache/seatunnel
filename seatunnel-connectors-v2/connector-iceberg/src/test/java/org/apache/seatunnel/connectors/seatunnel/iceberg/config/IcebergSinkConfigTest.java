@@ -19,6 +19,7 @@ package org.apache.seatunnel.connectors.seatunnel.iceberg.config;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.configuration.util.OptionValidationException;
+import org.apache.seatunnel.api.sink.SchemaSaveMode;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -44,6 +45,22 @@ public class IcebergSinkConfigTest {
         Assertions.assertEquals(
                 Arrays.asList("bucket(id, 16)", "truncate(col, 8)", "dt"),
                 config.getPartitionKeys());
+    }
+
+    @Test
+    void overwriteRejectsRecreatingTheTable() {
+        Map<String, Object> configs = new HashMap<>();
+        configs.put(IcebergCommonOptions.CATALOG_PROPS.key(), new HashMap<String, String>());
+        configs.put(IcebergSinkOptions.TABLE_OVERWRITE_MODE_ENABLED_PROP.key(), true);
+        configs.put(
+                IcebergSinkOptions.SCHEMA_SAVE_MODE.key(), SchemaSaveMode.RECREATE_SCHEMA.name());
+
+        IllegalArgumentException error =
+                Assertions.assertThrows(
+                        IllegalArgumentException.class,
+                        () -> new IcebergSinkConfig(ReadonlyConfig.fromMap(configs)));
+
+        Assertions.assertTrue(error.getMessage().contains("schema_save_mode = RECREATE_SCHEMA"));
     }
 
     @Test
