@@ -41,7 +41,7 @@ schema before starting the job.
 | username          | String  | No       | -           | Cassandra username. Configure it together with `password`. |
 | password          | String  | No       | -           | Cassandra password. Configure it together with `username`. |
 | datacenter        | String  | No       | datacenter1 | Local datacenter name used by the Cassandra Java driver. |
-| consistency_level | String  | No       | LOCAL_ONE   | Write consistency level, such as `LOCAL_ONE`, `ONE`, `QUORUM`, or `LOCAL_QUORUM`. |
+| consistency_level | String  | No       | LOCAL_ONE   | Accepted for compatibility and validated, but currently NOT applied to write statements by this sink; writes use the driver default consistency level. |
 | fields            | Array   | No       | -           | Target columns to write. If not set, all target table columns are used. |
 | batch_size        | int     | No       | 5000        | Maximum number of rows buffered before one flush. |
 | batch_type        | String  | No       | UNLOGGED    | Cassandra batch type. Supported driver values include `LOGGED`, `UNLOGGED`, and `COUNTER`. |
@@ -77,7 +77,8 @@ The `Cassandra` datacenter, default is `datacenter1`.
 
 ### consistency_level [String]
 
-The `Cassandra` write consistency level, default is `LOCAL_ONE`.
+This option is parsed and validated (default `LOCAL_ONE`), but the current sink writer does not
+apply it to write statements; writes use the driver default consistency level.
 
 ### fields [array]
 
@@ -85,14 +86,20 @@ The data fields that need to be written to `Cassandra`. If this option is not co
 connector reads the target table schema and writes all columns from that table.
 
 When this option is configured, the field names must exist in the target Cassandra table and must
-also exist in the upstream SeaTunnel row.
+also exist in the upstream SeaTunnel row. The connector resolves every configured field once, when
+the writer is initialized, so a field that is missing from the upstream row type fails the job at
+startup, before the first row is read. The prepared statement binds its markers in the configured
+field order, which stays authoritative even when the upstream row declares the fields in a
+different order.
 
 Use this option when the upstream row has extra fields that should not be written to Cassandra.
 
-### batch_size [number]
+### batch_size [int]
 
 The number of rows written through [Cassandra-Java-Driver](https://github.com/datastax/java-driver) each time,
-default is `5000`.
+default is `5000`. With `async_write = false`, the sink sends the buffered rows as one batch once
+this many rows have arrived. With `async_write = true`, it waits for the asynchronous writes in
+flight once this many rows have been sent, so no more than this many writes are in flight.
 
 ### batch_type [String]
 
@@ -100,7 +107,9 @@ The `Cassandra` batch processing mode, default is `UNLOGGED`.
 
 ### async_write [boolean]
 
-Whether `cassandra` writes in asynchronous mode, default is `true`.
+Whether `cassandra` writes in asynchronous mode, default is `true`. In both modes, a row that
+Cassandra rejects fails the job, and every row received before a checkpoint is written before the
+checkpoint completes.
 
 ### common-options
 
@@ -110,11 +119,22 @@ Sink plugin common parameters. For details, see [Sink Common Options](../common-
 
 - The target keyspace and table must already exist before the job starts.
 - `fields` is useful when the upstream row has extra columns. It is not a schema creation option.
-- `async_write = true` improves throughput, while `batch_size` controls how many rows are grouped
-  before a flush.
-- The sink uses the Cassandra Java driver. Authentication and consistency options match the
-  driver's terminology; configure `consistency_level` together with the cluster's replication
-  strategy when stronger guarantees are required.
+- `async_write = true` (default) sends each row as an individual async statement, and the sink waits for the writes in flight once `batch_size` rows have been sent. With `async_write = false`, rows are grouped into one `batch_type` batch of at most `batch_size` statements per flush.
+  At each checkpoint the sink writes the buffered rows and waits for the writes in flight, so the
+  sink gives at-least-once delivery: a restored job may write some rows again.
+- The sink drops the rows it still holds, without sending them, only when the engine aborts the
+  writer: Spark does so after a failed write or checkpoint preparation, and Zeta after a failed
+  checkpoint preparation. In other cases a failed task closes the sink normally, and closing writes
+  the buffered rows first, so rows received before the failure can reach the table. Either way the
+  engine writes the rows after the last checkpoint again when it retries the task or restores the
+  job, as the at-least-once note above says.
+- When it starts, the sink reads the primary key of the target table from the driver schema
+  metadata, and reads the schema from the server once more if the table is missing there. A NULL
+  key then fails the job with the table and column before anything is sent. If the primary key
+  still cannot be read, the job fails with error `CASSANDRA-06`.
+- The sink uses the Cassandra Java driver. Authentication options match the driver's terminology.
+  Note that `consistency_level` is currently accepted but not applied to write statements; to
+  change the write consistency level, adjust the driver default in your cluster/client setup.
 - `batch_type = "UNLOGGED"` is the typical default. Use `LOGGED` for atomic batches when
   correctness outweighs throughput, or `COUNTER` for counter tables.
 
@@ -200,7 +220,6 @@ sink {
     keyspace = "test"
     table = "orders"
     fields = ["id", "order_id", "customer", "amount", "is_deleted"]
-    consistency_level = "LOCAL_QUORUM"
     batch_size = 2000
     batch_type = "UNLOGGED"
     async_write = true

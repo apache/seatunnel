@@ -19,21 +19,28 @@ UPDATE messages must contain a complete row image; partial updates containing on
 
 |              Option              | Default | Required |                                                                                                 Description                                                                                                  |
 |----------------------------------|---------|----------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| format                           | (none)  | yes      | Specify what format to use, here should be 'maxwell_json'.                                                                                                                                                   |
-| maxwell_json.ignore-parse-errors | false   | no       | Skip fields and rows with parse errors instead of failing. Fields are set to null in case of errors.                                                                                                         |
-| maxwell_json.database.include    | (none)  | no       | An optional regular expression to only read the specific databases changelog rows by regular matching the "database" meta field in the MaxWell record. The pattern string is compatible with Java's Pattern. |
-| maxwell_json.table.include       | (none)  | no       | An optional regular expression to only read the specific tables changelog rows by regular matching the "table" meta field in the MaxWell record. The pattern string is compatible with Java's Pattern.       |
+| format                           | json    | yes      | Specify what format to use, here should be 'maxwell_json'.                                                                                                                                                   |
+
+> **Note:** The prefixed keys `maxwell_json.ignore-parse-errors`, `maxwell_json.database.include`, and `maxwell_json.table.include` are not valid configuration keys and have no effect. Whether unparseable records are skipped is decided by each connector (for example, the Kafka source always skips them for Maxwell JSON), and the `database.include`/`table.include` filters of the format module are currently not wired to any connector.
+
+:::warning
+
+In the current SeaTunnel implementation, the options above (except `format`) are not read from the job
+configuration. Only the Kafka source supports `maxwell_json`, and it always skips rows with parse
+errors. The `maxwell_json.database.include` / `maxwell_json.table.include` filtering is not applied.
+
+:::
 
 # How To Use MaxWell format
 
 ## Kafka Uses Example
 
-MaxWell provides a unified format for changelog, here is a simple example for an update operation captured from a MySQL products table:
+MaxWell provides a unified format for changelog, here is a simple example for an insert operation captured from a MySQL products table:
 
 ```bash
 {
     "database":"test",
-    "table":"product",
+    "table":"products",
     "type":"insert",
     "ts":1596684904,
     "xid":7201,
@@ -53,7 +60,7 @@ MaxWell provides a unified format for changelog, here is a simple example for an
 Note: please refer to MaxWell documentation about the meaning of each fields.
 
 The MySQL products table has 4 columns (id, name, description and weight).
-The above JSON message is an update change event on the products table where the weight value of the row with id = 111 is changed from 5.18 to 5.15.
+The above JSON message is the insert change event on the products table that inserts the row with id = 111 and weight = 5.18.
 Assuming the messages have been synchronized to Kafka topic products_binlog, then we can use the following Seatunnel to consume this topic and interpret the change events.
 
 ```bash
