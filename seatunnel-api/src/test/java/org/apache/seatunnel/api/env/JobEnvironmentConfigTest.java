@@ -83,6 +83,40 @@ class JobEnvironmentConfigTest {
     }
 
     @Test
+    void invalidEffectiveWindowIsRejectedBeforePlanning() {
+        for (Map<String, Object> sdk : windowStart("06:00")) {
+            for (Map<String, Object> file : windowStart("23:00")) {
+                Map<String, Object> options = new HashMap<>();
+                options.put("job.mode", "STREAMING");
+                options.put("sink.flush.window.end", "06:00");
+                options.put("sink.flush.window.timezone", "UTC");
+                OptionValidationException error =
+                        Assertions.assertThrows(
+                                OptionValidationException.class,
+                                () -> JobEnvironmentConfig.mergeAndValidate(sdk, options));
+                Assertions.assertTrue(
+                        error.getMessage().contains("start and end must be different"));
+
+                options.putAll(file);
+                Map<String, Object> merged = JobEnvironmentConfig.mergeAndValidate(sdk, options);
+                JobEnvironmentConfig.validateSubmission(merged);
+                Assertions.assertEquals(
+                        Map.of("start", "23:00", "end", "06:00", "timezone", "UTC"),
+                        TimerFlushOptions.fromJobEnv(merged)
+                                .get(EnvCommonOptions.SINK_FLUSH_WINDOW));
+            }
+        }
+    }
+
+    private static Iterable<Map<String, Object>> windowStart(String value) {
+        return Arrays.asList(
+                Map.of("sink.flush.window.start", value),
+                Map.of("sink.flush.window", Map.of("start", value)),
+                Map.of("sink.flush", Map.of("window", Map.of("start", value))),
+                Map.of("sink", Map.of("flush", Map.of("window", Map.of("start", value)))));
+    }
+
+    @Test
     void missingWindowRemainsAbsentAndDoesNotChangeOtherOptions() {
         Map<String, Object> file = Map.of("job.mode", "BATCH", "parallelism", 2);
         Assertions.assertEquals(

@@ -120,7 +120,7 @@ public final class ConfigValidationUtils {
         ClassLoader validationClassLoader = prepareClassLoader(config, parentClassLoader);
         Thread.currentThread().setContextClassLoader(validationClassLoader);
         try {
-            validateEnvironmentConfig(config);
+            validateEnvironmentConfig(config, false);
             JobContext jobContext = new JobContext();
             jobContext.setJobMode(RuntimeEnvironment.getJobMode(config));
             jobContext.setEnableCheckpoint(RuntimeEnvironment.getEnableCheckpoint(config));
@@ -202,7 +202,8 @@ public final class ConfigValidationUtils {
         }
     }
 
-    private static void validateEnvironmentConfig(Config config) {
+    /** Validate the job environment, optionally rejecting unknown keys for static CLI checks. */
+    public static void validateEnvironmentConfig(Config config, boolean rejectUnknownKeys) {
         if (!config.hasPath(Constants.ENV)) {
             return;
         }
@@ -210,9 +211,13 @@ public final class ConfigValidationUtils {
                 JobEnvironmentConfig.validationView(
                         ReadonlyConfig.fromConfig(config.getConfig(Constants.ENV)));
         OptionRule optionRule = new EnvOptionRule().optionRule();
-        validateOptionTypes(envConfig, optionRule);
         org.apache.seatunnel.api.configuration.util.ConfigValidator.of(envConfig)
                 .validate(optionRule);
+        validateOptionTypes(envConfig, optionRule);
+        if (rejectUnknownKeys) {
+            org.apache.seatunnel.api.configuration.util.ConfigValidator.validateUnknownKeys(
+                    envConfig, optionRule, Constants.ENV);
+        }
     }
 
     private static void validateOptionTypes(ReadonlyConfig config, OptionRule rule) {

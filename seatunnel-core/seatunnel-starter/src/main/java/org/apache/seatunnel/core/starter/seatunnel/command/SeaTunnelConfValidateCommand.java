@@ -25,8 +25,6 @@ import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.configuration.util.ConfigValidator;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
 import org.apache.seatunnel.api.configuration.util.RequiredOption;
-import org.apache.seatunnel.api.options.EnvOptionRule;
-import org.apache.seatunnel.api.options.JobEnvironmentConfig;
 import org.apache.seatunnel.api.table.factory.Factory;
 import org.apache.seatunnel.api.table.factory.FactoryUtil;
 import org.apache.seatunnel.api.table.factory.TableSinkFactory;
@@ -40,6 +38,7 @@ import org.apache.seatunnel.core.starter.enums.OutputFormat;
 import org.apache.seatunnel.core.starter.exception.ConfigCheckException;
 import org.apache.seatunnel.core.starter.seatunnel.args.ClientCommandArgs;
 import org.apache.seatunnel.core.starter.utils.ConfigBuilder;
+import org.apache.seatunnel.core.starter.utils.ConfigValidationUtils;
 import org.apache.seatunnel.core.starter.utils.FileUtils;
 import org.apache.seatunnel.core.starter.validation.ConfigValidationError;
 import org.apache.seatunnel.core.starter.validation.ConfigValidationResult;
@@ -126,15 +125,7 @@ public class SeaTunnelConfValidateCommand implements Command<ClientCommandArgs> 
         try {
             Config config = ConfigBuilder.of(configPath, clientCommandArgs.getVariables());
 
-            if (config.hasPath("env")) {
-                ReadonlyConfig envConfig =
-                        JobEnvironmentConfig.validationView(
-                                ReadonlyConfig.fromConfig(config.getConfig("env")));
-                OptionRule envRule = new EnvOptionRule().optionRule();
-                ConfigValidator.of(envConfig).validate(envRule);
-                validateOptionTypes(envConfig, envRule);
-                ConfigValidator.validateUnknownKeys(envConfig, envRule, "env");
-            }
+            ConfigValidationUtils.validateEnvironmentConfig(config, true);
 
             List<? extends Config> sourceConfigs =
                     config.hasPath("source")

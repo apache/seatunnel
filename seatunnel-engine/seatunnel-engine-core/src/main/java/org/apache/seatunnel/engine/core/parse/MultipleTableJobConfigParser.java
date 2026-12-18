@@ -129,6 +129,7 @@ public class MultipleTableJobConfigParser {
     private final Config seaTunnelJobConfig;
 
     private final ReadonlyConfig envOptions;
+    private final Map<String, Object> mergedEnvOptions;
 
     private final boolean isStartWithSavePoint;
     private final List<JobPipelineCheckpointData> pipelineCheckpoints;
@@ -206,10 +207,9 @@ public class MultipleTableJobConfigParser {
         this.commonPluginJars = commonPluginJars;
         this.isStartWithSavePoint = isStartWithSavePoint;
         this.envOptions = ReadonlyConfig.fromConfig(seaTunnelJobConfig.getConfig("env"));
-        // Validate the effective environment before client-side save modes run.
-        jobConfig.setEnvOptions(
+        this.mergedEnvOptions =
                 JobEnvironmentConfig.mergeAndValidate(
-                        jobConfig.getEnvOptions(), envOptions.getSourceMap()));
+                        jobConfig.getEnvOptions(), envOptions.getSourceMap());
         this.seaTunnelJobConfig = handleDataSource(seaTunnelJobConfig, metaDataConfig);
         this.pipelineCheckpoints = pipelineCheckpoints;
         this.metaDataConfig = metaDataConfig;
@@ -368,6 +368,7 @@ public class MultipleTableJobConfigParser {
                 || jobConfig.getName().equals(EnvCommonOptions.JOB_NAME.defaultValue())) {
             jobConfig.setName(envOptions.get(EnvCommonOptions.JOB_NAME));
         }
+        jobConfig.setEnvOptions(mergedEnvOptions);
         DryRunSampleConfig.applyTrustedConfiguration(jobConfig);
         if (DryRunSampleConfig.isEnabled(jobConfig.getEnvOptions())) {
             jobConfig.getJobContext().setEnableCheckpoint(false);
