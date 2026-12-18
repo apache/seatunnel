@@ -321,9 +321,10 @@ public final class SeatunnelApplicationConfig {
      *
      * <p>Application cleanup cancels an unfinished native job, including after worker failure, so
      * cancellation retains checkpoints by default. An explicit job-level retention option still
-     * overrides this default. Existing timing, retention limits, and plugin options are copied so
-     * distribution defaults are not mutated. The complete native storage backend is preserved
-     * without interpreting plugin options, including credentials and endpoint settings.
+     * overrides this default. Existing timing, monitor history size, retention limits, and plugin
+     * options are copied so distribution defaults are not mutated. The complete native storage
+     * backend is preserved without interpreting plugin options, including credentials and endpoint
+     * settings.
      *
      * <p>Call before master startup with exclusive access to the configuration. The replacement
      * checkpoint configuration and its plugin map are owned by the caller; prior configuration
@@ -338,6 +339,7 @@ public final class SeatunnelApplicationConfig {
         checkpoint.setCheckpointInterval(previous.getCheckpointInterval());
         checkpoint.setCheckpointTimeout(previous.getCheckpointTimeout());
         checkpoint.setCheckpointMinPause(previous.getCheckpointMinPause());
+        checkpoint.setMonitorHistorySize(previous.getMonitorHistorySize());
         checkpoint.setSchemaChangeCheckpointTimeout(previous.getSchemaChangeCheckpointTimeout());
         checkpoint.setRetainAfterJobCancelled(true);
         checkpoint.setCheckpointEnable(previous.isCheckpointEnable());
