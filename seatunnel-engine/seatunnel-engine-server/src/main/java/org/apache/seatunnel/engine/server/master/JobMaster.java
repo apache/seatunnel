@@ -75,10 +75,13 @@ import org.apache.seatunnel.engine.server.dag.physical.ResourceUtils;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
+import org.apache.seatunnel.engine.server.execution.TaskGroup;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
+import org.apache.seatunnel.engine.server.observability.cdc.CdcProgressReportSource;
+import org.apache.seatunnel.engine.server.observability.cdc.CdcProgressService;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.task.operation.CleanTaskGroupContextOperation;
@@ -153,6 +156,10 @@ public class JobMaster {
 
     private SeaTunnelServer seaTunnelServer;
 
+    private final CdcProgressService.Generation cdcProgressGeneration;
+    private final CdcProgressService.Owner cdcProgressOwner;
+    private boolean cdcProgressClosed;
+
     /**
      * we need store slot used by task in Hazelcast IMap and release or reuse it when a new master
      * node active.
@@ -219,6 +226,38 @@ public class JobMaster {
             @NonNull IMap<Long, JobInfo> runningJobInfoIMap,
             EngineConfig engineConfig,
             SeaTunnelServer seaTunnelServer) {
+        this(
+                jobId,
+                jobImmutableInformationData,
+                nodeEngine,
+                executorService,
+                resourceManager,
+                jobHistoryService,
+                runningJobStateIMap,
+                runningJobStateTimestampsIMap,
+                ownedSlotProfilesIMap,
+                runningJobInfoIMap,
+                engineConfig,
+                seaTunnelServer,
+                seaTunnelServer.getCdcProgressService().getGeneration(),
+                seaTunnelServer.getCdcProgressService().newOwner());
+    }
+
+    public JobMaster(
+            @NonNull Long jobId,
+            @NonNull Data jobImmutableInformationData,
+            @NonNull NodeEngine nodeEngine,
+            @NonNull ExecutorService executorService,
+            @NonNull ResourceManager resourceManager,
+            @NonNull JobHistoryService jobHistoryService,
+            @NonNull IMap runningJobStateIMap,
+            @NonNull IMap runningJobStateTimestampsIMap,
+            @NonNull IMap ownedSlotProfilesIMap,
+            @NonNull IMap<Long, JobInfo> runningJobInfoIMap,
+            EngineConfig engineConfig,
+            SeaTunnelServer seaTunnelServer,
+            CdcProgressService.Generation cdcProgressGeneration,
+            CdcProgressService.Owner cdcProgressOwner) {
         this.jobId = jobId;
         this.jobImmutableInformationData = jobImmutableInformationData;
         this.nodeEngine = nodeEngine;
@@ -235,10 +274,21 @@ public class JobMaster {
         this.runningJobInfoIMap = runningJobInfoIMap;
         this.engineConfig = engineConfig;
         this.seaTunnelServer = seaTunnelServer;
+        this.cdcProgressGeneration = cdcProgressGeneration;
+        this.cdcProgressOwner = cdcProgressOwner;
         this.releasedSlotWhenTaskGroupFinished = new ConcurrentHashMap<>();
     }
 
     public synchronized void init(long initializationTimestamp, boolean restart) throws Exception {
+        try {
+            initInternal(initializationTimestamp, restart);
+        } catch (Exception | Error failure) {
+            closeCdcProgressContexts();
+            throw failure;
+        }
+    }
+
+    private void initInternal(long initializationTimestamp, boolean restart) throws Exception {
         this.initializationTimestamp = initializationTimestamp;
         this.masterFailoverRestore = restart;
         jobImmutableInformation =
@@ -1287,6 +1337,9 @@ public class JobMaster {
 
     public void removeMetricsContext(
             PipelineLocation pipelineLocation, PipelineStatus pipelineStatus) {
+        if (pipelineStatus.isEndState()) {
+            closeCdcProgressContext(pipelineLocation);
+        }
         if (pipelineStatus.equals(PipelineStatus.FAILED)
                 || (pipelineStatus.equals(PipelineStatus.FINISHED)
                         && !checkpointManager.isPipelineSavePointEnd(pipelineLocation))
@@ -1329,6 +1382,58 @@ public class JobMaster {
         } catch (Exception e) {
             LOGGER.severe(
                     String.format("failed to remove metrics for pipeline %s", pipelineLocation), e);
+        }
+    }
+
+    /** Registers only reports from tasks in the job master's own physical plan. */
+    public void bindCdcProgressTasks(TaskGroup group, Address worker, long executionId) {
+        group.getTasks()
+                .forEach(
+                        task -> {
+                            if (task instanceof CdcProgressReportSource
+                                    && ((CdcProgressReportSource<?>) task).supportsCdcProgress()) {
+                                CdcProgressReportSource<?> source =
+                                        (CdcProgressReportSource<?>) task;
+                                seaTunnelServer
+                                        .getCdcProgressService()
+                                        .bindTask(
+                                                cdcProgressGeneration,
+                                                cdcProgressOwner,
+                                                source.getTaskLocation(),
+                                                source.getCdcProgressOwner(),
+                                                source.getCdcProgressSourceVertexId(),
+                                                worker,
+                                                executionId);
+                            }
+                        });
+    }
+
+    /** Opens the pipeline observation scope before deployment or adoption of running tasks. */
+    public void registerCdcProgressContext(PipelineLocation pipelineLocation) {
+        synchronized (cdcProgressOwner) {
+            if (!cdcProgressClosed) {
+                seaTunnelServer
+                        .getCdcProgressService()
+                        .registerPipeline(
+                                cdcProgressGeneration, pipelineLocation, cdcProgressOwner);
+            }
+        }
+    }
+
+    /** Retires this pipeline's reports and deployment bindings together. */
+    public void closeCdcProgressContext(PipelineLocation pipelineLocation) {
+        seaTunnelServer
+                .getCdcProgressService()
+                .removePipeline(cdcProgressGeneration, pipelineLocation, cdcProgressOwner);
+    }
+
+    /** Closes this owner's scopes without removing a replacement job master's observations. */
+    public void closeCdcProgressContexts() {
+        synchronized (cdcProgressOwner) {
+            cdcProgressClosed = true;
+            seaTunnelServer
+                    .getCdcProgressService()
+                    .removePipelines(cdcProgressGeneration, cdcProgressOwner);
         }
     }
 
