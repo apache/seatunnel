@@ -116,7 +116,8 @@ public class IncrementalSourceRecordEmitter<T>
                     processElement(next, collector, splitState);
                     markEnterPureIncrementPhase(next, splitState);
                 } finally {
-                    // The cache belongs to this emission, including when downstream throws.
+                    // An idle reader must not retain the last Debezium event and its row images,
+                    // even when downstream processing throws.
                     resolvedPositionRecord = null;
                     resolvedPosition = null;
                 }

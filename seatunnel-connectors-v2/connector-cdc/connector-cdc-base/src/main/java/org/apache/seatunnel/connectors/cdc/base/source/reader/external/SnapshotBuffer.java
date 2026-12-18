@@ -20,6 +20,8 @@ package org.apache.seatunnel.connectors.cdc.base.source.reader.external;
 import org.apache.kafka.connect.data.Struct;
 import org.apache.kafka.connect.source.SourceRecord;
 
+import lombok.extern.slf4j.Slf4j;
+
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Path;
@@ -30,6 +32,7 @@ import java.util.Map;
 import java.util.Set;
 
 /** Ordered reconciliation state with a bounded small-split fast path and ephemeral spill files. */
+@Slf4j
 final class SnapshotBuffer extends AbstractMap<Struct, SourceRecord> implements AutoCloseable {
     private static final int MEMORY_RECORD_LIMIT = 1024;
     private static final long MEMORY_ENCODED_BYTE_LIMIT = 8L * 1024 * 1024;
@@ -88,6 +91,8 @@ final class SnapshotBuffer extends AbstractMap<Struct, SourceRecord> implements 
                         throw failure;
                     }
                     spilled = candidate;
+                    log.debug(
+                            "Spilled CDC snapshot buffer to disk after {} records", memory.size());
                     memory.clear();
                     sizeCodec = null;
                 } else {

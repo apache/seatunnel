@@ -59,7 +59,7 @@ import ChangeLog from '../changelog/connector-file-sftp.md';
 | filename_time_format                  | string  | 否    | "yyyy.MM.dd"                               | 仅在custom_filename为true时使用                                 |
 | file_format_type                      | string  | 否    | "csv"                                      |                                                           |
 | filename_extension                    | string  | 否    | -                                          | 使用自定义的文件扩展名覆盖默认的文件扩展名。例如：`.xml`、`.json`、`dat`、`.customtype` |
-| field_delimiter                       | string  | 否    | '\001' for text and ',' for csv            | 仅当file_format_type为text时使用                                |
+| field_delimiter                       | string  | 否    | '\001' for text and ',' for csv            | 仅当 file_format_type 为 text 和 csv 时使用                      |
 | row_delimiter                         | string  | 否    | "\n"                                       | 仅当file_format_type为 `text`、`csv`、`json` 时使用               |
 | have_partition                        | boolean | 否    | false                                      | 是否需要处理分区。                                                 |
 | partition_by                          | array   | 否    | -                                          | 只有在have_partition为true时才使用                                |
@@ -154,7 +154,7 @@ import ChangeLog from '../changelog/connector-file-sftp.md';
 
 ### field_delimiter [string]
 
-数据行中列之间的分隔符。仅在`text`文件格式中需要。
+数据行中列之间的分隔符。仅在 `text`、`csv` 文件格式中需要。
 
 ### row_delimiter [string]
 

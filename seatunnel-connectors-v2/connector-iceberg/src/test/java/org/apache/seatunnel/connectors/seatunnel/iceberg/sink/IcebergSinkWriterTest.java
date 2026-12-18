@@ -20,6 +20,8 @@ package org.apache.seatunnel.connectors.seatunnel.iceberg.sink;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.RowKind;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.IcebergTableLoader;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.config.IcebergSinkConfig;
@@ -29,6 +31,8 @@ import org.apache.seatunnel.connectors.seatunnel.iceberg.sink.writer.RecordWrite
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -40,10 +44,12 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class IcebergSinkWriterTest {
@@ -105,6 +111,25 @@ class IcebergSinkWriterTest {
 
         Optional<IcebergCommitInfo> info = writer.prepareCommit(42L);
         assertEquals(42L, info.get().getCheckpointId());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = RowKind.class, names = "INSERT", mode = EnumSource.Mode.EXCLUDE)
+    void overwriteRejectsNonInsertRowsBeforeWriting(RowKind kind) {
+        when(config.isOverwriteModeEnabled()).thenReturn(true);
+        IcebergSinkWriter writer =
+                new IcebergSinkWriter(tableLoader, config, minimalSchema(), null);
+        RecordWriter recordWriter = mock(RecordWriter.class);
+        ReflectionUtils.setField(writer, IcebergSinkWriter.class, "writer", recordWriter);
+        SeaTunnelRow row = new SeaTunnelRow(new Object[] {1});
+        row.setRowKind(kind);
+
+        IllegalArgumentException error =
+                assertThrows(IllegalArgumentException.class, () -> writer.write(row));
+
+        assertTrue(error.getMessage().contains("only supports INSERT rows"));
+        assertTrue(error.getMessage().contains(kind.name()));
+        verifyNoInteractions(recordWriter);
     }
 
     @Test
