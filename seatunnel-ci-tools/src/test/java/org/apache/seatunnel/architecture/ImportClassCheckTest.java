@@ -27,6 +27,10 @@ import com.github.javaparser.JavaParser;
 import com.github.javaparser.ParseResult;
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.ImportDeclaration;
+import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.expr.FieldAccessExpr;
+import com.github.javaparser.ast.expr.NameExpr;
+import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.BufferedReader;
@@ -37,6 +41,7 @@ import java.nio.file.FileVisitOption;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -62,11 +67,16 @@ public class ImportClassCheckTest {
     private static final String PROTOBUF_GENERATED_MARKER = "@@protoc_insertion_point";
     private static final int GENERATED_SOURCE_SCAN_LINE_LIMIT = 200;
     private static final JavaParser JAVA_PARSER = new JavaParser();
+    private static final Path REPOSITORY_ROOT = Paths.get("..");
+    private static final Path API_MODULE = REPOSITORY_ROOT.resolve("seatunnel-api");
+    private static final String CONFIG_UTIL_PACKAGE = "org.apache.seatunnel.api.configuration.util";
+    private static final String EXPRESSION = CONFIG_UTIL_PACKAGE + ".Expression";
+    private static final List<String> expressionReferences = new ArrayList<>();
 
     /** Indexes Java imports and their source locations once for all import rules. */
     @BeforeAll
     public static void beforeAll() {
-        try (Stream<Path> paths = Files.walk(Paths.get(".."), FileVisitOption.FOLLOW_LINKS)) {
+        try (Stream<Path> paths = Files.walk(REPOSITORY_ROOT, FileVisitOption.FOLLOW_LINKS)) {
             paths.filter(ImportClassCheckTest::shouldScanJavaFile)
                     .forEach(
                             path -> {
@@ -75,11 +85,7 @@ public class ImportClassCheckTest {
                                             JAVA_PARSER.parse(inputStream);
                                     Optional<CompilationUnit> result = parseResult.getResult();
                                     if (result.isPresent()) {
-                                        importsMap.put(
-                                                path.toString(),
-                                                result.get().getImports().stream()
-                                                        .map(ImportClassCheckTest::toImportMetadata)
-                                                        .collect(Collectors.toList()));
+                                        indexImports(path, result.get());
                                     } else {
                                         log.error("Failed to parse Java file: " + path);
                                     }
@@ -92,6 +98,73 @@ public class ImportClassCheckTest {
         } catch (IOException e) {
             throw new RuntimeException("Failed to walk through directory", e);
         }
+    }
+
+    /** Reuses the parsed source so the rule also covers tests and modules not compiled in CI. */
+    private static void indexImports(Path path, CompilationUnit unit) {
+        importsMap.put(
+                path.toString(),
+                unit.getImports().stream()
+                        .map(ImportClassCheckTest::toImportMetadata)
+                        .collect(Collectors.toList()));
+        if (path.startsWith(API_MODULE)) {
+            return;
+        }
+        Optional<Node> reference = findExpressionReference(unit);
+        if (reference.isPresent()) {
+            int line = reference.get().getBegin().map(position -> position.line).orElse(-1);
+            expressionReferences.add(path + ":" + line);
+        }
+    }
+
+    /** Finds the first import or direct reference to the legacy configuration type in a file. */
+    private static Optional<Node> findExpressionReference(CompilationUnit unit) {
+        boolean inScope =
+                unit.getPackageDeclaration()
+                        .map(pkg -> CONFIG_UTIL_PACKAGE.equals(pkg.getNameAsString()))
+                        .orElse(false);
+        boolean importsOtherExpression = false;
+        for (ImportDeclaration declaration : unit.getImports()) {
+            String name = declaration.getNameAsString();
+            if (name.equals(EXPRESSION) || name.startsWith(EXPRESSION + ".")) {
+                return Optional.of(declaration);
+            }
+            if (declaration.isAsterisk() && name.equals(CONFIG_UTIL_PACKAGE)) {
+                inScope = true;
+            } else if (!declaration.isAsterisk() && name.endsWith(".Expression")) {
+                importsOtherExpression = true;
+            }
+        }
+        boolean matchSimpleName = inScope && !importsOtherExpression;
+        return unit.findFirst(Node.class, node -> isExpressionReference(node, matchSimpleName));
+    }
+
+    /** Matches type declarations and static calls even when the class name is fully qualified. */
+    private static boolean isExpressionReference(Node node, boolean matchSimpleName) {
+        if (node instanceof ClassOrInterfaceType) {
+            ClassOrInterfaceType type = (ClassOrInterfaceType) node;
+            return type.getNameAsString().equals("Expression")
+                    && (type.getScope().isPresent()
+                            ? EXPRESSION.equals(type.getNameWithScope())
+                            : matchSimpleName);
+        }
+        if (node instanceof FieldAccessExpr) {
+            FieldAccessExpr access = (FieldAccessExpr) node;
+            return access.getNameAsString().equals("Expression")
+                    && CONFIG_UTIL_PACKAGE.equals(access.getScope().toString());
+        }
+        return matchSimpleName
+                && node instanceof NameExpr
+                && ((NameExpr) node).getNameAsString().equals("Expression");
+    }
+
+    /** Keeps the deprecated compatibility wrapper inside seatunnel-api. */
+    @Test
+    public void expressionIsOnlyUsedInApiModule() {
+        String message = "Use Condition instead of " + EXPRESSION + " outside seatunnel-api.\n";
+        Assertions.assertTrue(
+                expressionReferences.isEmpty(),
+                () -> message + String.join("\n", expressionReferences));
     }
 
     /** Rejects unshaded Commons Lang 2 imports while leaving Lang 3 to its own rule. */
@@ -340,6 +413,7 @@ public class ImportClassCheckTest {
     @AfterAll
     public static void cleanup() {
         importsMap.clear();
+        expressionReferences.clear();
     }
 
     private static final class ImportMetadata {
