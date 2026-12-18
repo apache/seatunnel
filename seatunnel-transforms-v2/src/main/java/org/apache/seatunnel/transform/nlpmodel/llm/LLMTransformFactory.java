@@ -29,7 +29,9 @@ import org.apache.seatunnel.transform.common.TransformCommonOptions;
 import org.apache.seatunnel.transform.nlpmodel.ModelProvider;
 
 import com.google.auto.service.AutoService;
+import lombok.extern.slf4j.Slf4j;
 
+@Slf4j
 @AutoService(Factory.class)
 public class LLMTransformFactory implements TableTransformFactory {
     @Override
@@ -80,6 +82,12 @@ public class LLMTransformFactory implements TableTransformFactory {
                     || options.get(TransformCommonOptions.MULTI_TABLES).stream()
                             .map(ReadonlyConfig::fromMap)
                             .anyMatch(LLMTransformFactory::enablesBatching)) {
+                log.info(
+                        "Using batched LLM requests for {} input tables (process_batch_size={})",
+                        context.getCatalogTables().size(),
+                        options.get(TransformCommonOptions.MULTI_TABLES).isEmpty()
+                                ? options.get(LLMTransformConfig.PROCESS_BATCH_SIZE)
+                                : "per table");
                 return new LLMBatchMultiCatalogTransform(context.getCatalogTables(), options);
             }
             return new LLMMultiCatalogTransform(context.getCatalogTables(), options);

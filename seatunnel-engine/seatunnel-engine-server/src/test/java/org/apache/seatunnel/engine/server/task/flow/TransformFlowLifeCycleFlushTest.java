@@ -153,18 +153,23 @@ class TransformFlowLifeCycleFlushTest {
         transform.received(new Record<>(row(1)));
         tick.getValue().run();
         CheckpointBarrier barrier = new CheckpointBarrier(7L, 0L, CheckpointType.CHECKPOINT_TYPE);
+        IllegalStateException barrierFailure =
+                Assertions.assertThrows(
+                        IllegalStateException.class, () -> source.triggerBarrier(barrier));
+        IllegalStateException readerFailure =
+                Assertions.assertThrows(IllegalStateException.class, source::collect);
         Assertions.assertAll(
                 () ->
-                        Assertions.assertSame(
-                                flushFailure,
-                                Assertions.assertThrows(
-                                        IllegalStateException.class,
-                                        () -> source.triggerBarrier(barrier))),
+                        Assertions.assertTrue(
+                                barrierFailure
+                                        .getMessage()
+                                        .contains(
+                                                "Timer flush failed for source task " + location)),
                 () ->
-                        Assertions.assertSame(
-                                flushFailure,
-                                Assertions.assertThrows(
-                                        IllegalStateException.class, source::collect)),
+                        Assertions.assertEquals(
+                                barrierFailure.getMessage(), readerFailure.getMessage()),
+                () -> Assertions.assertSame(flushFailure, barrierFailure.getCause()),
+                () -> Assertions.assertSame(flushFailure, readerFailure.getCause()),
                 () -> Mockito.verify(task, Mockito.never()).ack(barrier),
                 () -> Assertions.assertTrue(outputs.isEmpty()));
     }

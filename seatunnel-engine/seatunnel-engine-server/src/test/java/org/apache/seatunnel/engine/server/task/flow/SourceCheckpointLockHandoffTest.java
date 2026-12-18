@@ -276,9 +276,9 @@ public class SourceCheckpointLockHandoffTest {
                 reader.join(JOIN_TIMEOUT_MS);
                 Assertions.assertFalse(reader.isAlive(), failurePoint + " left the reader parked");
                 if ("flush-forward".equals(failurePoint)) {
-                    Assertions.assertInstanceOf(IOException.class, failure.get());
+                    Assertions.assertInstanceOf(IOException.class, failure.get().getCause());
                     Assertions.assertEquals(
-                            "control forwarding failure", failure.get().getMessage());
+                            "control forwarding failure", failure.get().getCause().getMessage());
                     Assertions.assertTrue(fixture.records.isEmpty());
                 } else {
                     Assertions.assertNull(failure.get());

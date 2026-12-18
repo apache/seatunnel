@@ -35,6 +35,8 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.transform.SeaTunnelFlatMapTransform;
 import org.apache.seatunnel.api.transform.SeaTunnelMapTransform;
 import org.apache.seatunnel.api.transform.SeaTunnelTransform;
+import org.apache.seatunnel.transform.nlpmodel.ModelInvocationErrorType;
+import org.apache.seatunnel.transform.nlpmodel.ModelInvocationException;
 import org.apache.seatunnel.transform.nlpmodel.llm.LLMTransform;
 import org.apache.seatunnel.transform.nlpmodel.llm.LLMTransformConfig;
 import org.apache.seatunnel.transform.nlpmodel.llm.LLMTransformFactory;
@@ -49,6 +51,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
+import okhttp3.mockwebserver.SocketPolicy;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -159,6 +162,27 @@ class LLMBatchInferenceTest {
                 Assertions.assertThrows(RuntimeException.class, () -> llm.flatMap(row("two")));
         Assertions.assertTrue(failure.getCause().getMessage().contains(Integer.toString(status)));
         Assertions.assertFalse(failure.getCause().getMessage().contains("private-response"));
+        Assertions.assertEquals(1, server.getRequestCount());
+    }
+
+    @Test
+    void truncatedFlushResponseDoesNotReplayPendingRows() throws Exception {
+        LLMTransform llm = transform(options("STRING", 3));
+        server.enqueue(
+                new MockResponse()
+                        .setBody("private-response")
+                        .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY));
+        enqueue("[\"a\"]");
+        enqueue("[\"b\"]");
+
+        llm.flatMap(row("one"));
+        llm.flatMap(row("two"));
+        RuntimeException failure = Assertions.assertThrows(RuntimeException.class, llm::flush);
+        ModelInvocationException cause =
+                Assertions.assertInstanceOf(ModelInvocationException.class, failure.getCause());
+        Assertions.assertEquals(
+                ModelInvocationErrorType.UNKNOWN_REMOTE_ERROR, cause.getErrorType());
+        Assertions.assertFalse(cause.getMessage().contains("private"));
         Assertions.assertEquals(1, server.getRequestCount());
     }
 
