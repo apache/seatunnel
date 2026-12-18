@@ -627,6 +627,22 @@ A leftover running entry never makes an unknown or expired job appear known.
 36. A finished snapshot never replaces a snapshot whose owner has a larger `initializationTimestamp`. Only an orphan, as defined in Terminal handling, is removed without a snapshot. A savepoint start that finished without failures gets an empty snapshot of its own. A running entry is removed only after its snapshot is written.
 37. Each row of R4 and R5 has a test, including an absent job state while `JobInfo` exists, and a savepoint start whose create operation has not yet run.
 
+### Proposed acceptance tests
+
+Keep the wire compatibility fixtures in their own change. Add these cases with the corresponding implementation steps below. Use a controllable clock and pause the consumer at operation boundaries so each ordering is reproducible.
+
+| Criteria | Test | Setup and expected result |
+|---|---|---|
+| 11 | `attemptEviction` | Register 257 increasing keys for one pipeline. Replay the first key with a new failure. Only the smallest key was evicted, its record has a null attempt, and the next new key takes the next number without renumbering survivors. |
+| 12, 13 | `resetAndLateReport` | Move the clock backward, lose the reply to a successful reset write, and retry. Check each persisted key increases and the in-memory key matches the acknowledged write. After another restore, deliver a report from the previous deployment and check its original `attemptStartedAt`. |
+| 20 | `terminalFence` | Queue a failure before finalization. Verify it reaches the snapshot. Replay append and attempt registration after `markTerminal` and again after removal. Neither operation changes the expiry or recreates the entry. |
+| 22, 36 | `reusedJobId` | Start from a savepoint while the old entry is still running. Pause the snapshot write and verify removal and new creation wait for it. Resume, deliver a late old-owner append, finish the new job without failures and retry the old snapshot write. The new snapshot stays empty and belongs to the newer owner. |
+| 24 | `historyStorage` | Configure `map.engine*` to use `FileMapStore` with a recording `IMapStorage` backend. Verify a control write reaches storage. Observe both history maps in memory during failure and finalization, then flush. Neither writes to the backend. |
+| 34 | `reportResolution` | Parameterize every R2 row, including an unknown ID with a placeholder in either slot and with neither slot holding one. Check the selected key, record or drop reason. Follow each duplicate with a distinct failure to check sequence continuity. |
+| 35 | `droppedOperations` | For each R3 row, force queue saturation, per-job exhaustion, loss of mastership, retry exhaustion and each applicable fence rejection. Check the reason in a fresh WARN window, history and REST against R3, and unchanged `/job-info` diagnostics. Hold the consumer and verify restore and cleanup can still proceed. |
+| 36, 37 | `historyOwnership` | Exercise each R4 row across master replacement and cleanup. Check owner, expiry and disposal of local state. Contrast an orphan after failed initialization with a terminal job whose snapshot write fails. Without a replacement owner, run the sweep before expiry. It removes the orphan without a snapshot and retries the terminal job’s write before removal. |
+| 37 | `historyLookup` | Seed distinct records for each owner and query every R5 row. Include missing state with `JobInfo` present and a reused job ID before create. Check the exact owner’s records, empty list or `404` as specified. |
+
 ## Delivery Plan
 
 1. Agree on this contract in STIP-33.
