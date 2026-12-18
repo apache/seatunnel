@@ -37,6 +37,10 @@ final class SourceMetricsChecks {
             throw new IllegalArgumentException(
                     what + " must have 1 to " + maxLength + " characters and must not be blank");
         }
+        return withoutControls(what, value);
+    }
+
+    private static String withoutControls(String what, String value) {
         for (int i = 0; i < value.length(); i++) {
             if (Character.isISOControl(value.charAt(i))) {
                 throw new IllegalArgumentException(what + " must not contain control characters");
@@ -79,7 +83,9 @@ final class SourceMetricsChecks {
                                 + MAX_DETAIL_LENGTH
                                 + " characters");
             }
-            copy.put(name("detail key", detail.getKey(), MAX_DETAIL_LENGTH), value);
+            copy.put(
+                    name("detail key", detail.getKey(), MAX_DETAIL_LENGTH),
+                    withoutControls("detail value", value));
         }
         return Collections.unmodifiableMap(copy);
     }

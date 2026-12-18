@@ -149,7 +149,7 @@ position with no coordinate left is reported as `UNAVAILABLE`.
 | --- | --- |
 | `phase` | 1 to 64 characters |
 | `activeSplitId` | 1 to 1024 UTF-16 code units when present |
-| `details` | 32 entries; key and value up to 256 characters |
+| `details` | 32 entries. Keys and values allow up to 256 characters and exclude ISO control characters. |
 | `SourcePosition` coordinates | 1 to 32 entries; family and key up to 256 characters |
 
 Phase names, families, keys and split IDs must contain visible text and must exclude control

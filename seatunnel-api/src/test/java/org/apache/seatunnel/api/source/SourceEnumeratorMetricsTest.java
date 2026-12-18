@@ -54,7 +54,7 @@ class SourceEnumeratorMetricsTest {
         SourceEnumeratorMetrics metrics =
                 new SourceEnumeratorMetrics(
                         SourceEnumeratorMetrics.PHASE_DISCOVERING,
-                        MetricValue.exact(2),
+                        MetricValue.exact(1),
                         MetricValue.exact(5),
                         MetricValue.exact(3),
                         MetricValue.exact(2),
@@ -62,7 +62,7 @@ class SourceEnumeratorMetricsTest {
                         Collections.singletonMap("tables", "4"));
 
         Assertions.assertEquals("DISCOVERING", metrics.getPhase());
-        Assertions.assertEquals(2, metrics.getPendingSplitCount().getValue());
+        Assertions.assertEquals(1, metrics.getPendingSplitCount().getValue());
         Assertions.assertEquals(5, metrics.getAssignedSplitCount().getValue());
         Assertions.assertEquals(3, metrics.getInFlightSplitCount().getValue());
         Assertions.assertEquals(2, metrics.getCompletedSplitCount().getValue());

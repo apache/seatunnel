@@ -246,6 +246,17 @@ class SourceReaderMetricsTest {
     }
 
     @Test
+    void rejectsControlCharactersInDetailValuesButAllowsEmptyText() {
+        Assertions.assertEquals(
+                "", withDetails(Collections.singletonMap("table", "")).get("table"));
+        for (String value : new String[] {"db\nt", "db\rt", "db\u007ft", "db\u009ft"}) {
+            Assertions.assertThrows(
+                    IllegalArgumentException.class,
+                    () -> withDetails(Collections.singletonMap("table", value)));
+        }
+    }
+
+    @Test
     void boundsDetails() {
         Map<String, String> atLimit = new LinkedHashMap<>();
         for (int i = 0; i < SourceMetricsChecks.MAX_DETAILS; i++) {
