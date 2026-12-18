@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.transform.sql.zeta.functions;
 
+import org.apache.seatunnel.common.exception.CommonErrorCode;
 import org.apache.seatunnel.transform.exception.TransformException;
 
 import org.junit.jupiter.api.Assertions;
@@ -281,12 +282,21 @@ public class StringFunctionTest {
 
     @Test
     public void testHexToRawWithInvalidHexCharacterThrowsTransformException() {
-        List<Object> args = new ArrayList<>();
-        // 'ZZZZ' has a valid length (multiple of 4) but contains non-hex characters.
-        // It must be reported as a TransformException, consistent with the length check,
-        // instead of leaking a raw NumberFormatException to the SQL engine.
-        args.add("ZZZZ");
-        Assertions.assertThrows(TransformException.class, () -> StringFunction.hextoraw(args));
+        // Both inputs have a valid length (multiple of 4) but contain non-hex characters.
+        // '0041ZZZZ' also verifies that the error keeps the full input when a later group fails.
+        for (String invalidHex : Arrays.asList("ZZZZ", "0041ZZZZ")) {
+            List<Object> args = new ArrayList<>();
+            args.add(invalidHex);
+
+            TransformException exception =
+                    Assertions.assertThrows(
+                            TransformException.class, () -> StringFunction.hextoraw(args));
+
+            Assertions.assertEquals(
+                    CommonErrorCode.ILLEGAL_ARGUMENT, exception.getSeaTunnelErrorCode());
+            Assertions.assertEquals(invalidHex, exception.getParams().get("argument"));
+            Assertions.assertEquals("HEXTORAW", exception.getParams().get("operation"));
+        }
     }
 
     @Test
