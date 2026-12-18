@@ -44,7 +44,6 @@ import org.apache.http.impl.client.HttpClients;
 
 import lombok.extern.slf4j.Slf4j;
 
-import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -89,6 +88,10 @@ final class MixpanelSourceReader extends AbstractSingleSplitReader<SeaTunnelRow>
         synchronized (lifecycle) {
             checkCancelled();
             if (client == null) {
+                if ("http".equals(config.endpoint.getScheme())) {
+                    log.warn(
+                            "Mixpanel HTTP sends credentials in clear text. Use only with local test fixtures.");
+                }
                 client =
                         HttpClients.custom()
                                 // One long export per reader; retries must not reuse error sockets.
@@ -179,20 +182,10 @@ final class MixpanelSourceReader extends AbstractSingleSplitReader<SeaTunnelRow>
                         throw new ExportFailure("Mixpanel export response has no entity");
                     }
                     // No retry surrounds body consumption: partial exports must fail the task.
-                    try (InputStream input =
-                            new BufferedInputStream(response.getEntity().getContent())) {
+                    try (InputStream input = response.getEntity().getContent()) {
                         boolean finished = false;
                         try {
-                            byte[] line;
-                            long recordNumber = 1L;
-                            while ((line = readLine(input, recordNumber)) != null) {
-                                checkCancelled();
-                                SeaTunnelRow row = decode(line, recordNumber++);
-                                synchronized (output.getCheckpointLock()) {
-                                    checkCancelled();
-                                    output.collect(row);
-                                }
-                            }
+                            readEvents(input, output);
                             finished = true;
                         } finally {
                             // Closing an entity stream can drain unread data for connection reuse.
@@ -290,18 +283,45 @@ final class MixpanelSourceReader extends AbstractSingleSplitReader<SeaTunnelRow>
         return Math.min(config.maxBackoff, Math.max(exponential, requested));
     }
 
-    private byte[] readLine(InputStream input, long recordNumber) throws IOException {
+    private void readEvents(InputStream input, Collector<SeaTunnelRow> output) throws Exception {
+        byte[] buffer = new byte[8192];
         ByteArrayOutputStream line =
-                new ByteArrayOutputStream(Math.min(8192, config.maxEventBytes));
-        int next;
-        while ((next = input.read()) != -1 && next != '\n') {
-            if (line.size() >= config.maxEventBytes) {
-                throw new ExportFailure(
-                        "Mixpanel record " + recordNumber + " exceeds max_event_bytes");
+                new ByteArrayOutputStream(Math.min(buffer.length, config.maxEventBytes));
+        long recordNumber = 1;
+        int count;
+        while ((count = input.read(buffer)) != -1) {
+            checkCancelled();
+            int start = 0;
+            for (int end = 0; end <= count; end++) {
+                if (end < count && buffer[end] != '\n') {
+                    continue;
+                }
+                int length = end - start;
+                if (length > config.maxEventBytes - line.size()) {
+                    throw new ExportFailure(
+                            "Mixpanel record " + recordNumber + " exceeds max_event_bytes");
+                }
+                line.write(buffer, start, length);
+                if (end < count) {
+                    emit(line.toByteArray(), recordNumber++, output);
+                    line.reset();
+                    start = end + 1;
+                }
             }
-            line.write(next);
         }
-        return next == -1 && line.size() == 0 ? null : line.toByteArray();
+        if (line.size() > 0) {
+            emit(line.toByteArray(), recordNumber, output);
+        }
+    }
+
+    private void emit(byte[] line, long recordNumber, Collector<SeaTunnelRow> output)
+            throws Exception {
+        checkCancelled();
+        SeaTunnelRow row = decode(line, recordNumber);
+        synchronized (output.getCheckpointLock()) {
+            checkCancelled();
+            output.collect(row);
+        }
     }
 
     private SeaTunnelRow decode(byte[] line, long recordNumber) throws IOException {
@@ -318,7 +338,10 @@ final class MixpanelSourceReader extends AbstractSingleSplitReader<SeaTunnelRow>
             throw new ExportFailure("Mixpanel record " + recordNumber + " is not an event object");
         }
         try {
-            ObjectNode mapped = ((ObjectNode) event).deepCopy();
+            ObjectNode mapped =
+                    config.fieldMapping.isEmpty()
+                            ? (ObjectNode) event
+                            : ((ObjectNode) event).deepCopy();
             for (Map.Entry<String, String> field : config.fieldMapping.entrySet()) {
                 JsonNode value = event.at(field.getValue());
                 mapped.set(field.getKey(), value.isMissingNode() ? mapper.nullNode() : value);

@@ -46,6 +46,7 @@ import static org.apache.seatunnel.connectors.seatunnel.mixpanel.MixpanelSourceO
 import static org.apache.seatunnel.connectors.seatunnel.mixpanel.MixpanelSourceOptions.TO_DATE;
 import static org.apache.seatunnel.connectors.seatunnel.mixpanel.MixpanelSourceOptions.USERNAME;
 
+/** Validates the export configuration and creates a bounded Mixpanel source. */
 @AutoService(Factory.class)
 public class MixpanelSourceFactory implements TableSourceFactory {
     @Override

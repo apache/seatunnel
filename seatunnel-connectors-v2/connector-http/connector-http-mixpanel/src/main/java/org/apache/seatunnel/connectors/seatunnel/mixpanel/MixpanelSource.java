@@ -32,6 +32,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
+/** Reads one bounded Mixpanel export window using a single split. */
 public class MixpanelSource extends AbstractSingleSplitSource<SeaTunnelRow> {
     private final MixpanelSourceConfig config;
     private final CatalogTable table;

@@ -234,6 +234,23 @@ class MixpanelSourceReaderTest {
     }
 
     @Test
+    void preservesRecordsAcrossBufferBoundariesAndLimitsBytesPerLine() throws Exception {
+        String large = EVENT.replace("purchase", String.join("", Collections.nCopies(5000, "é")));
+        options.put("max_event_bytes", large.getBytes(StandardCharsets.UTF_8).length);
+        server.createContext(
+                "/api/2.0/export",
+                exchange -> respond(exchange, 200, large + "\n" + EVENT + "\n" + large + " "));
+        List<SeaTunnelRow> rows = new ArrayList<>();
+        IOException failure =
+                assertThrows(IOException.class, () -> reader().pollNext(collector(rows)));
+        assertTrue(failure.getMessage().contains("record 3 exceeds max_event_bytes"));
+        assertEquals(2, rows.size());
+        assertEquals(5000, rows.get(0).getField(0).toString().length());
+        assertEquals("purchase", rows.get(1).getField(0));
+        verify(context, never()).signalNoMoreElement();
+    }
+
+    @Test
     void retries429And5xxBeforeReadingBody() throws Exception {
         server.createContext(
                 "/api/2.0/export",

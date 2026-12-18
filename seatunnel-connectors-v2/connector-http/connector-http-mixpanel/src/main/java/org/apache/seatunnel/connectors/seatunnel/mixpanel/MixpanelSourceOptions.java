@@ -22,6 +22,7 @@ import org.apache.seatunnel.api.configuration.Options;
 
 import java.util.Map;
 
+/** Configuration options for Mixpanel raw event exports. */
 public final class MixpanelSourceOptions {
     public static final Option<String> USERNAME =
             Options.key("username")
