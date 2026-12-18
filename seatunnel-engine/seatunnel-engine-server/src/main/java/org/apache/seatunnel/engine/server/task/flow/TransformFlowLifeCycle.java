@@ -85,7 +85,7 @@ public class TransformFlowLifeCycle<T> extends ActionFlowLifeCycle
 
     private ErrorHandler<T> errorHandler;
 
-    private volatile Exception startupFailure;
+    private volatile Throwable startupFailure;
     private final AtomicBoolean failedStartupClosed = new AtomicBoolean();
 
     private transient Counter processNs;
@@ -114,8 +114,12 @@ public class TransformFlowLifeCycle<T> extends ActionFlowLifeCycle
     /** Opens the chain, or releases its resources and propagates the startup failure. */
     @Override
     public void open() throws Exception {
-        if (startupFailure != null) {
-            throw startupFailure;
+        Throwable previousFailure = startupFailure;
+        if (previousFailure instanceof Error) {
+            throw (Error) previousFailure;
+        }
+        if (previousFailure != null) {
+            throw (Exception) previousFailure;
         }
         try {
             super.open();
@@ -141,13 +145,13 @@ public class TransformFlowLifeCycle<T> extends ActionFlowLifeCycle
                             describeProducedSchemas(t.getProducedCatalogTables()));
                 }
             }
-        } catch (Exception failure) {
+        } catch (Exception | Error failure) {
             startupFailure = failure;
             // This lifecycle owns its children and error handler. Cooperative task failure does
             // not close the task, so release failed-startup resources here through the same owner.
             try {
                 close();
-            } catch (Exception cleanupFailure) {
+            } catch (Exception | Error cleanupFailure) {
                 if (cleanupFailure != failure) {
                     failure.addSuppressed(cleanupFailure);
                 }
@@ -375,7 +379,10 @@ public class TransformFlowLifeCycle<T> extends ActionFlowLifeCycle
         for (SeaTunnelTransform<T> t : transform) {
             try {
                 t.close();
-            } catch (Exception e) {
+            } catch (Exception | LinkageError e) {
+                if (startupFailure == null && e instanceof LinkageError) {
+                    throw (LinkageError) e;
+                }
                 log.error(
                         "Close transform: {} failed, cause: {}",
                         t.getPluginName(),

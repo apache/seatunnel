@@ -28,10 +28,8 @@ import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.dag.actions.TransformChainAction;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
+import org.apache.seatunnel.engine.server.task.error.DefaultErrorSinkWriter;
 import org.apache.seatunnel.engine.server.task.error.ErrorHandler;
-import org.apache.seatunnel.engine.server.task.error.ErrorHandlerMode;
-import org.apache.seatunnel.engine.server.task.error.ErrorSinkRowWriter;
-import org.apache.seatunnel.engine.server.task.error.StageErrorConfig;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -39,13 +37,15 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.MockedConstruction;
 import org.mockito.Mockito;
 
-import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
@@ -131,64 +131,76 @@ class TransformFlowLifeCycleCloseTest {
     }
 
     @Test
-    void startupFailureSurvivesChildAndErrorHandlerCleanupFailures() throws Exception {
-        StartupChain chain = new StartupChain(1, true, false, true);
-        ErrorHandler<String> errorHandler = Mockito.mock(ErrorHandler.class);
-        RuntimeException closeFailure = new RuntimeException("error handler close failed");
-        Mockito.doThrow(closeFailure).when(errorHandler).close();
-        Field handlerField = TransformFlowLifeCycle.class.getDeclaredField("errorHandler");
-        handlerField.setAccessible(true);
-        Mockito.doAnswer(
-                        call -> {
-                            chain.resources.incrementAndGet();
-                            chain.allocated.get(1).set(true);
-                            handlerField.set(chain.flow, errorHandler);
-                            throw chain.failure;
-                        })
-                .when(chain.children.get(1))
-                .open();
+    void linkageFailureClosesEarlierTransformsAndRejectsRestart() throws Exception {
+        StartupChain chain = new StartupChain(-1, false, false, false);
+        NoClassDefFoundError failure = new NoClassDefFoundError("plugin dependency");
+        Mockito.doThrow(failure).when(chain.children.get(1)).open();
 
         Assertions.assertSame(
-                chain.failure, Assertions.assertThrows(RuntimeException.class, chain.flow::open));
+                failure, Assertions.assertThrows(NoClassDefFoundError.class, chain.flow::open));
         Assertions.assertEquals(0, chain.resources.get());
-        Assertions.assertEquals(1, chain.failure.getSuppressed().length);
-        Assertions.assertSame(closeFailure, chain.failure.getSuppressed()[0].getCause());
+        Assertions.assertSame(
+                failure, Assertions.assertThrows(NoClassDefFoundError.class, chain.flow::open));
+        Assertions.assertSame(
+                failure,
+                Assertions.assertThrows(
+                                IllegalStateException.class,
+                                () -> chain.flow.received(new Record<>("row")))
+                        .getCause());
+        chain.flow.close();
         for (SeaTunnelTransform<String> child : chain.children) {
             Mockito.verify(child).close();
         }
-        chain.flow.close();
-        Mockito.verify(errorHandler, Mockito.times(1)).close();
+    }
+
+    @Test
+    void startupFailureSurvivesChildAndErrorHandlerCleanupFailures() throws Exception {
+        StartupChain chain = new StartupChain(1, true, false, true);
+        RuntimeException closeFailure = new RuntimeException("error handler close failed");
+        try (MockedConstruction<ErrorHandler> handlers =
+                Mockito.mockConstruction(
+                        ErrorHandler.class,
+                        (handler, context) ->
+                                Mockito.doThrow(closeFailure).when(handler).close())) {
+            Assertions.assertSame(
+                    chain.failure,
+                    Assertions.assertThrows(RuntimeException.class, chain.flow::open));
+            Assertions.assertEquals(0, chain.resources.get());
+            Assertions.assertEquals(1, chain.failure.getSuppressed().length);
+            Assertions.assertSame(closeFailure, chain.failure.getSuppressed()[0].getCause());
+            for (SeaTunnelTransform<String> child : chain.children) {
+                Mockito.verify(child).close();
+            }
+            chain.flow.close();
+            Assertions.assertEquals(1, handlers.constructed().size());
+            Mockito.verify(handlers.constructed().get(0)).close();
+        }
     }
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void failedStartupClosesRouteWriterOnce(boolean failClose) throws Exception {
-        StartupChain chain = new StartupChain(1, true, false, false);
-        ErrorSinkRowWriter<String> writer = Mockito.mock(ErrorSinkRowWriter.class);
-        if (failClose) {
-            Mockito.doThrow(new RuntimeException("route writer close failed")).when(writer).close();
+        StartupChain chain = new StartupChain(1, true, false, false, true);
+        try (MockedConstruction<DefaultErrorSinkWriter> writers =
+                Mockito.mockConstruction(
+                        DefaultErrorSinkWriter.class,
+                        (writer, context) -> {
+                            if (failClose) {
+                                Mockito.doThrow(new RuntimeException("route writer close failed"))
+                                        .when(writer)
+                                        .close();
+                            }
+                        })) {
+            Assertions.assertSame(
+                    chain.failure,
+                    Assertions.assertThrows(RuntimeException.class, chain.flow::open));
+            Assertions.assertEquals(0, chain.resources.get());
+            Assertions.assertEquals(failClose ? 1 : 0, chain.failure.getSuppressed().length);
+            chain.flow.close();
+            Assertions.assertEquals(1, writers.constructed().size());
+            Mockito.verify(writers.constructed().get(0)).open();
+            Mockito.verify(writers.constructed().get(0)).close();
         }
-        ErrorHandler<String> handler =
-                new ErrorHandler<>(
-                        StageErrorConfig.builder().mode(ErrorHandlerMode.ROUTE).build(), writer);
-        Field handlerField = TransformFlowLifeCycle.class.getDeclaredField("errorHandler");
-        handlerField.setAccessible(true);
-        Mockito.doAnswer(
-                        call -> {
-                            chain.resources.incrementAndGet();
-                            chain.allocated.get(1).set(true);
-                            handlerField.set(chain.flow, handler);
-                            throw chain.failure;
-                        })
-                .when(chain.children.get(1))
-                .open();
-
-        Assertions.assertSame(
-                chain.failure, Assertions.assertThrows(RuntimeException.class, chain.flow::open));
-        Assertions.assertEquals(0, chain.resources.get());
-        Assertions.assertEquals(failClose ? 1 : 0, chain.failure.getSuppressed().length);
-        chain.flow.close();
-        Mockito.verify(writer, Mockito.times(1)).close();
     }
 
     @ParameterizedTest
@@ -220,7 +232,6 @@ class TransformFlowLifeCycleCloseTest {
                 new RuntimeException("transform initialization failed");
         private final AtomicInteger resources = new AtomicInteger();
         private final AtomicInteger mapCalls = new AtomicInteger();
-        private final List<AtomicBoolean> allocated = new ArrayList<>();
         private final List<SeaTunnelTransform<String>> children = new ArrayList<>();
         private final Collector<Record<?>> collector = Mockito.mock(Collector.class);
         private final TransformFlowLifeCycle<String> flow;
@@ -228,10 +239,19 @@ class TransformFlowLifeCycleCloseTest {
         private StartupChain(
                 int failingPosition, boolean wrapped, boolean flatMap, boolean failClose)
                 throws Exception {
+            this(failingPosition, wrapped, flatMap, failClose, false);
+        }
+
+        private StartupChain(
+                int failingPosition,
+                boolean wrapped,
+                boolean flatMap,
+                boolean failClose,
+                boolean route)
+                throws Exception {
             for (int i = 0; i < 3; i++) {
                 final int position = i;
                 AtomicBoolean resource = new AtomicBoolean();
-                allocated.add(resource);
                 SeaTunnelTransform<String> child;
                 if (flatMap) {
                     SeaTunnelFlatMapTransform<String> flat =
@@ -279,18 +299,24 @@ class TransformFlowLifeCycleCloseTest {
                         .close();
                 children.add(child);
             }
-            SeaTunnelTask task = Mockito.mock(SeaTunnelTask.class);
+            SeaTunnelTask task =
+                    route
+                            ? Mockito.mock(SeaTunnelTask.class, Mockito.RETURNS_DEEP_STUBS)
+                            : Mockito.mock(SeaTunnelTask.class);
             SeaTunnelMetricsContext metrics = Mockito.mock(SeaTunnelMetricsContext.class);
             Mockito.when(metrics.counter(Mockito.anyString()))
                     .thenAnswer(call -> new ThreadSafeCounter(call.getArgument(0)));
             Mockito.when(task.getMetricsContext()).thenReturn(metrics);
             Mockito.when(task.getJobEnvOptions()).thenReturn(Collections.emptyMap());
+            Map<String, Object> options = new HashMap<>();
+            options.put("mode", route ? "ROUTE" : "LOG");
+            if (route) {
+                options.put("sink", Collections.singletonMap("plugin_name", "Console"));
+            }
             Mockito.when(task.getEnvOptions())
                     .thenReturn(
                             wrapped
-                                    ? Collections.singletonMap(
-                                            "transform_error_handler",
-                                            Collections.singletonMap("mode", "LOG"))
+                                    ? Collections.singletonMap("transform_error_handler", options)
                                     : Collections.emptyMap());
             TransformChainAction<String> action =
                     new TransformChainAction<>(

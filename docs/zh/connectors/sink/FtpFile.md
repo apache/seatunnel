@@ -167,11 +167,11 @@ FTP 控制连接的字符编码。默认值为 `UTF-8`。
 
 ### field_delimiter [string]
 
-一行数据中各列之间的分隔符。仅 `text`文件格式需要用到。 
+一行数据中各列之间的分隔符。仅 `text`、`csv` 文件格式需要用到。
 
 ### row_delimiter [string]
 
-一行数据中各列之间的分隔符。仅在 `text`、`csv`、`json` 文件格式中需要用到。 
+文件中行之间的分隔符。仅在 `text`、`csv`、`json` 文件格式中需要用到。
 
 ### have_partition [boolean]
 
