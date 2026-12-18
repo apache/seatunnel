@@ -407,9 +407,11 @@ public class PostgresJdbcRowConverter extends AbstractJdbcRowConverter {
                         writeTime(statement, statementIndex, (LocalTime) row.getField(fieldIndex));
                         break;
                     case TIMESTAMP:
-                        LocalDateTime localDateTime = (LocalDateTime) row.getField(fieldIndex);
-                        statement.setTimestamp(
-                                statementIndex, java.sql.Timestamp.valueOf(localDateTime));
+                        // Bind as untyped text so the JVM time zone cannot move the value
+                        statement.setObject(
+                                statementIndex,
+                                PostgresTimestampFormatter.format((LocalDateTime) fieldValue),
+                                java.sql.Types.OTHER);
                         break;
                     case TIMESTAMP_TZ:
                         setValueToStatementByDataType(

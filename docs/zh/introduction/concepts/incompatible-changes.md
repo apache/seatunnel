@@ -202,6 +202,17 @@ MySQL JDBC Sink 现在直接绑定 SeaTunnel `TIMESTAMP`（`LocalDateTime`），
 
 请移除为补偿此缺陷而设置的手动偏移。已经存储的数据不会自动修改；修正或重新加载之前，请先与原始数据核对。无需新增配置。
 
+### JDBC PostgreSQL：TIMESTAMP 写入不再依赖 JVM 时区
+
+PostgreSQL JDBC Sink 以及共用其转换器的方言，现在无论使用插入方式还是 `use_copy_statement`，都会把 SeaTunnel `TIMESTAMP`（`LocalDateTime`）作为 `timestamp` 文本写入，不再通过 `java.sql.Timestamp` 转换。受影响的版本会把落在 Worker JVM 时区夏令时跳变区间内的值按跳变长度（通常为一小时）向后偏移，把 1582-10-05 至 1582-10-14 之间的值写成晚 10 天的值，并且在使用 `use_copy_statement` 时丢失公元前（BC）标记。
+
+其他可见变化：
+
+- `varchar` 或 `text` 目标列现在写入不带时区的文本，例如 `2026-03-08 02:30:00`。之前插入方式会附加 JVM 的时区偏移（例如 `+00` 或 `-08`），`use_copy_statement` 会为整秒值附加 `.0`。
+- 当 JVM 时区不是 UTC 时，对于早于该时区标准时间（`America/Los_Angeles` 为 1883 年）的值，`timestamptz` 目标列现在使用该时区的历史偏移，与 `use_copy_statement` 和 PostgreSQL 的处理一致。之前插入方式使用的是标准偏移。
+
+已经存储的数据不会自动修改；修正或重新加载之前，请先与原始数据核对。无需新增配置。
+
 ### Doris 与 StarRocks Source：MAP 或 ROW 列为空值时不再读成空 Map 或导致作业失败
 
 - **行为变更：Arrow 流中为空的复杂类型单元格现在读为 `null`**
