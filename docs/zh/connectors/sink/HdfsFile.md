@@ -34,7 +34,9 @@ import ChangeLog from '../changelog/connector-file-hadoop.md';
   - [x] debezium_json
   - [x] maxwell_json
 - [x] 压缩编解码器
-  - [x] lzo
+  - [x] `text`/`json`/`csv`：lzo、none
+  - [x] `orc`：lzo、none、snappy、lz4、zstd、zlib
+  - [x] `parquet`：lzo、none、snappy、lz4、zstd、gzip、brotli
 - [ ] [定时刷新](../../introduction/concepts/connector-v2-features.md)
 
 ## 描述
