@@ -491,14 +491,17 @@ public class SubPlan {
             // its next transition. Vertex callbacks from the previous attempt can still arrive
             // while the waiter has released the monitor; reject their stale FAILING/FAILED/
             // FINISHED transition before it mutates the map. A cancellation-driven CANCELED
-            // transition is authoritative and must still be processed below.
+            // transition is authoritative and must still be processed below; once the job no
+            // longer needs a restore (e.g. a forced stop during DOING_SAVEPOINT) its CANCELED is
+            // equally terminal even when cancelRequested was never set.
             if (restoreBackoffInFlight
                     && (targetState == PipelineStatus.FAILING
                             || targetState == PipelineStatus.FAILED
                             || targetState == PipelineStatus.FINISHED
                             || (targetState == PipelineStatus.CANCELED
                                     && !cancelRequested
-                                    && !PipelineStatus.CANCELING.equals(current)))) {
+                                    && !PipelineStatus.CANCELING.equals(current)
+                                    && jobMaster.isNeedRestore()))) {
                 log.info(
                         "{} waits out its restore backoff; ignore stale transition from {} to {}",
                         pipelineFullName,
@@ -585,9 +588,9 @@ public class SubPlan {
         // run must not leak into it (#12353).
         cancelRequested = false;
 
-        coordinatorVertexList.forEach(PhysicalVertex::reset);
+        coordinatorVertexList.forEach(PhysicalVertex::resetForRestore);
 
-        physicalVertexList.forEach(PhysicalVertex::reset);
+        physicalVertexList.forEach(PhysicalVertex::resetForRestore);
     }
 
     private void updateStateTimestamps(@NonNull PipelineStatus targetState) {
@@ -818,17 +821,8 @@ public class SubPlan {
 
     /** If the job state in CheckpointManager is complete, we need force this pipeline finish */
     private void forcePipelineFinish() {
-        coordinatorVertexList.forEach(
-                coordinator ->
-                        coordinator.updateStateByExecutionService(
-                                new TaskExecutionState(
-                                        coordinator.getTaskGroupLocation(),
-                                        ExecutionState.FINISHED)));
-        physicalVertexList.forEach(
-                task ->
-                        task.updateStateByExecutionService(
-                                new TaskExecutionState(
-                                        task.getTaskGroupLocation(), ExecutionState.FINISHED)));
+        coordinatorVertexList.forEach(PhysicalVertex::finishFromCompletedCheckpoint);
+        physicalVertexList.forEach(PhysicalVertex::finishFromCompletedCheckpoint);
     }
 
     /** restore the pipeline state after new Master Node active */

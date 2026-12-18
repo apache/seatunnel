@@ -121,6 +121,14 @@ public class PhysicalVertex {
 
     private volatile ExecutionState currExecutionState;
 
+    /**
+     * True after this vertex was reset for a pipeline restore and until its new attempt starts. A
+     * terminal notification from the previous attempt can still arrive in that window. Acting on it
+     * would leave the reset vertex terminal and make the restored pipeline unable to deploy this
+     * task group, so those late notifications are ignored until the vertex leaves CREATED.
+     */
+    private boolean awaitingRestoreDeployment = false;
+
     public volatile boolean isRunning = false;
 
     /** The error throw by physicalVertex, should be set when physicalVertex throw error. */
@@ -428,6 +436,11 @@ public class PhysicalVertex {
                             ExceptionUtil::isOperationNeedRetryException,
                             Constant.OPERATION_RETRY_SLEEP));
             this.currExecutionState = targetState;
+            if (!ExecutionState.CREATED.equals(targetState)) {
+                // The vertex has left the reset state for its new attempt (or termination), so
+                // terminal notifications are no longer stale by construction.
+                awaitingRestoreDeployment = false;
+            }
             log.info(
                     String.format(
                             "%s turned from state %s to %s.", taskFullName, current, targetState));
@@ -568,19 +581,47 @@ public class PhysicalVertex {
         resetExecutionState();
     }
 
+    /**
+     * Resets this vertex for a retried pipeline attempt and ignores terminal notifications that
+     * belong to the previous attempt until the new attempt is deployed. Reset remains a separate
+     * operation for callers that drive the state machine themselves.
+     */
+    public synchronized void resetForRestore() {
+        resetExecutionState();
+        awaitingRestoreDeployment = true;
+    }
+
     public String getTaskFullName() {
         return taskFullName;
     }
 
-    public void updateStateByExecutionService(TaskExecutionState taskExecutionState) {
+    public synchronized void updateStateByExecutionService(TaskExecutionState taskExecutionState) {
         if (!taskExecutionState.getExecutionState().isEndState()) {
             throw new SeaTunnelEngineException(
                     String.format(
                             "The state must be end state from ExecutionService, can not be %s",
                             taskExecutionState.getExecutionState()));
         }
+        if (awaitingRestoreDeployment && ExecutionState.CREATED.equals(getExecutionState())) {
+            log.info(
+                    "{} awaits the deployment of its restored attempt; ignore late terminal state {} from the previous attempt",
+                    taskFullName,
+                    taskExecutionState.getExecutionState());
+            return;
+        }
         errorByPhysicalVertex.compareAndSet(null, taskExecutionState.getThrowableMsg());
         updateTaskState(taskExecutionState.getExecutionState());
+    }
+
+    /**
+     * Publishes FINISHED for a pipeline that the checkpoint manager reports as completed. This is
+     * an authoritative result, not a late notification from a previous attempt, so it must work
+     * even while a reset vertex is still waiting for its restored deployment.
+     */
+    public synchronized void finishFromCompletedCheckpoint() {
+        awaitingRestoreDeployment = false;
+        updateStateByExecutionService(
+                new TaskExecutionState(taskGroupLocation, ExecutionState.FINISHED));
     }
 
     public synchronized void forceStop() {
