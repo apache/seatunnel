@@ -357,8 +357,21 @@ seatunnel:
 
 When you set both `kerberosPrincipal` and `kerberosKeytabFilePath`, the plugin creates the HDFS
 client under that principal. Each client renews its own credentials. Creating a client or failing
-to initialize one preserves Hadoop's default login user. Hadoop's security mode is JVM-wide.
-The first keytab login enables Kerberos mode if the JVM is using SIMPLE authentication.
+to initialize one preserves Hadoop's default login user.
+
+Hadoop clients in one JVM share the authentication mode, principal-to-short-name rules and group
+lookup settings. The first keytab login attempt enables Kerberos if Hadoop is in SIMPLE mode.
+If Hadoop's `UserGroupInformation` already has security enabled, its existing policy applies.
+Use separate JVMs for SIMPLE and Kerberos clients, or for clients with incompatible mapping rules.
+
+For custom mappings, put the same `core-site.xml` on each Zeta JVM's classpath before startup.
+With `seatunnel-cluster.sh`, you can place a JAR containing `core-site.xml` at its root in
+`${SEATUNNEL_HOME}/lib` on every node.
+Set `hadoop.security.auth_to_local`, `hadoop.security.group.mapping` and any group provider or
+cache settings there. Move these properties from `plugin-config` or the file specified by
+`hdfs_site_path` and remove the `seatunnel.hadoop.` prefix from plugin keys. For example,
+`seatunnel.hadoop.hadoop.security.auth_to_local` becomes `hadoop.security.auth_to_local`.
+The plugin rejects conflicting settings before keytab login.
 
 if HDFS is in HA mode , you can config like this:
 
@@ -381,7 +394,7 @@ seatunnel:
 
 ```
 
-if HDFS has  some other configs in `hdfs-site.xml` or `core-site.xml` , just set HDFS config by using  `seatunnel.hadoop.`  prefix.
+Use the `seatunnel.hadoop.` prefix for other client-specific HDFS properties.
 
 #### LocalFile
 

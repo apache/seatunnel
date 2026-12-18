@@ -5,6 +5,17 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Zeta HDFS checkpoint clients share Hadoop user and group mappings
+
+HDFS checkpoint clients that use keytabs now reject plugin settings that conflict with the
+JVM-wide Hadoop mappings. Before upgrading, move `hadoop.security.auth_to_local`,
+`hadoop.security.group.mapping` and related group settings from `plugin-config` or the file
+specified by `hdfs_site_path` to `core-site.xml` on each Zeta JVM's classpath. Strip the
+`seatunnel.hadoop.` prefix from plugin keys. Restart the engine and verify that each principal
+resolves to the expected short name and groups and can read and write its checkpoint directory.
+Run clients that require different authentication modes or incompatible mappings in separate JVMs.
+See [HDFS checkpoint storage](../../engines/zeta/checkpoint-storage.md#hdfs).
+
 ### Paimon source: stable split identifiers
 
 Paimon source now uses its generated split ID instead of the underlying Paimon split string

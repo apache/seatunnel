@@ -21,6 +21,7 @@ import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
+import org.apache.seatunnel.engine.checkpoint.storage.exception.CheckpointStorageException;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
@@ -150,6 +151,29 @@ public class JobCheckpointIsolationIT {
         Assertions.assertFalse(Files.exists(firstNamespace.resolve(jobId)));
         Assertions.assertEquals(
                 Collections.singletonList(secondState), second.getAllCheckpoints(jobId));
+    }
+
+    @Test
+    public void testHdfsServiceRejectsClientSpecificNameRules(@TempDir Path root) throws Exception {
+        Path site = root.resolve("hdfs-site.xml");
+        Files.writeString(
+                site,
+                "<configuration><property><name>hadoop.security.auth_to_local</name>"
+                        + "<value>RULE:[1:$1]s/^/custom_/ DEFAULT</value></property></configuration>");
+        CheckpointStorageConfig storage = new CheckpointStorageConfig();
+        storage.setStorage("hdfs");
+        storage.getStoragePluginConfig().put("storage.type", "hdfs");
+        storage.getStoragePluginConfig().put("fs.defaultFS", "hdfs://localhost:8020");
+        storage.getStoragePluginConfig().put("hdfs_site_path", site.toUri().toString());
+        storage.getStoragePluginConfig().put("kerberosPrincipal", "alice@EXAMPLE.COM");
+        storage.getStoragePluginConfig().put("kerberosKeytabFilePath", "missing.keytab");
+        CheckpointConfig config = new CheckpointConfig();
+        config.setStorage(storage);
+        CheckpointStorageException failure =
+                Assertions.assertThrows(
+                        CheckpointStorageException.class, () -> new CheckpointService(config));
+        Assertions.assertTrue(failure.getMessage().contains("hadoop.security.auth_to_local"));
+        Assertions.assertTrue(failure.getMessage().contains("core-site.xml"));
     }
 
     private static CheckpointStorage createCheckpointStorage(String storageType, Path namespace) {

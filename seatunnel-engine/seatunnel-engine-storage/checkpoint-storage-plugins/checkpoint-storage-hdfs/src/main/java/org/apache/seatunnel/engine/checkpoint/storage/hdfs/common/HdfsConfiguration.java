@@ -30,7 +30,12 @@ import org.apache.hadoop.security.UserGroupInformation;
 
 import java.io.IOException;
 import java.util.Map;
+import java.util.Objects;
 
+import static org.apache.hadoop.fs.CommonConfigurationKeys.HADOOP_USER_GROUP_STATIC_OVERRIDES;
+import static org.apache.hadoop.fs.CommonConfigurationKeysPublic.HADOOP_SECURITY_AUTH_TO_LOCAL;
+import static org.apache.hadoop.fs.CommonConfigurationKeysPublic.HADOOP_SECURITY_AUTH_TO_LOCAL_MECHANISM;
+import static org.apache.hadoop.fs.CommonConfigurationKeysPublic.HADOOP_SECURITY_GROUP_MAPPING;
 import static org.apache.hadoop.fs.FileSystem.FS_DEFAULT_NAME_KEY;
 
 public class HdfsConfiguration extends AbstractConfiguration {
@@ -85,7 +90,44 @@ public class HdfsConfiguration extends AbstractConfiguration {
                             hadoopConf.set(key, value);
                         });
 
+        if (hasKeytab(config)) {
+            KerberosPolicy.validate(hadoopConf);
+        }
         return hadoopConf;
+    }
+
+    /** Hadoop shares name rules and group lookup across all users, including keytab logins. */
+    private static final class KerberosPolicy {
+        private static final Configuration SHARED = new Configuration();
+
+        static {
+            // Load core-site.xml from Hadoop's classpath, independent of the first job's loader.
+            SHARED.setClassLoader(UserGroupInformation.class.getClassLoader());
+            SHARED.set(HADOOP_SECURITY_AUTHENTICATION_KEY, KERBEROS_KEY);
+        }
+
+        private static void validate(Configuration client) throws CheckpointStorageException {
+            // Check the effective values after both hdfs_site_path and plugin overrides.
+            for (Map.Entry<String, String> entry : client) {
+                String key = entry.getKey();
+                if (isMappingProperty(key) && !Objects.equals(client.get(key), SHARED.get(key))) {
+                    throw new CheckpointStorageException(
+                            "Conflicting HDFS checkpoint property "
+                                    + key
+                                    + ". Move this setting to core-site.xml on the engine classpath"
+                                    + " and remove the plugin override.");
+                }
+            }
+        }
+
+        private static boolean isMappingProperty(String key) {
+            return key.equals(HADOOP_SECURITY_AUTH_TO_LOCAL)
+                    || key.equals(HADOOP_SECURITY_AUTH_TO_LOCAL_MECHANISM)
+                    || key.equals(HADOOP_SECURITY_GROUP_MAPPING)
+                    || key.startsWith(HADOOP_SECURITY_GROUP_MAPPING + ".")
+                    || key.startsWith("hadoop.security.groups.")
+                    || key.equals(HADOOP_USER_GROUP_STATIC_OVERRIDES);
+        }
     }
 
     private boolean hasKeytab(Map<String, String> config) {
@@ -105,9 +147,7 @@ public class HdfsConfiguration extends AbstractConfiguration {
                 // Initialize the default login first and keep client options out of global UGI.
                 if (!UserGroupInformation.isSecurityEnabled()) {
                     UserGroupInformation.getLoginUser();
-                    Configuration security = new Configuration();
-                    security.set(HADOOP_SECURITY_AUTHENTICATION_KEY, KERBEROS_KEY);
-                    UserGroupInformation.setConfiguration(security);
+                    UserGroupInformation.setConfiguration(KerberosPolicy.SHARED);
                 }
                 return UserGroupInformation.loginUserFromKeytabAndReturnUGI(
                         config.get(KERBEROS_PRINCIPAL), config.get(KERBEROS_KEYTAB_FILE_PATH));
