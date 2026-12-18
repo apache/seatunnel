@@ -345,6 +345,11 @@ sink {
 
 ### CDC 变更日志写入
 
+上游投影必须保留 `primary-key` 中的所有列。例如，配置 `primary-key = ["tenant_id", "id"]` 时，
+查询结果须同时包含 `tenant_id` 和 `id`。启用 `upsert-enable = true` 后，Sink 会在创建时检查输入表结构。
+执行 Upsert、更新或删除时，如果缺少任一主键列，Sink 会拒绝该操作并在错误信息中指出缺失的列名。
+显式值为 BSON `null` 的字段视为存在。`upsert-enable = false` 时，普通插入无需主键。
+
 当上游是变更日志类数据源时，可以将 `upsert-enable` 设为 `true` 并配置 `primary-key`，让 `UPDATE`、`DELETE`
 事件匹配已有文档而不是作为新文档重复插入。接收端还提供 `buffer-flush.max-rows`、`buffer-flush.interval` 和
 `retry.max` 用于控制批量刷新与重试行为。
