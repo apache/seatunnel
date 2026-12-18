@@ -19,14 +19,21 @@ package org.apache.seatunnel.translation.spark.source.partition.batch;
 
 import org.apache.spark.sql.connector.read.InputPartition;
 
+import lombok.Getter;
+
+import java.util.List;
+
+@Getter
 public class SeaTunnelBatchInputPartition implements InputPartition {
     private final int partitionId;
+    private final List<byte[]> assignedSplits;
 
     public SeaTunnelBatchInputPartition(int partitionId) {
-        this.partitionId = partitionId;
+        this(partitionId, null);
     }
 
-    public int getPartitionId() {
-        return partitionId;
+    public SeaTunnelBatchInputPartition(int partitionId, List<byte[]> assignedSplits) {
+        this.partitionId = partitionId;
+        this.assignedSplits = assignedSplits;
     }
 }
