@@ -181,6 +181,11 @@ public class CheckpointCoordinator {
 
     private final Object lock = new Object();
 
+    // A pipeline may hold its monitor while cancelling and an error callback may need it.
+    // Claim the terminal path without nesting the pipeline and coordinator monitors.
+    private final Object terminalLock = new Object();
+    private boolean terminalClaimed;
+
     /** Flag marking the coordinator as shut down (not accepting any messages anymore). */
     private volatile boolean shutdown;
 
@@ -425,7 +430,14 @@ public class CheckpointCoordinator {
                 return;
             }
             CheckpointException failure = new CheckpointException(reason, error);
-            errorByPhysicalVertex.compareAndSet(null, ExceptionUtils.getMessage(failure));
+            String message = ExceptionUtils.getMessage(failure);
+            synchronized (terminalLock) {
+                if (notifyAbortFuture.isDone() || terminalClaimed) {
+                    return;
+                }
+                terminalClaimed = true;
+            }
+            errorByPhysicalVertex.compareAndSet(null, message);
             updateStatus(CheckpointCoordinatorStatus.FAILED);
             checkpointCoordinatorFuture.complete(
                     new CheckpointCoordinatorState(
@@ -843,8 +855,11 @@ public class CheckpointCoordinator {
     protected synchronized void restoreCoordinator(boolean alreadyStarted) {
         LOG.info("received restore CheckpointCoordinator with alreadyStarted: {}", alreadyStarted);
         errorByPhysicalVertex = new AtomicReference<>();
-        checkpointCoordinatorFuture = new CompletableFuture<>();
-        notifyAbortFuture = new CompletableFuture<>();
+        synchronized (terminalLock) {
+            checkpointCoordinatorFuture = new CompletableFuture<>();
+            notifyAbortFuture = new CompletableFuture<>();
+            terminalClaimed = false;
+        }
         updateStatus(CheckpointCoordinatorStatus.RUNNING);
 
         Set<TaskLocation> restoredReadyToClose = loadReadyToCloseStartingTask();
@@ -1736,11 +1751,25 @@ public class CheckpointCoordinator {
     public PassiveCompletableFuture<CheckpointCoordinatorState> cancelCheckpoint() {
         // Release a completion notification that still waits for its workers before anything
         // below needs the coordinator monitor that the notifying thread holds.
-        notifyAbortFuture.complete(null);
+        CompletableFuture<CheckpointCoordinatorState> result;
+        CompletableFuture<Void> abort;
+        synchronized (terminalLock) {
+            result = checkpointCoordinatorFuture;
+            abort = notifyAbortFuture;
+            if (terminalClaimed || result.isDone()) {
+                return new PassiveCompletableFuture<>(result);
+            }
+            terminalClaimed = true;
+        }
+        abort.complete(null);
         synchronized (this) {
-            // checkpoint maybe already failed before all tasks complete.
-            if (checkpointCoordinatorFuture.isDone()) {
-                return new PassiveCompletableFuture<>(checkpointCoordinatorFuture);
+            if (result != checkpointCoordinatorFuture) {
+                result.complete(
+                        new CheckpointCoordinatorState(CheckpointCoordinatorStatus.CANCELED, null));
+                return new PassiveCompletableFuture<>(result);
+            }
+            if (result.isDone()) {
+                return new PassiveCompletableFuture<>(result);
             }
             cleanPendingCheckpoint(CheckpointCloseReason.PIPELINE_END);
             updateStatus(CheckpointCoordinatorStatus.CANCELED);

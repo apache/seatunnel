@@ -1080,6 +1080,48 @@ public class CheckpointCoordinatorTest
     }
 
     @Test
+    void cancelDoesNotWaitForFailedPipelineCallback() throws Exception {
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        CheckpointCoordinator coordinator = buildMinimalCoordinator(executor);
+        CheckpointManager manager =
+                (CheckpointManager)
+                        ReflectionUtils.getField(coordinator, "checkpointManager").get();
+        CountDownLatch notifyingPipeline = new CountDownLatch(1);
+        CountDownLatch releasePipeline = new CountDownLatch(1);
+        Mockito.doAnswer(
+                        call -> {
+                            notifyingPipeline.countDown();
+                            releasePipeline.await();
+                            return null;
+                        })
+                .when(manager)
+                .handleCheckpointError(1, false);
+        try {
+            Future<?> failed =
+                    executor.submit(
+                            () -> {
+                                // A failed worker notification can arrive inside synchronized
+                                // completion.
+                                synchronized (coordinator) {
+                                    coordinator.reportCheckpointErrorFromTask(
+                                            "failed notification");
+                                }
+                            });
+            Assertions.assertTrue(notifyingPipeline.await(10, TimeUnit.SECONDS));
+            // A pipeline holding its monitor must be able to observe the failed future
+            // before the coordinator can finish notifying that pipeline.
+            Future<Boolean> cancelled =
+                    executor.submit(() -> coordinator.cancelCheckpoint().isDone());
+            Assertions.assertTrue(cancelled.get(5, TimeUnit.SECONDS));
+            releasePipeline.countDown();
+            failed.get(10, TimeUnit.SECONDS);
+        } finally {
+            releasePipeline.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
     void scheduledRetryCannotStartCheckpointOnReplacement() throws Exception {
         ExecutorService executor = Mockito.mock(ExecutorService.class);
         CheckpointCoordinator coordinator = buildMinimalCoordinator(executor);
