@@ -28,7 +28,6 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -247,24 +246,29 @@ class SeaTunnelContainerThreadExemptionTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"G1 Refine#0", "G1 Refine#6", "G1 Refine#123"})
-    void cleanupRemovesNativeRefinementWorkersFromBothSnapshots(String threadName) {
-        List<String> expected = Collections.singletonList("connector-worker");
+    void cleanupIgnoresNativeRefinementWorkersOnlyInThreadDumps(String threadName) {
         assertEquals(
-                expected,
+                Collections.singletonList("connector-worker"),
                 containerMock.removeSystemThread(
                         Collections.emptyList(),
                         new ArrayList<>(Arrays.asList(threadName, "connector-worker")),
                         Collections.emptyMap()));
+    }
+
+    @Test
+    void cleanupRetainsPluginThreadWithNativeRefinementName() {
+        String threadName = "G1 Refine#6";
+        Map<String, String> loaders = Collections.singletonMap(threadName, "PluginClassLoader");
         assertEquals(
-                expected,
+                Collections.singletonList(threadName),
+                containerMock.removeSystemThread(
+                        Collections.emptyList(), new ArrayList<>(), loaders));
+        assertEquals(
+                Collections.singletonList(threadName),
                 containerMock.removeSystemThread(
                         Collections.emptyList(),
-                        new ArrayList<>(),
-                        Map.of(
-                                threadName,
-                                "PluginClassLoader",
-                                "connector-worker",
-                                "PluginClassLoader")));
+                        new ArrayList<>(Collections.singletonList(threadName)),
+                        loaders));
     }
 
     @ParameterizedTest

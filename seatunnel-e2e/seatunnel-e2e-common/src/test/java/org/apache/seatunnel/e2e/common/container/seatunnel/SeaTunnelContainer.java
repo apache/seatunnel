@@ -663,7 +663,10 @@ public class SeaTunnelContainer extends AbstractTestContainer implements Reusabl
             List<String> beforeThreads,
             List<String> afterThreads,
             Map<String, String> threadAndClassLoader) {
-        afterThreads.removeIf(SeaTunnelContainer::isSystemThread);
+        // Only jstack includes native G1 workers. A matching name in the class-loader
+        // snapshot belongs to a Java thread and must still pass the normal leak checks.
+        afterThreads.removeIf(
+                name -> isSystemThread(name) || G1_REFINEMENT_THREAD.matcher(name).matches());
         afterThreads.removeIf(beforeThreads::contains);
         List<String> notSystemClassLoaderThread =
                 threadAndClassLoader.entrySet().stream()
@@ -692,8 +695,6 @@ public class SeaTunnelContainer extends AbstractTestContainer implements Reusabl
                 || s.startsWith("seatunnel-metrics-fetch-")
                 || s.startsWith("pending-job-schedule-runner")
                 || s.startsWith("GC task thread")
-                // G1 may start native refinement workers after the pre-job thread snapshot.
-                || G1_REFINEMENT_THREAD.matcher(s).matches()
                 || s.contains("CompilerThread")
                 || s.startsWith("SeaTunnel-CompletableFuture-Thread-")
                 || s.contains("NioNetworking-closeListenerExecutor")
