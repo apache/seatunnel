@@ -18,7 +18,6 @@
 package org.apache.seatunnel.api.signal;
 
 import org.apache.seatunnel.api.configuration.util.OptionValidationException;
-import org.apache.seatunnel.api.options.EnvOptionRule;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -123,6 +122,6 @@ class TimerFlushWindowTest {
     }
 
     private static TimerFlushWindow fromEnv(Map<String, Object> env) {
-        return TimerFlushWindow.fromConfig(EnvOptionRule.validateTimerOptions(env));
+        return TimerFlushWindow.fromConfig(TimerFlushOptions.validateTimerOptions(env));
     }
 }

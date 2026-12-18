@@ -32,6 +32,10 @@ import java.util.Set;
 
 import static org.apache.seatunnel.api.options.EnvCommonOptions.SINK_FLUSH_WINDOW;
 
+/**
+ * Requires distinct local times in strict HH:mm format and a known IANA time zone. An overnight
+ * window is valid. A configured window must be valid even if the timer is disabled.
+ */
 public final class FlushWindowValidator implements ConditionExtension<Map<String, Object>> {
     private static final DateTimeFormatter TIME_FORMAT =
             DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)

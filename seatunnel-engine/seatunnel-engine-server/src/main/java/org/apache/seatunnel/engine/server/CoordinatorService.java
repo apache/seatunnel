@@ -26,7 +26,7 @@ import org.apache.seatunnel.api.configuration.util.OptionValidationException;
 import org.apache.seatunnel.api.event.EventHandler;
 import org.apache.seatunnel.api.event.EventProcessor;
 import org.apache.seatunnel.api.options.EnvCommonOptions;
-import org.apache.seatunnel.api.options.EnvOptionRule;
+import org.apache.seatunnel.api.options.JobEnvironmentConfig;
 import org.apache.seatunnel.api.tracing.MDCExecutorService;
 import org.apache.seatunnel.api.tracing.MDCTracer;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
@@ -1444,14 +1444,14 @@ public class CoordinatorService {
                         JobImmutableInformation submittedJobImmutableInformation =
                                 deserializeJobImmutableInformation(jobImmutableInformation);
                         try {
-                            EnvOptionRule.validateTimerOptions(
+                            JobEnvironmentConfig.validateSubmission(
                                     submittedJobImmutableInformation
                                             .getJobConfig()
                                             .getEnvOptions());
                         } catch (OptionValidationException e) {
                             logger.warning(
                                     String.format(
-                                            "Rejected timer options for job %s: %s",
+                                            "Rejected environment settings for job %s: %s",
                                             jobId, e.getMessage()));
                             jobSubmitFuture.completeExceptionally(
                                     new JobException(e.getMessage(), e));
@@ -1461,11 +1461,13 @@ public class CoordinatorService {
                             // cleanup, which could remove a concurrent submission of this job ID.
                             logger.severe(
                                     String.format(
-                                            "Could not validate timer options for job %s", jobId),
+                                            "Could not validate environment settings for job %s",
+                                            jobId),
                                     e);
                             jobSubmitFuture.completeExceptionally(
                                     new JobException(
-                                            "Could not validate timer options for job " + jobId,
+                                            "Could not validate environment settings for job "
+                                                    + jobId,
                                             e));
                             return;
                         }

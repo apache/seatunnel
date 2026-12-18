@@ -23,6 +23,7 @@ import org.apache.seatunnel.api.configuration.util.OptionRule;
 import org.apache.seatunnel.api.configuration.util.OptionValidationException;
 import org.apache.seatunnel.api.options.EnvCommonOptions;
 import org.apache.seatunnel.api.options.EnvOptionRule;
+import org.apache.seatunnel.api.signal.TimerFlushOptions;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -64,16 +65,16 @@ public class EnvOptionRuleTest {
                         dottedLeaves)) {
             Map<String, Object> env = new HashMap<>(spelling);
             env.put("custom.nested", Collections.singletonMap("unchanged", 7));
-            Map<String, Object> result = EnvOptionRule.normalizeTimerOptions(env);
+            Map<String, Object> result = TimerFlushOptions.normalizeTimerOptions(env);
             Assertions.assertEquals(
                     200L, ReadonlyConfig.fromMap(result).get(EnvCommonOptions.SINK_FLUSH_INTERVAL));
             Assertions.assertEquals(window, result.get("sink.flush.window"));
             Assertions.assertEquals(
                     window,
-                    EnvOptionRule.validateTimerOptions(env)
+                    TimerFlushOptions.validateTimerOptions(env)
                             .get(EnvCommonOptions.SINK_FLUSH_WINDOW));
             Assertions.assertSame(env.get("custom.nested"), result.get("custom.nested"));
-            Assertions.assertEquals(result, EnvOptionRule.normalizeTimerOptions(result));
+            Assertions.assertEquals(result, TimerFlushOptions.normalizeTimerOptions(result));
             Assertions.assertEquals(spelling.size() + 1, env.size(), "input must not be mutated");
         }
     }
@@ -97,9 +98,10 @@ public class EnvOptionRuleTest {
                     error.getMessage().contains("sink.flush.window.start"), error::getMessage);
             env.put("sink.flush.window", null);
             Assertions.assertThrows(
-                    OptionValidationException.class, () -> EnvOptionRule.validateTimerOptions(env));
+                    OptionValidationException.class,
+                    () -> TimerFlushOptions.validateTimerOptions(env));
         }
-        ReadonlyConfig defaults = EnvOptionRule.validateTimerOptions(Collections.emptyMap());
+        ReadonlyConfig defaults = TimerFlushOptions.validateTimerOptions(Collections.emptyMap());
         Assertions.assertTrue(defaults.getSourceMap().isEmpty());
         Assertions.assertEquals(0L, defaults.get(EnvCommonOptions.SINK_FLUSH_INTERVAL));
     }
@@ -119,14 +121,15 @@ public class EnvOptionRuleTest {
                 Collections.singletonMap("flush", Collections.singletonMap("window", window)));
         Assertions.assertEquals(
                 window,
-                EnvOptionRule.validateTimerOptions(env).get(EnvCommonOptions.SINK_FLUSH_WINDOW));
+                TimerFlushOptions.validateTimerOptions(env)
+                        .get(EnvCommonOptions.SINK_FLUSH_WINDOW));
         window.remove("end");
         Assertions.assertThrows(
-                OptionValidationException.class, () -> EnvOptionRule.validateTimerOptions(env));
+                OptionValidationException.class, () -> TimerFlushOptions.validateTimerOptions(env));
         window.put("end", "06:00");
         longerPrefix.put("window", null);
         Assertions.assertThrows(
-                OptionValidationException.class, () -> EnvOptionRule.validateTimerOptions(env));
+                OptionValidationException.class, () -> TimerFlushOptions.validateTimerOptions(env));
     }
 
     @Test
@@ -135,7 +138,7 @@ public class EnvOptionRuleTest {
                 Assertions.assertThrows(
                         OptionValidationException.class,
                         () ->
-                                EnvOptionRule.validateTimerOptions(
+                                TimerFlushOptions.validateTimerOptions(
                                         Map.of("sink.flush.interval", "private-input")));
         Assertions.assertTrue(error.getMessage().contains("sink.flush.interval"));
         Assertions.assertFalse(error.getMessage().contains("private-input"));

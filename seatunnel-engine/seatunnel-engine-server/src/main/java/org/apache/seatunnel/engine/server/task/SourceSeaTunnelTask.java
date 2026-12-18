@@ -19,8 +19,8 @@ package org.apache.seatunnel.engine.server.task;
 
 import org.apache.seatunnel.api.common.metrics.MetricsContext;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
-import org.apache.seatunnel.api.options.EnvOptionRule;
 import org.apache.seatunnel.api.serialization.Serializer;
+import org.apache.seatunnel.api.signal.TimerFlushOptions;
 import org.apache.seatunnel.api.signal.TimerFlushWindow;
 import org.apache.seatunnel.api.source.Boundedness;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
@@ -134,7 +134,7 @@ public class SourceSeaTunnelTask<T, SplitT extends SourceSplit> extends SeaTunne
             CompletableFuture<Void> completableFuture,
             MetricsContext metricsContext) {
 
-        ReadonlyConfig timerOptions = EnvOptionRule.validateTimerOptions(envOption);
+        ReadonlyConfig timerOptions = TimerFlushOptions.fromJobEnv(envOption);
         long flushIntervalMs = timerOptions.get(SINK_FLUSH_INTERVAL);
         TimerFlushWindow window = TimerFlushWindow.fromConfig(timerOptions);
         if (window != null && flushIntervalMs <= 0) {

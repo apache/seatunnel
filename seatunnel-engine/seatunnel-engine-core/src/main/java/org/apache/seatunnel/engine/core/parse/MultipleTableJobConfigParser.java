@@ -36,7 +36,7 @@ import org.apache.seatunnel.api.metadata.MetadataProviderManager;
 import org.apache.seatunnel.api.metalake.MetalakeConfigUtils;
 import org.apache.seatunnel.api.options.ConnectorCommonOptions;
 import org.apache.seatunnel.api.options.EnvCommonOptions;
-import org.apache.seatunnel.api.options.EnvOptionRule;
+import org.apache.seatunnel.api.options.JobEnvironmentConfig;
 import org.apache.seatunnel.api.sink.SaveModeExecuteLocation;
 import org.apache.seatunnel.api.sink.SaveModeExecuteWrapper;
 import org.apache.seatunnel.api.sink.SaveModeHandler;
@@ -206,10 +206,9 @@ public class MultipleTableJobConfigParser {
         this.commonPluginJars = commonPluginJars;
         this.isStartWithSavePoint = isStartWithSavePoint;
         this.envOptions = ReadonlyConfig.fromConfig(seaTunnelJobConfig.getConfig("env"));
-        // Validate the merged timer settings before sink preparation can run client-side save
-        // modes.
+        // Validate the effective environment before client-side save modes run.
         jobConfig.setEnvOptions(
-                EnvOptionRule.mergeAndValidateJobEnv(
+                JobEnvironmentConfig.mergeAndValidate(
                         jobConfig.getEnvOptions(), envOptions.getSourceMap()));
         this.seaTunnelJobConfig = handleDataSource(seaTunnelJobConfig, metaDataConfig);
         this.pipelineCheckpoints = pipelineCheckpoints;

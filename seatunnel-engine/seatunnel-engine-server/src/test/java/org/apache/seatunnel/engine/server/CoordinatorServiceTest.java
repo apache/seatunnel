@@ -1443,7 +1443,7 @@ public class CoordinatorServiceTest {
                     unexpected
                             .getCause()
                             .getMessage()
-                            .contains("Could not validate timer options for job " + jobId));
+                            .contains("Could not validate environment settings for job " + jobId));
             Assertions.assertEquals(123L, retainedInfo.get(jobId).getInitializationTimestamp());
             Assertions.assertEquals(
                     JobStatus.FINISHED,

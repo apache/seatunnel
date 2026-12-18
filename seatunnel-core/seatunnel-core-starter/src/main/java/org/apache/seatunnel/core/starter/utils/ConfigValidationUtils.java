@@ -27,6 +27,7 @@ import org.apache.seatunnel.api.configuration.util.OptionRule;
 import org.apache.seatunnel.api.configuration.util.RequiredOption;
 import org.apache.seatunnel.api.options.EnvCommonOptions;
 import org.apache.seatunnel.api.options.EnvOptionRule;
+import org.apache.seatunnel.api.options.JobEnvironmentConfig;
 import org.apache.seatunnel.api.sink.SeaTunnelSink;
 import org.apache.seatunnel.api.sink.SupportMultiTableSink;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
@@ -206,10 +207,8 @@ public final class ConfigValidationUtils {
             return;
         }
         ReadonlyConfig envConfig =
-                ReadonlyConfig.fromMap(
-                        EnvOptionRule.normalizeTimerOptions(
-                                ReadonlyConfig.fromConfig(config.getConfig(Constants.ENV))
-                                        .getSourceMap()));
+                JobEnvironmentConfig.validationView(
+                        ReadonlyConfig.fromConfig(config.getConfig(Constants.ENV)));
         OptionRule optionRule = new EnvOptionRule().optionRule();
         validateOptionTypes(envConfig, optionRule);
         org.apache.seatunnel.api.configuration.util.ConfigValidator.of(envConfig)
