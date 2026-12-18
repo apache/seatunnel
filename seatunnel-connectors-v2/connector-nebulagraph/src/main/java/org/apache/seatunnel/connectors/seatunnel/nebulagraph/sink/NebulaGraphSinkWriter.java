@@ -137,7 +137,7 @@ public class NebulaGraphSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void
                                             ? " edges to NebulaGraph edge type '"
                                                     + config.getEdgeType()
                                             : " vertices to NebulaGraph tag '" + config.getTag())
-                                    + "'. The writer will not retry this batch during close.",
+                                    + "'. The writer will not retry this batch.",
                             e);
             // Older serialized sinks use a writer whose inherited abort hook is a no-op.
             // A terminal flush failure must therefore release its session here as well.

@@ -34,7 +34,9 @@ import ChangeLog from '../changelog/connector-file-hadoop.md';
   - [x] debezium_json
   - [x] maxwell_json
 - [x] 压缩编解码器
-  - [x] lzo
+  - [x] `text`/`json`/`csv`：lzo、none
+  - [x] `orc`：lzo、none、snappy、lz4、zstd、zlib
+  - [x] `parquet`：lzo、none、snappy、lz4、zstd、gzip、brotli
 - [ ] [定时刷新](../../introduction/concepts/connector-v2-features.md)
 
 ## 描述
@@ -95,7 +97,7 @@ import ChangeLog from '../changelog/connector-file-hadoop.md';
 | schema_save_mode                 | string  | 否    | CREATE_SCHEMA_WHEN_NOT_EXIST               | 现有目录处理方式                                                                                                                                                                                                                                                                                         |
 | data_save_mode                   | string  | 否    | APPEND_DATA                                | 现有数据处理方式                                                                                                                                                                                                                                                                                         |
 | multi_table_sink_replica         | int     | 否    | 1                                          | 多表写入时，每张表对应的 Sink Writer 副本数。                                                                                                                                                                                                                                                             |
-| merge_update_event               | boolean | 否    | false                                      | 仅当 file_format_type 为 canal_json、debezium_json 或 maxwell_json 时使用。设为 true 时，UPDATE_AFTER 和 UPDATE_BEFORE 事件会合并为 UPDATE 事件数据 |                                                                                                                                                                                                                                        |
+| merge_update_event               | boolean | 否    | false                                      | 仅当 file_format_type 为 canal_json、debezium_json 或 maxwell_json 时使用。设为 true 时，UPDATE_AFTER 和 UPDATE_BEFORE 事件会合并为 UPDATE 事件数据                                                                                                                                                                                                                                        |
 
 ### 提示
 

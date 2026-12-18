@@ -80,7 +80,11 @@ public class NebulaGraphSink extends AbstractSimpleSink<SeaTunnelRow, Void> {
         return Optional.of(catalogTable);
     }
 
-    /** Shares the sink options while preserving the released concrete writer signature. */
+    /**
+     * New plans wrap the writer so abort can release the client without flushing pending rows.
+     * The released sink keeps its concrete writer signature for existing serialized plans, whose
+     * writer inherits a final no-op abortPrepare.
+     */
     static final class RuntimeSink implements SeaTunnelSink<SeaTunnelRow, Void, Void, Void> {
 
         private static final long serialVersionUID = 1L;

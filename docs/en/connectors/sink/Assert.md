@@ -59,7 +59,7 @@ Assert is a sink connector used to validate pipeline output. It checks row count
 | rules.table-names                                                                              | ConfigList                                      | no       | -       |
 | rules.tables_configs                                                                           | ConfigList                                      | no       | -       |
 | rules.tables_configs.table_path                                                                | String                                          | no       | -       |
-| multi_table_sink_replica                                                                       | int                                             | no       | -       |
+| multi_table_sink_replica                                                                       | int                                             | no       | 1       |
 | common-options                                                                                 |                                                 | no       | -       |
 
 Only `rules` is required by the connector. The nested rule blocks are optional, but at least one meaningful rule should be configured; otherwise the sink has nothing to validate.
