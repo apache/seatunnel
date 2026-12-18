@@ -133,6 +133,8 @@ $SEATUNNEL_HOME/bin/seatunnel.sh --config job.conf --restore <job-id>
 客户端不会退化为从头开始的重新运行。REST 与 Application 提交路径也执行相同的快速失败约束
 （参见 [REST API 作业生命周期](rest-api-job-lifecycle.md)）。
 
+如需通过 Savepoint 将整个 Zeta 集群从一个版本升级到另一个版本，请参阅[升级 SeaTunnel（Zeta）](upgrade.md)。
+
 ### 从最新成功完成的 Checkpoint 恢复
 
 ```bash
