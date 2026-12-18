@@ -22,10 +22,15 @@ more.
 | api_key                    | string | conditional (required for OPENAI, DOUBAO, MICROSOFT) |             |
 | api_path                   | string | no                                    |               |
 | process_batch_size         | int    | no                                    | 1             |
-| custom_config              | map    | no                                    |               |
+| custom_config              | map    | conditional (required for CUSTOM)     |               |
 | custom_response_parse      | string | no                                    |               |
 | custom_request_headers     | map    | no                                    |               |
 | custom_request_body        | map    | no                                    |               |
+| table_transform            | array  | no                                    |               |
+| table_match_regex          | string | no                                    | `.*`          |
+| rule_match_mode            | enum   | no                                    | FIRST_MATCH   |
+
+> Note: for multi-table processing, the transform also accepts `table_transform`, `table_match_regex` and `rule_match_mode`; see [Multi-Table Transform](transform-multi-table.md).
 
 ### model_provider
 
@@ -122,6 +127,8 @@ This option is required when `model_provider` is `OPENAI`, `DOUBAO` or `MICROSOF
 
 This option is not used when `model_provider` is `CUSTOM`; in that case the request is fully described by `custom_config`.
 
+CUSTOM requests use a 20-second connection timeout and a 20-second socket read timeout. These limits apply to both single-row and batched requests.
+
 ### api_path
 
 The API path to use for the model provider. In most cases, you do not need to change this configuration. If you
@@ -139,6 +146,10 @@ checkpoint (`checkpoint.interval`, 5 minutes by default) and at every flush sign
 each partition or micro-batch. In a streaming job a row can therefore wait up to that interval, so
 set `sink.flush.interval` (Zeta) or a shorter checkpoint interval when latency matters. Fewer
 requests mean fewer rate-limit rejections; rows per request are bounded by the model's context size.
+
+Flink event-time timestamps are not preserved per row when batching is enabled. A full batch
+inherits the triggering record's timestamp. A checkpoint or end-of-input flush emits rows without
+a timestamp. Keep `process_batch_size = 1` when downstream operators depend on event time.
 
 If the model returns an unreadable response or the wrong number of answers, the transform logs the category and retries those rows individually. Authentication, rate-limit, transport, and other provider request failures fail the task immediately. Row order and row
 metadata (table, row kind) are unchanged by batching. `inference_batch_size` is accepted as an

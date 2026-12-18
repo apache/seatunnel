@@ -65,6 +65,27 @@ class TransformFlatMapOperatorTest {
     }
 
     @Test
+    void bufferedRowsUseTheTriggerTimestampOnlyForFullBatches() throws Exception {
+        try (OneInputStreamOperatorTestHarness<SeaTunnelRow, SeaTunnelRow> harness =
+                harness(new BatchingTransform(2))) {
+            harness.open();
+            harness.processElement(new StreamRecord<>(row(1), 10L));
+            harness.processElement(new StreamRecord<>(row(2), 20L));
+            harness.processElement(new StreamRecord<>(row(3), 30L));
+            harness.prepareSnapshotPreBarrier(1L);
+            harness.processElement(new StreamRecord<>(row(4), 40L));
+            harness.endInput();
+
+            var output = harness.extractOutputStreamRecords();
+            Assertions.assertEquals(4, output.size());
+            Assertions.assertEquals(20L, output.get(0).getTimestamp());
+            Assertions.assertEquals(20L, output.get(1).getTimestamp());
+            Assertions.assertFalse(output.get(2).hasTimestamp());
+            Assertions.assertFalse(output.get(3).hasTimestamp());
+        }
+    }
+
+    @Test
     void transformWithoutHeldRowsIsUnchangedByFlushes() throws Exception {
         BatchingTransform transform = new BatchingTransform(1);
         try (OneInputStreamOperatorTestHarness<SeaTunnelRow, SeaTunnelRow> harness =

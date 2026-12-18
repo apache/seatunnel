@@ -268,7 +268,7 @@ public class TimerFlushIT {
                     Assertions.assertFalse(error.contains(SYNTHETIC_ROW), error);
                     Assertions.assertFalse(error.contains(SYNTHETIC_RESPONSE), error);
                     Assertions.assertEquals(
-                            2, requests.get(), "Batch failure and its row fallback");
+                            1, requests.get(), "An HTTP 500 must not trigger row fallback");
                 } else {
                     Assertions.assertTrue(error.contains("NumberFormatException"), error);
                     Assertions.assertTrue(error.contains(NON_NUMERIC_INFERENCE), error);

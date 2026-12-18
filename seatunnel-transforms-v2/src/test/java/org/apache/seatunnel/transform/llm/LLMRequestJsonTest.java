@@ -35,6 +35,7 @@ import org.apache.seatunnel.transform.nlpmodel.llm.remote.openai.OpenAIModel;
 
 import org.apache.http.HttpVersion;
 import org.apache.http.client.methods.CloseableHttpResponse;
+import org.apache.http.client.methods.HttpPost;
 import org.apache.http.client.methods.HttpUriRequest;
 import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.message.BasicStatusLine;
@@ -61,6 +62,51 @@ import java.util.Map;
 public class LLMRequestJsonTest {
 
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+
+    @Test
+    void customRequestBoundsNetworkWaits() throws Exception {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"text"}, new SeaTunnelDataType[] {BasicType.STRING_TYPE});
+        try (CustomModel model =
+                new CustomModel(
+                        rowType,
+                        SqlType.STRING,
+                        null,
+                        "prompt",
+                        "test-model",
+                        "http://localhost/chat",
+                        Collections.emptyMap(),
+                        Collections.emptyMap(),
+                        "$.result")) {
+            Field clientField = CustomModel.class.getDeclaredField("client");
+            clientField.setAccessible(true);
+            ((CloseableHttpClient) clientField.get(model)).close();
+            CloseableHttpClient client = Mockito.mock(CloseableHttpClient.class);
+            clientField.set(model, client);
+            Mockito.when(client.execute(Mockito.any(HttpUriRequest.class)))
+                    .thenAnswer(
+                            invocation -> {
+                                HttpPost post = invocation.getArgument(0);
+                                Assertions.assertNotNull(post.getConfig());
+                                Assertions.assertEquals(
+                                        20000, post.getConfig().getConnectTimeout());
+                                Assertions.assertEquals(20000, post.getConfig().getSocketTimeout());
+                                throw new java.net.SocketTimeoutException("private-timeout");
+                            });
+
+            IOException failure =
+                    Assertions.assertThrows(
+                            IOException.class,
+                            () ->
+                                    model.inference(
+                                            Collections.singletonList(
+                                                    new SeaTunnelRow(new Object[] {"row"}))));
+            Assertions.assertTrue(failure.getMessage().contains("TIMEOUT"));
+            Assertions.assertFalse(failure.getMessage().contains("private-timeout"));
+            Mockito.verify(client).execute(Mockito.any(HttpUriRequest.class));
+        }
+    }
 
     @Test
     void closesFailedResponseWithoutRetainingSuppressedCleanupError() throws Exception {

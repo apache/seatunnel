@@ -33,6 +33,7 @@ import org.apache.seatunnel.transform.nlpmodel.llm.LLMDiagnostics;
 import org.apache.seatunnel.transform.nlpmodel.llm.remote.AbstractModel;
 
 import org.apache.groovy.util.Maps;
+import org.apache.http.client.config.RequestConfig;
 import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpPost;
 import org.apache.http.entity.StringEntity;
@@ -80,6 +81,8 @@ public class CustomModel extends AbstractModel {
     protected List<String> chatWithModel(String promptWithLimit, String rowsJson)
             throws IOException {
         HttpPost post = new HttpPost(apiPath);
+        post.setConfig(
+                RequestConfig.custom().setConnectTimeout(20000).setSocketTimeout(20000).build());
         // Construct a request with custom parameters
         for (Map.Entry<String, String> entry : header.entrySet()) {
             post.setHeader(entry.getKey(), entry.getValue());

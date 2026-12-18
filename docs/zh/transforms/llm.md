@@ -20,10 +20,15 @@ LLM 转换插件利用大型语言模型（LLM）的能力处理数据，将输�
 | api_key                    | string | 条件必填（OPENAI、DOUBAO、MICROSOFT 时必填） |             |
 | api_path               | string | no       |             |
 | process_batch_size     | int    | no       | 1           |
-| custom_config          | map    | no       |             |
+| custom_config          | map    | 条件必填（CUSTOM 时必填） |             |
 | custom_response_parse  | string | no       |             |
 | custom_request_headers | map    | no       |             |
 | custom_request_body    | map    | no       |             |
+| table_transform        | array  | no       |             |
+| table_match_regex      | string | no       | `.*`        |
+| rule_match_mode        | enum   | no       | FIRST_MATCH |
+
+> 注意：多表处理方面，该转换同样支持 `table_transform`、`table_match_regex` 和 `rule_match_mode`，参见[多表转换](transform-multi-table.md)。
 
 ### model_provider
 
@@ -117,6 +122,8 @@ transform {
 
 当 `model_provider` 为 `CUSTOM` 时，不会使用此选项，此时请求完全由 `custom_config` 描述。
 
+CUSTOM 请求的连接超时和套接字读取超时均为 20 秒，单行请求和批量请求均适用。
+
 ### api_path
 
 用于模型提供者的 API 路径。在大多数情况下，您不需要更改此配置。如果使用 API 代理的服务，您可能需要将其配置为代理的 API 地址。
@@ -129,6 +136,8 @@ transform {
 未满的批次会在输入结束时发送，在此之前则在引擎的 flush 时机发送：Zeta 上为每次 checkpoint（`checkpoint.interval`，默认 5 分钟）以及设置了 `sink.flush.interval` 时的每次 flush 信号；Flink 流模式下为每次 checkpoint；Spark 上为每个分区或微批结束时。
 因此流式作业中一行最多可能等待一个这样的间隔，对延迟敏感时请设置 `sink.flush.interval`（Zeta）或缩短 checkpoint 间隔。
 请求次数越少，被限流拒绝的概率越低；每次请求的行数受模型上下文长度限制。
+
+启用批处理后，Flink 不会保留每行的事件时间戳。满批输出使用触发该批次的记录的时间戳，checkpoint 或输入结束时输出的行不带时间戳。下游算子依赖事件时间时，请保持 `process_batch_size = 1`。
 
 如果模型响应无法解析或返回的结果数量与行数不符，转换会记录错误类别，并逐行重试。认证、限流、网络及其他请求错误会直接使任务失败。
 批处理不改变行的顺序和行的元数据（表、RowKind）。`inference_batch_size` 是该选项的别名。
