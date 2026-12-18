@@ -19,6 +19,7 @@ package org.apache.seatunnel.format.avro;
 
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
+import org.apache.seatunnel.api.table.catalog.SeaTunnelDataTypeConvertorUtil;
 import org.apache.seatunnel.api.table.type.ArrayType;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.DecimalType;
@@ -184,6 +185,37 @@ class AvroConverterTest {
         Assertions.assertEquals(
                 Map.of("seen", OffsetDateTime.parse("1970-01-01T00:00:00.001Z")),
                 output.getField(2));
+    }
+
+    @Test
+    void readsNestedArraysOfInstantMapsFromConfiguredType() throws IOException {
+        Schema micros = LogicalTypes.timestampMicros().addToSchema(Schema.create(Schema.Type.LONG));
+        Schema maps = Schema.createArray(nullable(Schema.createMap(micros)));
+        Schema schema =
+                SchemaBuilder.record("event")
+                        .fields()
+                        .name("items")
+                        .type(Schema.createArray(nullable(maps)))
+                        .noDefault()
+                        .endRecord();
+        var items =
+                SeaTunnelDataTypeConvertorUtil.deserializeSeaTunnelDataType(
+                        "items", "array<array<map<string,timestamp_tz>>>");
+        var type = new SeaTunnelRowType(new String[] {"items"}, new SeaTunnelDataType<?>[] {items});
+        var record = new GenericData.Record(schema);
+        record.put("items", Arrays.asList(Arrays.asList(Map.of("ts", -1L), null), List.of(), null));
+
+        var converter = new AvroToRowConverter(type, schema.toString());
+        SeaTunnelRow output = converter.converter(readRecord(converter, record), type);
+
+        Map<?, ?>[][] result = (Map<?, ?>[][]) output.getField(0);
+        Assertions.assertArrayEquals(
+                new Map<?, ?>[][] {
+                    {Map.of("ts", OffsetDateTime.parse("1969-12-31T23:59:59.999999Z")), null},
+                    {},
+                    null
+                },
+                result);
     }
 
     @Test

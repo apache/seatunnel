@@ -268,13 +268,23 @@ public class AvroToRowConverter implements Serializable {
         return convertArray(val, dataType, null);
     }
 
+    private static Class<?> runtimeClass(SeaTunnelDataType<?> type) {
+        // Parsed arrays of maps report MapType.class, but their converted values are Map[].
+        // Derive nested array classes from the leaf type even when every element is null.
+        if (type instanceof ArrayType) {
+            Class<?> component = runtimeClass(((ArrayType<?, ?>) type).getElementType());
+            return Array.newInstance(component, 0).getClass();
+        }
+        return type.getTypeClass();
+    }
+
     private Object convertArray(
             List<Object> val, SeaTunnelDataType<?> dataType, Schema elementSchema) {
         if (val == null) {
             return null;
         }
         int length = val.size();
-        Object instance = Array.newInstance(dataType.getTypeClass(), length);
+        Object instance = Array.newInstance(runtimeClass(dataType), length);
         for (int i = 0; i < val.size(); i++) {
             Array.set(instance, i, convertField(dataType, val.get(i), elementSchema));
         }
