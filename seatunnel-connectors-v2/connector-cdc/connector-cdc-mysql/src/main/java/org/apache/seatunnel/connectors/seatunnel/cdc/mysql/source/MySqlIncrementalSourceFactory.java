@@ -18,8 +18,10 @@
 package org.apache.seatunnel.connectors.seatunnel.cdc.mysql.source;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.configuration.util.ConditionExtension;
 import org.apache.seatunnel.api.configuration.util.Conditions;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
+import org.apache.seatunnel.api.configuration.util.OptionValidationException;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
 import org.apache.seatunnel.api.source.SourceSplit;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
@@ -33,6 +35,7 @@ import org.apache.seatunnel.connectors.cdc.base.option.JdbcSourceOptions;
 import org.apache.seatunnel.connectors.cdc.base.option.SourceOptions;
 import org.apache.seatunnel.connectors.cdc.base.option.StartupMode;
 import org.apache.seatunnel.connectors.cdc.base.option.StopMode;
+import org.apache.seatunnel.connectors.cdc.base.schema.SchemaChangeEventType;
 import org.apache.seatunnel.connectors.cdc.base.source.BaseChangeStreamTableSourceFactory;
 import org.apache.seatunnel.connectors.cdc.base.utils.CatalogTableUtils;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.config.MySqlIncrementalSourceOptions;
@@ -68,8 +71,17 @@ public class MySqlIncrementalSourceFactory extends BaseChangeStreamTableSourceFa
      * building the rule.
      */
     protected OptionRule.Builder getOptionRuleBuilder() {
-        return JdbcSourceOptions.getBaseRule()
-                .required(
+        OptionRule.Builder builder = JdbcSourceOptions.getBaseRule();
+        if (MySqlIncrementalSource.IDENTIFIER.equals(factoryIdentifier())) {
+            builder.optional(
+                    SourceOptions.SCHEMA_CHANGES_INCLUDE,
+                    Conditions.extension(
+                            SourceOptions.SCHEMA_CHANGES_INCLUDE, new IncludeEventNames()));
+        } else {
+            builder.optional(SourceOptions.SCHEMA_CHANGES_INCLUDE);
+        }
+
+        return builder.required(
                         MySqlIncrementalSourceOptions.USERNAME,
                         MySqlIncrementalSourceOptions.PASSWORD,
                         MySqlIncrementalSourceOptions.URL)
@@ -92,7 +104,6 @@ public class MySqlIncrementalSourceFactory extends BaseChangeStreamTableSourceFa
                         MySqlIncrementalSourceOptions.SPLIT_ALLOW_SAMPLING,
                         MySqlIncrementalSourceOptions.TABLE_NAMES_CONFIG,
                         MySqlIncrementalSourceOptions.SCHEMA_CHANGES_ENABLED,
-                        MySqlIncrementalSourceOptions.SCHEMA_CHANGES_INCLUDE,
                         MySqlIncrementalSourceOptions.SCHEMA_CHANGES_EXCLUDE,
                         MySqlIncrementalSourceOptions.SCHEMA_CHANGES_BEHAVIOR,
                         MySqlIncrementalSourceOptions.INT_TYPE_NARROWING)
@@ -169,6 +180,23 @@ public class MySqlIncrementalSourceFactory extends BaseChangeStreamTableSourceFa
                                         MySqlIncrementalSourceOptions.STARTUP_MODE,
                                         MySqlIncrementalSourceOptions
                                                 .STARTUP_SPECIFIC_OFFSET_SKIP_ROWS)));
+    }
+
+    private static final class IncludeEventNames implements ConditionExtension<List<String>> {
+        @Override
+        public String description() {
+            return "must contain only supported schema change event names";
+        }
+
+        @Override
+        public boolean evaluate(ReadonlyConfig config, List<String> names) {
+            try {
+                SchemaChangeEventType.fromCanonicalNames(names);
+                return true;
+            } catch (IllegalArgumentException e) {
+                throw new OptionValidationException(e.getMessage(), e);
+            }
+        }
     }
 
     @Override
