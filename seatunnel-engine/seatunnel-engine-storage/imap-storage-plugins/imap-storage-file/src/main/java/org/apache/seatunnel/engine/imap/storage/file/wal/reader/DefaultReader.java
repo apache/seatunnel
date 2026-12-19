@@ -26,8 +26,8 @@ import org.apache.seatunnel.engine.imap.storage.file.compaction.ConcurrentCompac
 import org.apache.seatunnel.engine.imap.storage.file.compaction.HdfsCompactionStorage;
 import org.apache.seatunnel.engine.serializer.api.Serializer;
 
+import org.apache.hadoop.fs.FileStatus;
 import org.apache.hadoop.fs.FileSystem;
-import org.apache.hadoop.fs.LocatedFileStatus;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.fs.RemoteIterator;
 
@@ -36,9 +36,12 @@ import java.io.DataInputStream;
 import java.io.EOFException;
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Deque;
 import java.util.List;
+import java.util.NoSuchElementException;
 import java.util.Objects;
 
 import static org.apache.seatunnel.engine.imap.storage.file.common.WALDataUtils.WAL_DATA_METADATA_LENGTH;
@@ -81,9 +84,10 @@ public class DefaultReader implements IFileReader<IMapFileData> {
         // such a directory one after another, so remembering the last compaction region is enough
         // to pass over the entries its own listing has already replayed.
         Path replayedRegion = null;
-        RemoteIterator<LocatedFileStatus> files = fs.listFiles(parentPath, true);
+        RemoteIterator<? extends FileStatus> files =
+                tokenProtocol ? new PlainListing(parentPath) : fs.listFiles(parentPath, true);
         while (files.hasNext()) {
-            LocatedFileStatus file = files.next();
+            FileStatus file = files.next();
             if (replayedRegion != null && replayedRegion.equals(file.getPath().getParent())) {
                 continue;
             }
@@ -94,6 +98,56 @@ public class DefaultReader implements IFileReader<IMapFileData> {
             } else if (name.endsWith("wal.txt")) {
                 readData(file.getPath(), file.getLen(), consumer, false, Long.MAX_VALUE);
             }
+        }
+    }
+
+    /**
+     * The files under a directory in the order of {@link FileSystem#listFiles(Path, boolean)}, read
+     * as plain statuses.
+     *
+     * <p>A located listing completes each entry only when the iteration reaches it. The local file
+     * system then asks the operating system about the file by name, and where that lookup fails for
+     * a missing file the listing fails with it. A file of a region can be removed while replay is
+     * still reading that region, long after the directory was listed, so a listing that never looks
+     * a file up again is used wherever such a removal can happen.
+     */
+    private final class PlainListing implements RemoteIterator<FileStatus> {
+        private final Deque<RemoteIterator<FileStatus>> parents = new ArrayDeque<>();
+        private RemoteIterator<FileStatus> entries;
+        private FileStatus next;
+
+        private PlainListing(Path root) throws IOException {
+            this.entries = fs.listStatusIterator(root);
+        }
+
+        @Override
+        public boolean hasNext() throws IOException {
+            while (next == null) {
+                if (entries.hasNext()) {
+                    FileStatus entry = entries.next();
+                    if (entry.isFile()) {
+                        next = entry;
+                    } else {
+                        parents.push(entries);
+                        entries = fs.listStatusIterator(entry.getPath());
+                    }
+                } else if (!parents.isEmpty()) {
+                    entries = parents.pop();
+                } else {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        @Override
+        public FileStatus next() throws IOException {
+            if (!hasNext()) {
+                throw new NoSuchElementException("No more files in the listing");
+            }
+            FileStatus file = next;
+            next = null;
+            return file;
         }
     }
 
@@ -121,10 +175,10 @@ public class DefaultReader implements IFileReader<IMapFileData> {
         Path tokenPath = new Path(directory, HdfsCompactionStorage.CURRENT_FILE);
         String token = readToken(tokenPath);
         List<RegionFile> files = new ArrayList<>();
-        RemoteIterator<LocatedFileStatus> listing = fs.listFiles(directory, false);
+        RemoteIterator<FileStatus> listing = fs.listStatusIterator(directory);
         while (listing.hasNext()) {
-            LocatedFileStatus file = listing.next();
-            if (file.getPath().getName().endsWith("wal.txt")) {
+            FileStatus file = listing.next();
+            if (file.isFile() && file.getPath().getName().endsWith("wal.txt")) {
                 files.add(new RegionFile(file.getPath().getName(), file.getLen()));
             }
         }

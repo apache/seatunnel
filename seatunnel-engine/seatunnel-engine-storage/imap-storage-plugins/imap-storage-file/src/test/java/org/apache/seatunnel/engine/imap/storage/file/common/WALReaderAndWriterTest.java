@@ -40,9 +40,9 @@ import org.apache.seatunnel.engine.serializer.protobuf.ProtoStuffSerializer;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.FSDataInputStream;
 import org.apache.hadoop.fs.FSDataOutputStream;
+import org.apache.hadoop.fs.FileStatus;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.FilterFileSystem;
-import org.apache.hadoop.fs.LocatedFileStatus;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.fs.RemoteIterator;
 
@@ -1083,20 +1083,22 @@ public class WALReaderAndWriterTest {
         writeWalFile(tail, mutation("tail", "still-active", 30, false));
         Set<Path> retiredInputs =
                 new HashSet<>(Arrays.asList(FS.makeQualified(first), FS.makeQualified(second)));
+        // Replay lists the region twice: once when the listing of the namespace reaches it and
+        // once, after reading the token, by itself.
         AtomicInteger inventories = new AtomicInteger();
         FileSystem racingFileSystem =
                 new FilterFileSystem(FS) {
                     @Override
-                    public RemoteIterator<LocatedFileStatus> listFiles(Path path, boolean recursive)
+                    public RemoteIterator<FileStatus> listStatusIterator(Path path)
                             throws IOException {
-                        RemoteIterator<LocatedFileStatus> original =
-                                super.listFiles(path, recursive);
-                        if (inventories.incrementAndGet() != 2) {
+                        RemoteIterator<FileStatus> original = super.listStatusIterator(path);
+                        if (!path.equals(FS.makeQualified(scope))
+                                || inventories.incrementAndGet() != 2) {
                             return original;
                         }
-                        List<LocatedFileStatus> staleInventory = new ArrayList<>();
+                        List<FileStatus> staleInventory = new ArrayList<>();
                         while (original.hasNext()) {
-                            LocatedFileStatus file = original.next();
+                            FileStatus file = original.next();
                             if (!retiredInputs.contains(file.getPath())) {
                                 staleInventory.add(file);
                             }
@@ -1110,18 +1112,7 @@ public class WALReaderAndWriterTest {
                                         storage);
                         storage.delete(first);
                         storage.delete(second);
-                        Iterator<LocatedFileStatus> files = staleInventory.iterator();
-                        return new RemoteIterator<LocatedFileStatus>() {
-                            @Override
-                            public boolean hasNext() {
-                                return files.hasNext();
-                            }
-
-                            @Override
-                            public LocatedFileStatus next() {
-                                return files.next();
-                            }
-                        };
+                        return remoteIterator(staleInventory);
                     }
                 };
         WALReader reader = new WALReader(racingFileSystem, FileConfiguration.HDFS, SERIALIZER);
@@ -1165,17 +1156,21 @@ public class WALReaderAndWriterTest {
                     }
 
                     @Override
-                    public RemoteIterator<LocatedFileStatus> listFiles(Path path, boolean recursive)
+                    public RemoteIterator<FileStatus> listStatusIterator(Path path)
                             throws IOException {
-                        RemoteIterator<LocatedFileStatus> original =
-                                super.listFiles(path, recursive);
+                        RemoteIterator<FileStatus> original = super.listStatusIterator(path);
+                        if (!path.equals(FS.makeQualified(scope))) {
+                            return original;
+                        }
+                        // The first listing of the region is the one that discovers it and the
+                        // second is the region's own.
                         int inventory = inventories.incrementAndGet();
                         if (inventory > 2) {
                             return original;
                         }
-                        List<LocatedFileStatus> partialInventory = new ArrayList<>();
+                        List<FileStatus> partialInventory = new ArrayList<>();
                         while (original.hasNext()) {
-                            LocatedFileStatus file = original.next();
+                            FileStatus file = original.next();
                             if (inventory == 1
                                     && file.getPath()
                                             .getName()
@@ -1196,18 +1191,7 @@ public class WALReaderAndWriterTest {
                             storage.delete(first);
                             storage.delete(second);
                         }
-                        Iterator<LocatedFileStatus> files = partialInventory.iterator();
-                        return new RemoteIterator<LocatedFileStatus>() {
-                            @Override
-                            public boolean hasNext() {
-                                return files.hasNext();
-                            }
-
-                            @Override
-                            public LocatedFileStatus next() {
-                                return files.next();
-                            }
-                        };
+                        return remoteIterator(partialInventory);
                     }
                 };
         WALReader reader = new WALReader(racingFileSystem, FileConfiguration.HDFS, SERIALIZER);
@@ -1239,26 +1223,26 @@ public class WALReaderAndWriterTest {
         AtomicInteger namespaceEntries = new AtomicInteger();
         AtomicInteger entriesBeforeFirstRead = new AtomicInteger(-1);
         AtomicInteger tokenReads = new AtomicInteger();
+        Set<Path> listed = new HashSet<>();
         List<Path> regionListings = new ArrayList<>();
         FileSystem observedFileSystem =
                 new FilterFileSystem(FS) {
                     @Override
-                    public RemoteIterator<LocatedFileStatus> listFiles(Path path, boolean recursive)
+                    public RemoteIterator<FileStatus> listStatusIterator(Path path)
                             throws IOException {
-                        RemoteIterator<LocatedFileStatus> original =
-                                super.listFiles(path, recursive);
-                        if (!recursive) {
-                            regionListings.add(path);
+                        RemoteIterator<FileStatus> original = super.listStatusIterator(path);
+                        if (!listed.add(FS.makeQualified(path))) {
+                            regionListings.add(FS.makeQualified(path));
                             return original;
                         }
-                        return new RemoteIterator<LocatedFileStatus>() {
+                        return new RemoteIterator<FileStatus>() {
                             @Override
                             public boolean hasNext() throws IOException {
                                 return original.hasNext();
                             }
 
                             @Override
-                            public LocatedFileStatus next() throws IOException {
+                            public FileStatus next() throws IOException {
                                 namespaceEntries.incrementAndGet();
                                 return original.next();
                             }
@@ -1283,9 +1267,10 @@ public class WALReaderAndWriterTest {
 
         Assertions.assertEquals(expected, reader.loadAllData(root, Collections.emptySet()));
         Assertions.assertEquals(
-                1,
+                2,
                 entriesBeforeFirstRead.get(),
-                "replay must start before the listing of the namespace is complete");
+                "replay must start at the first file of the first directory, before the listing"
+                        + " of the namespace is complete");
         Assertions.assertEquals(
                 Collections.singletonList(FS.makeQualified(scope)),
                 regionListings,
@@ -1337,26 +1322,29 @@ public class WALReaderAndWriterTest {
     private static FileSystem listingInNameOrder() {
         return new FilterFileSystem(FS) {
             @Override
-            public RemoteIterator<LocatedFileStatus> listFiles(Path path, boolean recursive)
-                    throws IOException {
-                List<LocatedFileStatus> sorted = new ArrayList<>();
-                RemoteIterator<LocatedFileStatus> original = super.listFiles(path, recursive);
+            public RemoteIterator<FileStatus> listStatusIterator(Path path) throws IOException {
+                List<FileStatus> sorted = new ArrayList<>();
+                RemoteIterator<FileStatus> original = super.listStatusIterator(path);
                 while (original.hasNext()) {
                     sorted.add(original.next());
                 }
                 sorted.sort(Comparator.comparing(file -> file.getPath().toString()));
-                Iterator<LocatedFileStatus> files = sorted.iterator();
-                return new RemoteIterator<LocatedFileStatus>() {
-                    @Override
-                    public boolean hasNext() {
-                        return files.hasNext();
-                    }
+                return remoteIterator(sorted);
+            }
+        };
+    }
 
-                    @Override
-                    public LocatedFileStatus next() {
-                        return files.next();
-                    }
-                };
+    private static RemoteIterator<FileStatus> remoteIterator(List<FileStatus> entries) {
+        Iterator<FileStatus> files = entries.iterator();
+        return new RemoteIterator<FileStatus>() {
+            @Override
+            public boolean hasNext() {
+                return files.hasNext();
+            }
+
+            @Override
+            public FileStatus next() {
+                return files.next();
             }
         };
     }
