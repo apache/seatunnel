@@ -25,6 +25,7 @@ import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.common.utils.SeaTunnelException;
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
+import org.apache.seatunnel.engine.checkpoint.storage.exception.CheckpointStorageException;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.utils.ExceptionUtil;
@@ -67,6 +68,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArraySet;
@@ -159,6 +161,7 @@ public class CheckpointCoordinator {
     private final ConcurrentHashMap<Long, PendingCheckpoint> pendingCheckpoints;
 
     private final ArrayDeque<String> completedCheckpointIds;
+    private boolean rebuildRetention;
 
     private volatile CompletedCheckpoint latestCompletedCheckpoint = null;
 
@@ -269,6 +272,16 @@ public class CheckpointCoordinator {
         // For job restore from master node active switch
         CheckpointCoordinatorStatus checkpointCoordinatorStatus =
                 (CheckpointCoordinatorStatus) runningJobStateIMap.get(checkpointStateImapKey);
+
+        boolean restoresCurrentJob =
+                pipelineState != null && String.valueOf(jobId).equals(pipelineState.getJobId());
+        boolean recreatesRunningCoordinator =
+                checkpointCoordinatorStatus != null && !checkpointCoordinatorStatus.isEndState();
+        if (coordinatorConfig.isCheckpointEnable()
+                && (restoresCurrentJob || recreatesRunningCoordinator)) {
+            // Never prune the selected restore point during coordinator construction.
+            rebuildRetention = true;
+        }
 
         // This is not a new job
         if (isStartWithSavePoint) {
@@ -1436,7 +1449,6 @@ public class CheckpointCoordinator {
                 completedCheckpoint.getCheckpointTimestamp(),
                 completedCheckpoint.getCompletedTimestamp());
         final long checkpointId = completedCheckpoint.getCheckpointId();
-        completedCheckpointIds.addLast(String.valueOf(completedCheckpoint.getCheckpointId()));
         try {
             if (completedCheckpoint.getCheckpointType().notCompletedCheckpoint()) {
                 byte[] states = serializer.serialize(completedCheckpoint);
@@ -1447,23 +1459,9 @@ public class CheckpointCoordinator {
                                 .pipelineId(pipelineId)
                                 .states(states)
                                 .build());
-            }
-            if (completedCheckpointIds.size()
-                                    % coordinatorConfig.getStorage().getMaxRetainedCheckpoints()
-                            == 0
-                    && completedCheckpointIds.size()
-                                    / coordinatorConfig.getStorage().getMaxRetainedCheckpoints()
-                            > 1) {
-                List<String> needDeleteCheckpointId = new ArrayList<>();
-                for (int i = 0;
-                        i < coordinatorConfig.getStorage().getMaxRetainedCheckpoints();
-                        i++) {
-                    needDeleteCheckpointId.add(completedCheckpointIds.removeFirst());
+                if (!completedCheckpoint.getCheckpointType().isSavepoint()) {
+                    retainCheckpoint(checkpointId);
                 }
-                checkpointStorage.deleteCheckpoint(
-                        String.valueOf(completedCheckpoint.getJobId()),
-                        String.valueOf(completedCheckpoint.getPipelineId()),
-                        needDeleteCheckpointId);
             }
         } catch (Throwable e) {
             LOG.error("store checkpoint states failed.", e);
@@ -1706,5 +1704,69 @@ public class CheckpointCoordinator {
     @VisibleForTesting
     public Map<Long, SeaTunnelTaskState> getPipelineTaskStatus() {
         return pipelineTaskStatus;
+    }
+
+    /**
+     * Rebuild only after the next regular checkpoint has become durable. Keep IDs, never payloads,
+     * across visits. A failed batch may already have deleted some files, so rediscover the actual
+     * remaining IDs instead of growing or replaying a stale retry queue.
+     */
+    private void retainCheckpoint(long checkpointId) {
+        try {
+            if (rebuildRetention) {
+                Set<Long> ids = new TreeSet<>();
+                checkpointStorage.forEachCheckpoint(
+                        String.valueOf(jobId),
+                        String.valueOf(pipelineId),
+                        state -> {
+                            if (state.getCheckpointId() >= checkpointId) {
+                                return;
+                            }
+                            CompletedCheckpoint stored =
+                                    serializer.deserialize(
+                                            state.getStates(), CompletedCheckpoint.class);
+                            if (stored.getJobId() == jobId
+                                    && stored.getPipelineId() == pipelineId
+                                    && stored.getCheckpointId() == state.getCheckpointId()
+                                    && !stored.getCheckpointType().isSavepoint()) {
+                                ids.add(state.getCheckpointId());
+                            }
+                        });
+                completedCheckpointIds.clear();
+                ids.forEach(id -> completedCheckpointIds.addLast(String.valueOf(id)));
+                rebuildRetention = false;
+            }
+            completedCheckpointIds.addLast(String.valueOf(checkpointId));
+            cleanExpiredCheckpoints();
+        } catch (CheckpointStorageException | RuntimeException e) {
+            completedCheckpointIds.clear();
+            rebuildRetention = true;
+            LOG.warn(
+                    "Checkpoint retention failed for job {}, pipeline {}. Rebuild after the next regular checkpoint.",
+                    jobId,
+                    pipelineId,
+                    e);
+        }
+    }
+
+    /**
+     * Deletes the oldest durable checkpoints until the configured retention bound is satisfied. A
+     * failed deletion invalidates the queue and forces a new scan before another batch.
+     */
+    private void cleanExpiredCheckpoints() throws CheckpointStorageException {
+        int numberToDelete =
+                completedCheckpointIds.size()
+                        - coordinatorConfig.getStorage().getMaxRetainedCheckpoints();
+        if (numberToDelete <= 0) {
+            return;
+        }
+
+        List<String> checkpointIdsToDelete =
+                completedCheckpointIds.stream().limit(numberToDelete).collect(Collectors.toList());
+        checkpointStorage.deleteCheckpoint(
+                String.valueOf(jobId), String.valueOf(pipelineId), checkpointIdsToDelete);
+        for (int i = 0; i < numberToDelete; i++) {
+            completedCheckpointIds.removeFirst();
+        }
     }
 }
