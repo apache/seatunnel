@@ -308,33 +308,12 @@ public class TextDeserializationSchema implements DeserializationSchema<SeaTunne
             case BYTES:
                 return field.getBytes(StandardCharsets.UTF_8);
             case DATE:
-                DateTimeFormatter dateFormatter = fieldFormatterMap.get(fieldName);
-                if (dateFormatter == null) {
-                    dateFormatter = DateUtils.matchDateFormatter(field);
-                    fieldFormatterMap.put(fieldName, dateFormatter);
-                }
-                if (dateFormatter == null) {
-                    throw CommonError.formatDateError(field, fieldName);
-                }
-
-                return dateFormatter.parse(field).query(TemporalQueries.localDate());
+                return parseDate(field, fieldName);
             case TIME:
                 TemporalAccessor parsedTime = TIME_FORMAT.parse(field);
                 return parsedTime.query(TemporalQueries.localTime());
             case TIMESTAMP:
-                DateTimeFormatter dateTimeFormatter = fieldFormatterMap.get(fieldName);
-                if (dateTimeFormatter == null) {
-                    dateTimeFormatter = DateTimeUtils.matchDateTimeFormatter(field);
-                    fieldFormatterMap.put(fieldName, dateTimeFormatter);
-                }
-                if (dateTimeFormatter == null) {
-                    throw CommonError.formatDateTimeError(field, fieldName);
-                }
-
-                TemporalAccessor parsedTimestamp = dateTimeFormatter.parse(field);
-                LocalTime localTime = parsedTimestamp.query(TemporalQueries.localTime());
-                LocalDate localDate = parsedTimestamp.query(TemporalQueries.localDate());
-                return LocalDateTime.of(localDate, localTime);
+                return parseTimestamp(field, fieldName);
             case TIMESTAMP_TZ:
                 try {
                     return OffsetDateTime.parse(field, DateTimeFormatter.ISO_OFFSET_DATE_TIME);
@@ -368,6 +347,75 @@ public class TextDeserializationSchema implements DeserializationSchema<SeaTunne
             default:
                 throw CommonError.unsupportedDataType(
                         "SeaTunnel", fieldType.getSqlType().toString(), fieldName);
+        }
+    }
+
+    /**
+     * Parses a DATE value, re-detecting the format when the cached formatter does not fit the
+     * current value: a column may mix supported formats, and caching is only a hint. A value that
+     * matches a time-only pattern parses fine but carries no date part, so it is reported as an
+     * unsupported DATE value instead of returning {@code null}.
+     */
+    private LocalDate parseDate(String field, String fieldName) {
+        DateTimeFormatter cachedFormatter = fieldFormatterMap.get(fieldName);
+        if (cachedFormatter != null) {
+            LocalDate cached = tryParseDate(field, cachedFormatter);
+            if (cached != null) {
+                return cached;
+            }
+        }
+        DateTimeFormatter dateFormatter = DateUtils.matchDateFormatter(field);
+        if (dateFormatter == null) {
+            throw CommonError.formatDateError(field, fieldName);
+        }
+        LocalDate parsed = tryParseDate(field, dateFormatter);
+        if (parsed == null) {
+            throw CommonError.formatDateError(field, fieldName);
+        }
+        fieldFormatterMap.put(fieldName, dateFormatter);
+        return parsed;
+    }
+
+    private LocalDate tryParseDate(String field, DateTimeFormatter formatter) {
+        try {
+            return formatter.parse(field).query(TemporalQueries.localDate());
+        } catch (DateTimeParseException ignored) {
+            return null;
+        }
+    }
+
+    /** Same contract as {@link #parseDate(String, String)} for TIMESTAMP values. */
+    private LocalDateTime parseTimestamp(String field, String fieldName) {
+        DateTimeFormatter cachedFormatter = fieldFormatterMap.get(fieldName);
+        if (cachedFormatter != null) {
+            LocalDateTime cached = tryParseTimestamp(field, cachedFormatter);
+            if (cached != null) {
+                return cached;
+            }
+        }
+        DateTimeFormatter dateTimeFormatter = DateTimeUtils.matchDateTimeFormatter(field);
+        if (dateTimeFormatter == null) {
+            throw CommonError.formatDateTimeError(field, fieldName);
+        }
+        LocalDateTime parsed = tryParseTimestamp(field, dateTimeFormatter);
+        if (parsed == null) {
+            throw CommonError.formatDateTimeError(field, fieldName);
+        }
+        fieldFormatterMap.put(fieldName, dateTimeFormatter);
+        return parsed;
+    }
+
+    private LocalDateTime tryParseTimestamp(String field, DateTimeFormatter formatter) {
+        try {
+            TemporalAccessor parsed = formatter.parse(field);
+            LocalDate date = parsed.query(TemporalQueries.localDate());
+            LocalTime time = parsed.query(TemporalQueries.localTime());
+            if (date == null || time == null) {
+                return null;
+            }
+            return LocalDateTime.of(date, time);
+        } catch (DateTimeParseException ignored) {
+            return null;
         }
     }
 }
