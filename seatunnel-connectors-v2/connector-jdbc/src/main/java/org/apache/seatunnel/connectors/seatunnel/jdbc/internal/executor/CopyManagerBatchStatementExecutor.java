@@ -44,14 +44,14 @@ import java.util.List;
 public class CopyManagerBatchStatementExecutor implements JdbcBatchStatementExecutor<SeaTunnelRow> {
 
     private final String copySql;
-    private final TableSchema tableSchema;
+    private final SeaTunnelRowType rowType;
     CopyManagerProxy copyManagerProxy;
     CSVFormat csvFormat = CSVFormat.POSTGRESQL_CSV;
     CSVPrinter csvPrinter;
 
     public CopyManagerBatchStatementExecutor(String copySql, TableSchema tableSchema) {
         this.copySql = copySql;
-        this.tableSchema = tableSchema;
+        this.rowType = tableSchema.toPhysicalRowDataType();
     }
 
     public static void copyManagerProxyChecked(JdbcConnectionProvider connectionProvider) {
@@ -97,7 +97,6 @@ public class CopyManagerBatchStatementExecutor implements JdbcBatchStatementExec
     }
 
     private List<Object> toExtract(SeaTunnelRow record) {
-        SeaTunnelRowType rowType = tableSchema.toPhysicalRowDataType();
         List<Object> csvRecord = new ArrayList<>();
         for (int fieldIndex = 0; fieldIndex < rowType.getTotalFields(); fieldIndex++) {
             SeaTunnelDataType<?> seaTunnelDataType = rowType.getFieldType(fieldIndex);
