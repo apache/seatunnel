@@ -35,6 +35,9 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.operation.SubmitJobOperation;
+import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import org.junit.jupiter.api.AfterEach;
@@ -55,9 +58,14 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.awaitility.Awaitility.await;
 import static org.mockito.Mockito.doThrow;
@@ -67,6 +75,53 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
     @AfterEach
     void clearPendingCleanupRecords() {
         nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_JOB_CLEANUP).clear();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void testCleanupWaitsForPendingAdmissionAndProtectsReplacement() throws Exception {
+        CoordinatorService coordinator = server.getCoordinatorService();
+        long jobId = System.currentTimeMillis();
+        IMap<Long, JobCleanupRecord> records =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_JOB_CLEANUP);
+        IMap<Long, JobInfo> owners =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
+        IMap<Object, Object> states =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_STATE);
+        Set<Long> pending =
+                (Set<Long>) ReflectionUtils.getField(coordinator, "schedulingPendingJobIds").get();
+        JobCleanupRecord record =
+                new JobCleanupRecord(
+                        100L, JobStatus.CANCELED, stateKeys(jobId), stateKeys(jobId), 0L);
+        ResourceManager manager = coordinator.getResourceManager();
+        SlotProfile slot = null;
+        try {
+            owners.put(jobId, new JobInfo(100L, null));
+            states.put(jobId, JobStatus.CANCELED);
+            records.put(jobId, record);
+            pending.add(jobId);
+            coordinator.runPendingJobCleanupOnce();
+            Assertions.assertEquals(record, records.get(jobId));
+            Assertions.assertTrue(owners.containsKey(jobId));
+
+            pending.remove(jobId);
+            owners.put(jobId, new JobInfo(200L, null));
+            states.put(jobId, JobStatus.RUNNING);
+            slot = manager.applyResource(jobId, new ResourceProfile(), null).get();
+            coordinator.runPendingJobCleanupOnce();
+            Assertions.assertTrue(manager.slotActiveCheck(slot));
+            Assertions.assertEquals(JobStatus.RUNNING, states.get(jobId));
+            Assertions.assertFalse(records.containsKey(jobId));
+            Assertions.assertFalse(owners.isLocked(jobId));
+        } finally {
+            pending.remove(jobId);
+            if (slot != null) {
+                manager.releaseResource(jobId, slot).join();
+            }
+            owners.remove(jobId);
+            states.remove(jobId);
+            records.remove(jobId);
+        }
     }
 
     @Test
@@ -414,6 +469,65 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
         }
     }
 
+    /**
+     * A terminal job must not keep fixed capacity whose release its JobMaster never confirmed.
+     *
+     * <p>The retry budget of the JobMaster is bounded and its instance can die before it releases
+     * anything, so the delayed cleanup record of the job is the only owner of that release which
+     * survives both. This test records a terminal job with a live allocation and without a running
+     * execution, then lets the delayed cleanup run: the allocation has to be returned to its Worker
+     * and its ownership record removed, so the capacity is allocatable again.
+     */
+    @Test
+    void testTerminalCleanupReleasesLeftoverSlotOwnership() throws Exception {
+        CoordinatorService coordinatorService = server.getCoordinatorService();
+        long jobId = System.currentTimeMillis();
+        PipelineLocation pipelineLocation = new PipelineLocation(jobId, 1);
+        TaskGroupLocation taskGroupLocation = new TaskGroupLocation(jobId, 1, 1L);
+        ResourceManager resourceManager = coordinatorService.getResourceManager();
+
+        SlotProfile slotProfile =
+                resourceManager.applyResource(jobId, new ResourceProfile(), null).get();
+        Assertions.assertTrue(resourceManager.slotActiveCheck(slotProfile));
+
+        IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfilesIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
+        Map<TaskGroupLocation, SlotProfile> owned = new HashMap<>();
+        owned.put(taskGroupLocation, slotProfile);
+        ownedSlotProfilesIMap.put(pipelineLocation, owned);
+
+        IMap<Object, Object> runningJobStateIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_STATE);
+        runningJobStateIMap.put(jobId, JobStatus.FINISHED);
+        IMap<Long, JobCleanupRecord> pendingJobCleanupIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_JOB_CLEANUP);
+        JobCleanupRecord cleanupRecord =
+                new JobCleanupRecord(
+                        100L,
+                        JobStatus.FINISHED,
+                        stateKeys(jobId),
+                        stateKeys(jobId),
+                        System.currentTimeMillis() - 1000L);
+        pendingJobCleanupIMap.put(jobId, cleanupRecord);
+
+        server.getSeaTunnelConfig().getEngineConfig().setStateCleanupDelayMillis(50L);
+        coordinatorService.schedulePendingJobCleanup(jobId, cleanupRecord);
+
+        await().atMost(20, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            Assertions.assertNull(
+                                    ownedSlotProfilesIMap.get(pipelineLocation),
+                                    "the ownership record of a released allocation must be removed");
+                            Assertions.assertFalse(
+                                    resourceManager.slotActiveCheck(slotProfile),
+                                    "the delayed cleanup must return the slots the job still held");
+                            Assertions.assertFalse(
+                                    pendingJobCleanupIMap.containsKey(jobId),
+                                    "a completed release must finish the delayed cleanup");
+                        });
+    }
+
     @Test
     @DisabledOnOs(OS.WINDOWS)
     void testTerminalZombieJobWithoutCleanupRecordPersistsHistoryAndRemovesState()
@@ -583,6 +697,119 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
                         || getRunningJobMasterMap(coordinatorService).containsKey(jobId));
     }
 
+    /**
+     * The bounded cleanup path belongs to one coordinator activation and is re-established after
+     * it.
+     *
+     * <p>Stepping down shuts the cleanup pool down. A re-activated coordinator must create its own
+     * bounded path: keeping the shut-down pool runs every Worker release join on the caller, which
+     * is the monitor timer shared by the monitoring and the delayed cleanup of every job, so one
+     * unreachable Worker would delay unrelated cleanup again.
+     */
+    @Test
+    void testSlotCleanupPathIsRecreatedAfterCoordinatorReactivation() {
+        CoordinatorService coordinatorService = server.getCoordinatorService();
+        await().atMost(30, TimeUnit.SECONDS).until(coordinatorService::isCoordinatorActive);
+        Assertions.assertTrue(
+                runCleanupProbe(coordinatorService).startsWith("seatunnel-slot-cleanup-"),
+                "The active coordinator must run slot cleanup on its bounded cleanup path");
+
+        // A master role switch: this node stops being the active master and becomes it again.
+        coordinatorService.clearCoordinatorService();
+        await().atMost(30, TimeUnit.SECONDS).until(coordinatorService::isCoordinatorActive);
+        await().atMost(30, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertTrue(
+                                        runCleanupProbe(coordinatorService)
+                                                .startsWith("seatunnel-slot-cleanup-"),
+                                        "The re-activated coordinator must run slot cleanup on its"
+                                                + " own bounded cleanup path instead of the caller"));
+    }
+
+    /**
+     * A rejected cleanup dispatch must not run the release on the caller.
+     *
+     * <p>The bounded cleanup path rejects a task when both threads and its queue are occupied by
+     * releases of an unreachable Worker. The timer that dispatches the delayed cleanup is shared
+     * with monitoring and with the delayed cleanup of every other job, so a rejected dispatch keeps
+     * the durable record and is retried later instead of joining Worker RPCs on that timer. The
+     * direct entry point keeps its old fallback for callers that are not the timer.
+     */
+    @Test
+    void testRejectedSlotCleanupIsNotRunOnTheCaller() throws Exception {
+        CoordinatorService coordinatorService = server.getCoordinatorService();
+        await().atMost(30, TimeUnit.SECONDS).until(coordinatorService::isCoordinatorActive);
+        Object originalExecutor =
+                ReflectionUtils.getField(coordinatorService, "slotCleanupExecutor").orElse(null);
+        CountDownLatch occupied = new CountDownLatch(1);
+        ThreadPoolExecutor saturated =
+                new ThreadPoolExecutor(
+                        1,
+                        1,
+                        0L,
+                        TimeUnit.MILLISECONDS,
+                        new ArrayBlockingQueue<>(1),
+                        runnable -> new Thread(runnable, "saturated-slot-cleanup"));
+        try {
+            saturated.execute(
+                    () -> {
+                        try {
+                            occupied.await(30, TimeUnit.SECONDS);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                    });
+            // Fill the single queue slot as well, so the next dispatch is rejected.
+            saturated.execute(() -> {});
+            await().atMost(30, TimeUnit.SECONDS).until(() -> saturated.getActiveCount() == 1);
+            ReflectionUtils.setField(coordinatorService, "slotCleanupExecutor", saturated);
+
+            AtomicBoolean ranOnCaller = new AtomicBoolean(false);
+            Assertions.assertFalse(
+                    coordinatorService.tryRunSlotCleanup(() -> ranOnCaller.set(true)),
+                    "A rejected dispatch must report that the cleanup path did not accept it");
+            Assertions.assertFalse(
+                    ranOnCaller.get(),
+                    "A rejected dispatch must not run the release on the caller");
+
+            // The direct entry point still performs the work for callers that are not the timer.
+            coordinatorService.runSlotCleanup(() -> ranOnCaller.set(true));
+            Assertions.assertTrue(
+                    ranOnCaller.get(),
+                    "The direct entry point must still run a rejected cleanup on the caller");
+        } finally {
+            ReflectionUtils.setField(coordinatorService, "slotCleanupExecutor", originalExecutor);
+            saturated.shutdownNow();
+            occupied.countDown();
+        }
+    }
+
+    /**
+     * Runs one probe through {@link CoordinatorService#runSlotCleanup(Runnable)} and reports the
+     * thread that executed it.
+     *
+     * @param coordinatorService coordinator service under test
+     * @return name of the thread that ran the cleanup
+     */
+    private String runCleanupProbe(CoordinatorService coordinatorService) {
+        CountDownLatch ran = new CountDownLatch(1);
+        AtomicReference<String> threadName = new AtomicReference<>();
+        coordinatorService.runSlotCleanup(
+                () -> {
+                    threadName.set(Thread.currentThread().getName());
+                    ran.countDown();
+                });
+        try {
+            Assertions.assertTrue(
+                    ran.await(10, TimeUnit.SECONDS), "The slot cleanup probe did not run");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            Assertions.fail("The slot cleanup probe was interrupted");
+        }
+        return threadName.get();
+    }
+
     @SuppressWarnings("unchecked")
     private Map<Long, JobMaster> getRunningJobMasterMap(CoordinatorService coordinatorService)
             throws Exception {
@@ -614,6 +841,72 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
 
     private Data createJobData(long jobId, boolean isStartWithSavePoint, String configFile) {
         return createJobData(jobId, isStartWithSavePoint, configFile, Collections.emptyMap());
+    }
+
+    @Test
+    void testTerminalZombieCleanupDoesNotRemoveSameIdReplacementPublishedMidRelease()
+            throws Exception {
+        CoordinatorService coordinator = server.getCoordinatorService();
+        long jobId = System.currentTimeMillis();
+        IMap<Long, JobInfo> owners =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
+        IMap<Object, Object> states =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_STATE);
+        IMap<Long, JobCleanupRecord> records =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_JOB_CLEANUP);
+        ResourceManager manager = coordinator.getResourceManager();
+        Data jobData = createJobData(jobId, false);
+        JobInfo zombieInfo = new JobInfo(100L, jobData);
+        JobInfo replacementInfo = new JobInfo(200L, jobData);
+        SlotProfile slot = null;
+        try {
+            states.put(jobId, JobStatus.CANCELED);
+            owners.put(jobId, zombieInfo);
+            slot = manager.applyResource(jobId, new ResourceProfile(), null).get();
+
+            // The durable record must already be visible while the zombie cleanup joins the
+            // Worker release RPCs, and the same-id submission that publishes its replacement
+            // JobInfo in that window must survive the trailing state removal.
+            ResourceManager spiedManager = Mockito.spy(manager);
+            Mockito.doAnswer(
+                            invocation -> {
+                                owners.put(jobId, replacementInfo);
+                                return invocation.callRealMethod();
+                            })
+                    .when(spiedManager)
+                    .releaseResources(Mockito.eq(jobId), Mockito.any());
+            ReflectionUtils.setField(coordinator, "resourceManager", spiedManager);
+            try {
+                invokeCleanupTerminalZombieJob(coordinator, jobId, zombieInfo, JobStatus.CANCELED);
+            } finally {
+                ReflectionUtils.setField(coordinator, "resourceManager", manager);
+            }
+
+            Assertions.assertNotNull(owners.get(jobId));
+            Assertions.assertEquals(200L, owners.get(jobId).getInitializationTimestamp());
+            Assertions.assertFalse(records.containsKey(jobId));
+            Assertions.assertFalse(manager.slotActiveCheck(slot));
+        } finally {
+            if (slot != null && manager.slotActiveCheck(slot)) {
+                manager.releaseResource(jobId, slot).join();
+            }
+            owners.remove(jobId);
+            states.remove(jobId);
+            records.remove(jobId);
+        }
+    }
+
+    private void invokeCleanupTerminalZombieJob(
+            CoordinatorService coordinatorService,
+            long jobId,
+            JobInfo jobInfo,
+            JobStatus finalStatus)
+            throws Exception {
+        Method method =
+                CoordinatorService.class.getDeclaredMethod(
+                        "cleanupTerminalZombieJob", long.class, JobInfo.class, JobStatus.class);
+        method.setAccessible(true);
+        method.invoke(coordinatorService, jobId, jobInfo, finalStatus);
     }
 
     private Data createJobData(
