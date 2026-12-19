@@ -28,6 +28,7 @@ import com.github.dockerjava.api.command.InspectImageResponse;
 
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 /** Prepares Python in test images before runtime containers need package mirror access. */
 public final class PythonTestImage {
@@ -59,34 +60,38 @@ public final class PythonTestImage {
         String pulledImage = new RemoteDockerImage(DockerImageName.parse(sourceImage)).get();
         InspectImageResponse image =
                 DockerClientFactory.lazyClient().inspectImageCmd(pulledImage).exec();
-        String recipe;
+        String recipe =
+                recipe(
+                        pulledImage,
+                        image,
+                        () -> new GenericContainer<>(DockerImageName.parse(pulledImage)));
+        return new ImageFromDockerfile().withFileFromString("Dockerfile", recipe).get();
+    }
+
+    static String recipe(
+            String pulledImage,
+            InspectImageResponse image,
+            Supplier<GenericContainer<?>> probeFactory) {
         if (image.getOs() != null
                 && !image.getOs().isEmpty()
                 && image.getArch() != null
                 && !image.getArch().isEmpty()) {
-            recipe =
-                    dockerfile(
-                            pulledImage,
-                            image.getOs() + "/" + image.getArch(),
-                            image.getConfig().getUser());
-        } else {
-            // Docker can return an image index without platform or user metadata. Its locally
-            // runnable variant may differ from the build host (for example amd64 on arm64).
-            try (GenericContainer<?> probe =
-                    new GenericContainer<>(DockerImageName.parse(pulledImage))
-                            .withNetworkMode("none")
-                            .withCreateContainerCmdModifier(
-                                    cmd -> cmd.withEntrypoint("uname").withCmd("-m"))
-                            .withStartupCheckStrategy(new OneShotStartupCheckStrategy())) {
-                probe.start();
-                recipe =
-                        dockerfile(
-                                pulledImage,
-                                linuxPlatform(probe.getLogs().trim()),
-                                probe.getContainerInfo().getConfig().getUser());
-            }
+            return dockerfile(
+                    pulledImage,
+                    image.getOs() + "/" + image.getArch(),
+                    image.getConfig().getUser());
         }
-        return new ImageFromDockerfile().withFileFromString("Dockerfile", recipe).get();
+        // A local image index may lack metadata or select a variant unlike the build host.
+        try (GenericContainer<?> probe = probeFactory.get()) {
+            probe.withNetworkMode("none");
+            probe.withCreateContainerCmdModifier(cmd -> cmd.withEntrypoint("uname").withCmd("-m"));
+            probe.withStartupCheckStrategy(new OneShotStartupCheckStrategy());
+            probe.start();
+            return dockerfile(
+                    pulledImage,
+                    linuxPlatform(probe.getLogs().trim()),
+                    probe.getContainerInfo().getConfig().getUser());
+        }
     }
 
     static String linuxPlatform(String machine) {

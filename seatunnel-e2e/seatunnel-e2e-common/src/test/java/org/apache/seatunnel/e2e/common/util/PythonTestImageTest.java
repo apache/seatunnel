@@ -20,9 +20,19 @@ package org.apache.seatunnel.e2e.common.util;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.testcontainers.containers.GenericContainer;
+
+import com.github.dockerjava.api.command.InspectImageResponse;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class PythonTestImageTest {
     @ParameterizedTest
@@ -34,9 +44,56 @@ class PythonTestImageTest {
         assertFalse(dockerfile.contains("USER "));
     }
 
+    @ParameterizedTest
+    @CsvSource({"linux,", ",amd64", "'',amd64", "linux,''"})
+    void probesIncompleteMetadataOfflineAndRestoresTheRunnableUser(String os, String arch) {
+        InspectImageResponse image = mock(InspectImageResponse.class);
+        when(image.getOs()).thenReturn(os);
+        when(image.getArch()).thenReturn(arch);
+        GenericContainer<?> probe = mock(GenericContainer.class, RETURNS_DEEP_STUBS);
+        when(probe.getLogs()).thenReturn("aarch64\n");
+        when(probe.getContainerInfo().getConfig().getUser()).thenReturn("185");
+
+        String dockerfile = PythonTestImage.recipe("engine:17", image, () -> probe);
+
+        verify(probe).withNetworkMode("none");
+        verify(probe).start();
+        verify(probe).close();
+        assertTrue(dockerfile.startsWith("FROM --platform=linux/arm64 engine:17\nUSER root\n"));
+        assertTrue(dockerfile.endsWith("USER 185\n"));
+    }
+
+    @Test
+    void closesFailedProbeAndPropagatesStartupFailure() {
+        GenericContainer<?> probe = mock(GenericContainer.class);
+        IllegalStateException failure = new IllegalStateException("start failed");
+        doThrow(failure).when(probe).start();
+
+        assertSame(
+                failure,
+                assertThrows(
+                        IllegalStateException.class,
+                        () ->
+                                PythonTestImage.recipe(
+                                        "engine:17",
+                                        mock(InspectImageResponse.class),
+                                        () -> probe)));
+        verify(probe).close();
+    }
+
     @Test
     void retainsTheInspectedPlatformAndRestoresTheEngineUser() {
-        String dockerfile = PythonTestImage.dockerfile("engine:17", "linux/amd64", "spark");
+        InspectImageResponse image = mock(InspectImageResponse.class, RETURNS_DEEP_STUBS);
+        when(image.getOs()).thenReturn("linux");
+        when(image.getArch()).thenReturn("amd64");
+        when(image.getConfig().getUser()).thenReturn("spark");
+        String dockerfile =
+                PythonTestImage.recipe(
+                        "engine:17",
+                        image,
+                        () -> {
+                            throw new AssertionError("unexpected probe");
+                        });
         assertTrue(dockerfile.startsWith("FROM --platform=linux/amd64 engine:17\nUSER root\n"));
         assertTrue(dockerfile.endsWith("USER spark\n"));
     }
