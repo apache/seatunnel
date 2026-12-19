@@ -788,7 +788,43 @@ public class JobMaster {
 
     public void run() {
         try {
-            physicalPlan.startJob();
+            // The terminal-state check and the dispatch must be atomic with respect to the
+            // PhysicalPlan monitor. A cancel that lands between an unsynchronized status read
+            // and startJob() takes PhysicalPlan#cancelJob's <=PENDING branch, which publishes
+            // the terminal state without releasing undeployed pre-applied resources, and the
+            // dispatch then trips the terminal-state fence with those slots still applied -
+            // the same stranding the guard below exists to prevent. Holding the monitor that
+            // startJob() already acquires closes that window, and PhysicalPlan#cancelJob takes
+            // the same monitor for its pending/active decision, so the cancel either lands
+            // before the decision (the check observes the terminal state and the guard
+            // releases the pre-application) or after SCHEDULED (the normal cancellation flow
+            // releases the deployed pipelines' resources). The release itself stays outside
+            // the monitor because terminal states are immutable.
+            JobStatus terminalStatusBeforeDispatch;
+            synchronized (physicalPlan) {
+                JobStatus jobStatus = physicalPlan.getJobStatus();
+                boolean terminal = jobStatus != null && jobStatus.isEndState();
+                if (!terminal) {
+                    physicalPlan.startJob();
+                }
+                terminalStatusBeforeDispatch = terminal ? jobStatus : null;
+            }
+            if (terminalStatusBeforeDispatch != null) {
+                // The job reached a terminal state (for example through a client cancel) while
+                // its pre-application was in flight and acquired the resources. The
+                // terminal-state fence in PhysicalPlan#updateJobState refuses the late
+                // deployment, but the acquired capacity has no other owner - the job's own
+                // cleanup already ran before the application completed - so it has to be
+                // returned here: leaving it allocated strands inelastic fixed slots for every
+                // later job until the worker restarts.
+                LOGGER.info(
+                        String.format(
+                                "Job %s (%s) is in terminal state %s before it is dispatched, release the pre-applied resources instead of deploying it",
+                                physicalPlan.getJobImmutableInformation().getJobConfig().getName(),
+                                physicalPlan.getJobImmutableInformation().getJobId(),
+                                terminalStatusBeforeDispatch));
+                releasePreAppliedResources();
+            }
         } catch (Throwable e) {
             LOGGER.severe(
                     String.format(
@@ -806,6 +842,65 @@ public class JobMaster {
                         .cleanUpWhenJobFinished(
                                 jobImmutableInformation.getJobId(), pluginJarIdentifiers);
             }
+        }
+    }
+
+    /**
+     * Releases the resources the last pre-application of this job acquired.
+     *
+     * <p>A pre-application can succeed for a job that reached a terminal state while the
+     * application was in flight: the terminal-state fence in {@link PhysicalPlan#updateJobState}
+     * refuses the late deployment, but the job's own cleanup already ran before the application
+     * completed, so nothing else owns the acquired capacity. Returning it here is what keeps a
+     * cancelled pending job from stranding inelastic fixed slots that every later job needs.
+     */
+    private void releasePreAppliedResources() {
+        Map<TaskGroupLocation, CompletableFuture<SlotProfile>> preApplyResourceFutures =
+                physicalPlan.getPreApplyResourceFutures();
+        if (preApplyResourceFutures == null || preApplyResourceFutures.isEmpty()) {
+            return;
+        }
+        try {
+            RetryUtils.retryWithException(
+                    () -> {
+                        resourceManager
+                                .releaseResources(
+                                        jobImmutableInformation.getJobId(),
+                                        preApplyResourceFutures.values().stream()
+                                                .filter(
+                                                        value -> {
+                                                            try {
+                                                                return value != null
+                                                                        && value.join() != null;
+                                                            } catch (CompletionException e) {
+                                                                LOGGER.warning(
+                                                                        String.format(
+                                                                                "Filtering failed resource for job %s during release: %s",
+                                                                                jobImmutableInformation
+                                                                                        .getJobId(),
+                                                                                e.getCause() != null
+                                                                                        ? e.getCause()
+                                                                                                .getMessage()
+                                                                                        : e
+                                                                                                .getMessage()));
+                                                                return false;
+                                                            }
+                                                        })
+                                                .map(CompletableFuture::join)
+                                                .collect(Collectors.toList()))
+                                .join();
+                        return null;
+                    },
+                    new RetryUtils.RetryMaterial(
+                            Constant.OPERATION_RETRY_TIME,
+                            true,
+                            ExceptionUtil::isOperationNeedRetryException,
+                            Constant.OPERATION_RETRY_SLEEP));
+        } catch (Exception e) {
+            LOGGER.warning(
+                    String.format(
+                            "Release the pre-applied resources of terminal job %s failed: %s",
+                            jobImmutableInformation.getJobId(), ExceptionUtils.getMessage(e)));
         }
     }
 
