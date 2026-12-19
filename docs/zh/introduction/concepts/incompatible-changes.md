@@ -4,6 +4,14 @@
 
 ## dev
 
+### CSV 格式：DATE、TIME 与 TIMESTAMP 解析失败改为使用各自的错误码
+
+- **行为变更：DATE 列混用多种受支持格式时可以正常读取，不含日期部分的值会报错而不再变成 `null`**
+  - **影响范围**：`schema` 中声明了 `DATE`、`TIME`、`TIMESTAMP` 字段的 CSV 源，且数据中存在多种受支持的文本格式混用、非法日历值，或 DATE 字段中出现只有时间的值。
+  - **描述**：此前 CSV 的 DATE 转换会缓存首个值匹配到的 formatter，并对后续所有值复用，因此一个列中出现第二种受支持格式时，会在第二个格式值上抛出未捕获的 `DateTimeParseException`。现在缓存的 formatter 仅作为提示：缓存值不匹配时会按当前值重新探测格式，并且只有解析出合法日期后才刷新缓存。匹配到只含时间的格式、但不含日期部分的值不再产生 `null`，而是以 `COMMON-32`（`FORMAT_DATE_ERROR`）报错，并带上字段名与值。
+  - **影响**：此前在混用格式的 DATE 列上失败的作业现在可以正常读取。依赖 DATE 列中只有时间的值返回 `null` 的作业现在会收到 `COMMON-32`。`TIME` 解析失败由 `UNSUPPORTED_DATA_TYPE` 改为 `COMMON-39`（`FORMAT_TIME_ERROR`），没有匹配到任何受支持格式的 `TIMESTAMP` 值由 `UNSUPPORTED_DATA_TYPE` 改为 `COMMON-33`（`FORMAT_DATETIME_ERROR`）。三类错误都会带上字段名与出错的值。
+  - **迁移指南**：无需修改配置。可在源端之前过滤或规范化 DATE 列中只有时间的值，或把该列声明为 `STRING` 并在下游转换。按错误码做匹配的作业应预期：DATE 失败为 `COMMON-32`、TIME 失败为 `COMMON-39`、TIMESTAMP 失败为 `COMMON-33`。
+
 ### Paimon source：稳定的分片标识
 
 Paimon source 改用已有生成 ID，而非底层 Paimon split 的字符串表示来分配 reader。
