@@ -150,6 +150,43 @@ public void prepare(Config pluginConfig) {
 }
 ```
 
+## 在数据处理时读取提交的任务配置
+
+在 Zeta、Flink 和 Spark 上，Source、Transform 和 Sink 插件可以重写
+`SeaTunnelJobAware.setRuntimeJobConfig`。引擎在构建执行计划时调用这个方法。
+插件将视图保存在非 transient 字段中，创建和恢复 Reader 或 Writer 时传给实际处理对象。
+下面的 Transform 示例根据记录里的表名查找路由规则。
+
+```java
+private RuntimeJobConfig submitted;
+
+@Override
+public void setRuntimeJobConfig(RuntimeJobConfig config) {
+    this.submitted = config;
+}
+
+private Object routeFor(String table) {
+    RuntimeJobConfig route = submitted.get("env").get("custom_parameters").get(table);
+    return route.isMissing() ? "default" : route.scalar();
+}
+```
+
+使用 `org.apache.seatunnel.api.configuration.RuntimeJobConfig`。每次 `get(String)`
+读取一个字面键，键中的点号不拆分。数组用从零开始的 `get(int)`。
+`keys()` 可枚举对象的键，`size()` 返回元素数量。缺失键或超出范围的非负下标返回
+Missing 节点。显式空值满足 `isNull() == true`。`scalar()` 返回解析后的字符串、数值、
+布尔值或 null，对容器和缺失节点抛出异常。选项的默认值及类型转换仍由原插件处理。
+
+完整视图取自各入口按原有逻辑处理变量和解密后的提交配置，早于元数据服务替换和后续 CLI
+作业名覆盖。例如，视图中的 Metalake 占位符可能与工厂实际使用的值不同。
+同一作业中的插件可读到其他连接器的凭据。只加载可信插件，保护部署数据，
+禁止将敏感字段写入诊断信息、数据行或检查点状态。
+
+持有视图会增加插件的部署大小。运行中只读本地内存，数据行不附加配置。
+同一次执行重试沿用已部署的配置。运行时修改文件不会热更新。
+应等待旧执行确实停止，再使用相应的恢复参数和新配置提交。新计划实际运行时配置才生效。
+旧任务仍在运行时，重复提交可能返回成功但未启动新计划。状态兼容要求保持不变。
+
 ## 校验流程
 
 从整体上看，配置会沿着下面的链路在系统内流动：
