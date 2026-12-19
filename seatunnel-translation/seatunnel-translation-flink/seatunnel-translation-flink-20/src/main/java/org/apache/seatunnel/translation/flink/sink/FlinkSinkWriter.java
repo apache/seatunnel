@@ -112,7 +112,7 @@ public class FlinkSinkWriter<CommT, WriterStateT>
         }
 
         SeaTunnelRow seaTunnelRow = (SeaTunnelRow) element;
-        Map<String, Object> options = seaTunnelRow.getOptions();
+        Map<String, Object> options = seaTunnelRow.getOptionsOrNull();
 
         if (options != null && handleControlMessage(options)) {
             return;

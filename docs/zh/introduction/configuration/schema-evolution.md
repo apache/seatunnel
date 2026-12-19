@@ -55,7 +55,7 @@ Schema restoration events replay metadata that was already accepted before recov
 ## 启用Schema evolution功能
 在CDC源连接器中模式演进默认是关闭的。你需要在CDC连接器中配置`schema-changes.enabled = true`来启用它。
 
-在 Flink 上启用模式演进时，`incremental.parallelism` 必须为 `1`（默认值）。如果配置多个增量读取器，Flink 会在任务启动阶段拒绝该任务。
+在 Flink 上启用模式演进时，`incremental.parallelism` 必须为 `1`（默认值），且必须开启 Flink checkpointing。如果配置了多个增量读取器或关闭了 checkpointing，Flink 会在任务启动阶段直接拒绝该任务。
 
 ### Flink 路由与故障恢复
 
@@ -65,20 +65,40 @@ Flink 将每张源表的数据发送到一个 Sink 子任务，不同表可以�
 此 Flink 路由模式要求不同源表使用不同物理目标表；多张源表合并写入一张物理表时，
 不同 Flink 子任务之间没有共同的 DDL 切换屏障。
 
-Schema 控制消息与数据走同一个按表分区的通道。每张表的 schema 进度、最新结构和等待行
-保存在 keyed state 中，在 Flink 支持的扩缩容恢复中一起迁移。
-由于源端 schema 序号跨表递增，每条控制消息需要发送到所有已配置表，控制流量随表数量增长。
-等待行按表限制为 100,000 条、估算大小 64 MiB；仍需按子任务承载的全部表配置状态后端和内存，
-缩容时尤其需要注意。
+Schema 控制消息与数据走同一个按表分区的通道。`SchemaOperator` 按表缓存等待行并按表维护
+schema 序号，每条入队 DDL 均需在被后续 checkpoint 快照捕获后再等待两次 checkpoint 完成通知
+才会下发。未被过滤且目标表匹配已配置 Sink 表的控制消息会以 O(1) 直接路由到对应目标表；
+被 transform 过滤的控制消息，或表路径未匹配到 Sink 表（例如经过表重命名或表过滤 transform）
+的控制消息会兜底广播到全部已配置的目标表，避免下游出现序号缺口（注意兜底广播会在每张 Sink 表的
+keyed state 中为受影响的源表记录序号条目）。每张表的 schema 进度、最新结构和等待行保存在
+keyed state 中，在 Flink 支持的扩缩容恢复中一起迁移。等待缓冲上限默认为 `100000` 条、
+`67108864` 字节（64 MiB）——在 `SchemaOperator` 中按算子子任务限制，在
+`BroadcastSchemaSinkOperator` 中按表限制——可通过 `schema-changes.buffer.max-records`
+和 `schema-changes.buffer.max-bytes` 配置（可在 `env` 中统一配置，或在 `source`/`sink`
+中单独覆盖）；仍需按子任务承载的全部表配置状态后端和内存，缩容时尤其需要注意。
 
 恢复后，翻译层在转发该表的数据前，通过 writer 的 `applySchemaChange` 发送
 `RestoreTableSchemaEvent`。连接器必须仅重建运行时 schema，不对此事件执行物理 DDL。
 其他 schema 变更可能在故障后重放：DDL 为至少一次投递，连接器必须同步应用变更、
 向上传播失败，并在变更已经执行过时安全收敛。
 
-Source 在输出 schema 变更以及分配 Split 后（包括恢复）暂停轮询，收到后续两次 checkpoint
-完成通知后继续，因此 checkpoint 必须持续开启并正常推进。这个流控不等于外部事务提交确认，
-连接器的 flush、commit 和 DDL 顺序仍需满足要求，特别是 XA prepare 不等于 commit。
+Source 仅在输出生效的 schema 变更时（被策略直接忽略的仅注释类变更不会触发暂停），以及恢复带有
+剩余暂停计数的 Split（或旧版 v0 Split）时暂停整个增量读取器的轮询，对单次拉取中同一张表
+堆叠的每条 DDL 均等待后续两次 checkpoint 完成通知后再恢复（不同表的 DDL 可在同一轮并行推进）；
+普通 Split 分配不再触发暂停。由于单表堆叠 `N` 条 DDL 时整个读取器会暂停 `2 * N` 个 checkpoint
+周期，在 DDL 较频繁的场景建议将 checkpoint 间隔控制在较短范围（例如 10s–60s）。Flink 流式
+schema evolution 要求 checkpointing 处于开启状态（关闭时会在构图启动阶段直接报错）并持续正常
+推进。这个流控不等于外部事务提交确认，连接器的 flush、commit 和 DDL 顺序仍需满足要求，特别是
+XA prepare 不等于 commit。
+
+Flink 在 schema evolution 算子和 Source Reader 上暴露了以下指标用于监控告警：
+
+- `schemaEvolutionPendingSchemaChanges`：`SchemaOperator` 中等待 checkpoint 屏障的 DDL 数量
+- `schemaEvolutionPendingRecords`：`SchemaOperator` 中当前缓冲的总记录数（含 DDL 与数据行）
+- `schemaEvolutionPendingBytes`：`SchemaOperator` 中当前估算缓冲字节数
+- `schemaEvolutionLastApplyLatencyMs`：最近一次下发的 DDL 从入队到发出的耗时（毫秒，未发生前为 `-1`）
+- `schemaEvolutionPendingCheckpoints`：`FlinkSourceReader` 恢复轮询前还需等待的 checkpoint 次数
+- `schemaEvolutionSinkPendingRows`：`BroadcastSchemaSinkOperator` 当前子任务各表缓冲的待下发数据行数
 
 旧版 Flink schema evolution checkpoint 不会自动迁移到新的 keyed 协议。
 升级已有任务前请阅读[不兼容变更](../concepts/incompatible-changes.md)。

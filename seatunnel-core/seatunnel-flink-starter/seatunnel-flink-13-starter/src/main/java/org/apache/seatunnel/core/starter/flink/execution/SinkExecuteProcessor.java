@@ -49,6 +49,7 @@ import org.apache.seatunnel.core.starter.exception.TaskExecuteException;
 import org.apache.seatunnel.plugin.discovery.seatunnel.SeaTunnelFactoryDiscovery;
 import org.apache.seatunnel.plugin.discovery.seatunnel.SeaTunnelSinkPluginDiscovery;
 import org.apache.seatunnel.translation.flink.schema.SchemaEvolutionStreamUtils;
+import org.apache.seatunnel.translation.flink.schema.SchemaOperator;
 import org.apache.seatunnel.translation.flink.sink.FlinkSink;
 
 import org.apache.flink.streaming.api.datastream.DataStream;
@@ -230,7 +231,13 @@ public class SinkExecuteProcessor
                 if (SchemaEvolutionRouting.isRequired(isStreaming, stream, sink)) {
                     ds =
                             SchemaEvolutionStreamUtils.routeSchemaChanges(
-                                            ds, parallelism, stream.getCatalogTables())
+                                            ds,
+                                            parallelism,
+                                            stream.getCatalogTables(),
+                                            SchemaOperator.resolveBufferMaxRecords(
+                                                    sinkConfig, envConfig),
+                                            SchemaOperator.resolveBufferMaxBytes(
+                                                    sinkConfig, envConfig))
                                     .forward();
                 }
 

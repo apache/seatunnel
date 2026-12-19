@@ -17,15 +17,27 @@
 
 package org.apache.seatunnel.core.starter.flink.execution;
 
+import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
+
+import org.apache.seatunnel.api.common.JobContext;
 import org.apache.seatunnel.api.sink.SeaTunnelSink;
 import org.apache.seatunnel.api.sink.SupportSchemaEvolutionSink;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+
+import org.apache.flink.api.common.typeinfo.TypeInformation;
+import org.apache.flink.streaming.api.datastream.DataStream;
+import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
+import org.apache.flink.streaming.api.graph.StreamGraph;
+import org.apache.flink.streaming.api.graph.StreamNode;
 
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
 import java.util.Collections;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SchemaEvolutionRoutingTest {
@@ -55,5 +67,48 @@ class SchemaEvolutionRoutingTest {
         assertTrue(SchemaEvolutionRouting.isRequired(true, stream, capableSink));
         assertFalse(SchemaEvolutionRouting.isRequired(false, stream, capableSink));
         assertFalse(SchemaEvolutionRouting.isRequired(true, stream, plainSink));
+    }
+
+    @Test
+    void testRoutedSinkAlignsParallelismWithBroadcastSchemaHandlerWhenOmittedInConfig() {
+        StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
+        env.setParallelism(4);
+        DataStream<SeaTunnelRow> input =
+                env.fromCollection(
+                        Collections.singletonList(new SeaTunnelRow(0)),
+                        TypeInformation.of(SeaTunnelRow.class));
+        DataStreamTableInfo stream =
+                new DataStreamTableInfo(input, Collections.emptyList(), "source-output", true);
+        SeaTunnelSink capableSink =
+                Mockito.mock(
+                        SeaTunnelSink.class,
+                        Mockito.withSettings().extraInterfaces(SupportSchemaEvolutionSink.class));
+        Mockito.when(capableSink.getPluginName()).thenReturn("MockSink");
+
+        SinkExecuteProcessor processor =
+                new SinkExecuteProcessor(
+                        Collections.emptyList(),
+                        ConfigFactory.parseString("job.mode = STREAMING"),
+                        Collections.emptyList(),
+                        Mockito.mock(JobContext.class));
+        processor.createVersionSpecificDataStreamSink(
+                stream, capableSink, 1, ConfigFactory.empty());
+
+        StreamGraph streamGraph = env.getStreamGraph();
+        StreamNode handlerNode =
+                streamGraph.getStreamNodes().stream()
+                        .filter(node -> "BroadcastSchemaHandler".equals(node.getOperatorName()))
+                        .findFirst()
+                        .orElse(null);
+        StreamNode sinkNode =
+                streamGraph.getStreamNodes().stream()
+                        .filter(node -> node.getOperatorName().contains("MockSink-Sink"))
+                        .findFirst()
+                        .orElse(null);
+
+        assertNotNull(handlerNode);
+        assertNotNull(sinkNode);
+        assertEquals(1, handlerNode.getParallelism());
+        assertEquals(1, sinkNode.getParallelism());
     }
 }

@@ -67,7 +67,12 @@ class SchemaOperator13Test {
                 Proxy.newProxyInstance(
                         configClass.getClassLoader(),
                         new Class<?>[] {configClass},
-                        (proxy, method, args) -> null);
+                        (proxy, method, args) -> {
+                            if ("hasPath".equals(method.getName())) {
+                                return false;
+                            }
+                            return null;
+                        });
         return (SchemaOperator13)
                 SchemaOperator13.class
                         .getConstructor(String.class, SupportSchemaEvolution.class, configClass)
