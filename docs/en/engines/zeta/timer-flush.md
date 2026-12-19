@@ -78,6 +78,15 @@ env {
 |---|---|---|---|
 | `sink.flush.interval` | `Long` | `0` | Interval in milliseconds between timer flush signal attempts. A value greater than `0` enables scheduling in Zeta. |
 
+Set an optional [daily flush window](../../introduction/configuration/JobEnvConfig.md#sinkflushwindow)
+with `sink.flush.window.start`, `sink.flush.window.end`, and `sink.flush.window.timezone`.
+For example, `23:00` to `06:00` in `America/New_York` spans midnight. Specify both times in
+`HH:mm` and an IANA time zone. The start is inclusive and the end is exclusive. A nonpositive
+or omitted interval disables the timer even when a window is configured.
+
+Outside the window, the source skips timer ticks before acquiring the checkpoint lock.
+Checkpoint, batch-size, and writer-close flushes still run on their own schedules.
+
 The runtime does not register a timer when the value is `0` or negative. Values from `1` to `99`
 milliseconds are accepted but produce a warning because a short interval can increase queue
 traffic, empty flushes, and Sink I/O.
@@ -196,6 +205,7 @@ Zeta exposes timer flush counters and rates in job metrics and the Web UI:
 | Metric | Meaning |
 |---|---|
 | `FlushSignalTotal` | Number of Source timer callbacks that completed signal broadcast. |
+| `FlushWindowSkippedTicksTotal` | Source timer ticks skipped outside the configured window. Available in job metrics and by source vertex. |
 | `FlushSignalQPS` | Source signal generation rate. |
 | `FlushSignalQueueSuccessTotal` | Number of intermediate-queue signal offers that succeeded. |
 | `FlushSignalQueueFailureTotal` | Number of intermediate-queue signal offers that were dropped. |
