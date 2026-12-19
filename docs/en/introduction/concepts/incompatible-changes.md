@@ -71,6 +71,27 @@ No configuration or checkpoint-format migration is required.
   - **Impact**: Rows are written in batches of up to 1000 rows instead of row by row, which makes writes to remote servers much faster. The first row of each writer is still written immediately. The 30-second interval is checked only when a new row arrives, so it does not limit how long a partial batch can wait when no more rows come in. A partial batch is written at the next checkpoint, when the writer closes, and at the engine timer flush if `sink.flush.interval` is set in `env` (Zeta only; disabled by default). A failed bulk write is retried up to 3 times, waiting 1, 2 and 3 seconds, before the job fails. A retry sends the whole ordered batch again, so with `upsert-enable = false` a retry after a partly applied batch can fail with duplicate-key errors, as it already could when `retry.max` was set explicitly. Jobs that set these options explicitly are not affected.
   - **Migration Guide**: No change is needed to get the documented behavior. To keep the previous behavior, set `buffer-flush.max-rows = 1` and `retry.max = 0` explicitly. A smaller `buffer-flush.max-rows` above 1 only reduces how many rows are buffered; it does not limit how long a partial batch waits when no more rows arrive. If a streaming job needs buffered rows to become visible within a bounded time, rely on checkpoints or set `sink.flush.interval` in `env` (Zeta). To write every row immediately, set `buffer-flush.max-rows = 1`. (#13198)
 
+### Kafka and Canal: projected event time and missing metadata
+
+Kafka field projection now retains event-time options in Canal values, including when `merge_update_event` is disabled. A projected row with event time 456 now emits `"ts":456` instead of null. All Canal serializer users now emit null for missing database/table/event time instead of reusing the previous row's metadata. Update downstream assertions and handle null metadata explicitly; do not depend on leaked values from preceding rows.
+
+Restoring an old parallel Kafka checkpoint retains its original transaction IDs for recovery fencing. If those writers shared the configured prefix, they still share it after upgrade and can fence each other; a warning identifies this case. To adopt unique subtask IDs, plan a restart without that old sink state, reconcile source offsets and downstream data, and adjust transactional-ID ACLs. Do not discard production checkpoints without a migration plan.
+
+
+### Kafka sink: unique transaction IDs for parallel writers
+
+For a new `EXACTLY_ONCE` sink with parallelism greater than one, a configured
+`transaction_prefix = "orders"` now produces IDs such as `orders-subtask-0-1`
+and `orders-subtask-1-1`, instead of both writers using `orders-1` and fencing
+each other. A single writer keeps the configured prefix. Without a configured
+prefix, new writers use `SeaTunnel-<UUID>` instead of a four-digit random suffix.
+
+Before upgrading, update any transactional-ID ACLs or monitoring rules that
+depend on the old format. Use a distinct configured prefix for each concurrently
+running Kafka sink, including sinks in the same job. Restored writers retain
+their checkpoint's original prefix so they can fence unfinished transactions;
+this change does not rename transaction IDs already stored in checkpoints.
+
 ### Flink schema evolution: checkpoint protocol and table routing
 
 Flink CDC jobs with schema evolution enabled now keep sink schema progress and pending rows in

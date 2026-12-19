@@ -81,6 +81,28 @@ SeaTunnel 的 sink 设计支持多种复杂度层级：
 - sink 收到重复 commit 请求会怎样
 - 目标表 schema 变化后会怎样
 
+## Writer 输入结束
+
+`SinkWriter.finish()` 在最后一条输入记录之后、最终 `prepareCommit`/`snapshotState`
+之前调用。它可校验或刷新缓冲输入，但不能提交事务或释放资源；重复调用必须安全，
+失败必须向上传播以阻止最终提交。默认实现为空，保持现有连接器的行为。
+
+输入仍在继续的 checkpoint、不排空输入的 savepoint、取消和失败清理不会调用此方法。
+Zeta 已结束的 idle task 在关闭它的 checkpoint 前完成 writer；Flink 排空输入的停止操作
+会在 savepoint 前完成输入。
+Spark 在每个分区 writer 结束时调用，包括每个微批；Spark 不在 epoch 间携带 writer 状态。
+`close()` 在所有终止路径上释放资源，不能据此判断输入正常结束。
+包装 writer 应先排空输入队列，再转发 `finish()`。
+脏数据包装器也必须如此，无论是否支持 schema evolution：启用 `dirty.collector`
+不能跳过输入结束校验，校验失败必须向上传播，不能把缓冲输入的失败当作脏记录处理。
+
+Flink 的 writer 状态能力不依赖 sink 是否提供本地提交器或聚合提交器。
+Flink 1.15 适配层也为仅提供聚合提交器的 sink 保留 writer 状态序列化器，
+并从 checkpoint 恢复状态。恢复 writer 不代表输入结束：后续 checkpoint
+及清理仍不能调用 `finish()`。旧版仅聚合提交器适配路径生成的 checkpoint
+可能没有 writer 状态，升级无法重建从未保存的状态。对于依赖 writer 缓冲状态
+的 sink，迁移此类任务前应安排源与目标一致的重启位置。
+
 ## Schema Evolution 契约
 
 `SupportSchemaEvolutionSinkWriter.applySchemaChange` 必须在返回前完成结构切换，并将失败传播给任务。

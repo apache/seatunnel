@@ -199,8 +199,8 @@ public class FlinkSinkWriter<CommT, WriterStateT>
 
     @Override
     public void flush(boolean endOfInput) throws IOException, InterruptedException {
-        if (closed) {
-            return;
+        if (!closed && endOfInput) {
+            sinkWriter.finish();
         }
     }
 
@@ -263,15 +263,6 @@ public class FlinkSinkWriter<CommT, WriterStateT>
     public void close() throws Exception {
         if (closed) {
             return;
-        }
-
-        try {
-            // Perform final flush before closing to ensure all data is committed
-            log.debug("Performing final flush before closing sink writer");
-            flush(true);
-        } catch (Exception e) {
-            log.warn("Error during final flush before close", e);
-            // Continue with close even if flush fails
         }
 
         try {

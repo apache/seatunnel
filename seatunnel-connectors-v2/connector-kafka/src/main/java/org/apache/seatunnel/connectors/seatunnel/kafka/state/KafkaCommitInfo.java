@@ -19,6 +19,7 @@ package org.apache.seatunnel.connectors.seatunnel.kafka.state;
 
 import lombok.AllArgsConstructor;
 import lombok.Data;
+import lombok.ToString;
 
 import java.io.Serializable;
 import java.util.Properties;
@@ -29,7 +30,7 @@ public class KafkaCommitInfo implements Serializable {
 
     private static final long serialVersionUID = 6744911880963367089L;
     private final String transactionId;
-    private final Properties kafkaProperties;
+    @ToString.Exclude private final Properties kafkaProperties;
     private final long producerId;
     private final short epoch;
     private final boolean txnStarted;

@@ -208,6 +208,9 @@ public class FlinkSinkWriter<InputT, CommT, WriterStateT>
 
     @Override
     public List<CommitWrapper<CommT>> prepareCommit(boolean flush) throws IOException {
+        if (flush) {
+            sinkWriter.finish();
+        }
         // 1. Let SeaTunnel SinkWriter prepare the commit for the current checkpointId
         Optional<CommT> commTOptional = sinkWriter.prepareCommit(checkpointId);
 

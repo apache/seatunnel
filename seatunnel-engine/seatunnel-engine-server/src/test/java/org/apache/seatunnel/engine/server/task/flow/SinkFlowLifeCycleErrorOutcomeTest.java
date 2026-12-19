@@ -26,7 +26,9 @@ import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.table.type.Record;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
 import org.apache.seatunnel.engine.core.dag.actions.SinkAction;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
@@ -46,6 +48,8 @@ import org.apache.seatunnel.engine.server.trace.StainTraceStage;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.Mockito;
 
 import java.io.IOException;
@@ -66,6 +70,72 @@ class SinkFlowLifeCycleErrorOutcomeTest {
 
     private static final TaskLocation TASK_LOCATION =
             new TaskLocation(new TaskGroupLocation(1L, 1, 1L), 2L, 0);
+
+    @ParameterizedTest
+    @EnumSource(CheckpointType.class)
+    void onlyExhaustedInputFinishesBeforeCommit(CheckpointType type) throws Exception {
+        SinkWriter<SeaTunnelRow, String, String> writer = Mockito.mock(SinkWriter.class);
+        Mockito.when(writer.prepareCommit(7L)).thenReturn(Optional.empty());
+        Mockito.when(writer.snapshotState(7L)).thenReturn(Collections.emptyList());
+        SinkFlowLifeCycle<SeaTunnelRow, String, String, String> flow =
+                createFlow(
+                        new SeaTunnelMetricsContext(),
+                        writer,
+                        new ErrorHandler<>(
+                                StageErrorConfig.builder().mode(ErrorHandlerMode.LOG).build()));
+        setField(flow, "writerStateSerializer", Optional.empty());
+        flow.received(new Record<>(new CheckpointBarrier(7L, 0L, type)));
+        org.mockito.InOrder order = Mockito.inOrder(writer);
+        if (type == CheckpointType.COMPLETED_POINT_TYPE) {
+            order.verify(writer).finish();
+        } else {
+            Mockito.verify(writer, Mockito.never()).finish();
+        }
+        order.verify(writer).prepareCommit(7L);
+        order.verify(writer).snapshotState(7L);
+    }
+
+    @Test
+    void incompleteInputPreventsFinalPrepareAndSnapshot() throws Exception {
+        SinkWriter<SeaTunnelRow, String, String> writer = Mockito.mock(SinkWriter.class);
+        IOException failure = new IOException("incomplete input");
+        Mockito.doThrow(failure).when(writer).finish();
+        SinkFlowLifeCycle<SeaTunnelRow, String, String, String> flow =
+                createFlow(
+                        new SeaTunnelMetricsContext(),
+                        writer,
+                        new ErrorHandler<>(
+                                StageErrorConfig.builder().mode(ErrorHandlerMode.LOG).build()));
+        RuntimeException thrown =
+                Assertions.assertThrows(
+                        RuntimeException.class,
+                        () ->
+                                flow.received(
+                                        new Record<>(
+                                                new CheckpointBarrier(
+                                                        7L,
+                                                        0L,
+                                                        CheckpointType.COMPLETED_POINT_TYPE))));
+        Assertions.assertSame(failure, thrown.getCause());
+        Mockito.verify(writer, Mockito.never()).prepareCommit(Mockito.anyLong());
+        Mockito.verify(writer, Mockito.never()).snapshotState(Mockito.anyLong());
+        Mockito.verify(writer).abortPrepare();
+    }
+
+    @Test
+    void idleTaskCompletionExcludesSavepoints() {
+        for (CheckpointType type : CheckpointType.values()) {
+            CheckpointBarrier barrier =
+                    new CheckpointBarrier(
+                            7L,
+                            0L,
+                            type,
+                            Collections.singleton(TASK_LOCATION),
+                            Collections.emptySet());
+            Assertions.assertEquals(
+                    type != CheckpointType.SAVEPOINT_TYPE, barrier.isEndOfInput(TASK_LOCATION));
+        }
+    }
 
     @Test
     void routedErrorDoesNotReportMainSinkSuccess() throws Exception {

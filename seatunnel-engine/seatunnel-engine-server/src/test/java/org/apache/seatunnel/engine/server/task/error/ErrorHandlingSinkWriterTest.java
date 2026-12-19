@@ -22,12 +22,29 @@ import org.apache.seatunnel.engine.server.task.context.SinkWriterContext;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 import java.io.IOException;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
 class ErrorHandlingSinkWriterTest {
+    @Test
+    void completionFailureIsNotRoutedOrSwallowed() throws Exception {
+        SinkWriter<String, String, String> delegate = Mockito.mock(SinkWriter.class);
+        IOException failure = new IOException("incomplete input");
+        Mockito.doThrow(failure).when(delegate).finish();
+        ErrorHandlingSinkWriter<String, String, String> writer =
+                new ErrorHandlingSinkWriter<>(
+                        delegate,
+                        new ErrorHandler<>(
+                                StageErrorConfig.builder().mode(ErrorHandlerMode.LOG).build()),
+                        (error, row, ctx) -> true,
+                        "test");
+        Assertions.assertSame(failure, Assertions.assertThrows(IOException.class, writer::finish));
+        Mockito.verify(delegate).finish();
+        Mockito.verify(delegate, Mockito.never()).prepareCommit();
+    }
 
     @Test
     void timerFlushPreservesMainSinkActionAndFlushesErrorHandler() throws Exception {

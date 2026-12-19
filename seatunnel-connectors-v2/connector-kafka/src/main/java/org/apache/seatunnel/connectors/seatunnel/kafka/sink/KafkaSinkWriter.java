@@ -32,18 +32,23 @@ import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
 
+import lombok.extern.slf4j.Slf4j;
+
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Properties;
-import java.util.Random;
+import java.util.UUID;
 
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSinkOptions.ASSIGN_PARTITIONS;
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSinkOptions.BOOTSTRAP_SERVERS;
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSinkOptions.KAFKA_CONFIG;
+import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSinkOptions.MERGE_UPDATE_EVENT;
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSinkOptions.SEMANTICS;
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSinkOptions.TRANSACTION_PREFIX;
 
 /** KafkaSinkWriter is a sink writer that will write {@link SeaTunnelRow} to Kafka. */
+@Slf4j
 public class KafkaSinkWriter implements SinkWriter<SeaTunnelRow, KafkaCommitInfo, KafkaSinkState> {
 
     private final SinkWriter.Context context;
@@ -54,30 +59,60 @@ public class KafkaSinkWriter implements SinkWriter<SeaTunnelRow, KafkaCommitInfo
 
     private final KafkaProduceSender<byte[], byte[]> kafkaProducerSender;
     private final SeaTunnelRowSerializer<byte[], byte[]> seaTunnelRowSerializer;
-
-    private static final int PREFIX_RANGE = 10000;
+    private final KafkaCanalUpdateBuffer canalUpdateBuffer;
 
     public KafkaSinkWriter(
             SinkWriter.Context context,
             SeaTunnelRowType seaTunnelRowType,
             ReadonlyConfig pluginConfig,
             List<KafkaSinkState> kafkaStates) {
+        this(context, seaTunnelRowType, pluginConfig, kafkaStates, null);
+    }
+
+    /** Injects the transport for writer lifecycle tests; production uses the configured sender. */
+    KafkaSinkWriter(
+            SinkWriter.Context context,
+            SeaTunnelRowType seaTunnelRowType,
+            ReadonlyConfig pluginConfig,
+            List<KafkaSinkState> kafkaStates,
+            KafkaProduceSender<byte[], byte[]> sender) {
         this.context = context;
         this.seaTunnelRowType = seaTunnelRowType;
+        this.canalUpdateBuffer =
+                Boolean.TRUE.equals(pluginConfig.get(MERGE_UPDATE_EVENT))
+                        ? new KafkaCanalUpdateBuffer(
+                                context.getIndexOfSubtask(), context.getNumberOfParallelSubtasks())
+                        : null;
+        this.seaTunnelRowSerializer = KafkaSinkSerializer.create(pluginConfig, seaTunnelRowType);
 
         if (pluginConfig.get(TRANSACTION_PREFIX) != null) {
             this.transactionPrefix = pluginConfig.get(TRANSACTION_PREFIX);
+            if (context.getNumberOfParallelSubtasks() > 1) {
+                this.transactionPrefix += "-subtask-" + context.getIndexOfSubtask();
+            }
         } else {
-            Random random = new Random();
-            this.transactionPrefix = String.format("SeaTunnel%04d", random.nextInt(PREFIX_RANGE));
+            this.transactionPrefix = "SeaTunnel-" + UUID.randomUUID();
         }
 
+        // Existing checkpoints keep their original transaction IDs so recovery can fence them.
         restoreState(kafkaStates);
-        this.seaTunnelRowSerializer = KafkaSinkSerializer.create(pluginConfig, seaTunnelRowType);
+        if (!kafkaStates.isEmpty()
+                && context.getNumberOfParallelSubtasks() > 1
+                && pluginConfig.get(TRANSACTION_PREFIX) != null
+                && pluginConfig.get(TRANSACTION_PREFIX).equals(transactionPrefix)
+                && KafkaSemantics.EXACTLY_ONCE.equals(getKafkaSemantics(pluginConfig))) {
+            log.warn(
+                    "Restored Kafka writers retain a shared legacy transaction prefix. "
+                            + "Parallel writers may still fence each other. Plan a restart without "
+                            + "the old sink state and reconcile source offsets before migration; "
+                            + "recovery must retain the old IDs to fence unfinished transactions.");
+        }
         if (KafkaSemantics.EXACTLY_ONCE.equals(getKafkaSemantics(pluginConfig))) {
             this.kafkaProducerSender =
-                    new KafkaTransactionSender<>(
-                            this.transactionPrefix, getKafkaProperties(pluginConfig));
+                    sender != null
+                            ? sender
+                            : new KafkaTransactionSender<>(
+                                    this.transactionPrefix, getKafkaProperties(pluginConfig));
             // abort all transaction number bigger than current transaction, because they maybe
             // already start
             //  transaction.
@@ -88,20 +123,53 @@ public class KafkaSinkWriter implements SinkWriter<SeaTunnelRow, KafkaCommitInfo
                     generateTransactionId(this.transactionPrefix, this.lastCheckpointId + 1));
         } else {
             this.kafkaProducerSender =
-                    new KafkaNoTransactionSender<>(getKafkaProperties(pluginConfig));
+                    sender != null
+                            ? sender
+                            : new KafkaNoTransactionSender<>(getKafkaProperties(pluginConfig));
         }
     }
 
+    /** Serializes once, then buffers only an opt-in Canal before-image until the next event. */
     @Override
     public void write(SeaTunnelRow element) {
         ProducerRecord<byte[], byte[]> producerRecord =
                 seaTunnelRowSerializer.serializeRow(element);
-        kafkaProducerSender.send(producerRecord);
+        if (canalUpdateBuffer == null) {
+            kafkaProducerSender.send(producerRecord);
+        } else {
+            canalUpdateBuffer.write(
+                    element.getRowKind(),
+                    element.getTableId(),
+                    producerRecord,
+                    kafkaProducerSender::send);
+        }
     }
 
+    /**
+     * Captures pending Canal bytes alongside transport state before beginning the next transaction.
+     */
     @Override
     public List<KafkaSinkState> snapshotState(long checkpointId) {
-        List<KafkaSinkState> states = kafkaProducerSender.snapshotState(checkpointId);
+        List<KafkaSinkState> states =
+                new ArrayList<>(kafkaProducerSender.snapshotState(checkpointId));
+        if (canalUpdateBuffer != null) {
+            byte[] pending = canalUpdateBuffer.snapshot();
+            if (states.isEmpty()) {
+                states.add(
+                        new KafkaSinkState(
+                                null, transactionPrefix, checkpointId, new Properties(), pending));
+            } else {
+                KafkaSinkState state = states.get(0);
+                states.set(
+                        0,
+                        new KafkaSinkState(
+                                state.getTransactionId(),
+                                state.getTransactionIdPrefix(),
+                                state.getCheckpointId(),
+                                state.getKafkaProperties(),
+                                pending));
+            }
+        }
         this.lastCheckpointId = checkpointId;
         this.kafkaProducerSender.beginTransaction(
                 generateTransactionId(this.transactionPrefix, this.lastCheckpointId + 1));
@@ -118,6 +186,15 @@ public class KafkaSinkWriter implements SinkWriter<SeaTunnelRow, KafkaCommitInfo
         kafkaProducerSender.abortTransaction();
     }
 
+    /** Rejects an incomplete Canal pair before the engine prepares its final commit. */
+    @Override
+    public void finish() {
+        if (canalUpdateBuffer != null) {
+            canalUpdateBuffer.checkComplete();
+        }
+    }
+
+    /** Releases transport resources on completion, cancellation or failure. */
     @Override
     public void close() {
         try {
@@ -165,7 +242,17 @@ public class KafkaSinkWriter implements SinkWriter<SeaTunnelRow, KafkaCommitInfo
         return transactionPrefix + "-" + checkpointId;
     }
 
+    /** Restores pairing and transaction progress before opening any Kafka producer. */
     private void restoreState(List<KafkaSinkState> states) {
+        for (KafkaSinkState state : states) {
+            if (state.getPendingCanalUpdate() != null) {
+                if (canalUpdateBuffer == null) {
+                    throw new IllegalArgumentException(
+                            "Cannot disable merge_update_event with a pending Canal update");
+                }
+                canalUpdateBuffer.restore(state.getPendingCanalUpdate());
+            }
+        }
         if (!states.isEmpty()) {
             this.transactionPrefix = states.get(0).getTransactionIdPrefix();
             this.lastCheckpointId = states.get(0).getCheckpointId();

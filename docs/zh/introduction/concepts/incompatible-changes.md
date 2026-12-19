@@ -59,6 +59,25 @@ checkpoint/savepoint 恢复及扩缩容，再执行升级。此修改仍要求�
   - **影响**：数据按批写入目标端，每批最多 1000 行，而不再逐行写入，写入远端服务器的吞吐量会大幅提升。每个 writer 的第一行仍会立即写入。30 秒间隔只在有新数据到达时检查，因此在没有后续数据时，它不能限制未写满的批次等待多久。未写满的批次会在下一次 checkpoint、writer 关闭时写入；如果在 `env` 中设置了 `sink.flush.interval`，引擎的定时 flush 也会写入（仅 Zeta 支持，默认关闭）。失败的批量写入会在作业失败前最多重试 3 次，依次等待 1、2、3 秒。重试会重新发送整个有序批次，因此在 `upsert-enable = false` 时，如果批次已部分写入，重试可能因主键重复而失败；这与此前显式设置 `retry.max` 时的行为相同。显式设置了这些选项的作业不受影响。
   - **迁移指南**：如需文档中描述的行为，无需修改配置。如需保持此前的行为，请显式设置 `buffer-flush.max-rows = 1` 和 `retry.max = 0`。把 `buffer-flush.max-rows` 调小到大于 1 的值只能减少缓冲的行数，在没有后续数据时，不能限制未写满的批次等待多久。如果流式作业需要缓冲的数据在一定时间内可见，请依赖 checkpoint，或在 `env` 中设置 `sink.flush.interval`（Zeta）。如需每一行立即写入，请设置 `buffer-flush.max-rows = 1`。(#13198)
 
+### Kafka 与 Canal：字段投影的事件时间和缺失元数据
+
+Kafka 字段投影现在保留 Canal value 的事件时间，即使未开启 `merge_update_event` 也生效。事件时间为 456 的投影记录现在输出 `"ts":456`，而不是 null。所有 Canal 序列化器使用方在缺少 database、table、事件时间时输出 null，不再沿用上一条记录的元数据。请更新下游断言并明确处理 null，不要依赖前一行遗留的值。
+
+旧的并行 Kafka checkpoint 恢复时保留原事务 ID，以隔离恢复前未完成的事务。如果原 writer 共用配置前缀，升级后仍会共用并可能相互隔离；日志会对此发出警告。采用子任务唯一 ID 需要计划不带该旧 Sink 状态的重启，核对源端位点、下游数据并调整事务 ID ACL。不要在没有迁移方案时直接丢弃生产 checkpoint。
+
+
+### Kafka Sink：并行 writer 使用唯一事务 ID
+
+新建的 `EXACTLY_ONCE` Sink 在并行度大于一时，配置
+`transaction_prefix = "orders"` 将生成 `orders-subtask-0-1`、
+`orders-subtask-1-1` 等事务 ID，避免两个 writer 都使用 `orders-1` 而相互隔离。
+单 writer 保留配置的前缀。未配置前缀时，新 writer 使用 `SeaTunnel-<UUID>`，
+替代原来的四位随机数字后缀。
+
+升级前请调整依赖旧事务 ID 格式的 ACL 和监控规则。每个同时运行的 Kafka Sink
+应使用不同的配置前缀，同一作业中的多个 Sink 也一样。恢复时沿用 checkpoint
+中的原始前缀，以便隔离未完成的事务；本次变更不会重命名 checkpoint 已保存的事务 ID。
+
 ### Flink schema evolution：checkpoint 协议与按表路由
 
 启用 schema evolution 的 Flink CDC 任务改为使用按表 keyed state 保存 Sink schema 进度和等待行。
