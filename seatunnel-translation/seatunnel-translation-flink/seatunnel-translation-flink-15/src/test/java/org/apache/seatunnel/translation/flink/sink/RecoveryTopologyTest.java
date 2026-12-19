@@ -23,8 +23,14 @@ import org.apache.seatunnel.api.sink.SeaTunnelSink;
 import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
 import org.apache.seatunnel.api.sink.SinkCommitter;
 import org.apache.seatunnel.api.sink.SinkWriter;
+import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.translation.flink.schema.BroadcastSchemaSinkOperator.TableEpochEntry;
+import org.apache.seatunnel.translation.flink.schema.LegacySchemaHandlerOperator;
+import org.apache.seatunnel.translation.flink.schema.SchemaEvolutionStreamUtils;
 
+import org.apache.flink.api.common.state.ListState;
+import org.apache.flink.api.common.state.ListStateDescriptor;
 import org.apache.flink.api.common.typeinfo.TypeHint;
 import org.apache.flink.api.common.typeinfo.TypeInformation;
 import org.apache.flink.api.connector.sink2.Committer;
@@ -34,6 +40,8 @@ import org.apache.flink.core.io.SimpleVersionedSerializer;
 import org.apache.flink.runtime.checkpoint.OperatorSubtaskState;
 import org.apache.flink.runtime.jobgraph.JobGraph;
 import org.apache.flink.runtime.jobgraph.JobVertex;
+import org.apache.flink.runtime.state.StateInitializationContext;
+import org.apache.flink.runtime.state.StateSnapshotContext;
 import org.apache.flink.streaming.api.connector.sink2.CommittableMessage;
 import org.apache.flink.streaming.api.connector.sink2.CommittableSummary;
 import org.apache.flink.streaming.api.connector.sink2.CommittableWithLineage;
@@ -41,6 +49,9 @@ import org.apache.flink.streaming.api.connector.sink2.StandardSinkTopologies;
 import org.apache.flink.streaming.api.connector.sink2.WithPostCommitTopology;
 import org.apache.flink.streaming.api.datastream.DataStream;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
+import org.apache.flink.streaming.api.functions.sink.DiscardingSink;
+import org.apache.flink.streaming.api.operators.AbstractStreamOperator;
+import org.apache.flink.streaming.api.operators.OneInputStreamOperator;
 import org.apache.flink.streaming.api.operators.OneInputStreamOperatorFactory;
 import org.apache.flink.streaming.api.transformations.SinkV1Adapter;
 import org.apache.flink.streaming.runtime.streamrecord.StreamRecord;
@@ -71,6 +82,44 @@ class RecoveryTopologyTest {
     @Test
     void testExistingOperatorIdsRemainUnchanged() {
         Assertions.assertEquals(operatorIds(false), operatorIds(true));
+    }
+
+    @Test
+    void testLegacySchemaHandlerKeepsReleasedOperatorIds() {
+        Map<String, String> released = schemaHandlerIds(true, true);
+        Assertions.assertEquals(released, schemaHandlerIds(false, true));
+        // Without an operator before the sink every id changes, the source too
+        Assertions.assertNotEquals(released, schemaHandlerIds(false, false));
+    }
+
+    @Test
+    void testLegacySchemaHandlerRestoresReleasedHandlerState() throws Exception {
+        OperatorSubtaskState releasedSnapshot;
+        try (OneInputStreamOperatorTestHarness<SeaTunnelRow, SeaTunnelRow> released =
+                new OneInputStreamOperatorTestHarness<>(new ReleasedSchemaHandler())) {
+            released.open();
+            releasedSnapshot = released.snapshot(1L, 1L);
+        }
+
+        OperatorSubtaskState legacySnapshot;
+        try (OneInputStreamOperatorTestHarness<SeaTunnelRow, SeaTunnelRow> legacy =
+                new OneInputStreamOperatorTestHarness<>(new LegacySchemaHandlerOperator())) {
+            legacy.initializeState(releasedSnapshot);
+            legacy.open();
+            SeaTunnelRow row = new SeaTunnelRow(new Object[] {"r-000"});
+            legacy.processElement(new StreamRecord<>(row, 5L));
+            Assertions.assertEquals(Collections.singletonList(row), legacy.extractOutputValues());
+            legacySnapshot = legacy.snapshot(2L, 2L);
+        }
+
+        // The released state is kept as it was
+        ReleasedSchemaHandler reader = new ReleasedSchemaHandler();
+        try (OneInputStreamOperatorTestHarness<SeaTunnelRow, SeaTunnelRow> restored =
+                new OneInputStreamOperatorTestHarness<>(reader)) {
+            restored.initializeState(legacySnapshot);
+            restored.open();
+            Assertions.assertEquals(Collections.singletonList(7L), reader.restoredEpochs);
+        }
     }
 
     @ParameterizedTest
@@ -548,6 +597,72 @@ class RecoveryTopologyTest {
                             .collect(Collectors.joining(",")));
         }
         return ids;
+    }
+
+    private Map<String, String> schemaHandlerIds(boolean released, boolean withHandler) {
+        StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
+        env.setParallelism(2);
+        DataStream<SeaTunnelRow> input =
+                env.fromElements(new SeaTunnelRow(0))
+                        .returns(TypeInformation.of(SeaTunnelRow.class))
+                        .name("Source");
+        DataStream<SeaTunnelRow> stream = input;
+        if (released) {
+            // What SeaTunnel 3.1.0 added before a sink that supports schema evolution
+            stream =
+                    input.transform(
+                                    "BroadcastSchemaHandler",
+                                    TypeInformation.of(SeaTunnelRow.class),
+                                    new ReleasedSchemaHandler())
+                            .name("BroadcastSchemaHandler")
+                            .setParallelism(2);
+        } else if (withHandler) {
+            stream = SchemaEvolutionStreamUtils.keepLegacySchemaHandler(input, 2);
+        }
+        stream.addSink(new DiscardingSink<>()).name("Sink");
+        Map<String, String> ids = new TreeMap<>();
+        int index = 0;
+        for (JobVertex vertex :
+                env.getStreamGraph().getJobGraph().getVerticesSortedTopologicallyFromSources()) {
+            ids.put(
+                    "vertex " + index++,
+                    vertex.getOperatorIDs().stream()
+                            .map(pair -> pair.getGeneratedOperatorID().toString())
+                            .collect(Collectors.joining(",")));
+        }
+        return ids;
+    }
+
+    /** The state handling of the schema handler in SeaTunnel 3.1.0. */
+    private static final class ReleasedSchemaHandler extends AbstractStreamOperator<SeaTunnelRow>
+            implements OneInputStreamOperator<SeaTunnelRow, SeaTunnelRow> {
+        private transient ListState<TableEpochEntry> epochs;
+        private final List<Long> restoredEpochs = new ArrayList<>();
+
+        @Override
+        public void initializeState(StateInitializationContext context) throws Exception {
+            super.initializeState(context);
+            epochs =
+                    context.getOperatorStateStore()
+                            .getListState(
+                                    new ListStateDescriptor<>(
+                                            "last-processed-epochs", TableEpochEntry.class));
+            for (TableEpochEntry entry : epochs.get()) {
+                restoredEpochs.add(entry.getEpoch());
+            }
+        }
+
+        @Override
+        public void snapshotState(StateSnapshotContext context) throws Exception {
+            super.snapshotState(context);
+            epochs.clear();
+            epochs.add(new TableEpochEntry(TableIdentifier.of("catalog", "db", "orders"), 7L));
+        }
+
+        @Override
+        public void processElement(StreamRecord<SeaTunnelRow> element) {
+            output.collect(element);
+        }
     }
 
     private static final class EmptyCommitter implements Committer<CommitWrapper<String>> {

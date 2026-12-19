@@ -74,6 +74,9 @@ checkpoint/savepoint 恢复及扩缩容，再执行升级。此修改仍要求�
 增量读取并行度必须为一。Sink 仍支持表间并行，但每张源表只分配给一个 Flink Sink 子任务。
 连接器要求及共享物理目标表的限制见 [Flink 路由与故障恢复](../configuration/schema-evolution.md#flink-路由与故障恢复)。
 
+未启用 schema evolution 的流式任务不受影响：在支持 schema evolution 的 Sink 前，
+它们仍在 3.1.0 放置 schema handler 的位置保留一个算子，因此算子 ID 不变，3.1.0 的 savepoint 仍可恢复。
+
 ### Http Sink：`array_mode = true` 时每行作为 JSON 对象发送
 
 - **行为变更：请求体数组的元素是 JSON 对象，而不再是字符串**

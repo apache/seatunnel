@@ -69,6 +69,8 @@ public class SinkExecuteProcessor extends AbstractSinkExecuteProcessor {
                     SchemaEvolutionStreamUtils.routeSchemaChanges(
                                     ds, parallelism, stream.getCatalogTables())
                             .forward();
+        } else if (SchemaEvolutionRouting.keepsLegacySchemaHandler(isStreaming, stream, sink)) {
+            ds = SchemaEvolutionStreamUtils.keepLegacySchemaHandler(ds, parallelism);
         }
         return ds.sinkTo(
                         new FlinkSink<>(

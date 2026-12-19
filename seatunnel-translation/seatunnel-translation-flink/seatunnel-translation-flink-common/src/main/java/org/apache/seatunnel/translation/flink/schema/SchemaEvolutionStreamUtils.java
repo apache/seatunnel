@@ -35,6 +35,9 @@ import java.util.Set;
 /** Builds the Flink data-plane routing used for schema change control records. */
 public final class SchemaEvolutionStreamUtils {
 
+    /** Operator name used by SeaTunnel 3.1.0. */
+    static final String LEGACY_SCHEMA_HANDLER = "BroadcastSchemaHandler";
+
     private SchemaEvolutionStreamUtils() {}
 
     /** Routes table data and schema progress through the same keyed channel. */
@@ -46,10 +49,25 @@ public final class SchemaEvolutionStreamUtils {
                 .name("SchemaEvolutionTableRouting")
                 .keyBy(new TableIdKeySelector())
                 .transform(
-                        "BroadcastSchemaHandler",
+                        LEGACY_SCHEMA_HANDLER,
                         TypeInformation.of(SeaTunnelRow.class),
                         new BroadcastSchemaSinkOperator(initialSinkTables))
-                .name("BroadcastSchemaHandler")
+                .name(LEGACY_SCHEMA_HANDLER)
+                .setParallelism(sinkParallelism);
+    }
+
+    /**
+     * Adds the pass-through operator that keeps the operator ids of SeaTunnel 3.1.0 for a stream
+     * that does not use schema evolution. It must be added exactly where 3.1.0 added its schema
+     * handler: right before the sink, with the sink parallelism and the default chaining.
+     */
+    public static SingleOutputStreamOperator<SeaTunnelRow> keepLegacySchemaHandler(
+            DataStream<SeaTunnelRow> input, int sinkParallelism) {
+        return input.transform(
+                        LEGACY_SCHEMA_HANDLER,
+                        TypeInformation.of(SeaTunnelRow.class),
+                        new LegacySchemaHandlerOperator())
+                .name(LEGACY_SCHEMA_HANDLER)
                 .setParallelism(sinkParallelism);
     }
 
