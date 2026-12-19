@@ -680,8 +680,7 @@ public class CheckpointManager {
      * Listen to the {@link JobStatus} of the {@link Job}.
      */
     public void clearCheckpointIfNeed(JobStatus jobStatus) {
-        if (checkpointConfig.isCheckpointEnable()
-                && (jobStatus == JobStatus.FINISHED || jobStatus == JobStatus.CANCELED)
+        if ((jobStatus == JobStatus.FINISHED || jobStatus == JobStatus.CANCELED)
                 && !isSavePointEnd()) {
             if (jobStatus == JobStatus.CANCELED && checkpointConfig.isRetainAfterJobCancelled()) {
                 log.info(

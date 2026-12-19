@@ -1015,6 +1015,10 @@ public class CheckpointManagerTest extends AbstractSeaTunnelServerTest {
                 .getCheckpointCoordinator(1)
                 .completePendingCheckpoint(
                         completedCheckpoint(jobId, 1, 3L, CheckpointType.COMPLETED_POINT_TYPE));
+        // The storage resolves "latest" by the millisecond timestamp in the file name. Ensure the
+        // regular checkpoint below is written in a strictly later millisecond so the assertion
+        // does not depend on a same-millisecond tie-break.
+        Thread.sleep(2L);
         // A regular checkpoint the job owns; terminal cleanup has to remove it.
         storeCompletedCheckpoint(checkpointStorage, jobId, 1, 2L, CheckpointType.CHECKPOINT_TYPE);
 
