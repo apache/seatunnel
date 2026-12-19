@@ -70,6 +70,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.apache.seatunnel.engine.common.config.server.QueueType.BLOCKINGQUEUE;
 import static org.apache.seatunnel.engine.core.classloader.DefaultClassLoaderService.SKIP_CHECK_JAR;
@@ -160,6 +161,49 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
         Assertions.assertEquals(
                 ExecutionState.FAILED,
                 planWithStateMaps.runningJobState.get(physicalVertex.getTaskGroupLocation()));
+    }
+
+    /**
+     * Resuming the cancellation of a restored job must disable restore before it recovers the
+     * pipeline state. A pipeline that the previous master had already cancelled has to complete
+     * instead of being reset to CREATED, redeployed and cancelled again, so its restore counter has
+     * to stay 0 and its persisted state has to stay CANCELED.
+     */
+    @Test
+    void testResumedCancellationDoesNotRedeployAnAlreadyCancelledPipeline() throws Exception {
+        long jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
+        PlanWithStateMaps planWithStateMaps = createPhysicalPlan(jobId);
+        PhysicalPlan physicalPlan = planWithStateMaps.physicalPlan;
+        SubPlan subPlan = physicalPlan.getPipelineList().get(0);
+
+        JobMaster jobMaster = mock(JobMaster.class);
+        AtomicBoolean needRestore = new AtomicBoolean(true);
+        when(jobMaster.isNeedRestore()).thenAnswer(invocation -> needRestore.get());
+        when(jobMaster.getPhysicalPlan()).thenReturn(physicalPlan);
+        Mockito.doAnswer(
+                        invocation -> {
+                            needRestore.set(false);
+                            return null;
+                        })
+                .when(jobMaster)
+                .neverNeedRestore();
+        physicalPlan.setJobMaster(jobMaster);
+
+        planWithStateMaps.runningJobState.put(jobId, JobStatus.CANCELING);
+        // Transition the pipeline the way the previous master did, so both the persisted state and
+        // the in-memory pipeline status are CANCELED.
+        subPlan.updatePipelineState(PipelineStatus.CANCELED);
+
+        physicalPlan.resumeCancellation();
+
+        Assertions.assertEquals(
+                0,
+                subPlan.getPipelineRestoreNum(),
+                "A pipeline the previous master had already cancelled must not be restored");
+        Assertions.assertEquals(
+                PipelineStatus.CANCELED,
+                planWithStateMaps.runningJobState.get(subPlan.getPipelineLocation()),
+                "The resumed cancellation must not move the pipeline back to CREATED");
     }
 
     @Test
