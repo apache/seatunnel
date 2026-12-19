@@ -62,6 +62,8 @@ Split 转换用于把一个输入字段拆分为多个输出字段。输入值�
 
 该字段必须存在于输入表中，否则作业会因错误码 `TRANSFORM_COMMON-01` 失败：`The input field 'name' of 'Split' transform not found in upstream schema`。
 
+输入表结构变更或从检查点恢复时，Split 会重新按名称查找 `split_field`。如果源字段被重命名或删除，刷新表结构时会报同样的错误。重启作业前，请将 `split_field` 更新为源表中的有效字段名。
+
 ### output_fields [Array&lt;String&gt;]
 
 转换生成的输出字段名称，按顺序排列。列表不能为空。
