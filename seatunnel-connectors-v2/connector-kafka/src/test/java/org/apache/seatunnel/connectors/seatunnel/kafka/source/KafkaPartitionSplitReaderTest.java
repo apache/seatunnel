@@ -20,16 +20,21 @@ package org.apache.seatunnel.connectors.seatunnel.kafka.source;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.source.SourceReader;
 import org.apache.seatunnel.connectors.seatunnel.common.source.reader.RecordsWithSplitIds;
+import org.apache.seatunnel.connectors.seatunnel.common.source.reader.fetcher.SplitFetcher;
 import org.apache.seatunnel.connectors.seatunnel.common.source.reader.splitreader.SplitsAddition;
+import org.apache.seatunnel.connectors.seatunnel.kafka.source.fetch.KafkaSourceFetcherManager;
 
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
+import org.apache.kafka.clients.consumer.OffsetCommitCallback;
 import org.apache.kafka.common.TopicPartition;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 import org.mockito.Mockito;
 
 import java.lang.reflect.Field;
@@ -39,6 +44,8 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Properties;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Tests the Kafka source reader consumer property mapping.
@@ -149,6 +156,61 @@ public class KafkaPartitionSplitReaderTest {
         Assertions.assertNull(records.nextRecordFromSplit());
         Assertions.assertNull(records.nextSplit());
         reader.close();
+    }
+
+    /** The engine can close the reader before the fetcher of the last commit starts. */
+    @Test
+    void shouldCommitOffsetsWhenFetcherIsClosedBeforeItStarts() throws Exception {
+        verifyOffsetsCommittedOnceBeforeClose(true);
+    }
+
+    @Test
+    void shouldCommitOffsetsOnceWhenFetcherRunsBeforeClose() throws Exception {
+        verifyOffsetsCommittedOnceBeforeClose(false);
+    }
+
+    private void verifyOffsetsCommittedOnceBeforeClose(boolean closeBeforeStart) throws Exception {
+        KafkaSourceConfig sourceConfig = Mockito.mock(KafkaSourceConfig.class);
+        KafkaConsumer<byte[], byte[]> consumer = Mockito.mock(KafkaConsumer.class);
+        Mockito.when(sourceConfig.getProperties()).thenReturn(new Properties());
+        Mockito.when(sourceConfig.getConsumerGroup()).thenReturn("test-group");
+        Mockito.when(sourceConfig.getBootstrap()).thenReturn("localhost:1");
+        KafkaPartitionSplitReader reader =
+                new KafkaPartitionSplitReader(
+                        sourceConfig, Mockito.mock(SourceReader.Context.class));
+        setConsumer(reader, consumer);
+
+        AtomicReference<Runnable> heldFetcher = new AtomicReference<>();
+        KafkaSourceFetcherManager manager =
+                new KafkaSourceFetcherManager(new LinkedBlockingQueue<>(), () -> reader) {
+                    @Override
+                    protected void startFetcher(
+                            SplitFetcher<ConsumerRecord<byte[], byte[]>, KafkaSourceSplit>
+                                    fetcher) {
+                        if (closeBeforeStart) {
+                            heldFetcher.set(fetcher);
+                        } else {
+                            super.startFetcher(fetcher);
+                        }
+                    }
+                };
+        Map<TopicPartition, OffsetAndMetadata> offsets =
+                Collections.singletonMap(
+                        new TopicPartition("test-topic", 0), new OffsetAndMetadata(5L));
+        OffsetCommitCallback callback = (ignored, e) -> {};
+
+        manager.commitOffsets(offsets, callback);
+        if (!closeBeforeStart) {
+            Mockito.verify(consumer, Mockito.timeout(10_000)).commitAsync(offsets, callback);
+        }
+        manager.close(10_000);
+        if (closeBeforeStart) {
+            heldFetcher.get().run();
+        }
+
+        InOrder inOrder = Mockito.inOrder(consumer);
+        inOrder.verify(consumer).commitAsync(offsets, callback);
+        inOrder.verify(consumer).close();
     }
 
     /** Creates the minimum Kafka source config used by the tests. */

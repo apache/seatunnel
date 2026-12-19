@@ -60,7 +60,7 @@ public class KafkaSourceFetcherManager
         super(elementsQueue, splitReaderSupplier, splitFinishedHook);
     }
 
-    public void commitOffsets(
+    public synchronized void commitOffsets(
             Map<TopicPartition, OffsetAndMetadata> offsetsToCommit, OffsetCommitCallback callback) {
         logger.debug("Committing offsets {}", offsetsToCommit);
         if (offsetsToCommit.isEmpty()) {
@@ -85,11 +85,12 @@ public class KafkaSourceFetcherManager
         KafkaPartitionSplitReader kafkaReader =
                 (KafkaPartitionSplitReader) splitFetcher.getSplitReader();
 
+        kafkaReader.addPendingCommit(offsetsToCommit, callback);
         splitFetcher.addTask(
                 new SplitFetcherTask() {
                     @Override
                     public void run() throws IOException {
-                        kafkaReader.notifyCheckpointComplete(offsetsToCommit, callback);
+                        kafkaReader.sendPendingCommits();
                     }
 
                     @Override

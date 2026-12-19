@@ -52,8 +52,10 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Queue;
 import java.util.Set;
 import java.util.StringJoiner;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -74,6 +76,9 @@ public class KafkaPartitionSplitReader
     private final Set<String> emptySplits = new HashSet<>();
 
     private final long pollTimeout;
+
+    /** Offset commits that were requested but not sent yet. */
+    private final Queue<Runnable> pendingCommits = new ConcurrentLinkedQueue<>();
 
     public KafkaPartitionSplitReader(
             KafkaSourceConfig kafkaSourceConfig, SourceReader.Context context) {
@@ -296,13 +301,28 @@ public class KafkaPartitionSplitReader
 
     @Override
     public void close() throws Exception {
-        KafkaClientUtils.runWithConnectorClassLoader(consumer::close);
+        // A closed fetcher drops its queued tasks, so the last commit may still be pending here.
+        // The consumer waits for commits in flight when it closes.
+        try {
+            sendPendingCommits();
+        } finally {
+            KafkaClientUtils.runWithConnectorClassLoader(consumer::close);
+        }
     }
 
-    public void notifyCheckpointComplete(
+    /** Registers an offset commit. It is sent by {@link #sendPendingCommits()} or on close. */
+    public void addPendingCommit(
             Map<TopicPartition, OffsetAndMetadata> offsetsToCommit,
             OffsetCommitCallback offsetCommitCallback) {
-        consumer.commitAsync(offsetsToCommit, offsetCommitCallback);
+        pendingCommits.add(() -> consumer.commitAsync(offsetsToCommit, offsetCommitCallback));
+    }
+
+    /** Sends the registered offset commits. Must run in the fetcher thread. */
+    public void sendPendingCommits() {
+        Runnable commit;
+        while ((commit = pendingCommits.poll()) != null) {
+            commit.run();
+        }
     }
 
     /**
