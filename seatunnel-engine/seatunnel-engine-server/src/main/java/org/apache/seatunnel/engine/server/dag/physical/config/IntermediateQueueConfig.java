@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.dag.physical.config;
 
 public class IntermediateQueueConfig implements FlowConfig {
+    private static final long serialVersionUID = 359090775438200503L;
 
     private final long queueID;
     /** 0 means use default capacity decided by engine runtime. */
