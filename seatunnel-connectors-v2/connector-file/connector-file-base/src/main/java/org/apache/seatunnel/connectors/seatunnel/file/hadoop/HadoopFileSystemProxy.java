@@ -484,6 +484,21 @@ public class HadoopFileSystemProxy implements Serializable, Closeable {
         return loginFunction.run(configuration, UserGroupInformation.getCurrentUser());
     }
 
+    /**
+     * Runs the action with the identity this proxy authenticated at initialization, refreshing the
+     * Kerberos ticket when needed. Unlike {@link #doWithHadoopAuth}, this never performs a fresh
+     * keytab login, so per-file operations reuse the cached {@code UserGroupInformation} instead of
+     * re-entering the JVM-wide login lock for every file.
+     *
+     * @param action the action to run under the authenticated identity
+     * @param <T> the action's return type
+     * @return the value returned by the action
+     * @throws IOException if the action or the underlying identity fails
+     */
+    public <T> T doWithProxyAuth(PrivilegedExceptionAction<T> action) throws IOException {
+        return execute(action);
+    }
+
     @Override
     public void close() throws IOException {
         try {
