@@ -267,7 +267,10 @@ public class ResourceRequestHandler {
         SlotRequestRound firstRound = requestSlots(requestIndexes);
         List<CompletableFuture<SlotAndWorkerProfile>> allRequestFuture =
                 new ArrayList<>(firstRound.futures);
-        if (firstRound.unsentIndexes.isEmpty()) {
+        if (firstRound.unsentIndexes.isEmpty() || Thread.currentThread().isInterrupted()) {
+            // An interrupted thread must not keep reserving and sending slot requests: the
+            // caller's bounded grant wait throws immediately and attaches the abandoned-grant
+            // release, so the epoch that requested the interruption never sees these grants.
             return allRequestFuture;
         }
         refreshWorkerProfilesFromLiveMembers();
@@ -313,12 +316,19 @@ public class ResourceRequestHandler {
      * stays registered for the next round) but must not stall the caller.
      */
     private void refreshWorkerProfilesFromLiveMembers() {
-        if (!refreshRound.tryStartRefresh()) {
+        if (!refreshRound.tryStartRefresh() || Thread.currentThread().isInterrupted()) {
             return;
         }
         long sweepDeadline =
                 System.nanoTime() + AbstractResourceManager.LIVE_PROFILE_SYNC_BUDGET_NANOS;
         for (Address address : new ArrayList<>(registerWorker.keySet())) {
+            if (Thread.currentThread().isInterrupted()) {
+                // An epoch reset interrupts the caller to stop its allocations; the sweep must
+                // stop too instead of syncing the remaining workers' profiles for grants the
+                // caller will abandon right after.
+                LOGGER.fine("live worker profile refresh interrupted; the sweep stops here");
+                break;
+            }
             long remainingNanos = sweepDeadline - System.nanoTime();
             if (remainingNanos <= 0) {
                 LOGGER.fine(

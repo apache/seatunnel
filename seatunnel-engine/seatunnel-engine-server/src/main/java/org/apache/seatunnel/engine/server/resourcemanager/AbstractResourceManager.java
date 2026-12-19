@@ -251,6 +251,15 @@ public abstract class AbstractResourceManager implements ResourceManager {
                 heartbeat(profile);
             }
             return profile;
+        } catch (InterruptedException e) {
+            // The caller owns the interrupt policy — a matcher epoch reset or a job teardown
+            // interrupts this thread to stop the allocation. Restoring the flag lets the refresh
+            // sweep abort and the caller's bounded grant wait throw immediately, so an interrupted
+            // epoch cannot keep reserving and publishing slots; swallowing it here would let the
+            // previous matcher continue allocating after ResourceMatcher.reset().
+            Thread.currentThread().interrupt();
+            log.warn("Interrupted while syncing live worker profile from {}", worker);
+            return null;
         } catch (Exception e) {
             log.warn("Failed to sync live worker profile from {}: {}", worker, e.getMessage());
             return null;
