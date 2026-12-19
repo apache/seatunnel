@@ -48,12 +48,14 @@ flowchart LR
 1. 每个 Source 任务在进入运行状态时注册一个固定延迟定时任务。
 2. 定时回调创建 `FlushSignal`，并通过与数据记录和 Checkpoint Barrier 相同的同步边界发送到
    Source 下游。
-3. Transform 不执行用户 Transform 逻辑，直接转发该信号。
+3. 转发信号前，Transform 任务依次刷新有缓冲数据的 FlatMap Transform，再刷新错误处理器。
+   每个 Transform 释放的行仍会经过链中的后续 Transform。
 4. 中间队列以非阻塞方式尝试发布该信号。
 5. Sink 按数据流顺序消费已成功传递的信号。
 6. 如果 Connector Writer 注册了刷新操作，Sink 会在输入处理路径中调用该操作。
 
-定时回调只负责注入信号，不会在定时线程中直接执行 Connector 刷新逻辑。
+任务在传递信号的线程上处理该信号。对于与 Source 串联的 Transform，该线程可能是持有
+Source Checkpoint 锁的定时线程。
 
 ## 启用定时刷新
 
@@ -149,7 +151,8 @@ Connector 提供的幂等能力或确定性键。
   会停止共享定时线程池。
 - 定时任务以 Source 任务为粒度，而不是以整个作业为粒度。信号频率和路由取决于物理执行拓扑。
 - Pipeline 准备关闭后，Source、Transform、队列和 Sink 不再接收或转发新的定时刷新信号。
-- 信号广播抛出异常时，Zeta 会记录警告，并在下一周期继续尝试。
+- 信号广播失败时，Source 会记录失败并停止发送定时信号。下次 Source 采集数据或触发
+  Checkpoint Barrier 时，失败会传递给调用方。
 - 除非 Multi-Table 失败策略隔离了失败表，否则已注册的 Connector 操作抛出的异常会传递到任务
   失败和恢复流程。
 - Sink 未注册操作时，收到信号不会执行任何操作。
@@ -198,7 +201,7 @@ Writer，但只产生一个 Sink 层结果。
 - 较慢的 Connector 操作会在 Sink 输入处理路径中执行，并可能延迟该 Sink 后续的数据记录和
   Checkpoint Barrier。
 - 定时信号采用尽力而为的传递方式，不会持久化或在恢复后重放。
-- 如果没有 Sink 支持该功能，启用 `sink.flush.interval` 只会产生信号流量，不会刷新数据。
+- 未注册刷新操作的 Sink 会忽略该信号。上游的缓冲型 Transform 仍可输出暂存的行。
 - 定时刷新目前仅适用于 Zeta。
 
 ## 相关文档

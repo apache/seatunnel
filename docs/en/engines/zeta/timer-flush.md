@@ -52,14 +52,16 @@ The runtime flow is:
 1. Each Source task registers a fixed-delay timer when it enters the running state.
 2. A timer callback creates a `FlushSignal` and sends it through the Source output while using the
    same synchronization boundary as data records and checkpoint barriers.
-3. Transforms forward the signal without applying user transform logic.
+3. Before forwarding the signal, the Transform task flushes buffered flat-map transforms in
+   order and flushes its error handler. Rows released by one transform pass through the remaining
+   transforms in the chain.
 4. Intermediate queues attempt to publish the signal without blocking.
 5. The Sink consumes an accepted signal in stream order.
 6. If the connector writer registered a flush action, the Sink invokes it from the Sink input
    processing path.
 
-The timer callback only injects the signal. It does not run connector flush logic on the timer
-thread.
+A task processes the signal on the thread that delivers it. For a transform chained to the
+Source, this can be the timer thread holding the Source checkpoint lock.
 
 ## Enable Timer Flush
 
@@ -165,8 +167,8 @@ keys where required.
   follow the physical execution topology.
 - When the pipeline is preparing to close, the Source, Transform, queue, and Sink stop accepting new
   timer flush work.
-- If signal broadcast raises an exception, Zeta logs a warning and continues with the next
-  scheduled attempt.
+- If broadcasting the signal fails, the Source records the failure and stops sending timer
+  signals. The next Source collection or checkpoint barrier propagates the failure to the caller.
 - Unless a Multi-Table failure policy isolates the failed table, an exception from a registered
   connector action is propagated through the task failure and recovery path.
 - If a Sink has not registered an action, receiving a signal is a no-op.
@@ -222,8 +224,8 @@ checkpoint barriers were dropped.
 - A slow connector action runs in the Sink input path and can delay later records and checkpoint
   barriers at that Sink.
 - Timer signals are best effort and are not persisted or replayed after recovery.
-- Enabling `sink.flush.interval` when no Sink supports the feature creates signal traffic without
-  flushing data.
+- A Sink without a registered flush action ignores the signal. Buffered transforms upstream can
+  still emit rows.
 - Timer flush currently works only in Zeta.
 
 ## Related Documentation
