@@ -251,8 +251,8 @@ public abstract class SeaTunnelTask extends AbstractTask {
      *   <li><b>READY_START → STARTING → RUNNING</b>: Triggered when {@code startCalled} is set.
      *   <li><b>RUNNING</b>: Calls {@link #collect()} to read/process data. Transitions to {@code
      *       PREPARE_CLOSE} when {@code prepareCloseStatus} is set by a barrier.
-     *   <li><b>PREPARE_CLOSE → CLOSED</b>: Waits for all flows to complete ({@code closeCalled}),
-     *       then calls {@link #close()} and marks the task progress as done.
+     *   <li><b>PREPARE_CLOSE → CLOSED</b>: Waits for the input consumer to finish and for {@code
+     *       closeCalled}, then calls {@link #close()} and marks the task progress as done.
      *   <li><b>CANCELLING → CANCELED</b>: External cancellation path; closes and marks done.
      * </ul>
      *
@@ -295,7 +295,8 @@ public abstract class SeaTunnelTask extends AbstractTask {
                 }
                 break;
             case PREPARE_CLOSE:
-                if (closeCalled) {
+                // Check the consumer even before closeCalled: a failed final ACK may prevent it.
+                if (isInputReadyToClose() && closeCalled) {
                     currState = CLOSED;
                 } else {
                     Thread.sleep(100);
@@ -314,6 +315,11 @@ public abstract class SeaTunnelTask extends AbstractTask {
             default:
                 throw new IllegalArgumentException("Unknown Enumerator State: " + currState);
         }
+    }
+
+    private boolean isInputReadyToClose() {
+        return !(startFlowLifeCycle instanceof IntermediateQueueFlowLifeCycle)
+                || ((IntermediateQueueFlowLifeCycle<?>) startFlowLifeCycle).isReadyToClose();
     }
 
     public void setTaskGroup(TaskGroup group) {

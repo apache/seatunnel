@@ -17,26 +17,52 @@
 
 package org.apache.seatunnel.engine.server.task;
 
+import org.apache.seatunnel.api.signal.FlushSignal;
+import org.apache.seatunnel.api.table.type.Record;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
+import org.apache.seatunnel.engine.core.dag.internal.IntermediateQueue;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
+import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
+import org.apache.seatunnel.engine.server.dag.physical.config.IntermediateQueueConfig;
+import org.apache.seatunnel.engine.server.dag.physical.flow.IntermediateExecutionFlow;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.task.flow.AbstractFlowLifeCycle;
 import org.apache.seatunnel.engine.server.task.flow.FlowLifeCycle;
+import org.apache.seatunnel.engine.server.task.flow.IntermediateQueueFlowLifeCycle;
+import org.apache.seatunnel.engine.server.task.flow.OneInputFlowLifeCycle;
 import org.apache.seatunnel.engine.server.task.flow.SourceFlowLifeCycle;
+import org.apache.seatunnel.engine.server.task.group.TaskGroupWithIntermediateDisruptor;
+import org.apache.seatunnel.engine.server.task.group.queue.IntermediateDisruptor;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
 
+import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
+
 import java.lang.reflect.Field;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doCallRealMethod;
@@ -200,6 +226,177 @@ public class SeaTunnelTaskStateTest {
         task.stateProcess();
         Assertions.assertEquals(SeaTunnelTaskState.RUNNING, getState());
         verify(task, times(1)).collect();
+    }
+
+    @Test
+    void testDisruptorReportsConsumerFailureToTaskAndProducer() throws Exception {
+        IllegalStateException failure = new IllegalStateException("sink failed on A");
+        CompletableFuture<Thread> worker = new CompletableFuture<>();
+        IntermediateDisruptor producer =
+                startDisruptor(
+                        record -> {
+                            worker.complete(Thread.currentThread());
+                            throw failure;
+                        });
+        try {
+            producer.received(new Record<>("A"));
+            Thread consumer = worker.get(5, TimeUnit.SECONDS);
+            consumer.join(5000);
+            Assertions.assertFalse(consumer.isAlive());
+            Assertions.assertSame(
+                    failure, Assertions.assertThrows(IllegalStateException.class, task::call));
+            for (Object data :
+                    List.of("B", FlushSignal.of(1L, 1L), mock(CheckpointBarrier.class))) {
+                Assertions.assertSame(
+                        failure,
+                        Assertions.assertThrows(
+                                IllegalStateException.class,
+                                () -> producer.received(new Record<>(data))));
+            }
+            Assertions.assertEquals(0, producer.getIntermediateQueue().getCursor());
+        } finally {
+            producer.getIntermediateQueue().halt();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testDisruptorReportsFinalAckFailureDuringClose(boolean notifyBeforeFailure)
+            throws Exception {
+        IntermediateDisruptor producer = startDisruptor(record -> {});
+        CheckpointBarrier barrier = new CheckpointBarrier(1L, 0L, CheckpointType.SAVEPOINT_TYPE);
+        IllegalStateException failure = new IllegalStateException("Final savepoint ACK failed");
+        CompletableFuture<Thread> worker = new CompletableFuture<>();
+        CountDownLatch releaseAck = new CountDownLatch(1);
+        InvocationFuture<Object> ack = mock(InvocationFuture.class);
+        when(task.getExecutionContext().sendToMaster(any(TaskAcknowledgeOperation.class)))
+                .thenReturn(ack);
+        when(ack.join())
+                .thenAnswer(
+                        invocation -> {
+                            worker.complete(Thread.currentThread());
+                            Assertions.assertTrue(releaseAck.await(5, TimeUnit.SECONDS));
+                            throw failure;
+                        });
+        try {
+            producer.received(new Record<>(barrier));
+            Thread consumer = worker.get(5, TimeUnit.SECONDS);
+            // The task sees prepareCloseStatus while the consumer is still waiting for the ACK.
+            task.call();
+            Assertions.assertEquals(SeaTunnelTaskState.PREPARE_CLOSE, task.currState);
+            if (notifyBeforeFailure) {
+                task.notifyCheckpointComplete(barrier.getId());
+                task.call();
+                Assertions.assertEquals(SeaTunnelTaskState.PREPARE_CLOSE, task.currState);
+            }
+            releaseAck.countDown();
+            consumer.join(5000);
+            Assertions.assertFalse(consumer.isAlive());
+            Assertions.assertSame(
+                    failure, Assertions.assertThrows(IllegalStateException.class, task::call));
+            Assertions.assertFalse(task.progress.toState().isDone());
+        } finally {
+            releaseAck.countDown();
+            producer.getIntermediateQueue().halt();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testDisruptorFailureReleasesBlockedProducerAndStopsConsumption(boolean barrier)
+            throws Exception {
+        IllegalStateException failure = new IllegalStateException("sink failed on A");
+        CompletableFuture<Void> release = new CompletableFuture<>();
+        List<Object> seen = new CopyOnWriteArrayList<>();
+        IntermediateDisruptor producer =
+                startDisruptor(
+                        record -> {
+                            seen.add(record.getData());
+                            release.join();
+                            throw failure;
+                        });
+        try {
+            producer.received(new Record<>("A"));
+            producer.received(new Record<>("B"));
+            Assertions.assertEquals(
+                    0, producer.getIntermediateQueue().getRingBuffer().remainingCapacity());
+            Record<?> pending = new Record<>(barrier ? mock(CheckpointBarrier.class) : "C");
+            FutureTask<Void> write = new FutureTask<>(() -> producer.received(pending), null);
+            Thread writer = new Thread(write);
+            writer.setDaemon(true);
+            writer.start();
+            await().atMost(5, TimeUnit.SECONDS)
+                    .until(() -> writer.getState() == Thread.State.TIMED_WAITING);
+            release.complete(null);
+
+            ExecutionException error =
+                    Assertions.assertThrows(
+                            ExecutionException.class, () -> write.get(5, TimeUnit.SECONDS));
+            Assertions.assertSame(failure, error.getCause());
+            Assertions.assertEquals(1, producer.getIntermediateQueue().getCursor());
+            Assertions.assertTimeoutPreemptively(
+                    Duration.ofSeconds(5),
+                    () -> {
+                        task.close();
+                        producer.close();
+                    });
+            Assertions.assertEquals(List.of("A"), seen);
+        } finally {
+            release.complete(null);
+            producer.getIntermediateQueue().halt();
+        }
+    }
+
+    @Test
+    void testDisruptorDeliversRecordsInOrder() throws Exception {
+        List<Object> seen = new CopyOnWriteArrayList<>();
+        CountDownLatch delivered = new CountDownLatch(2);
+        IntermediateDisruptor producer =
+                startDisruptor(
+                        record -> {
+                            seen.add(record.getData());
+                            delivered.countDown();
+                        });
+        try {
+            producer.received(new Record<>("A"));
+            producer.received(new Record<>("B"));
+            Assertions.assertTrue(delivered.await(5, TimeUnit.SECONDS));
+            Assertions.assertEquals(List.of("A", "B"), seen);
+            task.call();
+            Assertions.assertEquals(SeaTunnelTaskState.RUNNING, task.currState);
+        } finally {
+            task.close();
+        }
+    }
+
+    /**
+     * Start the real polling path before publishing through a separate wrapper for the same ring.
+     */
+    private IntermediateDisruptor startDisruptor(OneInputFlowLifeCycle<Record<?>> downstream)
+            throws Exception {
+        TaskGroupLocation location = new TaskGroupLocation(11L, 1, 2L);
+        IntermediateExecutionFlow<IntermediateQueueConfig> flow =
+                new IntermediateExecutionFlow<>(new IntermediateQueue(7L, "test", 1, 2));
+        flow.setConfig(new IntermediateQueueConfig(7L, 2));
+        task =
+                new TransformSeaTunnelTask(
+                        11L, new TaskLocation(location, 1L, 0), 0, flow, Map.of());
+        TaskGroupWithIntermediateDisruptor group =
+                new TaskGroupWithIntermediateDisruptor(location, "test", List.of(task));
+        group.init();
+        TaskExecutionContext context = mock(TaskExecutionContext.class);
+        when(context.getOrCreateMetricsContext(any())).thenReturn(new SeaTunnelMetricsContext());
+        task.setTaskExecutionContext(context);
+        task.init();
+        task.outputs.add(downstream);
+        task.currState = SeaTunnelTaskState.RUNNING;
+        task.call();
+        IntermediateDisruptor producer =
+                (IntermediateDisruptor) group.getQueueCache(7L, 2, task.getMetricsContext());
+        // The producer acknowledges barriers on its own task before publishing them.
+        new IntermediateQueueFlowLifeCycle<>(
+                mock(SourceSeaTunnelTask.class), new CompletableFuture<>(), producer);
+        return producer;
     }
 
     @Test
