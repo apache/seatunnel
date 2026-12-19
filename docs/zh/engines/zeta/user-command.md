@@ -245,6 +245,16 @@ sh bin/seatunnel.sh --master local --config $SEATUNNEL_HOME/config/v2.batch.conf
 
 2. 在提交作业时添加 JVM 参数。例如，`sh bin/seatunnel.sh --config $SEATUNNEL_HOME/config/v2.batch.config.template -DJvmOption="-Xms2G -Xmx2G"`
 
+### 降低短生命周期提交客户端的 CPU 占用
+
+当调度系统同时启动大量仅向集群提交作业的短生命周期客户端（例如使用 `--async` 提交）时，客户端的大部分 CPU 可能消耗在 C2 JIT 编译上，而进程在这些编译收回成本之前就已退出。对于这种专用于提交作业的安装，可以取消 `$SEATUNNEL_HOME/config/jvm_client_options` 中以下配置行的注释，或者通过 `-DJvmOption="-XX:TieredStopAtLevel=1"` 为单个作业指定，将分层编译限制在 C1：
+
+```
+-XX:TieredStopAtLevel=1
+```
+
+该参数默认不启用。请不要在 Local 模式（`-m local`、`-e local`、`--master local` 或 `--deploy-mode local`）下运行的作业中使用它，因为此时客户端 JVM 本身负责执行作业，会失去数据处理路径上的 C2 优化。同步方式提交到集群时，客户端会在作业运行期间一直存活，启用前请先进行测试。该参数只影响客户端 JVM，引擎 master 和 worker 进程的 JVM 参数是单独配置的。
+
 
 # 服务端命令行工具
 

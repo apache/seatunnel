@@ -231,6 +231,16 @@ We can configure the JVM options for the SeaTunnel Engine client in the followin
 
 2. Add JVM options when submitting jobs. For example, `sh bin/seatunnel.sh --config $SEATUNNEL_HOME/config/v2.batch.config.template -DJvmOption="-Xms2G -Xmx2G"`
 
+### Reduce The CPU Usage Of Short-Lived Submit Clients
+
+When a scheduler starts many short-lived clients that only submit jobs to a cluster (for example with `--async`), most of the client's CPU can be spent on C2 JIT compilations that never pay back before the process exits. For such a dedicated submit-only installation you can cap tiered compilation at C1 by uncommenting the following line in `$SEATUNNEL_HOME/config/jvm_client_options`, or by passing it per job with `-DJvmOption="-XX:TieredStopAtLevel=1"`:
+
+```
+-XX:TieredStopAtLevel=1
+```
+
+This option is not enabled by default. Do not use it for jobs that run in local mode (`-m local`, `-e local`, `--master local` or `--deploy-mode local`), because the client JVM then executes the job itself and would lose C2 optimizations on the data path. Synchronous cluster submissions keep the client alive while the job runs, so measure before enabling it there. The option only affects the client JVM; the engine master and worker processes are configured separately.
+
 # Server Command Line Tool
 
 SeaTunnel Engine provides server management commands for starting, stopping, and managing SeaTunnel Engine cluster nodes.
