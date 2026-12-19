@@ -102,7 +102,7 @@ transform_type = FULL  # 使用完整格式
 
 使用默认配置，将 CDC 数据转换为 Append-Only 模式，RowKind 以短格式保存。
 
-```yaml
+```hocon
 env {
   parallelism = 1
   job.mode = "STREAMING"
@@ -158,7 +158,7 @@ sink {
 
 使用完整格式输出 RowKind，并自定义字段名称。
 
-```yaml
+```hocon
 env {
   parallelism = 1
   job.mode = "STREAMING"
@@ -217,7 +217,7 @@ sink {
 
 使用 FakeSource 生成测试数据，演示各种 RowKind 的转换效果。
 
-```yaml
+```hocon
 env {
   parallelism = 1
   job.mode = "BATCH"
