@@ -99,9 +99,9 @@ The master uses the same timeout separately for workers.
 :::note
 Master HTTP/HTTPS follows `seatunnel.yaml` (workers always disable both). Unlike
 `application.master.port`, `application.master.http-port` only publishes the headless Service
-port and fails master startup if HTTP is disabled or on a different port. The bundled
-`seatunnel.yaml` enables HTTP on `8080` without auth; disable it when unused, or enable basic
-auth from a Secret (not a ConfigMap) with `NetworkPolicy`.
+port and fails master startup if HTTP is disabled, dynamic port is enabled, or the port differs.
+The bundled `seatunnel.yaml` enables HTTP on `8080` without auth; disable it when unused, or
+enable basic auth from a Secret (not a ConfigMap) with `NetworkPolicy`.
 :::
 
 ## Images and registry credentials

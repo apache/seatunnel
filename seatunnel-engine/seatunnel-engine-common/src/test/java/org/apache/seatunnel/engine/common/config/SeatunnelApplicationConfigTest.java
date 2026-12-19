@@ -282,6 +282,7 @@ class SeatunnelApplicationConfigTest {
         HttpConfig enabledInYaml = new HttpConfig();
         enabledInYaml.setEnabled(true);
         enabledInYaml.setPort(18080);
+        enabledInYaml.setEnableDynamicPort(true);
         enabledInYaml.setEnableHttps(true);
         enabledInYaml.setHttpsPort(8443);
         yamlEnabledMaster.getEngineConfig().setHttpConfig(enabledInYaml);
@@ -289,6 +290,7 @@ class SeatunnelApplicationConfigTest {
                 yamlEnabledMaster, "unique-application", unsetServicePortSpec);
         assertTrue(yamlEnabledMaster.getEngineConfig().getHttpConfig().isEnabled());
         assertEquals(18080, yamlEnabledMaster.getEngineConfig().getHttpConfig().getPort());
+        assertTrue(yamlEnabledMaster.getEngineConfig().getHttpConfig().isEnableDynamicPort());
         assertTrue(yamlEnabledMaster.getEngineConfig().getHttpConfig().isEnableHttps());
         assertEquals(8443, yamlEnabledMaster.getEngineConfig().getHttpConfig().getHttpsPort());
 
@@ -358,6 +360,23 @@ class SeatunnelApplicationConfigTest {
                         && mismatchFailure.getMessage().contains("8080"),
                 mismatchFailure.getMessage());
         assertEquals(8080, mismatchedHttp.getPort());
+
+        SeaTunnelConfig dynamicPortMaster = new SeaTunnelConfig();
+        HttpConfig dynamicHttp = new HttpConfig();
+        dynamicHttp.setEnabled(true);
+        dynamicHttp.setPort(18080);
+        dynamicHttp.setEnableDynamicPort(true);
+        dynamicPortMaster.getEngineConfig().setHttpConfig(dynamicHttp);
+        IllegalArgumentException dynamicFailure =
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () ->
+                                SeatunnelApplicationConfig.configureMaster(
+                                        dynamicPortMaster, "unique-application", withHttpPort));
+        assertTrue(
+                dynamicFailure.getMessage().contains("enable-dynamic-port"),
+                dynamicFailure.getMessage());
+        assertTrue(dynamicHttp.isEnableDynamicPort());
 
         ApplicationSpecification unsetHttpPort =
                 SeatunnelApplicationConfig.parse(

@@ -96,8 +96,8 @@ Application Mode 在提交机上读取部署文件（`-a`，包含 `application.
 :::note
 Master 的 HTTP/HTTPS 跟随 `seatunnel.yaml`（Worker 始终禁用）。与 `application.master.port`
 不同，`application.master.http-port` 只发布 headless Service 端口；若 `seatunnel.yaml` 未开启
-HTTP 或端口不一致，Master 启动时报错。默认 `seatunnel.yaml` 开启无鉴权 `8080`，不需要请关闭，
-或通过 Secret（勿用 ConfigMap）配置 Basic Auth 并配合 `NetworkPolicy`。
+HTTP、开启了动态端口或端口不一致，Master 启动时报错。默认 `seatunnel.yaml` 开启无鉴权 `8080`，不需
+要请关闭，或通过 Secret（勿用 ConfigMap）配置 Basic Auth 并配合 `NetworkPolicy`。
 :::
 
 ## 镜像与凭据

@@ -46,6 +46,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
@@ -370,15 +371,16 @@ public final class SeatunnelApplicationConfig {
      * <p>Applies shared master membership, checkpoint retention and the fixed Hazelcast listening
      * port while preserving the master's {@link HttpConfig} from {@code seatunnel.yaml}. When
      * {@code application.master.http-port} is set, verifies without mutating {@link HttpConfig}
-     * that HTTP is enabled in {@code seatunnel.yaml} on that exact port, and checks enabled
-     * HTTP/HTTPS ports against {@code application.master.port}.
+     * that HTTP is enabled in {@code seatunnel.yaml} on that exact fixed port (with dynamic port
+     * probing disabled), and checks enabled HTTP/HTTPS ports against {@code
+     * application.master.port}.
      *
      * @param config exclusively owned application master configuration to update
      * @param clusterName nonempty identity shared only by this application's members
      * @param specification resolved application settings for the master
      * @throws IllegalArgumentException if {@code clusterName} is empty, if {@code
-     *     application.master.http-port} does not match an enabled HTTP listener in {@code
-     *     seatunnel.yaml}, or if an enabled HTTP/HTTPS port collides with {@code
+     *     application.master.http-port} does not match an enabled fixed-port HTTP listener in
+     *     {@code seatunnel.yaml}, or if an enabled HTTP/HTTPS port collides with {@code
      *     application.master.port}
      * @throws NullPointerException if {@code config}, {@code specification} or native checkpoint
      *     settings are null
@@ -403,44 +405,39 @@ public final class SeatunnelApplicationConfig {
     private static void validateMasterHttp(
             SeaTunnelConfig config, ApplicationSpecification specification) {
         HttpConfig http = config.getEngineConfig().getHttpConfig();
-        int masterPort = specification.getMasterPort();
         Integer masterHttpPort = specification.getMasterHttpPort();
         boolean httpEnabled = http != null && http.isEnabled();
         boolean httpsEnabled = http != null && http.isEnableHttps();
         if (masterHttpPort != null) {
-            if (!httpEnabled) {
-                throw new IllegalArgumentException(
-                        "application.master.http-port is set to "
-                                + masterHttpPort
-                                + ", but master HTTP is disabled in seatunnel.yaml "
-                                + "(seatunnel.engine.http.enable-http must be true)");
-            }
-            if (http.getPort() != masterHttpPort) {
-                throw new IllegalArgumentException(
-                        "application.master.http-port ("
-                                + masterHttpPort
-                                + ") must match seatunnel.engine.http.port ("
-                                + http.getPort()
-                                + ") in seatunnel.yaml");
-            }
+            checkArgument(
+                    httpEnabled,
+                    "application.master.http-port is set to %s, but master HTTP is disabled in seatunnel.yaml (seatunnel.engine.http.enable-http must be true)",
+                    masterHttpPort);
+            checkArgument(
+                    !http.isEnableDynamicPort(),
+                    "application.master.http-port (%s) requires a fixed port; set seatunnel.engine.http.enable-dynamic-port to false in seatunnel.yaml",
+                    masterHttpPort);
+            checkArgument(
+                    http.getPort() == masterHttpPort,
+                    "application.master.http-port (%s) must match seatunnel.engine.http.port (%s) in seatunnel.yaml",
+                    masterHttpPort,
+                    http.getPort());
         }
-        if (httpEnabled && http.getPort() == masterPort) {
-            throw new IllegalArgumentException(
-                    "seatunnel.engine.http.port ("
-                            + http.getPort()
-                            + ") must differ from application.master.port ("
-                            + masterPort
-                            + ")");
+        if (!httpEnabled && !httpsEnabled) {
+            return;
         }
-        if (httpsEnabled && http.getHttpsPort() == masterPort) {
-            throw new IllegalArgumentException(
-                    "seatunnel.engine.http.https-port ("
-                            + http.getHttpsPort()
-                            + ") must differ from application.master.port ("
-                            + masterPort
-                            + ")");
-        }
-        if ((httpEnabled || httpsEnabled) && !http.isEnableBasicAuth()) {
+        int masterPort = specification.getMasterPort();
+        checkArgument(
+                !httpEnabled || http.getPort() != masterPort,
+                "seatunnel.engine.http.port (%s) must differ from application.master.port (%s)",
+                http.getPort(),
+                masterPort);
+        checkArgument(
+                !httpsEnabled || http.getHttpsPort() != masterPort,
+                "seatunnel.engine.http.https-port (%s) must differ from application.master.port (%s)",
+                http.getHttpsPort(),
+                masterPort);
+        if (!http.isEnableBasicAuth()) {
             log.warn(
                     "Application master REST endpoint is enabled without basic authentication "
                             + "(httpPort={}, httpsPort={}); "
@@ -448,6 +445,12 @@ public final class SeatunnelApplicationConfig {
                             + "and restrict Pod access if exposing this endpoint.",
                     httpEnabled ? http.getPort() : "disabled",
                     httpsEnabled ? http.getHttpsPort() : "disabled");
+        }
+    }
+
+    private static void checkArgument(boolean condition, String format, Object... args) {
+        if (!condition) {
+            throw new IllegalArgumentException(String.format(Locale.ROOT, format, args));
         }
     }
 }
