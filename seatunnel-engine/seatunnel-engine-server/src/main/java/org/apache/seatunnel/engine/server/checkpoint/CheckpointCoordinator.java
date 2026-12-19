@@ -95,6 +95,13 @@ import static org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTask
 public class CheckpointCoordinator {
     private static final Logger LOG = LoggerFactory.getLogger(CheckpointCoordinator.class);
 
+    /**
+     * Poll interval of {@link #awaitCleanCompletion(long)}: a pipeline in the
+     * completion-notification window settles in milliseconds normally, so a coarse grid only delays
+     * the savepoint decision of that rare case.
+     */
+    private static final long FINALIZATION_POLL_MILLIS = 50L;
+
     private final long jobId;
 
     private final int pipelineId;
@@ -162,6 +169,19 @@ public class CheckpointCoordinator {
 
     private volatile CompletedCheckpoint latestCompletedCheckpoint = null;
 
+    /**
+     * Whether this pipeline ended cleanly, i.e. its final checkpoint was persisted, notified to
+     * every task and the coordinator reached its terminal {@code FINISHED}/{@code SUSPEND} outcome.
+     *
+     * <p>Reading {@code latestCompletedCheckpoint} alone is not enough: {@link
+     * #completePendingCheckpoint(CompletedCheckpoint)} publishes it before the completion
+     * notification and before the terminal status, and that notification can still fail and turn
+     * the coordinator {@code FAILED}. The persisted coordinator status cannot carry this either,
+     * because it is retired with the job state maps and is not written for a freshly submitted job.
+     * Only the successful end of the finalization sets this flag.
+     */
+    private volatile boolean cleanlyCompleted = false;
+
     private final CheckpointConfig coordinatorConfig;
 
     private transient ScheduledExecutorService scheduler;
@@ -169,6 +189,16 @@ public class CheckpointCoordinator {
     private final AtomicLong latestTriggerTimestamp = new AtomicLong(0);
 
     private final AtomicInteger pendingCounter = new AtomicInteger(0);
+
+    /**
+     * Whether a natural-completion checkpoint has been scheduled and has not yet settled.
+     *
+     * <p>{@link #isCompleted()} only becomes true after the final checkpoint is published. A
+     * savepoint requested during the preceding trigger and acknowledgement phase must still see
+     * that this pipeline is already finishing, so this flag is set when the checkpoint is created
+     * instead of when it appears in {@link #pendingCheckpoints}.
+     */
+    private volatile boolean completedCheckpointInFlight = false;
 
     /**
      * Indicates whether a schema change operation (e.g., DDL event) is currently in progress.
@@ -727,6 +757,7 @@ public class CheckpointCoordinator {
         LOG.info("received restore CheckpointCoordinator with alreadyStarted: {}", alreadyStarted);
         errorByPhysicalVertex = new AtomicReference<>();
         checkpointCoordinatorFuture = new CompletableFuture<>();
+        cleanlyCompleted = false;
         updateStatus(CheckpointCoordinatorStatus.RUNNING);
 
         Set<TaskLocation> restoredReadyToClose = loadReadyToCloseStartingTask();
@@ -1121,6 +1152,7 @@ public class CheckpointCoordinator {
     private CompletableFuture<PendingCheckpoint> createPendingCheckpoint(
             long triggerTimestamp, CheckpointType checkpointType) {
         synchronized (lock) {
+            completedCheckpointInFlight = checkpointType == CheckpointType.COMPLETED_POINT_TYPE;
             CompletableFuture<Long> idFuture;
             if (checkpointType.notCompletedCheckpoint()) {
                 idFuture =
@@ -1309,6 +1341,7 @@ public class CheckpointCoordinator {
             readyToCloseIdleTask.clear();
             closedIdleTask.clear();
             pendingCounter.set(0);
+            completedCheckpointInFlight = false;
             schemaChanging.set(false);
             // Only remove the persisted ready-to-close state when the coordinator truly ends
             // (completed/failed/cancelled). During pipeline restore or master failover, RESET
@@ -1487,6 +1520,7 @@ public class CheckpointCoordinator {
             pendingCheckpoint.abortCheckpointTimeoutFutureWhenIsCompleted();
         }
         pendingCounter.decrementAndGet();
+        completedCheckpointInFlight = false;
 
         if (isCompleted()) {
             cleanPendingCheckpoint(CheckpointCloseReason.CHECKPOINT_COORDINATOR_COMPLETED);
@@ -1498,7 +1532,120 @@ public class CheckpointCoordinator {
                 updateStatus(CheckpointCoordinatorStatus.FINISHED);
                 checkpointCoordinatorFuture.complete(
                         new CheckpointCoordinatorState(CheckpointCoordinatorStatus.FINISHED, null));
+                persistNaturalCompletionMarker();
             }
+            // Publish the clean outcome only after the notification and the terminal transition
+            // succeeded, so a savepoint of a sibling pipeline never treats a pipeline that can
+            // still turn FAILED as satisfied.
+            cleanlyCompleted = true;
+        }
+    }
+
+    /**
+     * Persists the durable completion proof of a pipeline that finished cleanly on its own.
+     *
+     * <p>The regular finalization never stores the completed-point checkpoint, so a pipeline that
+     * finished before any savepoint has no durable record of that outcome. A master switch then
+     * rebuilds the savepoint skip decision only from durable markers: without this proof the
+     * rebuilt fan-out includes the finished pipeline, its coordinator rejects the request, and the
+     * still-healthy siblings are force-stopped - the failure this pipeline family exists to remove.
+     * Writing the final completed-point checkpoint under this job's own namespace at finalization
+     * makes the outcome durable: the master-switch rebuild classifies it and excludes the pipeline,
+     * and the savepoint-skip marker write stays idempotent on the same key.
+     *
+     * <p>A failure to store only logs a warning: it loses the takeover protection of this one
+     * pipeline, not the checkpoint itself, and the next savepoint fan-out re-derives and re-writes
+     * the marker through the same key.
+     */
+    private void persistNaturalCompletionMarker() {
+        try {
+            checkpointStorage.storeCheckPoint(
+                    PipelineState.builder()
+                            .checkpointId(latestCompletedCheckpoint.getCheckpointId())
+                            .jobId(String.valueOf(jobId))
+                            .pipelineId(pipelineId)
+                            .states(serializer.serialize(latestCompletedCheckpoint))
+                            .build());
+            LOG.info(
+                    "persisted the completion marker of pipeline({}) that finished cleanly, job id: {}",
+                    pipelineId,
+                    jobId);
+        } catch (Throwable e) {
+            LOG.warn(
+                    "persist the completion marker of pipeline({}) failed, job id: {};"
+                            + " a master switch before the next savepoint may re-derive the skip"
+                            + " decision from the in-memory state only",
+                    pipelineId,
+                    jobId,
+                    e);
+        }
+    }
+
+    /**
+     * Waits until this pipeline's in-flight completion finalization settles, so a savepoint of the
+     * job decides on the settled outcome instead of racing it.
+     *
+     * <p>The final checkpoint can be in flight before its publication, and {@link
+     * #completePendingCheckpoint(CompletedCheckpoint)} then publishes it before blocking in the
+     * completion notification. Only after the notification and the terminal transition succeeded is
+     * {@code cleanlyCompleted} set. During both windows the pipeline's rejection would otherwise
+     * fail the request and force-stop the healthy siblings even though the pipeline is about to end
+     * {@code FINISHED}.
+     *
+     * @param timeoutMillis the bounded wait budget
+     * @return {@code true} when the pipeline finished cleanly and may be skipped; {@code false}
+     *     when the finalization failed or the wait timed out, in which case the pipeline still has
+     *     to take part in the request
+     * @throws CheckpointException when the finalization ended in the {@code FAILED} terminal state,
+     *     so the request fails before any sibling barrier is irreversible
+     */
+    public boolean awaitCleanCompletion(long timeoutMillis) throws CheckpointException {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+        while (true) {
+            if (cleanlyCompleted) {
+                return true;
+            }
+            if (isFinalizationFailed()) {
+                throw new CheckpointException(
+                        String.format(
+                                "pipeline %s of job %s failed the final notification of its final"
+                                        + " checkpoint, savepoint request fails before any barrier",
+                                pipelineId, jobId),
+                        CheckpointCloseReason.CHECKPOINT_NOTIFY_COMPLETE_FAILED);
+            }
+            long remainingMillis = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+            if (remainingMillis <= 0) {
+                return false;
+            }
+            try {
+                Thread.sleep(Math.min(FINALIZATION_POLL_MILLIS, remainingMillis));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+    }
+
+    /**
+     * Returns whether this pipeline's terminal outcome is {@code FAILED}, published through the
+     * coordinator future by {@link #handleCoordinatorError(String, Throwable,
+     * CheckpointCloseReason)} when the completion notification fails. A future that already
+     * completed {@code FINISHED}/{@code SUSPEND} is not a failure signal: it completes before
+     * {@code cleanlyCompleted} is published, so the wait keeps polling for the flag.
+     */
+    private boolean isFinalizationFailed() {
+        if (!checkpointCoordinatorFuture.isDone()) {
+            return false;
+        }
+        try {
+            CheckpointCoordinatorState state =
+                    (CheckpointCoordinatorState) checkpointCoordinatorFuture.get();
+            return state != null
+                    && CheckpointCoordinatorStatus.FAILED.equals(
+                            state.getCheckpointCoordinatorStatus());
+        } catch (Exception e) {
+            // A failed read cannot prove the terminal outcome; keep waiting within the budget.
+            return false;
         }
     }
 
@@ -1546,6 +1693,45 @@ public class CheckpointCoordinator {
                 && (CheckpointCoordinatorStatus.FINISHED.equals(status)
                         || CheckpointCoordinatorStatus.SUSPEND.equals(status))
                 && !latestCompletedCheckpoint.isRestored();
+    }
+
+    /**
+     * Whether this pipeline ended cleanly, so a savepoint request of the job may skip it.
+     *
+     * <p>Only a pipeline whose final checkpoint was persisted, notified and turned into a terminal
+     * {@code FINISHED}/{@code SUSPEND} outcome counts. A pipeline that is still inside the
+     * completion-notification window, or that failed or was cancelled, does not: it still has to
+     * take part in the savepoint so the request is reported as failed instead of silently
+     * succeeding.
+     */
+    public boolean isCleanlyCompleted() {
+        if (!cleanlyCompleted || latestCompletedCheckpoint == null) {
+            return false;
+        }
+        return latestCompletedCheckpoint.getCheckpointType().isFinalCheckpoint()
+                && !latestCompletedCheckpoint.isRestored();
+    }
+
+    /**
+     * Returns whether a natural-completion checkpoint is scheduled or being acknowledged.
+     *
+     * <p>This covers the phase before {@link #isCompleted()} becomes true: a savepoint selected in
+     * that phase must wait for this checkpoint instead of rejecting the pipeline after it settles.
+     */
+    boolean hasPendingCompletedCheckpoint() {
+        return completedCheckpointInFlight;
+    }
+
+    /**
+     * The last fully completed checkpoint of this pipeline, or {@code null} when the pipeline has
+     * not completed one yet.
+     *
+     * <p>The regular finalization deliberately does not write a completed-point checkpoint to
+     * storage. The checkpoint manager keeps this object as the durable completion marker of a
+     * pipeline that a savepoint skips, so a restore can explain its missing savepoint state.
+     */
+    public CompletedCheckpoint getLatestCompletedCheckpoint() {
+        return latestCompletedCheckpoint;
     }
 
     public boolean isEndOfSavePoint() {
