@@ -26,7 +26,7 @@ on:
   # next scheduled tick, e.g. after a contributor retriggers a lost fork build.
   workflow_dispatch:
 
-# Overlapping ticks must not both create a Build check run for the same re-run.
+# Serialize scheduled and manual updates to the same commit statuses.
 concurrency:
   group: update-build-status
   cancel-in-progress: false
@@ -37,106 +37,31 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       actions: read
-      checks: write
+      checks: write # Retire checks created by the previous workflow on existing PRs.
+      contents: read
+      pull-requests: read
+      statuses: write
     steps:
-      - name: "Update build status"
-        uses: actions/github-script@v6
+      - uses: actions/checkout@v4
         with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: /.github/scripts/build-status.cjs
+          sparse-checkout-cone-mode: false
+      - name: Update build status
+        uses: actions/github-script@v7
+        with:
           script: |
+            const build = require('./.github/scripts/build-status.cjs');
             const SEARCH_WINDOW_DAYS = 7;
             const BATCH_SIZE = 10;
             // Annotation GitHub adds to a job stopped by timeout-minutes. If the wording changes,
             // such runs are reported as `cancelled` again, as before this check existed.
             const TIMEOUT_ANNOTATION = 'exceeded the maximum execution time';
             const MAX_TIMEOUT_LOOKUPS = 10;
-            // Upper bound on Build check-run pages read per PR and tick; beyond it the PR is skipped.
-            const MAX_CHECK_RUN_PAGES = 10;
             // continue-on-error jobs in backend.yml (called as `Run` by build_main.yml): their
             // result does not decide the run's result.
             const NON_BLOCKING_JOB_NAMES = ['Run / Dead links'];
-
-            function getSearchSince() {
-              const windowStart = new Date(Date.now() - SEARCH_WINDOW_DAYS * 24 * 60 * 60 * 1000);
-              return windowStart.toISOString().replace(/\.\d{3}Z$/, 'Z');
-            }
-
-            async function searchActivePullRequests() {
-              const since = getSearchSince();
-              const query =
-                `repo:${context.repo.owner}/${context.repo.repo} is:pr is:open updated:>=${since}`;
-              const items = [];
-              let page = 1;
-
-              console.log(`Searching active PRs with query: ${query}`);
-
-              while (true) {
-                const response = await github.request('GET /search/issues', {
-                  q: query,
-                  page,
-                  per_page: 100,
-                  sort: 'updated',
-                  order: 'desc'
-                });
-                const pageItems = response.data.items || [];
-                items.push(...pageItems);
-                console.log(`Fetched ${pageItems.length} PRs from search page ${page}`);
-
-                if (pageItems.length < 100) {
-                  break;
-                }
-                page += 1;
-              }
-
-              return items;
-            }
-
-            async function findWorkflowRunForPullRequest(pr) {
-              if (!pr.head.repo) {
-                console.log(`  Skip PR #${pr.number}: head repository is unavailable`);
-                return null;
-              }
-
-              const workflowRunParams = {
-                owner: pr.head.repo.owner.login,
-                repo: pr.head.repo.name,
-                workflow_id: 'build_main.yml',
-                branch: pr.head.ref,
-                per_page: 100
-              };
-              const workflowRuns = await github.request(
-                'GET /repos/{owner}/{repo}/actions/workflows/{workflow_id}/runs',
-                workflowRunParams
-              );
-              const workflowRun = workflowRuns.data.workflow_runs.find(
-                (run) => run.head_sha === pr.head.sha
-              );
-
-              if (!workflowRun) {
-                console.log(`  Skip PR #${pr.number}: no Build workflow run for ${pr.head.sha}`);
-                return null;
-              }
-
-              return {
-                workflowRun,
-                workflowRunParams: {
-                  owner: workflowRunParams.owner,
-                  repo: workflowRunParams.repo,
-                  run_id: workflowRun.id
-                }
-              };
-            }
-
-            function shouldSkipPatch(checkRun, workflowRun) {
-              // details_url is not compared: GitHub keeps it pointing at the check run itself
-              // for check runs created by GitHub Actions, so it never equals the fork run URL
-              // and every Build check was patched on every tick.
-              const sameStatus = checkRun.status === workflowRun.status;
-              const sameConclusion =
-                workflowRun.status !== 'completed' || checkRun.conclusion === workflowRun.conclusion;
-
-              return sameStatus && sameConclusion;
-            }
 
             function deriveCompletedConclusion(jobs, fallbackConclusion) {
               const conclusions = jobs
@@ -201,23 +126,6 @@ jobs:
               }
 
               return jobs;
-            }
-
-            // A completed Build check that was written after the workflow run last changed
-            // already holds the final result, so skip the job and annotation lookups.
-            function isCheckFinalForRun(checkRun, workflowRun) {
-              if (
-                checkRun.status !== 'completed'
-                || checkRun.conclusion === 'action_required'
-                || workflowRun.status !== 'completed'
-              ) {
-                return false;
-              }
-              const checkCompletedAt = Date.parse(checkRun.completed_at || '');
-              const runUpdatedAt = Date.parse(workflowRun.updated_at || '');
-              return !Number.isNaN(checkCompletedAt)
-                && !Number.isNaN(runUpdatedAt)
-                && checkCompletedAt >= runUpdatedAt;
             }
 
             function jobDurationMs(job) {
@@ -286,8 +194,7 @@ jobs:
             async function normalizeWorkflowRun(workflowRunParams, workflowRun) {
               const normalizedWorkflowRun = {
                 status: workflowRun.status,
-                conclusion: workflowRun.conclusion,
-                details_url: workflowRun.html_url
+                conclusion: workflowRun.conclusion
               };
 
               if (workflowRun.status !== 'queued') {
@@ -302,7 +209,7 @@ jobs:
 
               // Reusable workflow runs can stay queued at the top level on GitHub while
               // child jobs are already running or finished, so derive a more accurate state
-              // from the real job list before syncing the PR check run.
+              // from the real job list before publishing the commit status.
               const jobs = await listWorkflowJobs(workflowRunParams);
 
               if (jobs.length === 0 || jobs.every((job) => job.status === 'queued')) {
@@ -330,248 +237,27 @@ jobs:
               return normalizedWorkflowRun;
             }
 
-            async function processPullRequest(searchItem) {
-              const prNumber = searchItem.number;
-
-              try {
-                const pr = (
-                  await github.request('GET /repos/{owner}/{repo}/pulls/{pull_number}', {
-                    owner: context.repo.owner,
-                    repo: context.repo.repo,
-                    pull_number: prNumber
-                  })
-                ).data;
-
-                console.log(`PR #${pr.number} SHA: ${pr.head.sha}`);
-                console.log(`  Mergeable status: ${pr.mergeable_state}`);
-
-                const checkRuns = await github.request(
-                  'GET /repos/{owner}/{repo}/commits/{ref}/check-runs',
-                  {
-                    // The default filter returns one check run per name. List all Build check
-                    // runs so the one created for a re-run (see below) is always seen.
-                    check_name: 'Build',
-                    filter: 'all',
-                    owner: context.repo.owner,
-                    repo: context.repo.repo,
-                    ref: pr.head.sha,
-                    per_page: 100
-                  }
-                );
-
-                const listedCheckRuns = [...checkRuns.data.check_runs];
-                for (
-                  let page = 2;
-                  page <= MAX_CHECK_RUN_PAGES && listedCheckRuns.length < checkRuns.data.total_count;
-                  page += 1
-                ) {
-                  const pageCheckRuns = (
-                    await github.request('GET /repos/{owner}/{repo}/commits/{ref}/check-runs', {
-                      check_name: 'Build',
-                      filter: 'all',
-                      owner: context.repo.owner,
-                      repo: context.repo.repo,
-                      ref: pr.head.sha,
-                      per_page: 100,
-                      page
-                    })
-                  ).data.check_runs || [];
-                  if (pageCheckRuns.length === 0) {
-                    break;
-                  }
-                  listedCheckRuns.push(...pageCheckRuns);
-                }
-                // Without the newest check a new one would be created on every tick.
-                if (listedCheckRuns.length < checkRuns.data.total_count) {
-                  console.log(
-                    `  Skip PR #${pr.number}: listed ${listedCheckRuns.length} of ${checkRuns.data.total_count} Build check runs`
-                  );
-                  return;
-                }
-
-                // Newest first: a rerun of the fork run adds a new Build check run (see below).
-                // The newest one is the one the PR shows.
-                const buildCheckRuns = listedCheckRuns
-                  .filter((checkRun) => checkRun.name === 'Build')
-                  .sort((left, right) => right.id - left.id);
-                const buildCheckRun = buildCheckRuns[0];
-
-                if (!buildCheckRun) {
-                  console.log(`  Skip PR #${pr.number}: no eligible Build check run`);
-                  return;
-                }
-
-                let workflowRunParams;
-                let workflowRun;
-                if (buildCheckRun.conclusion === 'action_required') {
-                  const matchedWorkflowRun = await findWorkflowRunForPullRequest(pr);
-                  if (!matchedWorkflowRun) {
-                    return;
-                  }
-                  workflowRunParams = matchedWorkflowRun.workflowRunParams;
-                  workflowRun = matchedWorkflowRun.workflowRun;
-                } else {
-                  if (!buildCheckRun.output || !buildCheckRun.output.text) {
-                    console.log(`  Skip PR #${pr.number}: Build check run ${buildCheckRun.id} has no run metadata`);
-                    return;
-                  }
-
+            // Listing pulls by update time also returns the fork, branch and head SHA.
+            const since = Date.now() - SEARCH_WINDOW_DAYS * 24 * 60 * 60 * 1000;
+            const pages = github.paginate.iterator(github.rest.pulls.list, {
+              ...context.repo, state: 'open', sort: 'updated', direction: 'desc', per_page: 100
+            });
+            for await (const {data: pulls} of pages) {
+              const active = pulls.filter(pr => Date.parse(pr.updated_at) >= since && pr.head.repo);
+              for (let index = 0; index < active.length; index += BATCH_SIZE) {
+                const batch = active.slice(index, index + BATCH_SIZE);
+                const migrations = await Promise.all(batch.map(async pr => {
                   try {
-                    workflowRunParams = JSON.parse(buildCheckRun.output.text);
+                    return await build.sync(github, context.repo, pr.head, normalizeWorkflowRun);
                   } catch (error) {
-                    console.error(`  Skip PR #${pr.number}: invalid JSON in check run ${buildCheckRun.id}`, error);
-                    return;
+                    core.warning(`Failed to sync Build for PR #${pr.number}: ${error.message}`);
+                    return 0;
                   }
-
-                  try {
-                    workflowRun = (
-                      await github.request(
-                        'GET /repos/{owner}/{repo}/actions/runs/{run_id}',
-                        workflowRunParams
-                      )
-                    ).data;
-                  } catch (error) {
-                    console.error(`  Skip PR #${pr.number}: workflow run lookup failed`, error);
-                    return;
-                  }
-                }
-
-                if (isCheckFinalForRun(buildCheckRun, workflowRun)) {
-                  console.log(
-                    `  Skip PR #${pr.number}: Build check run ${buildCheckRun.id} is already final for workflow run ${workflowRunParams.run_id}`
-                  );
-                  return;
-                }
-
-                let normalizedWorkflowRun;
-                try {
-                  normalizedWorkflowRun = await normalizeWorkflowRun(
-                    workflowRunParams,
-                    workflowRun
-                  );
-                } catch (error) {
-                  console.error(`  Skip PR #${pr.number}: workflow jobs lookup failed`, error);
-                  return;
-                }
-
-                const runStartedAt = Date.parse(workflowRun.run_started_at || '');
-                const hasCheckForCurrentAttempt =
-                  buildCheckRun.conclusion !== 'action_required'
-                  && !Number.isNaN(runStartedAt)
-                  && Date.parse(buildCheckRun.started_at || '') >= runStartedAt;
-                // A re-run that started and finished between two ticks (or a detection-failed
-                // check from before the run started): the check was completed before the current
-                // attempt started.
-                const isCheckFromEarlierAttempt =
-                  Date.parse(buildCheckRun.completed_at || '') < runStartedAt;
-                if (
-                  buildCheckRun.status === 'completed'
-                  && (normalizedWorkflowRun.status !== 'completed' || isCheckFromEarlierAttempt)
-                  && !hasCheckForCurrentAttempt
-                ) {
-                  // The fork run was re-run. GitHub accepts a PATCH that moves a completed check
-                  // run back to in_progress but keeps it completed, so the PR kept showing the
-                  // previous attempt's result until the re-run finished. Start a new Build check
-                  // run for the same workflow run instead; later ticks update the newest one.
-                  // started_at is the attempt's start, which hasCheckForCurrentAttempt relies on.
-                  console.log(
-                    `  Create Build check run for PR #${pr.number}: check run ${buildCheckRun.id} is completed; workflow run ${workflowRunParams.run_id} attempt ${workflowRun.run_attempt} is ${normalizedWorkflowRun.status}`
-                  );
-                  const createParams = {
-                    owner: context.repo.owner,
-                    repo: context.repo.repo,
-                    name: 'Build',
-                    head_sha: pr.head.sha,
-                    status: ['in_progress', 'completed'].includes(normalizedWorkflowRun.status)
-                      ? normalizedWorkflowRun.status
-                      : 'queued',
-                    output: {
-                      title: 'Test results',
-                      summary: `[See test results](${workflowRun.html_url})`,
-                      text: JSON.stringify({
-                        owner: workflowRunParams.owner,
-                        repo: workflowRunParams.repo,
-                        run_id: workflowRunParams.run_id
-                      })
-                    },
-                    details_url: normalizedWorkflowRun.details_url
-                  };
-                  if (!Number.isNaN(runStartedAt)) {
-                    createParams.started_at = workflowRun.run_started_at;
-                  }
-                  if (normalizedWorkflowRun.status === 'completed') {
-                    createParams.conclusion = normalizedWorkflowRun.conclusion;
-                    createParams.completed_at = new Date().toISOString();
-                  }
-                  await github.request('POST /repos/{owner}/{repo}/check-runs', createParams);
-                  return;
-                }
-
-                if (shouldSkipPatch(buildCheckRun, normalizedWorkflowRun)) {
-                  console.log(
-                    `  Skip PR #${pr.number}: Build check run ${buildCheckRun.id} already matches ${normalizedWorkflowRun.status}/${normalizedWorkflowRun.conclusion}`
-                  );
-                  return;
-                }
-
-                const patchParams = {
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  check_run_id: buildCheckRun.id,
-                  output:
-                    buildCheckRun.conclusion === 'action_required'
-                      ? {
-                          title: 'Test results',
-                          summary: `[See test results](${workflowRun.html_url})`,
-                          text: JSON.stringify(workflowRunParams)
-                        }
-                      : buildCheckRun.output,
-                  status: normalizedWorkflowRun.status,
-                  details_url: normalizedWorkflowRun.details_url
-                };
-
-                if (normalizedWorkflowRun.status === 'completed') {
-                  patchParams.conclusion = normalizedWorkflowRun.conclusion;
-                  patchParams.completed_at = new Date().toISOString();
-                  console.log(
-                    `  Patch PR #${pr.number} check run ${buildCheckRun.id}: ${buildCheckRun.status}/${buildCheckRun.conclusion} -> ${normalizedWorkflowRun.status}/${normalizedWorkflowRun.conclusion}`
-                  );
-                } else {
-                  console.log(
-                    `  Patch PR #${pr.number} check run ${buildCheckRun.id}: ${buildCheckRun.status} -> ${normalizedWorkflowRun.status}`
-                  );
-                }
-
-                await github.request(
-                  'PATCH /repos/{owner}/{repo}/check-runs/{check_run_id}',
-                  patchParams
-                );
-              } catch (error) {
-                console.error(`Failed to sync PR #${prNumber}`, error);
+                }));
+                // During rollout, pace the status POST and each legacy PATCH at
+                // about one write per second across the batch.
+                const writes = migrations.reduce((sum, count) => count ? sum + 1 + count : sum, 0);
+                if (writes) await new Promise(resolve => setTimeout(resolve, writes * 1000));
               }
-            }
-
-            async function processInBatches(items) {
-              for (let index = 0; index < items.length; index += BATCH_SIZE) {
-                const batch = items.slice(index, index + BATCH_SIZE);
-                console.log(
-                  `Processing batch ${Math.floor(index / BATCH_SIZE) + 1} with ${batch.length} PRs`
-                );
-                await Promise.all(batch.map((item) => processPullRequest(item)));
-              }
-            }
-
-            try {
-              const activePullRequests = await searchActivePullRequests();
-              console.log(`Found ${activePullRequests.length} active PRs to evaluate`);
-
-              if (activePullRequests.length === 0) {
-                console.log('No active PRs matched the search window');
-                return;
-              }
-
-              await processInBatches(activePullRequests);
-            } catch (error) {
-              console.error('Update build status workflow failed', error);
-              throw error;
+              if (pulls.some(pr => Date.parse(pr.updated_at) < since)) break;
             }
