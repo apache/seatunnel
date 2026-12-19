@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.api.source;
 
+import org.apache.seatunnel.api.annotation.Experimental;
 import org.apache.seatunnel.api.common.metrics.MetricsContext;
 import org.apache.seatunnel.api.event.EventListener;
 import org.apache.seatunnel.api.state.CheckpointListener;
@@ -95,6 +96,37 @@ public interface SourceSplitEnumerator<SplitT extends SourceSplit, StateT>
      * @param sourceEvent source event.
      */
     default void handleSourceEvent(int subtaskId, SourceEvent sourceEvent) {}
+
+    /**
+     * Returns the latest progress snapshot of this enumerator, or {@code null} when it reports
+     * none.
+     *
+     * <p>Contract for implementations:
+     *
+     * <ul>
+     *   <li>Called from an engine thread at any time between construction and after {@link
+     *       #close()}, concurrently with {@link #run()} and every other method.
+     *   <li>Must only return a snapshot the enumerator already maintains, typically from a volatile
+     *       field that is replaced where split state changes: discovery, assignment and {@link
+     *       #addSplitsBack(List, int)}. It must not read the enumerator's live collections, do
+     *       source, network, checkpoint or other blocking I/O, or take a lock that split planning
+     *       or assignment holds.
+     *   <li>Must not throw. Building a snapshot validates its input and can throw, so the
+     *       enumerator must keep that failure out of split planning and assignment: it keeps the
+     *       previous snapshot instead of failing the job.
+     *   <li>Must not expose secrets: details never contain credentials, connection URLs or other
+     *       authentication material.
+     *   <li>Must report only what the enumerator knows itself, and never infer reader state; see
+     *       {@link SourceEnumeratorMetrics} for the meaning of each field.
+     * </ul>
+     *
+     * <p>The default implementation reports nothing, so existing enumerators are not affected. The
+     * snapshot is for observation only and never takes part in checkpoint or recovery.
+     */
+    @Experimental
+    default SourceEnumeratorMetrics getEnumeratorMetrics() {
+        return null;
+    }
 
     interface Context<SplitT extends SourceSplit> {
 
