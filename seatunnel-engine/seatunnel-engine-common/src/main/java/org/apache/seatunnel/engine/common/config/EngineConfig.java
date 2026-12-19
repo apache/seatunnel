@@ -80,6 +80,8 @@ public class EngineConfig {
     private boolean classloaderCacheMode =
             ServerConfigOptions.CLASSLOADER_CACHE_MODE.defaultValue();
 
+    private String previousVersionConnectorDir;
+
     private QueueType queueType =
             ServerConfigOptions.WorkerServerConfigOptions.QUEUE_TYPE.defaultValue();
 

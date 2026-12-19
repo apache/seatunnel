@@ -26,6 +26,7 @@ import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineRetryableException;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
+import org.apache.seatunnel.engine.core.classloader.ConnectorJarLocator;
 import org.apache.seatunnel.engine.core.classloader.DefaultClassLoaderService;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
@@ -101,6 +102,10 @@ public class SeaTunnelServer
     private volatile SlotService slotService;
     @Getter private TaskExecutionService taskExecutionService;
     @Getter private ClassLoaderService classLoaderService;
+
+    /** Finds the jars of jobs on this node, also after the node was upgraded. */
+    @Getter private ConnectorJarLocator connectorJarLocator;
+
     private CoordinatorService coordinatorService;
     @Getter private CheckpointService checkpointService;
     @Getter private CheckpointMonitorService checkpointMonitorService;
@@ -175,9 +180,14 @@ public class SeaTunnelServer
                         seaTunnelConfig.getEngineConfig().getJobMetricsPartitionCount());
         this.engineContext = SeaTunnelEngineContext.builder(stateStores).build();
 
+        connectorJarLocator =
+                new ConnectorJarLocator(
+                        seaTunnelConfig.getEngineConfig().getPreviousVersionConnectorDir());
         classLoaderService =
                 new DefaultClassLoaderService(
-                        seaTunnelConfig.getEngineConfig().isClassloaderCacheMode(), nodeEngine);
+                        seaTunnelConfig.getEngineConfig().isClassloaderCacheMode(),
+                        nodeEngine,
+                        connectorJarLocator);
 
         eventService = new EventService(nodeEngine);
 

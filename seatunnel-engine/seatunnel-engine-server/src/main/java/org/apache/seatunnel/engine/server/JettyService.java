@@ -34,6 +34,7 @@ import org.apache.seatunnel.engine.server.rest.servlet.AllLogNameServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.AllNodeLogServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.CheckpointHistoryServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.CheckpointOverviewServlet;
+import org.apache.seatunnel.engine.server.rest.servlet.ConnectorJarCheckServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.CurrentNodeLogServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.EncryptConfigServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.FinishedJobsServlet;
@@ -71,6 +72,7 @@ import java.util.EnumSet;
 
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_CHECKPOINT_HISTORY;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_CHECKPOINT_OVERVIEW;
+import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_CONNECTOR_JAR_CHECK;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_ENCRYPT_CONFIG;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_FINISHED_JOBS;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_GET_ALL_LOG_NAME;
@@ -221,6 +223,8 @@ public class JettyService {
                 new ServletHolder(new SystemMonitoringServlet(nodeEngine));
         ServletHolder workerResourceHolder =
                 new ServletHolder(new WorkerResourceServlet(nodeEngine));
+        ServletHolder connectorJarCheckHolder =
+                new ServletHolder(new ConnectorJarCheckServlet(nodeEngine));
         ServletHolder jobInfoHolder = new ServletHolder(new JobInfoServlet(nodeEngine));
         ServletHolder threadDumpHolder = new ServletHolder(new ThreadDumpServlet(nodeEngine));
 
@@ -261,6 +265,7 @@ public class JettyService {
         context.addServlet(
                 systemMonitoringHolder, convertUrlToPath(REST_URL_SYSTEM_MONITORING_INFORMATION));
         context.addServlet(workerResourceHolder, convertUrlToPath(REST_URL_WORKER_RESOURCES));
+        context.addServlet(connectorJarCheckHolder, convertUrlToPath(REST_URL_CONNECTOR_JAR_CHECK));
         context.addServlet(jobInfoHolder, convertUrlToPath(REST_URL_JOB_INFO));
         context.addServlet(jobInfoHolder, convertUrlToPath(REST_URL_RUNNING_JOB));
         context.addServlet(threadDumpHolder, convertUrlToPath(REST_URL_THREAD_DUMP));
