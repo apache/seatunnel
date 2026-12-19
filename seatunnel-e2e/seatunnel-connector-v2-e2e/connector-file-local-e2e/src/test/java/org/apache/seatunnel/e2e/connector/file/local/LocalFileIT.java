@@ -447,6 +447,28 @@ public class LocalFileIT extends TestSuiteBase {
     }
 
     @TestTemplate
+    public void testLocalFileTextExactProjectionOutput(TestContainer container)
+            throws IOException, InterruptedException {
+        TestHelper helper = new TestHelper(container);
+        // The packaged text writer must commit the exact field order and values on both projection
+        // routes of the file sink: the full-width route that writes every sink column in row order
+        // and the reordered sink_columns route.
+        helper.execute("/text/fake_to_local_file_text_exact_output.conf");
+        Container.ExecResult fullWidth =
+                baseContainer.execInContainer(
+                        "sh", "-c", "cat /tmp/seatunnel/text_exact_output_full_width/*");
+        Assertions.assertEquals(0, fullWidth.getExitCode(), fullWidth.getStderr());
+        Assertions.assertEquals("1,seatunnel\n2,flink", fullWidth.getStdout());
+
+        helper.execute("/text/fake_to_local_file_text_reordered_output.conf");
+        Container.ExecResult reordered =
+                baseContainer.execInContainer(
+                        "sh", "-c", "cat /tmp/seatunnel/text_exact_output_reordered/*");
+        Assertions.assertEquals(0, reordered.getExitCode(), reordered.getStderr());
+        Assertions.assertEquals("seatunnel,1\nflink,2", reordered.getStdout());
+    }
+
+    @TestTemplate
     public void testLocalFileNullPartitionValue(TestContainer container)
             throws IOException, InterruptedException {
         TestHelper helper = new TestHelper(container);
