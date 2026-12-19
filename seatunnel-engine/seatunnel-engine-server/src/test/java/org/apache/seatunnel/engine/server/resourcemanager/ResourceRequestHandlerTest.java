@@ -640,6 +640,69 @@ class ResourceRequestHandlerTest {
     }
 
     @Test
+    void candidatesReadOnDemandAreRefreshedFromLiveWorkersBeforeFailingPreCheck() throws Exception {
+        Address member = new Address("localhost", 5801);
+        Address other = new Address("localhost", 5802);
+        SlotProfile freeSlot = slot(member, 0);
+        List<Address> syncedWorkers = new ArrayList<>();
+        AtomicInteger requestSends = new AtomicInteger();
+        List<CompletableFuture<SlotAndWorkerProfile>> gates = new ArrayList<>();
+        AbstractResourceManager resourceManager =
+                new AbstractResourceManager(null, new EngineConfig()) {
+                    @Override
+                    WorkerProfile syncLiveWorkerProfile(Address worker) {
+                        syncedWorkers.add(worker);
+                        // The live worker has a free slot that its cached profile does not show
+                        // yet. Like the real method, publish the profile to the registry.
+                        WorkerProfile live =
+                                workerProfile(worker, Collections.singletonList(freeSlot), null);
+                        heartbeat(live);
+                        return live;
+                    }
+
+                    @Override
+                    protected <E> CompletableFuture<E> sendToMember(
+                            Operation operation, Address address) {
+                        if (!(operation instanceof RequestSlotOperation)) {
+                            throw new UnsupportedOperationException(operation.getClass().getName());
+                        }
+                        requestSends.incrementAndGet();
+                        CompletableFuture<SlotAndWorkerProfile> gate = new CompletableFuture<>();
+                        gates.add(gate);
+                        return completedGate(gate);
+                    }
+                };
+        ConcurrentMap<Address, WorkerProfile> registry = resourceManager.getRegisterWorker();
+        registry.put(member, workerProfile(member, Collections.emptyList(), null));
+        registry.put(other, workerProfile(other, Collections.emptyList(), null));
+
+        // The candidates are read from the registry on every call, as a request made for a worker
+        // group does. Only one of the two registered workers is a candidate.
+        CompletableFuture<List<SlotProfile>> request =
+                new ResourceRequestHandler(
+                                700L,
+                                Collections.singletonList(new ResourceProfile()),
+                                () -> Collections.singletonList(registry.get(member)),
+                                resourceManager,
+                                new RandomStrategy(),
+                                "group-a")
+                        .request(Collections.emptyMap());
+
+        assertEquals(Collections.singletonList(member), syncedWorkers);
+        assertEquals(1, requestSends.get());
+        assertTrue(resourceManager.isFixedSlotReserved(member, freeSlot.getSlotID()));
+
+        gates.get(0)
+                .complete(
+                        new SlotAndWorkerProfile(
+                                workerProfile(member, Collections.emptyList(), freeSlot),
+                                freeSlot));
+
+        assertEquals(Collections.singletonList(freeSlot), request.get(10, TimeUnit.SECONDS));
+        assertEquals(0, resourceManager.fixedSlotReservationCount());
+    }
+
+    @Test
     void liveShortageStillFailsAfterSyncWhenOnlyTwoFixedSlotsFree() throws Exception {
         Address workerAddress = new Address("localhost", 5801);
         SlotProfile slot0 = slot(workerAddress, 0);

@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.client.job;
 
+import org.apache.seatunnel.api.options.EnvCommonOptions;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.client.SeaTunnelHazelcastClient;
@@ -30,6 +31,7 @@ import org.apache.seatunnel.engine.core.job.Job;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelCancelJobCodec;
 import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelGetJobStatusCodec;
+import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelGetWorkerGroupEnabledCodec;
 import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelSubmitJobCodec;
 import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelWaitForJobCompleteCodec;
 
@@ -62,7 +64,65 @@ public class ClientJobProxy implements Job {
         return jobId;
     }
 
+    /**
+     * Refuses to submit a job that names a worker group to a cluster without worker group support.
+     *
+     * <p>Such a server does not know the {@code worker_group} option and silently ignores it, so
+     * the job would run on any worker instead of the workers of its group. The cluster is asked
+     * with a message that only servers with worker group support know. Whether the feature is
+     * enabled and the group exists is validated by the server when the job is submitted.
+     *
+     * @param jobImmutableInformation the job that is about to be submitted
+     * @throws SeaTunnelEngineException if the job names a worker group and the cluster does not
+     *     support worker groups
+     */
+    private void checkWorkerGroupSupport(JobImmutableInformation jobImmutableInformation) {
+        Object option =
+                jobImmutableInformation
+                        .getJobConfig()
+                        .getEnvOptions()
+                        .get(EnvCommonOptions.WORKER_GROUP.key());
+        String workerGroup = option == null ? "" : String.valueOf(option).trim();
+        if (workerGroup.isEmpty()
+                || EnvCommonOptions.WORKER_GROUP.defaultValue().equals(workerGroup)) {
+            return;
+        }
+        try {
+            seaTunnelHazelcastClient.requestOnMasterAndDecodeResponse(
+                    SeaTunnelGetWorkerGroupEnabledCodec.encodeRequest(),
+                    SeaTunnelGetWorkerGroupEnabledCodec::decodeResponse);
+        } catch (RuntimeException e) {
+            if (isUnrecognizedClientMessage(e)) {
+                throw new SeaTunnelEngineException(
+                        String.format(
+                                "The job sets `%s = \"%s\"`, but the cluster does not support worker "
+                                        + "groups. Such a server ignores the option and would run the "
+                                        + "job on any worker, so the job is not submitted. Upgrade the "
+                                        + "cluster, or remove the option from the job.",
+                                EnvCommonOptions.WORKER_GROUP.key(), workerGroup),
+                        e);
+            }
+            throw e;
+        }
+    }
+
+    /**
+     * Tells whether a request failed because the server does not know its message type, which is
+     * how a server answers a message that was added after its release.
+     */
+    static boolean isUnrecognizedClientMessage(Throwable error) {
+        for (Throwable current = error; current != null; current = current.getCause()) {
+            if (current instanceof UnsupportedOperationException
+                    && current.getMessage() != null
+                    && current.getMessage().contains("Unrecognized client message")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void submitJob(JobImmutableInformation jobImmutableInformation) {
+        checkWorkerGroupSupport(jobImmutableInformation);
         LOGGER.info(
                 String.format(
                         "Start submit job, job id: %s, with plugin jar %s",
