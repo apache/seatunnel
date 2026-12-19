@@ -495,6 +495,7 @@ public class SubPlan {
             // longer needs a restore (e.g. a forced stop during DOING_SAVEPOINT) its CANCELED is
             // equally terminal even when cancelRequested was never set.
             if (restoreBackoffInFlight
+                    && PipelineStatus.CREATED.equals(current)
                     && (targetState == PipelineStatus.FAILING
                             || targetState == PipelineStatus.FAILED
                             || targetState == PipelineStatus.FINISHED

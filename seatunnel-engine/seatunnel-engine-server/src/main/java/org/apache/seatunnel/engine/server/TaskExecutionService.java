@@ -533,7 +533,9 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                             taskGroup.getTaskGroupLocation(), taskImmutableInfo.getExecutionId()));
 
             synchronized (this) {
-                if (executionContexts.containsKey(taskGroup.getTaskGroupLocation())) {
+                TaskGroupContext activeContext =
+                        executionContexts.get(taskGroup.getTaskGroupLocation());
+                if (activeContext != null) {
                     // Task is actively running (present in executionContexts, not
                     // finishedExecutionContexts). This happens during master failover: the new
                     // master restores state and tries to re-deploy tasks that never stopped on
@@ -551,7 +553,10 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                                 taskImmutableInfo.getJobId(), entry.getValue());
                     }
                     acquiredClassLoaderJars.clear();
-                    return TaskDeployState.success();
+                    // Tell the master which execution is still running so it accepts that
+                    // attempt's terminal notification instead of treating it as a stale
+                    // notification from a superseded execution.
+                    return TaskDeployState.success(activeContext.getExecutionId());
                 }
                 AtomicBoolean classLoaderOwnershipTransferred = new AtomicBoolean();
                 deployLocalTask(

@@ -341,8 +341,15 @@ public class PhysicalVertex {
             Function<TaskGroupImmutableInformation, TaskDeployState> taskGroupConsumer) {
         TaskGroupImmutableInformation taskGroupImmutableInformation =
                 getTaskGroupImmutableInformation();
-        currentExecutionId = taskGroupImmutableInformation.getExecutionId();
         TaskDeployState state = taskGroupConsumer.apply(taskGroupImmutableInformation);
+        // A master-failover re-deploy can keep a task group that is already running on the
+        // worker. In that case the worker reports the still-active execution id, which is
+        // different from the fresh id generated for this deploy request. Use the reported id so
+        // the terminal notification from the running attempt is not mistaken for a stale one.
+        currentExecutionId =
+                state.isSuccess() && state.getExecutionId() != 0L
+                        ? state.getExecutionId()
+                        : taskGroupImmutableInformation.getExecutionId();
         return finishDeployment(state);
     }
 

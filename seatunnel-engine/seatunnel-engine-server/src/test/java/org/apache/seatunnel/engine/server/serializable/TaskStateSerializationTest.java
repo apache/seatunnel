@@ -151,6 +151,11 @@ class TaskStateSerializationTest {
             TaskDeployState success = roundTrip(service, TaskDeployState.success());
             Assertions.assertTrue(success.isSuccess());
             Assertions.assertNull(success.getThrowableMsg());
+            Assertions.assertEquals(0L, success.getExecutionId());
+
+            TaskDeployState reused = roundTrip(service, TaskDeployState.success(9876543210123L));
+            Assertions.assertTrue(reused.isSuccess());
+            Assertions.assertEquals(9876543210123L, reused.getExecutionId());
 
             TaskDeployState originalDeployFailed =
                     TaskDeployState.failed(new IllegalStateException("deploy failed"));

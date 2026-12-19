@@ -423,6 +423,44 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
     }
 
     @Test
+    void shouldAcceptFailureAfterCancelingWhileRestoreBackoffIsInFlight() throws Exception {
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        JobMaster jobMaster = mock(JobMaster.class);
+        CheckpointManager checkpointManager = mock(CheckpointManager.class);
+        PhysicalPlan physicalPlan = mock(PhysicalPlan.class);
+        when(jobMaster.getCheckpointManager()).thenReturn(checkpointManager);
+        when(jobMaster.getPhysicalPlan()).thenReturn(physicalPlan);
+        when(jobMaster.isNeedRestore()).thenReturn(true);
+
+        SubPlan subPlan =
+                newSubPlan(executorService, Collections.emptyList(), Collections.emptyList(), 5);
+        subPlan.setJobMaster(jobMaster);
+        subPlan.updatePipelineState(PipelineStatus.FAILED);
+        Future<?> restoreTask = executorService.submit(subPlan::startSubPlanStateProcess);
+        try {
+            Awaitility.await()
+                    .atMost(5, TimeUnit.SECONDS)
+                    .until(() -> subPlan.getRestoreBackoffEntryNanos() > 0);
+
+            // A checkpoint error can leave the reset pipeline CANCELING while the restore
+            // backoff is still in flight. The FAILED transition that follows is the terminal
+            // outcome of that cancellation, not a stale transition from the old attempt.
+            subPlan.updatePipelineState(PipelineStatus.CANCELING);
+            subPlan.updatePipelineState(PipelineStatus.FAILED);
+
+            Assertions.assertEquals(
+                    PipelineStatus.FAILED,
+                    subPlan.getPipelineState(),
+                    "a FAILED transition after CANCELING must not be ignored as stale");
+            Assertions.assertEquals(1, subPlan.getPipelineRestoreNum());
+        } finally {
+            subPlan.stopSubPlanStateProcess();
+            restoreTask.cancel(true);
+            executorService.shutdownNow();
+        }
+    }
+
+    @Test
     void shouldFinishTerminalBookkeepingWhenCancellationWinsDuringRestoreBackoff()
             throws Exception {
         ExecutorService executorService = Executors.newCachedThreadPool();
