@@ -89,6 +89,13 @@ public class KafkaSourceSplitEnumerator
         this.tablePathMetadataMap = kafkaSourceConfig.getMapMetadata();
         this.context = context;
         this.assignedSplit = new HashMap<>();
+        if (sourceState != null) {
+            // Flink readers restore their own splits, so these must not be assigned again. Engines
+            // that return the reader splits instead do it through addSplitsBack before run().
+            sourceState
+                    .getAssignedSplit()
+                    .forEach(split -> assignedSplit.put(split.getTopicPartition(), split));
+        }
         this.pendingSplit = new HashMap<>();
         this.adminClient = initAdminClient(this.kafkaSourceConfig.getProperties());
         this.discoveryIntervalMillis = kafkaSourceConfig.getDiscoveryIntervalMillis();
@@ -277,6 +284,7 @@ public class KafkaSourceSplitEnumerator
                                                 KafkaSourceSplit::getTopicPartition,
                                                 split -> split));
                 restoringSplits.addAll(restoredSplits.keySet());
+                restoredSplits.keySet().forEach(assignedSplit::remove);
                 pendingSplit.putAll(restoredSplits);
                 return;
             }
