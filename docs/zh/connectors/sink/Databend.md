@@ -110,7 +110,7 @@ Databend sink 内部通过 stage attachment 实现数据的批量导入。
 
 ### 建表（Save Mode）
 
-当 `schema_save_mode` 创建目标表时，`DatabendCatalog.buildCreateTableSql` 使用的是另一套转换，与上表存在差异：`STRING` 映射为 `VARCHAR`，`TIME` 映射为 `TIME`，并且不支持 `ARRAY`、`MAP`、`ROW`、`NULL` 类型（建表时会因数据类型不支持而失败）。
+当 `schema_save_mode` 创建目标表时，`DatabendCatalog.buildCreateTableSql` 使用的是另一套转换，与上表存在差异：`STRING` 映射为 `VARCHAR`，`TIME` 映射为 `STRING`（Databend 没有 TIME 类型，该列会以文本形式创建），并且不支持 `ARRAY`、`MAP`、`ROW`、`NULL` 类型（建表时会因数据类型不支持而失败）。
 
 ### BYTES 值
 
