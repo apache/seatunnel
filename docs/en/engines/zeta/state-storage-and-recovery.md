@@ -271,6 +271,14 @@ compaction. Before rollback or replay with an older release, disable compaction 
 running compaction finish. The default remains `false`; with compaction disabled, the legacy
 single `wal.txt` writer is unchanged.
 
+Replay starts over from the beginning when compaction publishes a snapshot in the region it is
+reading, because the files it listed may no longer be that region's contents. Appends do not cause
+this. Replay does not wait between attempts, and after five attempts in a row that each met such a
+publication the load fails with an error instead of returning a partial view. A region is compacted
+at most once per `compaction.interval-seconds`, so keep that interval much longer than the time a
+replay takes. With an interval of one second and a region that takes two seconds to read, for
+example, every attempt can meet a new snapshot.
+
 Rotation is size-based: interval checks do not close active segments. A writer producing less than
 `wal.segment-size` per run gets no compaction; its final tail and previous regions remain for replay.
 Use a smaller segment size for low-volume IMaps.

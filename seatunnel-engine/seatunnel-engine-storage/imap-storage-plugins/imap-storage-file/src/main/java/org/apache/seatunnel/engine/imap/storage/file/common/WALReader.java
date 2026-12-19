@@ -26,6 +26,7 @@ import org.apache.seatunnel.engine.imap.storage.api.ExpirableValue;
 import org.apache.seatunnel.engine.imap.storage.api.exception.IMapStorageException;
 import org.apache.seatunnel.engine.imap.storage.file.bean.IMapFileData;
 import org.apache.seatunnel.engine.imap.storage.file.compaction.ConcurrentCompactionException;
+import org.apache.seatunnel.engine.imap.storage.file.config.CompactionConfig;
 import org.apache.seatunnel.engine.imap.storage.file.config.FileConfiguration;
 import org.apache.seatunnel.engine.imap.storage.file.wal.DiscoveryWalFileFactory;
 import org.apache.seatunnel.engine.imap.storage.file.wal.reader.IFileReader;
@@ -78,6 +79,9 @@ public class WALReader {
                 "org.apache.seatunnel.engine.common.job.JobStatusData");
         LEGACY_CLASS_NAME_MAPPINGS = Collections.unmodifiableMap(legacyClassNameMappings);
     }
+
+    /** How many times a replay is started before the load is reported as failed. */
+    static final int REPLAY_ATTEMPTS = 5;
 
     private final Serializer serializer;
     private final IFileReader<IMapFileData> fileReader;
@@ -164,23 +168,36 @@ public class WALReader {
         return expirationTime == null || expirationTime > now;
     }
 
+    /**
+     * Replays the namespace until one pass reads files that did not change under it.
+     *
+     * <p>A pass is abandoned when a compaction commits in the region it is reading, or when a file
+     * or directory outside such a region is gone after it was listed. The next pass starts from the
+     * beginning at once. Appends never abandon a pass. After {@link #REPLAY_ATTEMPTS} abandoned
+     * passes the load fails instead of returning a partial view.
+     */
     private LatestMutationAccumulator readLatestMutations(
             Path parentPath, Set<SerializedKey> serializedSearchKeys) throws IOException {
-        for (int attempt = 0; attempt < 5; attempt++) {
+        IOException lastChange = null;
+        for (int attempt = 0; attempt < REPLAY_ATTEMPTS; attempt++) {
             LatestMutationAccumulator accumulator =
                     new LatestMutationAccumulator(serializedSearchKeys);
             try {
                 fileReader.forEachData(parentPath, accumulator::accept);
                 return accumulator;
             } catch (ConcurrentCompactionException | FileNotFoundException e) {
-                if (attempt == 4) {
-                    throw e;
-                }
                 // Never reuse a partially read accumulator: a removed input can contain a
                 // tombstone or expired put that suppresses values already accumulated elsewhere.
+                lastChange = e;
             }
         }
-        throw new IOException("Cannot obtain a stable IMap WAL view under " + parentPath);
+        throw new IOException(
+                String.format(
+                        "Cannot obtain a stable IMap WAL view under %s: its files changed during"
+                                + " each of %d replay attempts. If compaction commits again before"
+                                + " a replay can finish, increase %s.",
+                        parentPath, REPLAY_ATTEMPTS, CompactionConfig.INTERVAL_SECONDS.key()),
+                lastChange);
     }
 
     private Set<SerializedKey> serializeSearchKeys(Set<Object> searchKeys) throws IOException {

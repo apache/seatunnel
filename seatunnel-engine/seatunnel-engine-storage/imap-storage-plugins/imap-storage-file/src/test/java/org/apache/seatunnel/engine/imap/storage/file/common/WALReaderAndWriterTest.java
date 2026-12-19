@@ -28,8 +28,10 @@ import org.apache.seatunnel.engine.imap.storage.api.exception.IMapStorageExcepti
 import org.apache.seatunnel.engine.imap.storage.file.bean.IMapFileData;
 import org.apache.seatunnel.engine.imap.storage.file.compaction.CompactionDeferredException;
 import org.apache.seatunnel.engine.imap.storage.file.compaction.CompactionPlan;
+import org.apache.seatunnel.engine.imap.storage.file.compaction.ConcurrentCompactionException;
 import org.apache.seatunnel.engine.imap.storage.file.compaction.HdfsCompactionStorage;
 import org.apache.seatunnel.engine.imap.storage.file.compaction.RegionCompactionPlanner;
+import org.apache.seatunnel.engine.imap.storage.file.config.CompactionConfig;
 import org.apache.seatunnel.engine.imap.storage.file.config.FileConfiguration;
 import org.apache.seatunnel.engine.imap.storage.file.wal.reader.DefaultReader;
 import org.apache.seatunnel.engine.imap.storage.file.wal.reader.IFileReader.RecordConsumer;
@@ -1313,6 +1315,51 @@ public class WALReaderAndWriterTest {
                 acknowledgedReads.get(),
                 "a segment removed without a commit must not force a fresh scan");
         Assertions.assertFalse(FS.exists(unacknowledged));
+    }
+
+    @Test
+    void shouldFailTheLoadWhenASnapshotIsPublishedDuringEveryReplayAttempt() throws IOException {
+        Path root = new Path(PARENT_PATH, "publication-during-every-attempt");
+        Path scope = new Path(root, "region");
+        HdfsCompactionStorage storage = new HdfsCompactionStorage(FS, SERIALIZER);
+        storage.initialize(scope);
+        Path first = new Path(scope, "segment-1-wal.txt");
+        Path second = new Path(scope, "segment-2-wal.txt");
+        writeWalFile(first, mutation("key", "old", 10, false));
+        writeWalFile(second, mutation("key", "new", 20, false));
+        AtomicInteger inventories = new AtomicInteger();
+        FileSystem racingFileSystem =
+                new FilterFileSystem(FS) {
+                    @Override
+                    public RemoteIterator<FileStatus> listStatusIterator(Path path)
+                            throws IOException {
+                        RemoteIterator<FileStatus> original = super.listStatusIterator(path);
+                        // Every second listing of the region is the region's own, taken after
+                        // its token was read. A snapshot published right then changes the token
+                        // under each attempt, as a compaction faster than the replay would.
+                        if (path.equals(FS.makeQualified(scope))
+                                && inventories.incrementAndGet() % 2 == 0) {
+                            new WALCompactor()
+                                    .compact(
+                                            new CompactionPlan(Arrays.asList(first, second), scope),
+                                            storage);
+                        }
+                        return original;
+                    }
+                };
+        WALReader reader = new WALReader(racingFileSystem, FileConfiguration.HDFS, SERIALIZER);
+
+        IOException failure =
+                Assertions.assertThrows(
+                        IOException.class, () -> reader.loadAllData(root, Collections.emptySet()));
+        Assertions.assertEquals(
+                2 * WALReader.REPLAY_ATTEMPTS,
+                inventories.get(),
+                "replay must stop after its last attempt instead of starting another");
+        Assertions.assertInstanceOf(ConcurrentCompactionException.class, failure.getCause());
+        Assertions.assertTrue(
+                failure.getMessage().contains(CompactionConfig.INTERVAL_SECONDS.key()),
+                "the failure must name the setting to change: " + failure.getMessage());
     }
 
     /**
