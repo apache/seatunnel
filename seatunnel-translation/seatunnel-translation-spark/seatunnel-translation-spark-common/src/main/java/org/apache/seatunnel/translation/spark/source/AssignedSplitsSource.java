@@ -40,6 +40,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Executor-side source that reads pre-assigned splits enumerated on the Spark driver. */
 @Slf4j
@@ -57,8 +58,9 @@ public class AssignedSplitsSource<T, SplitT extends SourceSplit> implements Base
     private final SourceReader.Context readerContext;
     private final SourceReader<T, SplitT> reader;
     private final Runnable onNoMoreElement;
+    private final AtomicBoolean readerClosed = new AtomicBoolean(false);
     private volatile boolean running = true;
-    private volatile boolean readerOpened;
+    private volatile boolean readerOpenEventSent;
 
     public AssignedSplitsSource(
             SeaTunnelSource<T, SplitT, ?> source,
@@ -81,15 +83,39 @@ public class AssignedSplitsSource<T, SplitT extends SourceSplit> implements Base
 
     @Override
     public void open() throws Exception {
-        List<SplitT> splits = new ArrayList<>(serializedSplits.size());
-        for (byte[] splitBytes : serializedSplits) {
-            splits.add(splitSerializer.deserialize(splitBytes));
+        try {
+            List<SplitT> splits = new ArrayList<>(serializedSplits.size());
+            for (byte[] splitBytes : serializedSplits) {
+                splits.add(splitSerializer.deserialize(splitBytes));
+            }
+            reader.open();
+            readerContext.getEventListener().onEvent(new ReaderOpenEvent());
+            readerOpenEventSent = true;
+            reader.addSplits(splits);
+            reader.handleNoMoreSplits();
+        } catch (Throwable openFailure) {
+            running = false;
+            if (readerClosed.compareAndSet(false, true)) {
+                try {
+                    reader.close();
+                } catch (Throwable closeFailure) {
+                    openFailure.addSuppressed(closeFailure);
+                } finally {
+                    if (readerOpenEventSent) {
+                        readerOpenEventSent = false;
+                        try {
+                            readerContext.getEventListener().onEvent(new ReaderCloseEvent());
+                        } catch (Throwable eventFailure) {
+                            openFailure.addSuppressed(eventFailure);
+                        }
+                    }
+                }
+            }
+            if (openFailure instanceof Exception) {
+                throw (Exception) openFailure;
+            }
+            throw (Error) openFailure;
         }
-        reader.open();
-        readerOpened = true;
-        readerContext.getEventListener().onEvent(new ReaderOpenEvent());
-        reader.addSplits(splits);
-        reader.handleNoMoreSplits();
     }
 
     @Override
@@ -127,12 +153,14 @@ public class AssignedSplitsSource<T, SplitT extends SourceSplit> implements Base
     @Override
     public void close() throws IOException {
         running = false;
-        if (readerOpened) {
-            readerOpened = false;
+        if (readerClosed.compareAndSet(false, true)) {
             try {
                 reader.close();
             } finally {
-                readerContext.getEventListener().onEvent(new ReaderCloseEvent());
+                if (readerOpenEventSent) {
+                    readerOpenEventSent = false;
+                    readerContext.getEventListener().onEvent(new ReaderCloseEvent());
+                }
             }
         }
     }

@@ -122,9 +122,12 @@ public class ParallelBatchPartitionReader {
         this.internalSource = createInternalSource();
         try {
             this.internalSource.open();
-        } catch (Exception e) {
+        } catch (Throwable t) {
             running = false;
-            throw new RuntimeException("Failed to open internal source.", e);
+            if (t instanceof Error) {
+                throw (Error) t;
+            }
+            throw new RuntimeException("Failed to open internal source.", t);
         }
 
         this.internalRowCollector =
@@ -133,9 +136,9 @@ public class ParallelBatchPartitionReader {
                 () -> {
                     try {
                         internalSource.run(internalRowCollector);
-                    } catch (Exception e) {
-                        handover.reportError(e);
-                        log.error("BatchPartitionReader execute failed.", e);
+                    } catch (Throwable t) {
+                        handover.reportError(t);
+                        log.error("BatchPartitionReader execute failed.", t);
                     } finally {
                         running = false;
                     }
