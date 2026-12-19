@@ -232,6 +232,34 @@ class LogMinerStreamingChangeEventSourceTest {
     }
 
     @Test
+    void testInterruptStopsDuplicateLogFileRetries() {
+        SQLException error =
+                new SQLException("ORA-01289: cannot add duplicate logfile", null, 1289);
+        AtomicInteger attempts = new AtomicInteger();
+
+        try {
+            Assertions.assertSame(
+                    error,
+                    Assertions.assertThrows(
+                            SQLException.class,
+                            () ->
+                                    LogMinerStreamingChangeEventSource.retryOnDuplicateLogFile(
+                                            () -> {
+                                                attempts.incrementAndGet();
+                                                Thread.currentThread().interrupt();
+                                                throw error;
+                                            },
+                                            5,
+                                            DelayStrategy.exponential(1, 2))));
+            Assertions.assertEquals(1, attempts.get());
+            Assertions.assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            // Clear the flag so that it does not reach the next test
+            Thread.interrupted();
+        }
+    }
+
+    @Test
     void testDuplicateLogFileIsRecognizedByMessage() {
         Assertions.assertTrue(
                 LogMinerStreamingChangeEventSource.isDuplicateLogFileError(

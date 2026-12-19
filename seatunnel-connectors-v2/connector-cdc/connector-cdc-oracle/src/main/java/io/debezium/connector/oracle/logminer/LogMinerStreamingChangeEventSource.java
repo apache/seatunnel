@@ -728,7 +728,7 @@ public class LogMinerStreamingChangeEventSource
 
     /**
      * Runs {@code loader} and runs it again after ORA-01289, at most {@code maxRetries} more times.
-     * Other errors are thrown at once.
+     * Other errors are thrown at once. An interrupt stops the retries and throws the last error.
      */
     static List<LogFile> retryOnDuplicateLogFile(
             LogFileLoader loader, int maxRetries, DelayStrategy delayStrategy) throws SQLException {
@@ -753,6 +753,10 @@ public class LogMinerStreamingChangeEventSource
                         maxAttempts,
                         e.getMessage());
                 delayStrategy.sleepWhen(true);
+                // An interrupted sleep returns early and keeps the interrupt flag set
+                if (Thread.currentThread().isInterrupted()) {
+                    throw e;
+                }
             }
         }
     }
