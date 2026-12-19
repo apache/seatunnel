@@ -103,12 +103,14 @@ class TaskStateSerializationTest {
         Assertions.assertEquals(ExecutionState.FAILED, failed.getExecutionState());
         Assertions.assertEquals(
                 "java.lang.IllegalStateException: source failed", failed.getThrowableMsg());
+        Assertions.assertEquals(0L, failed.getExecutionId());
 
         TaskExecutionState finished =
                 (TaskExecutionState) deserialize(TASK_EXECUTION_STATE_FINISHED);
         Assertions.assertEquals(LOCATION, finished.getTaskGroupLocation());
         Assertions.assertEquals(ExecutionState.FINISHED, finished.getExecutionState());
         Assertions.assertNull(finished.getThrowableMsg());
+        Assertions.assertEquals(0L, finished.getExecutionId());
     }
 
     @Test
@@ -132,11 +134,13 @@ class TaskStateSerializationTest {
                     new TaskExecutionState(
                             LOCATION,
                             ExecutionState.FAILED,
-                            new IllegalStateException("source failed"));
+                            new IllegalStateException("source failed"),
+                            42L);
             TaskExecutionState failed = roundTrip(service, originalFailed);
             Assertions.assertEquals(LOCATION, failed.getTaskGroupLocation());
             Assertions.assertEquals(ExecutionState.FAILED, failed.getExecutionState());
             Assertions.assertEquals(originalFailed.getThrowableMsg(), failed.getThrowableMsg());
+            Assertions.assertEquals(42L, failed.getExecutionId());
 
             TaskExecutionState finished =
                     roundTrip(service, new TaskExecutionState(LOCATION, ExecutionState.FINISHED));
@@ -147,6 +151,11 @@ class TaskStateSerializationTest {
             TaskDeployState success = roundTrip(service, TaskDeployState.success());
             Assertions.assertTrue(success.isSuccess());
             Assertions.assertNull(success.getThrowableMsg());
+            Assertions.assertEquals(0L, success.getExecutionId());
+
+            TaskDeployState reused = roundTrip(service, TaskDeployState.success(9876543210123L));
+            Assertions.assertTrue(reused.isSuccess());
+            Assertions.assertEquals(9876543210123L, reused.getExecutionId());
 
             TaskDeployState originalDeployFailed =
                     TaskDeployState.failed(new IllegalStateException("deploy failed"));

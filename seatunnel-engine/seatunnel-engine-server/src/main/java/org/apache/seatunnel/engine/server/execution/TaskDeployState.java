@@ -34,11 +34,21 @@ public class TaskDeployState implements Serializable {
     private final boolean success;
     private final String throwableMsg;
 
+    /**
+     * Execution id of an attempt that is already active on the worker and was kept by an idempotent
+     * re-deploy. Zero when the caller should use the id from the deploy request.
+     */
+    private final long executionId;
+
     public static TaskDeployState success() {
-        return new TaskDeployState(true, null);
+        return new TaskDeployState(true, null, 0L);
+    }
+
+    public static TaskDeployState success(long executionId) {
+        return new TaskDeployState(true, null, executionId);
     }
 
     public static TaskDeployState failed(Throwable e) {
-        return new TaskDeployState(false, ExceptionUtils.getMessage(e));
+        return new TaskDeployState(false, ExceptionUtils.getMessage(e), 0L);
     }
 }
