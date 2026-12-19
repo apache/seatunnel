@@ -798,6 +798,39 @@ public class RestApiIT {
                                         }));
     }
 
+    /**
+     * Verifies the launcher's capability probe and the terminal status response on both listeners.
+     */
+    @Test
+    public void testJobStatusOnly() {
+        String path = RestConstant.REST_URL_JOB_INFO + "/" + batchJobProxy.getJobId();
+        ports.forEach(
+                (memberPort, jettyPort) -> {
+                    for (String base :
+                            Arrays.asList(
+                                    HOST + memberPort + CONTEXT_PATH,
+                                    buildHttpBaseUrl(jettyPort))) {
+                        given().get(base + RestConstant.REST_URL_JOB_INFO + "/0?statusOnly=true")
+                                .then()
+                                .statusCode(200)
+                                .body("jobId", equalTo("0"))
+                                .body("found", equalTo(false))
+                                .body("jobStatus", equalTo("UNKNOWABLE"));
+                        Map<String, Object> status =
+                                given().get(base + path + "?statusOnly=true")
+                                        .then()
+                                        .statusCode(200)
+                                        .extract()
+                                        .as(new TypeRef<Map<String, Object>>() {});
+                        Assertions.assertEquals("FINISHED", status.get("jobStatus"));
+                        Assertions.assertEquals(
+                                Long.toString(batchJobProxy.getJobId()), status.get("jobId"));
+                        Assertions.assertFalse(status.containsKey("jobDag"));
+                        Assertions.assertFalse(status.containsKey("metrics"));
+                    }
+                });
+    }
+
     @Test
     public void testGetJobInfoByJobId() {
         Arrays.asList(node2, node1)

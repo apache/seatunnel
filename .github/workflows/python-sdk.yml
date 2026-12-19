@@ -23,10 +23,12 @@ on:
       - dev
     paths:
       - 'tools/seatunnel-python-sdk/**'
+      - 'seatunnel-core/seatunnel-starter/src/main/bin/seatunnel*'
       - '.github/workflows/python-sdk.yml'
   pull_request:
     paths:
       - 'tools/seatunnel-python-sdk/**'
+      - 'seatunnel-core/seatunnel-starter/src/main/bin/seatunnel*'
       - '.github/workflows/python-sdk.yml'
 
 permissions:
@@ -71,6 +73,5 @@ jobs:
           python -m pip install -e . pytest
 
       - name: Run tests
-        # The suite mocks HTTP calls and `java -version`, so it needs no running engine,
-        # no JDK and no network.
+        # The tests use HTTP mocks or a loopback server and do not need a JDK or a live engine.
         run: python -m pytest tests -v
