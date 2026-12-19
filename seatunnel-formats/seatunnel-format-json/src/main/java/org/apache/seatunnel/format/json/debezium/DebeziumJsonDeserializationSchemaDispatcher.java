@@ -78,6 +78,10 @@ public class DebeziumJsonDeserializationSchemaDispatcher
 
         try {
             JsonNode payload = getPayload(JsonUtils.readTree(message));
+            if (DebeziumJsonDeserializationSchema.isRowlessOperation(
+                    payload.path(DebeziumJsonDeserializationSchema.OP_KEY).asText())) {
+                return;
+            }
             JsonNode source = payload.get(SOURCE);
             String database = getNodeValue(source, DATABASE);
             String schema = getNodeValue(source, SCHEMA);

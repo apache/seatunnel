@@ -274,6 +274,25 @@ public class CanalJsonSerDeSchemaTest {
     // Utilities
     // --------------------------------------------------------------------------------------------
 
+    @Test
+    public void testDeserializeDdlEventIsNotAParseError() throws Exception {
+        final CanalJsonDeserializationSchema deserializationSchema =
+                createCanalJsonDeserializationSchema(null, null);
+        final SimpleCollector collector = new SimpleCollector();
+        // Canal emits DDL with "isDdl": true and no "data"; TRUNCATE, ERASE (DROP), RENAME and
+        // index changes are not covered by the QUERY/CREATE/ALTER type check.
+        String truncate =
+                "{\"data\":null,\"database\":\"mydb\",\"es\":1598944271000,\"id\":3,\"isDdl\":true,"
+                        + "\"mysqlType\":null,\"old\":null,\"pkNames\":null,\"sql\":\"TRUNCATE TABLE product\","
+                        + "\"sqlType\":null,\"table\":\"product\",\"ts\":1598944271192,\"type\":\"TRUNCATE\"}";
+        String erase =
+                "{\"data\":null,\"database\":\"mydb\",\"isDdl\":true,\"sql\":\"DROP TABLE product\","
+                        + "\"table\":\"product\",\"ts\":1598944271192,\"type\":\"ERASE\"}";
+        deserializationSchema.deserialize(truncate.getBytes(), collector);
+        deserializationSchema.deserialize(erase.getBytes(), collector);
+        assertEquals(0, collector.list.size());
+    }
+
     private CanalJsonDeserializationSchema createCanalJsonDeserializationSchema(
             String database, String table) {
         return CanalJsonDeserializationSchema.builder(catalogTables)

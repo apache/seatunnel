@@ -64,6 +64,8 @@ public class OggJsonDeserializationSchema implements DeserializationSchema<SeaTu
 
     private static final String OP_DELETE = "D"; // DELETE
 
+    private static final String OP_TRUNCATE = "T"; // TRUNCATE
+
     private static final String REPLICA_IDENTITY_EXCEPTION =
             "The \"before\" field of %s operation message is null, "
                     + "if you are using Ogg Postgres Connector, "
@@ -226,6 +228,9 @@ public class OggJsonDeserializationSchema implements DeserializationSchema<SeaTu
                         MetadataUtil.setEventTime(beforeDelete, ts);
                     }
                     out.collect(beforeDelete);
+                    break;
+                case OP_TRUNCATE:
+                    // a truncate carries no row image; it is not a parse error
                     break;
                 default:
                     throw new IllegalStateException(

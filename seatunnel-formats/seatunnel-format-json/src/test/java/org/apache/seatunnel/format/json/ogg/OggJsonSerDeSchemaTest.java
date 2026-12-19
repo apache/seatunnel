@@ -265,6 +265,18 @@ public class OggJsonSerDeSchemaTest {
     // Utilities
     // --------------------------------------------------------------------------------------------
 
+    @Test
+    public void testDeserializeTruncateIsNotAParseError() throws Exception {
+        final OggJsonDeserializationSchema deserializationSchema =
+                createOggJsonDeserializationSchema(null, null);
+        final SimpleCollector collector = new SimpleCollector();
+        String truncate =
+                "{\"table\":\"QASOURCE.TCUSTMER\",\"op_type\":\"T\",\"op_ts\":\"2015-11-05 18:45:39.000000\","
+                        + "\"current_ts\":\"2016-10-05T10:15:51.267000\",\"pos\":\"00000000000000002928\"}";
+        deserializationSchema.deserialize(truncate.getBytes(), collector);
+        assertEquals(0, collector.list.size());
+    }
+
     private OggJsonDeserializationSchema createOggJsonDeserializationSchema(
             String database, String table) {
         return OggJsonDeserializationSchema.builder(catalogTables)

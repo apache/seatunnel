@@ -60,6 +60,8 @@ public class CanalJsonDeserializationSchema implements DeserializationSchema<Sea
 
     private static final String FIELD_TS = "ts";
 
+    private static final String FIELD_IS_DDL = "isDdl";
+
     private static final String OP_INSERT = "INSERT";
 
     private static final String OP_UPDATE = "UPDATE";
@@ -143,8 +145,13 @@ public class CanalJsonDeserializationSchema implements DeserializationSchema<Sea
             JsonNode tsNode = jsonNode.get(FIELD_TS);
             // When a null value is encountered, an exception needs to be thrown for easy sensing
             if (dataNode == null || dataNode.isNull()) {
-                // We'll skip the query or create or alter event data
-                if (OP_QUERY.equals(op) || OP_CREATE.equals(op) || OP_ALTER.equals(op)) {
+                // DDL events (CREATE, ALTER, TRUNCATE, ERASE, RENAME, index changes) and plain
+                // queries carry no row data; they are not parse errors.
+                JsonNode isDdlNode = jsonNode.get(FIELD_IS_DDL);
+                if (OP_QUERY.equals(op)
+                        || OP_CREATE.equals(op)
+                        || OP_ALTER.equals(op)
+                        || (isDdlNode != null && isDdlNode.asBoolean(false))) {
                     return;
                 }
                 throw new IllegalStateException(
