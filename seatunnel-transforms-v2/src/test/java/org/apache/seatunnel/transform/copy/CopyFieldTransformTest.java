@@ -17,13 +17,18 @@
 
 package org.apache.seatunnel.transform.copy;
 
+import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
+
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
 import org.apache.seatunnel.api.table.catalog.Column;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.schema.event.AlterTableAddColumnEvent;
+import org.apache.seatunnel.api.table.schema.event.RestoreTableSchemaEvent;
 import org.apache.seatunnel.api.table.type.ArrayType;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.DecimalType;
@@ -372,6 +377,109 @@ public class CopyFieldTransformTest {
         assertEquals(
                 "ErrorCode:[COMMON-07], ErrorDescription:['Copy' unsupported data type 'SPARSE_FLOAT_VECTOR' of 'copied_field']",
                 exception.getMessage());
+    }
+
+    /** A restored, reordered schema must rebind Copy to its source field by name (#14117). */
+    @Test
+    void testCopyAfterRestoringReorderedSchema() {
+        CatalogTable initial =
+                buildCatalogTable("{ name = name, type = string }, { name = city, type = string }");
+        CatalogTable restored =
+                buildCatalogTable("{ name = city, type = string }, { name = name, type = string }");
+        CopyTransformConfig config =
+                CopyTransformConfig.of(
+                        ReadonlyConfig.fromConfig(
+                                ConfigFactory.parseString("fields { name_copy = name }")));
+
+        CopyFieldTransform transform = new CopyFieldTransform(config, initial);
+        transform.getProducedCatalogTable();
+
+        SeaTunnelRow beforeRestore =
+                transform.map(new SeaTunnelRow(new Object[] {"Alice", "Paris"}));
+        assertArrayEquals(new Object[] {"Alice", "Paris", "Alice"}, beforeRestore.getFields());
+
+        RestoreTableSchemaEvent event = new RestoreTableSchemaEvent(restored);
+        transform.mapSchemaChangeEvent(event);
+        assertArrayEquals(
+                new String[] {"city", "name", "name_copy"},
+                event.getChangeAfter().getTableSchema().toPhysicalRowDataType().getFieldNames());
+
+        SeaTunnelRow afterRestore =
+                transform.map(new SeaTunnelRow(new Object[] {"Paris", "Alice"}));
+        assertArrayEquals(new Object[] {"Paris", "Alice", "Alice"}, afterRestore.getFields());
+    }
+
+    /**
+     * A CDC add-column event that shifts the source field must not change which value is copied.
+     */
+    @Test
+    void testCopyAfterAddColumnEventInsertsColumnBeforeSourceField() {
+        CatalogTable initial = createCatalogTable(BasicType.STRING_TYPE);
+        CopyFieldTransform transform = buildTransform(initial);
+        transform.getProducedCatalogTable();
+
+        transform.mapSchemaChangeEvent(
+                AlterTableAddColumnEvent.addFirst(
+                        initial.getTableId(),
+                        PhysicalColumn.of("id", BasicType.INT_TYPE, 0L, true, null, null)));
+
+        SeaTunnelRow result = transform.map(new SeaTunnelRow(new Object[] {1, "Alice"}));
+        assertArrayEquals(new Object[] {1, "Alice", "Alice"}, result.getFields());
+    }
+
+    @Test
+    void testCopyAfterSetInputCatalogTableWithReorderedSchema() {
+        CatalogTable initial =
+                buildCatalogTable(
+                        "{ name = source_field, type = string }, { name = city, type = string }");
+        CatalogTable reordered =
+                buildCatalogTable(
+                        "{ name = city, type = string }, { name = source_field, type = string }");
+
+        CopyFieldTransform transform = buildTransform(initial);
+        transform.setInputCatalogTable(reordered);
+
+        SeaTunnelRow result = transform.map(new SeaTunnelRow(new Object[] {"Paris", "Alice"}));
+        assertArrayEquals(new Object[] {"Paris", "Alice", "Alice"}, result.getFields());
+    }
+
+    /**
+     * After a type change the copy must use the new type, so mutable values are still deep-copied.
+     */
+    @Test
+    void testCopyUsesUpdatedSourceTypeAfterSchemaChange() {
+        CatalogTable initial = createCatalogTable(BasicType.STRING_TYPE);
+        CatalogTable changed = createCatalogTable(ArrayType.INT_ARRAY_TYPE);
+
+        CopyFieldTransform transform = buildTransform(initial);
+        transform.setInputCatalogTable(changed);
+
+        Integer[] source = new Integer[] {1, 2, 3};
+        SeaTunnelRow result = transform.map(new SeaTunnelRow(new Object[] {source}));
+
+        assertArrayEquals(source, (Integer[]) result.getField(1));
+        assertNotSame(source, result.getField(1));
+    }
+
+    @Test
+    void testCopyReportsMissingSourceFieldAfterSchemaChange() {
+        CatalogTable initial = createCatalogTable(BasicType.STRING_TYPE);
+        CatalogTable changed = buildCatalogTable("{ name = other_field, type = string }");
+
+        CopyFieldTransform transform = buildTransform(initial);
+
+        SeaTunnelRuntimeException exception =
+                Assertions.assertThrows(
+                        SeaTunnelRuntimeException.class,
+                        () -> transform.setInputCatalogTable(changed));
+
+        assertTrue(exception.getMessage().contains(SOURCE_FIELD));
+    }
+
+    private static CatalogTable buildCatalogTable(String columns) {
+        return CatalogTableUtil.buildWithConfig(
+                ReadonlyConfig.fromConfig(
+                        ConfigFactory.parseString("schema { columns = [" + columns + "] }")));
     }
 
     private static Stream<Arguments> basicTypes() {
