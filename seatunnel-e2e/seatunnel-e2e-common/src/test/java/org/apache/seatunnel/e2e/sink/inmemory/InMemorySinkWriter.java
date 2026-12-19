@@ -30,6 +30,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 public class InMemorySinkWriter
@@ -54,7 +55,9 @@ public class InMemorySinkWriter
                             while (true) {
                                 try {
                                     Thread.sleep(1000);
-                                    System.out.println(classLoader);
+                                    // Hold the class loader without printing it: tests in the
+                                    // same JVM that capture System.out would read the line.
+                                    Objects.requireNonNull(classLoader);
                                 } catch (InterruptedException e) {
                                     e.printStackTrace();
                                 }
