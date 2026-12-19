@@ -48,8 +48,7 @@ public class AssertFactoryTest {
         Assertions.assertEquals(
                 AssertSinkOptions.RULES, optionRule.getValueConstraints().get(0).getOption());
         Assertions.assertEquals(
-                ConditionOperator.EXTENSION,
-                optionRule.getValueConstraints().get(1).getOperator());
+                ConditionOperator.EXTENSION, optionRule.getValueConstraints().get(1).getOperator());
         Assertions.assertEquals(
                 AssertSinkOptions.RULES, optionRule.getValueConstraints().get(1).getOption());
     }
