@@ -111,6 +111,7 @@ PostgreSQL Sink 连接器通过 JDBC 驱动将行写入 PostgreSQL 数据库。�
 | custom_sql                   | String  | 否   | -                            | 当 `data_save_mode` 选择 `CUSTOM_PROCESSING` 时，您应该填写 `CUSTOM_SQL` 参数。此参数通常填入可执行的 SQL。SQL 将在同步任务之前执行。                                                                                                                                                                                                                                                                                                                                                                        |
 | enable_upsert                | Boolean | 否   | true                         | 通过主键存在启用 upsert，如果任务没有重复数据，设置此参数为 `false` 可以加快数据导入。                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | use_copy_statement           | Boolean | 否   | false                        | 直接使用 PostgreSQL `COPY <table> (...) FROM STDIN WITH CSV` 进行批量导入。该选项优先级高于常规 INSERT / UPSERT 路径；要求 JDBC 驱动连接对象提供 `getCopyAPI()`，且当前不支持 `MAP`、`ARRAY`、`ROW` 类型。                                                                                                                                                                                                                                                                                                                                            |
+| update_condition_sql        | String  | 否   | -                            | 输入行必须满足该条件，才能更新具有相同主键的已存储行，例如 `:update_time > target.update_time`。需要设置 `primary_keys` 和 `enable_upsert = true`，不能与 `use_copy_statement = true` 一起使用。详见 [JDBC Sink](Jdbc.md) 页面中的 `update_condition_sql`。 |
 | multi_table_sink_replica    | Int     | 否   | 1                            | 多表写入时使用的 Sink Writer 副本数量。                                                                                                  |
 
 ### table [字符串]
@@ -324,6 +325,10 @@ INSERT batching。这时重复键是否报错，完全取决于目标表自身�
 - 你希望通过 PostgreSQL 原生 upsert 语义处理冲突
 - 你的数据包含 `MAP`、`ARRAY`、`ROW` 类型
 - 当前 JDBC 驱动连接对象不提供 `getCopyAPI()`
+
+### 如何避免重放覆盖更新的数据？
+
+设置 `update_condition_sql`，例如 `:update_time > target.update_time`。这样 upsert 只有在条件为真时才更新已存储的行。它依赖 upsert 路径（`primary_keys` 和 `enable_upsert = true`），因此与 `use_copy_statement = true` 一起使用时会被拒绝。该条件不保护插入和删除。语法、要求以及与另一个写入同一张表的任务同时运行时的行为，详见 [JDBC Sink](Jdbc.md) 页面中的 `update_condition_sql`。
 
 ### 流式定时刷新
 
