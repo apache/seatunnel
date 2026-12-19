@@ -125,6 +125,134 @@ public class ExpressionUtilsTest {
         }
     }
 
+    @Test
+    void testCaseInsensitiveColumnNamesResolveToSchemaNames() throws Exception {
+        Schema schema =
+                new Schema(
+                        Types.NestedField.optional(1, "OBJECT_ID", Types.StringType.get()),
+                        Types.NestedField.optional(2, "TRADEDATE", Types.IntegerType.get()),
+                        Types.NestedField.optional(3, "EVENT_DATE", Types.DateType.get()));
+        Delete delete =
+                (Delete)
+                        CCJSqlParserUtil.parse(
+                                "DELETE FROM iceberg_case_test WHERE tradedate >= 20170101"
+                                        + " AND tradedate <= 20170131 AND object_id = '1'"
+                                        + " AND event_date = '2026-01-01'");
+        Expression expression = ExpressionUtils.convert(delete.getWhere(), schema, false);
+        assertEquals(
+                Expressions.and(
+                                Expressions.and(
+                                        Expressions.and(
+                                                Expressions.greaterThanOrEqual(
+                                                        "TRADEDATE", 20170101L),
+                                                Expressions.lessThanOrEqual(
+                                                        "TRADEDATE", 20170131L)),
+                                        Expressions.equal("OBJECT_ID", "1")),
+                                Expressions.equal(
+                                        "EVENT_DATE",
+                                        DateTimeUtil.daysFromDate(
+                                                java.time.LocalDate.of(2026, 1, 1))))
+                        .toString(),
+                expression.toString());
+
+        Delete sensitiveDelete =
+                (Delete) CCJSqlParserUtil.parse("DELETE FROM t WHERE tradedate IS NULL");
+        assertEquals(
+                Expressions.isNull("tradedate").toString(),
+                ExpressionUtils.convert(sensitiveDelete.getWhere(), schema, true).toString());
+    }
+
+    @Test
+    void testCaseInsensitiveAmbiguousColumnNamesAreRejected() throws Exception {
+        Schema schema =
+                new Schema(
+                        Types.NestedField.optional(1, "Name", Types.StringType.get()),
+                        Types.NestedField.optional(2, "NAME", Types.StringType.get()));
+        Delete delete = (Delete) CCJSqlParserUtil.parse("DELETE FROM t WHERE name = '1'");
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () -> ExpressionUtils.convert(delete.getWhere(), schema, false));
+        // An exact spelling still binds unambiguously to that one field.
+        Delete exactDelete = (Delete) CCJSqlParserUtil.parse("DELETE FROM t WHERE Name = '1'");
+        assertEquals(
+                Expressions.equal("Name", "1").toString(),
+                ExpressionUtils.convert(exactDelete.getWhere(), schema, false).toString());
+    }
+
+    @Test
+    void testQualifiedNestedColumnNamesKeepCanonicalPath() throws Exception {
+        Schema schema =
+                new Schema(
+                        Types.NestedField.optional(
+                                1,
+                                "info",
+                                Types.StructType.of(
+                                        Types.NestedField.optional(
+                                                2, "Name", Types.StringType.get()))));
+        Delete delete = (Delete) CCJSqlParserUtil.parse("DELETE FROM t WHERE INFO.name = '1'");
+        assertEquals(
+                Expressions.equal("info.Name", "1").toString(),
+                ExpressionUtils.convert(delete.getWhere(), schema, false).toString());
+        Delete exactDelete = (Delete) CCJSqlParserUtil.parse("DELETE FROM t WHERE info.Name = '1'");
+        assertEquals(
+                Expressions.equal("info.Name", "1").toString(),
+                ExpressionUtils.convert(exactDelete.getWhere(), schema, true).toString());
+    }
+
+    @Test
+    void testUnresolvedNestedReferenceDoesNotBindTopLevelField() throws Exception {
+        // A top-level name plus an info struct without a name child:
+        // info.name must not degrade to the top-level name predicate.
+        Schema schema =
+                new Schema(
+                        Types.NestedField.optional(1, "name", Types.StringType.get()),
+                        Types.NestedField.optional(
+                                2,
+                                "info",
+                                Types.StructType.of(
+                                        Types.NestedField.optional(
+                                                3, "other", Types.StringType.get()))));
+        for (String predicate :
+                new String[] {"info.name IS NULL", "INFO.name IS NULL", "t.info.name IS NULL"}) {
+            Delete delete = (Delete) CCJSqlParserUtil.parse("DELETE FROM t WHERE " + predicate);
+            Assertions.assertThrows(
+                    IllegalArgumentException.class,
+                    () -> ExpressionUtils.convert(delete.getWhere(), schema, false),
+                    predicate);
+        }
+        Delete sensitiveDelete =
+                (Delete) CCJSqlParserUtil.parse("DELETE FROM t WHERE info.name IS NULL");
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () -> ExpressionUtils.convert(sensitiveDelete.getWhere(), schema, true));
+        // A plain table qualifier still binds the top-level field.
+        Delete qualifiedDelete =
+                (Delete) CCJSqlParserUtil.parse("DELETE FROM t WHERE t.name IS NULL");
+        assertEquals(
+                Expressions.isNull("name").toString(),
+                ExpressionUtils.convert(qualifiedDelete.getWhere(), schema, false).toString());
+    }
+
+    @Test
+    void testUnresolvedReferencesEmitLeafName() throws Exception {
+        // Source query pushdown converts with a null schema: a table-qualified
+        // column must keep emitting its leaf name, as before, so Iceberg binds
+        // it instead of reading t.tradedate as a nested path.
+        assertEquals(
+                Expressions.greaterThanOrEqual("tradedate", 20170101L).toString(),
+                ExpressionUtils.parseWhereClauseToIcebergExpression(
+                                "select * from t where t.tradedate >= 20170101")
+                        .toString());
+        // With a schema, an unknown qualified column is likewise emitted by
+        // leaf name for Iceberg's binder to reject.
+        Schema schema =
+                new Schema(Types.NestedField.optional(1, "TRADEDATE", Types.IntegerType.get()));
+        Delete delete = (Delete) CCJSqlParserUtil.parse("DELETE FROM t WHERE t.unknown_col = 1");
+        assertEquals(
+                Expressions.equal("unknown_col", 1).toString(),
+                ExpressionUtils.convert(delete.getWhere(), schema, false).toString());
+    }
+
     private Expression timestampExpression(String predicate, boolean withZone) throws Exception {
         Delete delete = (Delete) CCJSqlParserUtil.parse("DELETE FROM events WHERE " + predicate);
         Schema schema =

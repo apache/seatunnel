@@ -121,6 +121,149 @@ class IcebergTimestampDeleteTest {
         }
     }
 
+    @Test
+    void deleteWithLowercasePredicateMatchesUppercaseSchemaColumns() throws Exception {
+        Map<String, Object> config = new HashMap<>();
+        config.put(IcebergCommonOptions.KEY_CATALOG_NAME.key(), "test");
+        config.put(IcebergCommonOptions.CATALOG_PROPS.key(), Collections.emptyMap());
+        try (InMemoryCatalog setup = new InMemoryCatalog();
+                MockedConstruction<IcebergCatalogLoader> ignored =
+                        Mockito.mockConstruction(
+                                IcebergCatalogLoader.class,
+                                (loader, context) ->
+                                        Mockito.when(loader.loadCatalog()).thenReturn(setup))) {
+            setup.initialize("test", Collections.emptyMap());
+            setup.createNamespace(Namespace.of("test"));
+            IcebergCatalog catalog = new IcebergCatalog("test", ReadonlyConfig.fromMap(config));
+            Schema schema =
+                    new Schema(
+                            Types.NestedField.required(1, "id", Types.IntegerType.get()),
+                            Types.NestedField.optional(2, "TRADEDATE", Types.IntegerType.get()),
+                            Types.NestedField.optional(3, "OBJECT_ID", Types.StringType.get()));
+            Table table =
+                    setup.createTable(
+                            TableIdentifier.of("test", "events"),
+                            schema,
+                            PartitionSpec.unpartitioned());
+            appendCaseRecord(table, 1, 20170102, "keep");
+            appendCaseRecord(table, 2, 20161231, "keep");
+            appendCaseRecord(table, 3, 20170102, "other");
+            appendCaseRecord(table, 4, null, "keep");
+            catalog.open();
+            try {
+                catalog.executeSql(
+                        TablePath.of("test", "events"),
+                        "DELETE FROM test.events WHERE tradedate >= 20170101"
+                                + " AND object_id = 'keep'");
+                table.refresh();
+                assertEquals(new HashSet<>(Arrays.asList(2, 3, 4)), readIds(table));
+            } finally {
+                catalog.close();
+            }
+        }
+    }
+
+    @Test
+    void deleteWithUnresolvedNestedReferenceFailsBeforeCommit() throws Exception {
+        Map<String, Object> config = new HashMap<>();
+        config.put(IcebergCommonOptions.KEY_CATALOG_NAME.key(), "test");
+        config.put(IcebergCommonOptions.CATALOG_PROPS.key(), Collections.emptyMap());
+        try (InMemoryCatalog setup = new InMemoryCatalog();
+                MockedConstruction<IcebergCatalogLoader> ignored =
+                        Mockito.mockConstruction(
+                                IcebergCatalogLoader.class,
+                                (loader, context) ->
+                                        Mockito.when(loader.loadCatalog()).thenReturn(setup))) {
+            setup.initialize("test", Collections.emptyMap());
+            setup.createNamespace(Namespace.of("test"));
+            IcebergCatalog catalog = new IcebergCatalog("test", ReadonlyConfig.fromMap(config));
+            Schema schema =
+                    new Schema(
+                            Types.NestedField.required(1, "id", Types.IntegerType.get()),
+                            Types.NestedField.optional(2, "name", Types.StringType.get()),
+                            Types.NestedField.optional(
+                                    3,
+                                    "info",
+                                    Types.StructType.of(
+                                            Types.NestedField.optional(
+                                                    4, "other", Types.StringType.get()))));
+            Table table =
+                    setup.createTable(
+                            TableIdentifier.of("test", "events"),
+                            schema,
+                            PartitionSpec.unpartitioned());
+            // Row 1 would match a degraded top-level `name IS NULL` predicate.
+            appendNestedRecord(table, 1, null, "a");
+            appendNestedRecord(table, 2, "keep", null);
+            catalog.open();
+            try {
+                TablePath path = TablePath.of("test", "events");
+                long snapshotId = table.currentSnapshot().snapshotId();
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () ->
+                                catalog.executeSql(
+                                        path, "DELETE FROM test.events WHERE info.name IS NULL"));
+                table.refresh();
+                assertEquals(snapshotId, table.currentSnapshot().snapshotId());
+                assertEquals(new HashSet<>(Arrays.asList(1, 2)), readIds(table));
+            } finally {
+                catalog.close();
+            }
+        }
+    }
+
+    private void appendNestedRecord(Table table, int id, String name, String other)
+            throws Exception {
+        DataWriter<Record> writer =
+                new GenericAppenderFactory(table.schema(), table.spec())
+                        .newDataWriter(
+                                EncryptedFiles.plainAsEncryptedOutput(
+                                        table.io()
+                                                .newOutputFile(
+                                                        table.location()
+                                                                + "/data/nested-"
+                                                                + id
+                                                                + ".parquet")),
+                                FileFormat.PARQUET,
+                                null);
+        try (DataWriter<Record> closeable = writer) {
+            GenericRecord info =
+                    GenericRecord.create(table.schema().findField("info").type().asStructType());
+            info.setField("other", other);
+            GenericRecord record = GenericRecord.create(table.schema());
+            record.setField("id", id);
+            record.setField("name", name);
+            record.setField("info", info);
+            closeable.write(record);
+        }
+        table.newAppend().appendFile(writer.toDataFile()).commit();
+    }
+
+    private void appendCaseRecord(Table table, int id, Integer tradedate, String objectId)
+            throws Exception {
+        DataWriter<Record> writer =
+                new GenericAppenderFactory(table.schema(), table.spec())
+                        .newDataWriter(
+                                EncryptedFiles.plainAsEncryptedOutput(
+                                        table.io()
+                                                .newOutputFile(
+                                                        table.location()
+                                                                + "/data/case-"
+                                                                + id
+                                                                + ".parquet")),
+                                FileFormat.PARQUET,
+                                null);
+        try (DataWriter<Record> closeable = writer) {
+            GenericRecord record = GenericRecord.create(table.schema());
+            record.setField("id", id);
+            record.setField("TRADEDATE", tradedate);
+            record.setField("OBJECT_ID", objectId);
+            closeable.write(record);
+        }
+        table.newAppend().appendFile(writer.toDataFile()).commit();
+    }
+
     private void appendRecord(Table table, int id, OffsetDateTime timestamp) throws Exception {
         appendRecords(table, id, new OffsetDateTime[] {timestamp});
     }
