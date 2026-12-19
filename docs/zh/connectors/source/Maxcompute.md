@@ -35,7 +35,7 @@ import ChangeLog from '../changelog/connector-maxcompute.md';
 | schema_name     | string | 否                                 | -      | MaxCompute Schema 名称（Project 与 Table 之间的命名空间）。仅当表位于非默认 Schema 时需要设置。               |
 | partition_spec  | string | 否                                 | -      | MaxCompute 分区表的规范，例如 `ds='20220101'`。                                                              |
 | split_row       | int    | 否                                 | 10000  | 每个 split 包含的行数。                                                                                       |
-| read_columns    | Array  | 否                                 | -      | 要读取的列；不设置时读取全部列，例如 `["col1", "col2"]`。                                                    |
+| read_columns    | Array  | 否                                 | -      | 要读取的列，例如 `["col1", "col2"]`。仅在未声明内联 `schema` 时生效：通过 catalog 发现读取的表未设置 `read_columns` 时读取全部列，自带内联 `schema` 的表输出 schema 中的字段。                                                    |
 | table_list      | Array  | 否                                 | -      | 要读取的表列表；可替代 `table_name` 一次读取多张 MaxCompute 表。                                              |
 | tunnel_endpoint | string | 否                                 | -      | MaxCompute Tunnel 服务的自定义端点；未配置时根据区域自动推断。                                                |
 | tunnel_name     | string | 否                                 | -      | Tunnel Quota 名称；需同时将 `endpoint` 与 `tunnel_endpoint` 配置为 VPC 端点。                                |
@@ -45,7 +45,7 @@ import ChangeLog from '../changelog/connector-maxcompute.md';
 | tunnel_connect_timeout_ms | long | 否 | 180000 | Tunnel 客户端（批量数据下载）的 HTTP 连接超时，单位毫秒。默认 180000（180 秒）。                   |
 | tunnel_read_timeout_ms    | long | 否 | 300000 | Tunnel 客户端（批量数据下载）的 HTTP 读超时，单位毫秒。默认 300000（300 秒）。                     |
 | tunnel_retry_times        | int  | 否 | 4      | Tunnel 客户端最大重试次数。默认 4。                                                                |
-| schema          | config | 否                                 | -      | 源表结构；未配置 `read_columns` 时按 schema 中字段读取。                                                       |
+| schema          | config | 否                                 | -      | 源表结构。声明了内联 `schema` 时，schema 中的字段即输出字段列表；`read_columns` 不会应用到它。                                                       |
 | common-options  |        | 否                                 | -      | Source 插件通用参数，例如 `plugin_output`。                                                                  |
 
 ### accessId [string]
@@ -105,13 +105,13 @@ import ChangeLog from '../changelog/connector-maxcompute.md';
 
 ### read_columns [Array]
 
-`read_columns` 要读取的列，如果未设置，则将读取所有列。例如. ["col1", "col2"]
+`read_columns` 要读取的列，例如. ["col1", "col2"]。对于通过 catalog 发现读取的表（未声明内联 `schema`），未设置 `read_columns` 时读取该表的全部列；对于配置项自带内联 `schema` 的表，schema 中的字段就是输出字段列表，`read_columns` 不会应用到它。
 
 ### table_list [Array]
 
 要读取的表列表，您可以使用此配置代替 `table_name`。
 
-每个表配置项都必须包含 `table_name`，也可以单独覆盖 `project`、`schema_name`、`partition_spec`、`split_row` 和 `read_columns`。如果表配置项没有设置 `project`、`schema_name`、`partition_spec` 或 `split_row`，连接器会使用顶层配置。`split_row` 的顶层回退有一个例外：自带内联 `schema` 的表配置项只使用自身的 `split_row`，不会继承顶层的 `split_row`；此时若配置项未设置 `split_row`，则使用选项默认值 10000。注意 `read_columns` 是例外：它必须在每个 `table_list` 配置项中单独设置，顶层的 `read_columns` 不会应用到 `table_list` 的表上。
+每个表配置项都必须包含 `table_name`，也可以单独覆盖 `project`、`schema_name`、`partition_spec`、`split_row` 和 `read_columns`。如果表配置项没有设置 `project`、`schema_name`、`partition_spec` 或 `split_row`，连接器会使用顶层配置。`split_row` 的顶层回退有一个例外：自带内联 `schema` 的表配置项只使用自身的 `split_row`，不会继承顶层的 `split_row`；此时若配置项未设置 `split_row`，则使用选项默认值 10000。注意 `read_columns` 是回退规则的例外：顶层的 `read_columns` 不会应用到 `table_list` 的表上。每个表配置项可以单独设置 `read_columns`，它只对没有内联 `schema` 的配置项生效：依赖 catalog 发现的配置项未设置 `read_columns` 时读取该表的全部列，而自带内联 `schema` 的配置项输出 schema 中的字段。
 
 当一个任务需要用同一组账号、endpoint 和默认 project 读取多张 MaxCompute 表时，可以使用该模式。
 
