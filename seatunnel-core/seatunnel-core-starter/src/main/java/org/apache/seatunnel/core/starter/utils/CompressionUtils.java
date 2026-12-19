@@ -133,9 +133,9 @@ public final class CompressionUtils {
                     }
                 } else {
                     log.info("Creating output file {}.", outputFile.getAbsolutePath());
-                    final OutputStream outputFileStream = new FileOutputStream(outputFile);
-                    IOUtils.copy(debInputStream, outputFileStream);
-                    outputFileStream.close();
+                    try (final OutputStream outputFileStream = new FileOutputStream(outputFile)) {
+                        IOUtils.copy(debInputStream, outputFileStream);
+                    }
                 }
                 untaredFiles.add(outputFile);
             }
