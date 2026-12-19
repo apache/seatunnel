@@ -54,3 +54,25 @@ and row metadata. Ordinary CI needs neither Git history nor a Java compiler
 for this test. A changed UID fails deserialization, and enabling strict mode
 for the old payload fails the malformed-output assertion. This is an old-plan
 serialization regression, not a full cluster-upgrade test.
+
+## Released flat-map wrappers
+
+`released-flatmap-wrappers.base64` was written with the Apache SeaTunnel 3.1.0
+`seatunnel-transforms-v2` and `seatunnel-api` artifacts. It contains a
+`ChainedFlatMapTransform` with a two-table `CalciteMultiCatalogTransform`, and
+a two-table `LLMMultiCatalogTransform` whose unmatched tables use the original
+map-only identity transforms. The classes and data are real release types,
+and none makes an external request.
+
+To regenerate using the original 3.1.0 jars and their dependency classpath:
+
+```shell
+javac -proc:none -cp "$released_classpath" -d "$classes" \
+  seatunnel-transforms-v2/src/test/resources/llm/GenerateReleasedFlatMapFixture.java
+java -cp "$classes:$released_classpath" \
+  org.apache.seatunnel.transform.common.GenerateReleasedFlatMapFixture \
+  "$output"
+```
+
+`ChainedFlatMapTransformFlushTest` deserializes the plans with current classes
+and checks both table routes and an empty flush.
