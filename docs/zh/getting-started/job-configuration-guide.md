@@ -128,6 +128,89 @@ sink {
 
 如果链路只有一个上游，SeaTunnel 往往可以依赖默认约定继续向下流转；但从可维护性角度，仍然建议显式命名。
 
+### 将两个源分别路由到两个目标
+
+这个示例使用 Apache SeaTunnel 3.1.0 Zeta。两个源各自定义一个输出名称，每个 Sink
+订阅其中一个名称，因此两组数据在同一个批处理作业中走各自的路径。
+
+```text
+Orders FakeSource     -- orders_rows --> LocalFile /orders
+Customers FakeSource  -- customers_rows --> LocalFile /customers
+```
+
+按[连接器安装说明](./locally/deployment.md)安装 `connector-fake` 和
+`connector-file-local`，将以下配置保存为 `config/route-orders-and-customers.conf`。
+
+```hocon
+env {
+  job.mode = "BATCH"
+  parallelism = 1
+}
+
+source {
+  FakeSource {
+    plugin_output = "orders_rows"
+    row.num = 2
+    schema {
+      fields {
+        order_id = int
+      }
+    }
+    rows = [
+      { kind = INSERT, fields = [101] },
+      { kind = INSERT, fields = [102] }
+    ]
+  }
+  FakeSource {
+    plugin_output = "customers_rows"
+    row.num = 1
+    schema {
+      fields {
+        customer_id = int
+      }
+    }
+    rows = [
+      { kind = INSERT, fields = [201] }
+    ]
+  }
+}
+
+sink {
+  LocalFile {
+    plugin_input = ["orders_rows"]
+    path = "${route_dir}/orders"
+    tmp_path = "${route_dir}/tmp-orders"
+    file_format_type = "json"
+  }
+  LocalFile {
+    plugin_input = ["customers_rows"]
+    path = "${route_dir}/customers"
+    tmp_path = "${route_dir}/tmp-customers"
+    file_format_type = "json"
+  }
+}
+```
+
+在 SeaTunnel 安装目录下创建一个新的输出目录，运行作业并查看两个目标的文件。
+
+```bash
+route_dir=$(mktemp -d "${TMPDIR:-/tmp}/seatunnel-routing.XXXXXX")
+./bin/seatunnel.sh --config ./config/route-orders-and-customers.conf -m local -i "route_dir=$route_dir"
+find "$route_dir/orders" -type f -name '*.json' -exec cat {} +
+find "$route_dir/customers" -type f -name '*.json' -exec cat {} +
+```
+
+| 目标目录 | 预期 JSON 记录 |
+| --- | --- |
+| `orders` | `{"order_id":101}` 和 `{"order_id":102}` |
+| `customers` | `{"customer_id":201}` |
+
+[Sink 通用参数](../connectors/common-options/sink-common-options.md)说明了列表写法，
+以及给同一个 Sink 指定多个输入名称时如何合并记录。2.3.13 作业请参照
+[对应版本的 Sink 通用参数](https://seatunnel.apache.org/zh-CN/docs/2.3.13/connectors/common-options/sink-common-options/)，
+该版本的示例用字符串表示单个输入。如果需要按键匹配不同来源的记录，请参阅
+[多表 Transform 和跨源 Join 的能力边界](../transforms/multi-table-transform-and-join-boundary.md)。
+
 ## 支持的配置格式
 
 SeaTunnel 内置三种格式，根据配置文件扩展名选择：

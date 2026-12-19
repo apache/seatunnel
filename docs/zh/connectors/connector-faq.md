@@ -35,6 +35,19 @@ CDC（Change Data Capture）连接器从数据库事务日志中读取实时变�
 
 ## Sink 连接器
 
+### 达梦可以作为源端、目标端或 CDC 源端吗？
+
+| 场景 | Apache SeaTunnel 3.1.0 的支持情况 |
+| --- | --- |
+| 从达梦读取表数据 | 使用 [JDBC Source](./source/Jdbc.md) 批量读取。 |
+| 将数据写入达梦 | 使用 [JDBC Sink](./sink/Jdbc.md)。[表结构演进示例](../introduction/configuration/schema-evolution.md#mysql-cdc---jdbc-dameng)演示了如何将 MySQL CDC 捕获的变更写入达梦。 |
+| 捕获达梦自身的日志变更 | 该版本未提供原生达梦 CDC 源连接器。[Oracle CDC](./source/Oracle-CDC.md) 通过 Oracle LogMiner 读取 Oracle Database 的变更。 |
+
+请选择与达梦数据库和 Java 运行时兼容的 JDBC 驱动，并按所用引擎的 JDBC 依赖说明安装。
+[驱动参考](./source/Jdbc.md#驱动参考)列出了驱动类 `dm.jdbc.driver.DmDriver` 和
+`jdbc:dm://<host>:5236` 的 URL 格式。对于定时读取，可以在 SeaTunnel 之外维护水位，
+再按水位过滤 JDBC 源查询。这种方式读取查询时符合条件的记录，无法报告两次读取之间已删除的行。
+
 ### OLAP / 分析型存储
 
 | 连接器 | 常见 FAQ 主题 |
