@@ -259,8 +259,12 @@ public class PostgresJdbcRowConverterTest {
         };
         for (String[] c : cases) {
             Assertions.assertEquals(
-                    c[1], PostgresTimestampFormatter.format(LocalDateTime.parse(c[0])), c[0]);
+                    c[1], PostgresTimestampFormatter.formatMicros(LocalDateTime.parse(c[0])), c[0]);
         }
+        Assertions.assertEquals(
+                "2026-06-01 12:34:56.123456789",
+                PostgresTimestampFormatter.format(
+                        LocalDateTime.parse("2026-06-01T12:34:56.123456789")));
     }
 
     @Test

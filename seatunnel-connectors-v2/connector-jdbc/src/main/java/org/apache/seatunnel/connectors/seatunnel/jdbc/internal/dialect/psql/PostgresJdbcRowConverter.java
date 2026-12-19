@@ -410,7 +410,7 @@ public class PostgresJdbcRowConverter extends AbstractJdbcRowConverter {
                         // Bind as untyped text so the JVM time zone cannot move the value
                         statement.setObject(
                                 statementIndex,
-                                PostgresTimestampFormatter.format((LocalDateTime) fieldValue),
+                                PostgresTimestampFormatter.formatMicros((LocalDateTime) fieldValue),
                                 java.sql.Types.OTHER);
                         break;
                     case TIMESTAMP_TZ:

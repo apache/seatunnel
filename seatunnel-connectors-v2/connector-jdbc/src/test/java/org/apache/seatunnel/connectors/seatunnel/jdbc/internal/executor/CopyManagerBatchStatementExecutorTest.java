@@ -79,13 +79,17 @@ public class CopyManagerBatchStatementExecutorTest {
                     new SeaTunnelRow(new Object[] {LocalDateTime.parse("1582-10-10T12:00:00")}));
             executor.addToBatch(
                     new SeaTunnelRow(new Object[] {LocalDateTime.parse("-0044-03-15T12:00:00")}));
+            executor.addToBatch(
+                    new SeaTunnelRow(
+                            new Object[] {LocalDateTime.parse("2026-07-01T12:00:00.123456789")}));
             executor.csvPrinter.flush();
 
             assertEquals(
                     Arrays.asList(
                             "\"2026-03-08 02:30:00\"",
                             "\"1582-10-10 12:00:00\"",
-                            "\"0045-03-15 12:00:00 BC\""),
+                            "\"0045-03-15 12:00:00 BC\"",
+                            "\"2026-07-01 12:00:00.123456789\""),
                     Arrays.asList(executor.csvPrinter.getOut().toString().split("\\R")));
         } finally {
             TimeZone.setDefault(defaultZone);

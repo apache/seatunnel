@@ -30,8 +30,7 @@ import java.time.temporal.ChronoUnit;
  *
  * <p>The value is formatted from its own fields, without {@link java.sql.Timestamp} or the JVM
  * default time zone. A value in a daylight saving gap of the JVM zone, or in the 1582 Julian to
- * Gregorian switch, therefore keeps its wall clock value. Like pgjdbc, nanoseconds are rounded half
- * up to microseconds and years before year 1 use the BC notation.
+ * Gregorian switch, therefore keeps its wall clock value. Years before year 1 use the BC notation.
  */
 public final class PostgresTimestampFormatter {
 
@@ -39,21 +38,31 @@ public final class PostgresTimestampFormatter {
             new DateTimeFormatterBuilder()
                     .appendValue(ChronoField.YEAR_OF_ERA, 4, 10, SignStyle.NORMAL)
                     .appendPattern("-MM-dd HH:mm:ss")
-                    .appendFraction(ChronoField.NANO_OF_SECOND, 0, 6, true)
+                    .appendFraction(ChronoField.NANO_OF_SECOND, 0, 9, true)
                     .toFormatter();
 
     private PostgresTimestampFormatter() {}
 
     /**
-     * Formats the value as PostgreSQL {@code timestamp} text, for example {@code 2026-03-08
-     * 02:30:00.123456} or {@code 0045-03-15 12:00:00 BC}.
+     * Formats the value with all its fraction digits, for example {@code 2026-03-08 02:30:00.123}
+     * or {@code 0045-03-15 12:00:00 BC}.
      *
      * @param value the wall clock value to format
-     * @return the text PostgreSQL parses back to the same value
+     * @return the {@code timestamp} text
      */
     public static String format(LocalDateTime value) {
-        LocalDateTime rounded = value.plusNanos(500).truncatedTo(ChronoUnit.MICROS);
-        String text = FORMATTER.format(rounded);
-        return rounded.toLocalDate().getEra() == IsoEra.BCE ? text + " BC" : text;
+        String text = FORMATTER.format(value);
+        return value.toLocalDate().getEra() == IsoEra.BCE ? text + " BC" : text;
+    }
+
+    /**
+     * Formats the value rounded half up to microseconds, as pgjdbc does when it binds a {@link
+     * java.sql.Timestamp}.
+     *
+     * @param value the wall clock value to format
+     * @return the {@code timestamp} text with at most six fraction digits
+     */
+    public static String formatMicros(LocalDateTime value) {
+        return format(value.plusNanos(500).truncatedTo(ChronoUnit.MICROS));
     }
 }
