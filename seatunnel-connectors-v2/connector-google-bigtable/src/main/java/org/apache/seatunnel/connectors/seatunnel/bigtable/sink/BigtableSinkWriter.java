@@ -49,8 +49,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.stream.Collectors;
-import java.util.stream.IntStream;
 
 /**
  * Writes {@link SeaTunnelRow} records to Google Cloud Bigtable.
@@ -73,6 +71,15 @@ public class BigtableSinkWriter
     private final List<Integer> rowkeyColumnIndexes;
     private final int versionColumnIndex;
     private final String defaultFamily;
+    private final int batchMutationSize;
+    private final BigtableSinkOptions.NullMode nullMode;
+
+    /**
+     * Payload columns to write, resolved once from the row type and the family mapping. The row-key
+     * and version columns are excluded, and the family name and encoded column qualifier are reused
+     * for every record instead of being recomputed per cell.
+     */
+    private final ColumnBinding[] writeColumns;
 
     /** Buffer of pending mutations, flushed in batches. */
     private final List<RowKeyMutation> buffer;
@@ -95,7 +102,9 @@ public class BigtableSinkWriter
         this.parameters = parameters;
         this.rowkeyColumnIndexes = rowkeyColumnIndexes;
         this.versionColumnIndex = versionColumnIndex;
-        this.buffer = new ArrayList<>(parameters.getBatchMutationSize());
+        this.batchMutationSize = parameters.getBatchMutationSize();
+        this.nullMode = parameters.getNullMode();
+        this.buffer = new ArrayList<>(batchMutationSize);
 
         Map<String, String> familyMap = parameters.getColumnFamily();
         if (familyMap != null && familyMap.containsKey(ALL_COLUMNS_KEY)) {
@@ -103,6 +112,8 @@ public class BigtableSinkWriter
         } else {
             this.defaultFamily = DEFAULT_FAMILY;
         }
+
+        this.writeColumns = resolveWriteColumns(familyMap);
 
         this.bigtableClient =
                 bigtableClient != null ? bigtableClient : BigtableClient.createInstance(parameters);
@@ -113,7 +124,7 @@ public class BigtableSinkWriter
         RowKeyMutation entry = convertRowToMutation(element); // outside lock: no shared state
         synchronized (buffer) {
             buffer.add(entry);
-            if (buffer.size() >= parameters.getBatchMutationSize()) {
+            if (buffer.size() >= batchMutationSize) {
                 flush();
             }
         }
@@ -169,28 +180,19 @@ public class BigtableSinkWriter
         }
 
         Mutation mutation = Mutation.create();
-
-        List<Integer> writeColumnIndexes =
-                IntStream.range(0, row.getArity())
-                        .boxed()
-                        .filter(idx -> !rowkeyColumnIndexes.contains(idx))
-                        .filter(idx -> idx != versionColumnIndex)
-                        .collect(Collectors.toList());
-
-        for (Integer idx : writeColumnIndexes) {
-            String fieldName = rowType.getFieldName(idx);
-            String family = resolveFamily(fieldName);
-            Object fieldValue = row.getField(idx);
-            ByteString qualifier = ByteString.copyFromUtf8(fieldName);
-
+        for (ColumnBinding column : writeColumns) {
+            Object fieldValue = row.getField(column.index);
             if (fieldValue == null) {
-                if (parameters.getNullMode() == BigtableSinkOptions.NullMode.EMPTY) {
-                    mutation.setCell(family, qualifier, timestamp, ByteString.EMPTY);
+                if (nullMode == BigtableSinkOptions.NullMode.EMPTY) {
+                    mutation.setCell(column.family, column.qualifier, timestamp, ByteString.EMPTY);
                 }
                 // SKIP: do nothing
             } else {
-                ByteString valueBytes = convertToByteString(row, idx);
-                mutation.setCell(family, qualifier, timestamp, valueBytes);
+                mutation.setCell(
+                        column.family,
+                        column.qualifier,
+                        timestamp,
+                        convertToByteString(fieldValue, column.fieldType));
             }
         }
 
@@ -222,17 +224,43 @@ public class BigtableSinkWriter
         return ByteString.copyFromUtf8(field.toString());
     }
 
-    private String resolveFamily(String fieldName) {
-        Map<String, String> familyMap = parameters.getColumnFamily();
-        if (familyMap == null) {
-            return defaultFamily;
+    /**
+     * Resolves the payload columns and their write metadata once per writer.
+     *
+     * <p>The bindings are derived from the declared schema and read each field by its declared
+     * index, so a row written through this writer must be consistent with that schema. A malformed
+     * short row fails when its field is read instead of silently omitting trailing columns.
+     *
+     * @param familyMap configured field-name to column-family mapping, may be null
+     * @return the columns to write, in row order
+     */
+    private ColumnBinding[] resolveWriteColumns(Map<String, String> familyMap) {
+        int totalFields = rowType.getTotalFields();
+        boolean[] rowKeyFields = new boolean[totalFields];
+        for (Integer index : rowkeyColumnIndexes) {
+            rowKeyFields[index] = true;
         }
-        return familyMap.getOrDefault(fieldName, defaultFamily);
+        List<ColumnBinding> columns = new ArrayList<>(totalFields);
+        for (int index = 0; index < totalFields; index++) {
+            if (rowKeyFields[index] || index == versionColumnIndex) {
+                continue;
+            }
+            String fieldName = rowType.getFieldName(index);
+            String family =
+                    familyMap == null
+                            ? defaultFamily
+                            : familyMap.getOrDefault(fieldName, defaultFamily);
+            columns.add(
+                    new ColumnBinding(
+                            index,
+                            family,
+                            ByteString.copyFromUtf8(fieldName),
+                            rowType.getFieldType(index)));
+        }
+        return columns.toArray(new ColumnBinding[0]);
     }
 
-    private ByteString convertToByteString(SeaTunnelRow row, int index) {
-        Object field = row.getField(index);
-        SeaTunnelDataType<?> fieldType = rowType.getFieldType(index);
+    private ByteString convertToByteString(Object field, SeaTunnelDataType<?> fieldType) {
         switch (fieldType.getSqlType()) {
             case TINYINT:
                 return ByteString.copyFrom(new byte[] {(Byte) field});
@@ -293,6 +321,23 @@ public class BigtableSinkWriter
                         String.format(
                                 "Bigtable connector does not support column type [%s]",
                                 fieldType.getSqlType()));
+        }
+    }
+
+    /** Immutable write metadata of one payload column, shared by every record. */
+    private static final class ColumnBinding {
+
+        private final int index;
+        private final String family;
+        private final ByteString qualifier;
+        private final SeaTunnelDataType<?> fieldType;
+
+        private ColumnBinding(
+                int index, String family, ByteString qualifier, SeaTunnelDataType<?> fieldType) {
+            this.index = index;
+            this.family = family;
+            this.qualifier = qualifier;
+            this.fieldType = fieldType;
         }
     }
 }
