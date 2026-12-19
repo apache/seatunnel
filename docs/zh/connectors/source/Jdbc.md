@@ -10,6 +10,8 @@ JDBC Source 是有界数据源：它读取数据库查询当前可见的数据�
 
 第一次配置 JDBC Source 时，请先阅读[选择读取模式](#选择读取模式)和[快速入门](#快速入门postgresql)，再按需查阅后面的完整参数说明。
 
+对于 STRING 字段，默认 MySQL 行转换器保留 JDBC 驱动的 `getString` 解码行为，并区分 SQL NULL 和空字符串。其他行转换器及 MySQL 行转换器子类保留既有读取路径。结果集元数据明确声明返回类为 `java.lang.String` 时直接读取，避免先调用 `getObject` 重复解码。BLOB 以及元数据未知或不可用时保留既有对象转换路径；BLOB 转字符串仍完整按 UTF-8 解码并释放 BLOB。此优化不改变驱动的字符编码参数。
+
 ## GoldenDB
 
 使用 GoldenDB 驱动以及兼容 MySQL 的 JDBC 方言和 catalog 时，请显式设置 `dialect = "GoldenDB"`，并配置与驱动匹配的驱动类和 URL，例如：
