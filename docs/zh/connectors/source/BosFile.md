@@ -73,6 +73,7 @@ import ChangeLog from '../changelog/connector-file-bos.md';
 | schema                     | config  | 否   | -                           |
 | sheet_name                 | string  | 否   | -                           |
 | null_format                | string  | 否       | -                           |
+| csv_blank_string_as_null   | boolean | 否       | false                       |
 | excel_use_header_line      | boolean | 否       | false                       |
 | excel_engine               | string  | 否   | POI                         |
 | poi_excel_max_file_size    | long    | 否   | 52428800                    |
@@ -135,6 +136,14 @@ BOS 的 endpoint，例如 `http://bj.bcebos.com`。
 ### file_format_type [string]
 
 支持的文件类型：`text`、`csv`、`parquet`、`orc`、`json`、`excel`、`xml`、`binary`、`markdown`、`pdf`。
+
+### null_format [string]
+
+当 `file_format_type` 为 `text` 或 `csv` 时使用。指定表示 null 的字段值。顶层 STRING 列中的纯空白值会作为数据保留，除非它与配置的 `null_format` 完全匹配；嵌套在 `ARRAY`/`MAP`/`ROW` 列中的 STRING 元素仍读取为 null。
+
+### csv_blank_string_as_null [boolean]
+
+仅当 `file_format_type` 为 `csv` 时使用。为 `true` 时，顶层 STRING 列中的纯空白值读取为 null，而不是作为数据保留。空字段始终读取为 null。默认为 `false`。
 
 ### common-options
 
