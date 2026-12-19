@@ -1761,7 +1761,11 @@ def run_diagnose(job_id: str, console: Console) -> int:
     # best-effort for the same reason as the checkpoint overview: an older
     # engine has no such endpoint, and that must not turn a working diagnosis
     # into a failure.
-    if status.upper() in _WAITING_TO_START:
+    waiting_to_start = status.upper() in _WAITING_TO_START
+    # Only meaningful for a waiting job; left True otherwise so it cannot
+    # withhold the "nothing to report" line for a job that was never queued.
+    queue_usable = True
+    if waiting_to_start:
         try:
             pending = rest.request_json(
                 f"{_ENGINE_API_BASE}/pending-jobs?jobId={job_id}", timeout=10
@@ -1769,20 +1773,23 @@ def run_diagnose(job_id: str, console: Console) -> int:
         except Exception as e:
             pending = None
             logger.debug("Pending-job diagnostics for job %s unavailable: %s", job_id, e)
-        pending_findings = diagnose_pending(pending, job_id)
+        # A 200 is not the same as data, the same trap as the checkpoint
+        # overview: an older server can answer 200 with a body that has no
+        # `pendingJobs` at all. An empty list, though, is real data -- it
+        # means the job has left the queue, which is the good outcome.
+        queue_usable = isinstance(pending, dict) and isinstance(
+            pending.get("pendingJobs"), list
+        )
+        pending_findings = diagnose_pending(pending, job_id, job_info)
         if pending_findings:
             findings = sort_findings(findings + pending_findings)
-        else:
-            # A job can leave the queue between the two requests, which is the
-            # good outcome, not a gap. Only say something when the endpoint
-            # gave us nothing usable at all.
-            if not isinstance(pending, dict):
-                console.print(
-                    "  Could not read the scheduler queue, so the reason this job has "
-                    "not started was not determined (the cluster may predate the "
-                    "/pending-jobs endpoint).",
-                    style="info",
-                )
+        elif not queue_usable:
+            console.print(
+                "  Could not read the scheduler queue, so the reason this job has "
+                "not started was not determined (the cluster may predate the "
+                "/pending-jobs endpoint).",
+                style="info",
+            )
 
     # Checkpoint history answers "why did it get slower", which job-info alone
     # cannot. It is fetched best-effort on purpose: an older engine has no
@@ -1837,7 +1844,9 @@ def run_diagnose(job_id: str, console: Console) -> int:
     if not findings:
         # Only claim a clean bill of health when the rules actually had their
         # input; otherwise the notices above are the whole story.
-        inputs_complete = not live_job or (diagnostics_present and checkpoints_usable)
+        inputs_complete = not live_job or (
+            diagnostics_present and checkpoints_usable and queue_usable
+        )
         if inputs_complete:
             console.print("  Nothing to report: no rule matched this job's state.", style="info")
         return 0

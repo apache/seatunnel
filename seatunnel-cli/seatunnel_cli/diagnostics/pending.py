@@ -62,7 +62,7 @@ def _job_entry(pending: dict, job_id: str) -> dict | None:
     return None
 
 
-def _capacity_findings(cluster: dict, lacking: int | None) -> list[Finding]:
+def _capacity_findings(cluster: dict, lacking: int | None, tags: dict) -> list[Finding]:
     total = _int(cluster.get("totalSlots"))
     free = _int(cluster.get("freeSlots"))
     workers = _int(cluster.get("workerCount"))
@@ -83,6 +83,38 @@ def _capacity_findings(cluster: dict, lacking: int | None) -> list[Finding]:
                 evidence,
             )
         ]
+
+    # A shortfall is only certain when every eligible worker has fixed
+    # capacity. With a dynamic-slot worker the free-slot count understates
+    # what can still be allocated, so the hard errors below would be wrong.
+    eligible = _eligible_workers(cluster, tags)
+    if eligible is None:
+        # No worker list, so "fixed capacity" cannot be established and a hard
+        # error would be a guess. collectClusterSnapshot does populate it on
+        # every path that has a resource manager, so this is the shape of an
+        # older or partial response rather than a normal one.
+        return [
+            Finding(
+                "info",
+                "cluster_capacity",
+                f"The cluster reports {free} of {total} slots free. Whether that is the "
+                f"whole picture could not be established: the response carried no "
+                f"per-worker detail, so dynamic slots cannot be ruled out.",
+                evidence + " workers=unavailable",
+            )
+        ]
+    if _any_dynamic(eligible):
+        return [
+            Finding(
+                "info",
+                "dynamic_slots_available",
+                f"The cluster reports {free} of {total} slots free, but a worker is "
+                f"configured with dynamic slots, so capacity is not a fixed count and "
+                f"more may still be allocated from its spare CPU and memory.",
+                evidence + " dynamicSlot=true",
+            )
+        ]
+
     if free == 0:
         detail = f"Every one of the cluster's {total} slots is in use"
         if lacking:
@@ -109,7 +141,66 @@ def _capacity_findings(cluster: dict, lacking: int | None) -> list[Finding]:
     ]
 
 
-def _tag_findings(entry: dict, cluster: dict) -> list[Finding]:
+def job_tag_filter(job_info) -> dict:
+    """The job's own ``tag_filter``, read from ``/job-info``'s ``envOptions``.
+
+    Deliberately *not* the ``tagFilter`` in the ``/pending-jobs`` response.
+    That field is the caller's own query filter, not the job's configuration:
+    ``PendingJobsServlet.doGet`` strips ``jobId``/``limit``/``pretty`` and
+    passes every remaining query parameter down as tags, which
+    ``PendingDiagnosticsCollector`` copies straight into ``tagFilter``. Since
+    the CLI asks only for ``jobId``, that field always comes back empty, and a
+    placement rule built on it would never fire against a real cluster.
+
+    The job's configured filter is an env option (``EnvCommonOptions``
+    ``NODE_TAG_FILTER``, key ``tag_filter``) and job-info already publishes
+    the env options, so it is read from the response the caller already holds.
+    """
+    if not isinstance(job_info, dict):
+        return {}
+    env = job_info.get("envOptions")
+    if not isinstance(env, dict):
+        return {}
+    tags = env.get("tag_filter")
+    if not isinstance(tags, dict):
+        return {}
+    return {str(k): str(v) for k, v in tags.items() if k is not None and v is not None}
+
+
+def _eligible_workers(cluster: dict, tags: dict) -> list[dict] | None:
+    """Workers that could host this job, or None when the list is unavailable."""
+    workers = cluster.get("workers")
+    if not isinstance(workers, list):
+        return None
+    eligible = []
+    for worker in workers:
+        if not isinstance(worker, dict):
+            continue
+        if tags:
+            worker_tags = worker.get("tags")
+            if not isinstance(worker_tags, dict) or not all(
+                str(worker_tags.get(k)) == str(v) for k, v in tags.items()
+            ):
+                continue
+        eligible.append(worker)
+    return eligible
+
+
+def _any_dynamic(workers: list[dict] | None) -> bool:
+    """Whether a dynamic-slot worker could still take this job.
+
+    A dynamic-slot worker reports no free slots once its tracked list is
+    empty, yet ``ResourceRequestHandler.preCheckWorkerResource`` falls back to
+    exactly those workers and allocates from their unassigned CPU and memory.
+    Dynamic slots are on in the packaged config, so reporting "every slot is
+    in use" as a hard error would be wrong on a default cluster.
+    """
+    if workers is None:
+        return False
+    return any(w.get("dynamicSlot") is True for w in workers)
+
+
+def _tag_findings(tags: dict, cluster: dict) -> list[Finding]:
     """A placement problem looks like a capacity problem but is not one.
 
     When a job carries tags, only workers carrying the same tags can host it.
@@ -117,32 +208,21 @@ def _tag_findings(entry: dict, cluster: dict) -> list[Finding]:
     forever, and adding slots to those workers never helps -- so this is
     separated from raw capacity rather than folded into it.
     """
-    tags = entry.get("tagFilter")
-    if not isinstance(tags, dict) or not tags:
+    if not tags:
         return []
 
     shown = ", ".join(f"{k}={v}" for k, v in sorted(tags.items()))
-    workers = cluster.get("workers")
-    if not isinstance(workers, list):
+    matching = _eligible_workers(cluster, tags)
+    if matching is None:
         return [
             Finding(
                 "info",
                 "tag_filter_present",
                 f"The job requests workers tagged {shown}; only workers with those "
                 f"tags can run it.",
-                f"tagFilter={shown}",
+                f"tag_filter={shown}",
             )
         ]
-
-    matching = []
-    for worker in workers:
-        if not isinstance(worker, dict):
-            continue
-        worker_tags = worker.get("tags")
-        if isinstance(worker_tags, dict) and all(
-            str(worker_tags.get(k)) == str(v) for k, v in tags.items()
-        ):
-            matching.append(worker)
 
     if not matching:
         return [
@@ -152,12 +232,16 @@ def _tag_findings(entry: dict, cluster: dict) -> list[Finding]:
                 f"No registered worker carries the tags this job requests ({shown}). "
                 f"Free slots elsewhere in the cluster cannot be used for it, so adding "
                 f"capacity to the other workers will not start it.",
-                f"tagFilter={shown} matchingWorkers=0",
+                f"tag_filter={shown} matchingWorkers=0",
             )
         ]
 
     free_on_matching = sum(_int(w.get("freeSlots")) or 0 for w in matching)
     if free_on_matching == 0:
+        if _any_dynamic(matching):
+            # A dynamic-slot worker reports no free slots with room left, so
+            # "full" would be wrong -- see _any_dynamic.
+            return []
         return [
             Finding(
                 "error",
@@ -165,7 +249,7 @@ def _tag_findings(entry: dict, cluster: dict) -> list[Finding]:
                 f"The {len(matching)} worker(s) tagged {shown} have no free slots, "
                 f"even if the rest of the cluster does. Only those workers can run "
                 f"this job.",
-                f"tagFilter={shown} matchingWorkers={len(matching)} freeOnMatching=0",
+                f"tag_filter={shown} matchingWorkers={len(matching)} freeOnMatching=0",
             )
         ]
     return []
@@ -181,12 +265,19 @@ def _blocking_findings(entry: dict) -> list[Finding]:
     shown = ", ".join(ids[:5])
     if len(ids) > 5:
         shown += f", and {len(ids) - 5} more"
+    # Deliberately not "it will start when one of them releases capacity".
+    # collectBlockingJobs lists every other owner in the slots it saw at the
+    # last check, with no claim that any single one holds enough: if this job
+    # is three slots short and two jobs hold one and two, stopping either
+    # alone still leaves it waiting. Promising otherwise would have an
+    # operator stop a job for nothing.
     return [
         Finding(
             "warning",
             "blocked_by_jobs",
-            f"The slots this job is waiting for are held by: {shown}. It will start "
-            f"when one of them releases capacity, or when more is added.",
+            f"At the last check, slots this job needs were held by: {shown}. How much "
+            f"any one of them would release is not reported, so stopping a single job "
+            f"may not be enough.",
             f"blockingJobIds={len(ids)}",
         )
     ]
@@ -237,36 +328,63 @@ def _task_group_findings(entry: dict) -> list[Finding]:
 
 
 def _queue_findings(pending: dict, entry: dict) -> list[Finding]:
-    """A FIFO queue can hold a schedulable job behind an unschedulable one."""
+    """A FIFO queue can hold a job behind an earlier one.
+
+    Position is taken from the enqueue timestamps, not from the allocation
+    counts. The counts cannot carry it: ``buildTaskDiagnostic`` marks a task
+    group unallocated whenever its request future is absent, so a job the
+    scheduler has not reached yet reports *every* group lacking -- which is
+    exactly the job waiting its turn. Reading "lacking > 0" as "waiting on
+    capacity" therefore excluded the case this rule is for, and would have
+    called the queue head "behind another job" whenever its counts had not
+    been filled in.
+    """
     summary = pending.get("queueSummary")
     if not isinstance(summary, dict):
-        return []
-    strategy = summary.get("scheduleStrategy")
-    size = _int(summary.get("size"))
-    if not isinstance(strategy, str) or size is None or size <= 1:
         return []
     # WAIT keeps the queue ordered, so a job behind a blocked one waits for it
     # even when the cluster could host it. REJECT does not queue at all, so a
     # job sitting here under REJECT is not waiting on queue position.
-    if strategy.strip().upper() != "WAIT":
+    strategy = summary.get("scheduleStrategy")
+    if not isinstance(strategy, str) or strategy.strip().upper() != "WAIT":
         return []
-    lacking = _int(entry.get("lackingTaskGroups")) or 0
-    if lacking > 0:
+    size = _int(summary.get("size"))
+    if size is None or size <= 1:
         return []
-    return [
-        Finding(
-            "warning",
-            "waiting_behind_queue",
-            f"This job has every slot it asked for but is still queued: the schedule "
-            f"strategy is WAIT and there are {size} jobs in the queue, so it waits "
-            f"its turn rather than on capacity.",
-            f"scheduleStrategy=WAIT queueSize={size}",
+
+    enqueued = _int(entry.get("enqueueTimestamp"))
+    oldest = _int(summary.get("oldestEnqueueTimestamp"))
+    if enqueued is None or oldest is None or enqueued <= oldest:
+        # Either the timestamps are unavailable, or this job *is* the oldest --
+        # the head of the queue is not waiting behind anything.
+        return []
+
+    checks = _int(entry.get("checkCount"))
+    detail = (
+        f"At least one job was queued before this one, and the schedule strategy is "
+        f"WAIT with {size} jobs in the queue, so part of the wait is queue position "
+        f"rather than capacity."
+    )
+    if checks == 0:
+        # No check has run, so the allocation counts in this response are
+        # placeholders rather than measurements; say so instead of letting
+        # them be read as findings.
+        detail += (
+            " The scheduler has not yet attempted to allocate for it, so its task-group"
+            " counts are not yet meaningful."
         )
-    ]
+    evidence = f"scheduleStrategy=WAIT queueSize={size} enqueuedAfterOldest=true"
+    if checks is not None:
+        evidence += f" checkCount={checks}"
+    return [Finding("warning", "waiting_behind_queue", detail, evidence)]
 
 
-def diagnose_pending(pending, job_id: str) -> list[Finding]:
+def diagnose_pending(pending, job_id: str, job_info=None) -> list[Finding]:
     """Apply every rule to one ``/pending-jobs`` response.
+
+    ``job_info`` is the ``/job-info`` response the caller already holds. It is
+    the source of the job's own ``tag_filter``; see :func:`job_tag_filter` for
+    why the ``tagFilter`` in this response cannot be used for that.
 
     Returns an empty list for anything that is not a usable response, so the
     caller can pass a failed or empty fetch straight through: a cluster that
@@ -281,7 +399,15 @@ def diagnose_pending(pending, job_id: str) -> list[Finding]:
 
     cluster = pending.get("clusterSnapshot")
     cluster = cluster if isinstance(cluster, dict) else {}
-    lacking = _int(entry.get("lackingTaskGroups"))
+    tags = job_tag_filter(job_info)
+    # checkCount == 0 means the scheduler has not attempted an allocation for
+    # this job yet. buildTaskDiagnostic reports a task group as unallocated
+    # whenever its request future is absent, so in that state every group is
+    # marked lacking whatever the cluster looks like -- the counts are
+    # placeholders, not measurements, and must not be reported as a shortfall.
+    checked = _int(entry.get("checkCount"))
+    counts_meaningful = checked is None or checked > 0
+    lacking = _int(entry.get("lackingTaskGroups")) if counts_meaningful else None
 
     findings: list[Finding] = []
 
@@ -314,11 +440,12 @@ def diagnose_pending(pending, job_id: str) -> list[Finding]:
     # Tags before raw capacity: when a tag filter matches nothing, the free
     # slot count is true but irrelevant, and leading with it sends the reader
     # to add capacity that cannot be used.
-    tag_findings = _tag_findings(entry, cluster)
+    tag_findings = _tag_findings(tags, cluster)
     findings.extend(tag_findings)
     if not any(f.severity == "error" for f in tag_findings):
-        findings.extend(_capacity_findings(cluster, lacking))
+        findings.extend(_capacity_findings(cluster, lacking, tags))
     findings.extend(_blocking_findings(entry))
-    findings.extend(_task_group_findings(entry))
+    if counts_meaningful:
+        findings.extend(_task_group_findings(entry))
     findings.extend(_queue_findings(pending, entry))
     return findings

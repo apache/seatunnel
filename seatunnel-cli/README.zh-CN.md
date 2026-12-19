@@ -273,6 +273,26 @@ Job 852362670771666945 mysql-to-doris — RUNNING
 运行中作业。只有作业本身处于 `FAILED` 时退出码才非零——卡住但仍存活的作业不会被
 当成命令执行失败。
 
+**还没启动的作业。** 对于仍处于 `INITIALIZING`、`CREATED`、`PENDING` 或
+`SCHEDULED` 的作业，会额外读一次 `/pending-jobs?jobId=<id>`，回答 `/job-info`
+无法回答的「为什么还在等」。三种原因被分开呈现，因为它们需要不同的处置——容量不
+足、没有带该作业 `tag_filter` 的 worker、或者只是在 `WAIT` 队列里排在更早的作业
+后面：
+
+```
+Job 852362670771666945 orders-sync — PENDING
+  [error]   3 of this job's 6 task groups have no slot (3 allocated).
+            (lackingTaskGroups=3/6)
+  [error]   Every one of the cluster's 10 slots is in use, and this job still
+            needs 3 more. (freeSlots=0/10 workerCount=2)
+  [warning] At the last check, slots this job needs were held by: 7788. How much
+            any one of them would release is not reported, so stopping a single
+            job may not be enough. (blockingJobIds=1)
+```
+
+已经 RUNNING 的作业本就持有 slot，因此不会发这个请求。集群版本早于该端点时这次
+读取会失败，输出中会提示队列读不到，而 `/job-info` 能给的信息照常报告。
+
 它还会回答**原本很快的作业为什么变慢了**——这是作业状态本身无法解释的：出现延迟的
 作业仍然是 `RUNNING`，两侧的行数也都在涨。checkpoint 历史补上了缺失的那个对比：
 

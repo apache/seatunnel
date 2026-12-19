@@ -41,6 +41,19 @@ def _by_rule(findings, rule):
     return next(f for f in findings if f.rule == rule)
 
 
+def _job_info(tag_filter=None):
+    """The `/job-info` response the caller already holds.
+
+    The job's own tag filter lives here, as the `tag_filter` env option --
+    NOT in the `/pending-jobs` response, whose `tagFilter` is the caller's
+    own query filter and is always empty for a `jobId`-only request.
+    """
+    env = {"job.mode": "BATCH"}
+    if tag_filter is not None:
+        env["tag_filter"] = tag_filter
+    return {"jobId": JOB_ID, "jobStatus": "PENDING", "envOptions": env}
+
+
 def _response(job=None, cluster=None, queue=None):
     entry = {
         "jobId": int(JOB_ID),
@@ -51,7 +64,19 @@ def _response(job=None, cluster=None, queue=None):
         "lackingTaskGroups": 3,
     }
     entry.update(job or {})
-    snapshot = {"totalSlots": 10, "freeSlots": 0, "assignedSlots": 10, "workerCount": 2}
+    # collectClusterSnapshot populates `workers` on every path that has a
+    # resource manager, so a realistic payload always carries it. Fixed-slot
+    # by default; the dynamic cases set it explicitly.
+    snapshot = {
+        "totalSlots": 10,
+        "freeSlots": 0,
+        "assignedSlots": 10,
+        "workerCount": 2,
+        "workers": [
+            {"address": "w1", "freeSlots": 0, "dynamicSlot": False},
+            {"address": "w2", "freeSlots": 0, "dynamicSlot": False},
+        ],
+    }
     snapshot.update(cluster or {})
     summary = {"size": 1, "scheduleStrategy": "WAIT", "lackingTaskGroups": 3}
     summary.update(queue or {})
@@ -134,18 +159,27 @@ class TestPlacement:
 
     It is not one: adding slots to the untagged workers changes nothing, so
     leading with the free-slot count would send the reader the wrong way.
+
+    The filter is read from `/job-info`'s `envOptions.tag_filter`. Review of
+    this PR established that the `tagFilter` in the `/pending-jobs` response
+    cannot serve: `PendingJobsServlet.doGet` strips `jobId`/`limit`/`pretty`
+    and passes the remaining query parameters down as tags, which the
+    collector copies into that field -- so for the CLI's `jobId`-only request
+    it is always empty, and rules built on it never fire against a real
+    cluster. These tests therefore carry the tag in `job_info`, and one of
+    them pins that the queue response's own `tagFilter` is ignored.
     """
 
     def test_no_worker_with_the_requested_tags_is_an_error(self):
         findings = diagnose_pending(
             _response(
-                job={"tagFilter": {"group": "etl"}},
                 cluster={
                     "freeSlots": 8,
                     "workers": [{"address": "w1", "tags": {"group": "ml"}, "freeSlots": 8}],
-                },
+                }
             ),
             JOB_ID,
+            _job_info(tag_filter={"group": "etl"}),
         )
 
         assert "no_worker_matches_tags" in _rules(findings)
@@ -156,13 +190,13 @@ class TestPlacement:
         # misleading half.
         findings = diagnose_pending(
             _response(
-                job={"tagFilter": {"group": "etl"}},
                 cluster={
                     "freeSlots": 8,
                     "workers": [{"address": "w1", "tags": {"group": "ml"}, "freeSlots": 8}],
-                },
+                }
             ),
             JOB_ID,
+            _job_info(tag_filter={"group": "etl"}),
         )
 
         assert "cluster_capacity" not in _rules(findings)
@@ -171,16 +205,16 @@ class TestPlacement:
     def test_tagged_workers_that_are_full_are_distinguished_from_a_mismatch(self):
         findings = diagnose_pending(
             _response(
-                job={"tagFilter": {"group": "etl"}},
                 cluster={
                     "freeSlots": 8,
                     "workers": [
                         {"address": "w1", "tags": {"group": "etl"}, "freeSlots": 0},
                         {"address": "w2", "tags": {"group": "ml"}, "freeSlots": 8},
                     ],
-                },
+                }
             ),
             JOB_ID,
+            _job_info(tag_filter={"group": "etl"}),
         )
 
         assert "tagged_workers_full" in _rules(findings)
@@ -189,17 +223,104 @@ class TestPlacement:
     def test_a_matching_worker_with_room_reports_no_placement_problem(self):
         findings = diagnose_pending(
             _response(
-                job={"tagFilter": {"group": "etl"}, "lackingTaskGroups": 0},
+                job={"lackingTaskGroups": 0},
                 cluster={
                     "freeSlots": 8,
                     "workers": [{"address": "w1", "tags": {"group": "etl"}, "freeSlots": 8}],
                 },
             ),
             JOB_ID,
+            _job_info(tag_filter={"group": "etl"}),
         )
 
         assert "no_worker_matches_tags" not in _rules(findings)
         assert "tagged_workers_full" not in _rules(findings)
+
+    def test_the_queue_responses_own_tagfilter_is_not_used_as_the_jobs_tags(self):
+        # The real wire format: the queue response carries an empty tagFilter
+        # for a jobId-only request, and a placement rule must not fire off a
+        # value the CLI itself supplied.
+        payload = _response(
+            job={"tagFilter": {"group": "etl"}},
+            cluster={
+                "freeSlots": 8,
+                "workers": [{"address": "w1", "tags": {"group": "ml"}, "freeSlots": 8}],
+            },
+        )
+
+        findings = diagnose_pending(payload, JOB_ID, _job_info())
+
+        assert "no_worker_matches_tags" not in _rules(findings)
+        assert "tag_filter_present" not in _rules(findings)
+
+    def test_a_job_without_tags_reports_no_placement_problem(self):
+        findings = diagnose_pending(_response(), JOB_ID, _job_info())
+
+        assert "no_worker_matches_tags" not in _rules(findings)
+        assert "tag_filter_present" not in _rules(findings)
+
+
+class TestDynamicSlots:
+    """A dynamic-slot worker reports no free slots while it still has room.
+
+    `ResourceRequestHandler.preCheckWorkerResource` falls back to workers with
+    `isDynamicSlot()` and allocates from their unassigned CPU and memory when
+    no tracked slot matches. Dynamic slots are on in the packaged config, so a
+    hard "every slot is in use" would be wrong on a default cluster.
+    """
+
+    def test_a_dynamic_worker_is_not_reported_as_exhausted_capacity(self):
+        findings = diagnose_pending(
+            _response(
+                cluster={
+                    "totalSlots": 0,
+                    "freeSlots": 0,
+                    "workerCount": 1,
+                    "workers": [{"address": "w1", "freeSlots": 0, "dynamicSlot": True}],
+                }
+            ),
+            JOB_ID,
+            _job_info(),
+        )
+
+        assert "cluster_out_of_slots" not in _rules(findings)
+        assert "not_enough_free_slots" not in _rules(findings)
+        assert "dynamic_slots_available" in _rules(findings)
+
+    def test_a_fixed_slot_cluster_is_still_reported_as_exhausted(self):
+        findings = diagnose_pending(
+            _response(
+                cluster={
+                    "workers": [{"address": "w1", "freeSlots": 0, "dynamicSlot": False}],
+                }
+            ),
+            JOB_ID,
+            _job_info(),
+        )
+
+        assert "cluster_out_of_slots" in _rules(findings)
+        assert "dynamic_slots_available" not in _rules(findings)
+
+    def test_a_dynamic_worker_outside_the_tag_filter_does_not_excuse_capacity(self):
+        # Only the workers that could host this job matter; a dynamic worker
+        # the job cannot be placed on says nothing about its wait.
+        findings = diagnose_pending(
+            _response(
+                cluster={
+                    "workers": [
+                        {"address": "w1", "tags": {"group": "etl"}, "freeSlots": 0,
+                         "dynamicSlot": False},
+                        {"address": "w2", "tags": {"group": "ml"}, "freeSlots": 0,
+                         "dynamicSlot": True},
+                    ],
+                }
+            ),
+            JOB_ID,
+            _job_info(tag_filter={"group": "etl"}),
+        )
+
+        assert "dynamic_slots_available" not in _rules(findings)
+        assert "tagged_workers_full" in _rules(findings)
 
 
 class TestWhoIsHoldingTheSlots:
@@ -265,22 +386,82 @@ class TestTaskGroupDetail:
 
 
 class TestQueuePosition:
-    def test_a_job_with_all_its_slots_is_reported_as_waiting_its_turn(self):
-        # Nothing is wrong with this job; it is behind others in a FIFO queue.
+    """Position comes from the enqueue timestamps, not the allocation counts.
+
+    Review of this PR showed the counts cannot carry it:
+    `PendingDiagnosticsCollector.buildTaskDiagnostic` marks a task group
+    unallocated whenever its request future is absent, so a job the scheduler
+    has not reached yet reports *every* group lacking -- which is exactly the
+    job waiting its turn. Gating on "lacking == 0" therefore excluded the case
+    this rule exists for, and would have called the queue head "behind another
+    job" whenever its counts had not been filled in.
+    """
+
+    def test_a_job_queued_after_the_oldest_is_told_it_is_behind_one(self):
         findings = diagnose_pending(
             _response(
-                job={"lackingTaskGroups": 0, "allocatedTaskGroups": 6},
-                cluster={"freeSlots": 4},
-                queue={"size": 3, "scheduleStrategy": "WAIT"},
+                job={"enqueueTimestamp": 2_000, "checkCount": 4},
+                queue={"size": 3, "scheduleStrategy": "WAIT",
+                       "oldestEnqueueTimestamp": 1_000},
             ),
             JOB_ID,
+            _job_info(),
         )
 
         assert "waiting_behind_queue" in _rules(findings)
 
-    def test_a_job_still_short_of_slots_is_not_blamed_on_queue_position(self):
+    def test_an_unchecked_follower_is_still_reported(self):
+        # The case the old gate excluded: no check has run, so every task
+        # group reads as lacking, yet this is precisely a job waiting its turn.
         findings = diagnose_pending(
-            _response(queue={"size": 3, "scheduleStrategy": "WAIT"}), JOB_ID
+            _response(
+                job={"enqueueTimestamp": 2_000, "checkCount": 0,
+                     "lackingTaskGroups": 6, "allocatedTaskGroups": 0},
+                queue={"size": 3, "scheduleStrategy": "WAIT",
+                       "oldestEnqueueTimestamp": 1_000},
+            ),
+            JOB_ID,
+            _job_info(),
+        )
+
+        finding = _by_rule(findings, "waiting_behind_queue")
+        assert "not yet attempted" in finding.detail
+        assert "checkCount=0" in finding.evidence
+
+    def test_an_unchecked_jobs_counts_are_not_reported_as_a_shortfall(self):
+        # Same response: the placeholder counts must not become findings of
+        # their own, or the reader is told six task groups lack slots when
+        # nothing has looked yet.
+        findings = diagnose_pending(
+            _response(
+                job={"enqueueTimestamp": 2_000, "checkCount": 0,
+                     "lackingTaskGroups": 6, "allocatedTaskGroups": 0},
+                queue={"size": 3, "scheduleStrategy": "WAIT",
+                       "oldestEnqueueTimestamp": 1_000},
+            ),
+            JOB_ID,
+            _job_info(),
+        )
+
+        assert "task_groups_unsatisfied" not in _rules(findings)
+        assert "unallocated_task_groups" not in _rules(findings)
+
+    def test_the_queue_head_is_not_said_to_be_behind_anything(self):
+        findings = diagnose_pending(
+            _response(
+                job={"enqueueTimestamp": 1_000, "checkCount": 0},
+                queue={"size": 3, "scheduleStrategy": "WAIT",
+                       "oldestEnqueueTimestamp": 1_000},
+            ),
+            JOB_ID,
+            _job_info(),
+        )
+
+        assert "waiting_behind_queue" not in _rules(findings)
+
+    def test_missing_timestamps_produce_no_queue_claim(self):
+        findings = diagnose_pending(
+            _response(queue={"size": 3, "scheduleStrategy": "WAIT"}), JOB_ID, _job_info()
         )
 
         assert "waiting_behind_queue" not in _rules(findings)
@@ -289,11 +470,12 @@ class TestQueuePosition:
         # REJECT does not queue, so queue position cannot be the reason.
         findings = diagnose_pending(
             _response(
-                job={"lackingTaskGroups": 0},
-                cluster={"freeSlots": 4},
-                queue={"size": 3, "scheduleStrategy": "REJECT"},
+                job={"enqueueTimestamp": 2_000},
+                queue={"size": 3, "scheduleStrategy": "REJECT",
+                       "oldestEnqueueTimestamp": 1_000},
             ),
             JOB_ID,
+            _job_info(),
         )
 
         assert "waiting_behind_queue" not in _rules(findings)
@@ -314,3 +496,17 @@ class TestEngineStatedReason:
         assert findings[0].rule == "pending_failure_reason"
         assert "NO_ENOUGH_RESOURCE" in findings[0].detail
         assert "required 3 slots" in findings[0].detail
+
+
+class TestConservativeWhenWorkersUnknown:
+    def test_no_worker_list_means_no_hard_capacity_claim(self):
+        # "Fixed capacity" cannot be established without the per-worker
+        # detail, and a hard error would then be a guess.
+        payload = _response()
+        del payload["clusterSnapshot"]["workers"]
+
+        findings = diagnose_pending(payload, JOB_ID, _job_info())
+
+        assert "cluster_out_of_slots" not in _rules(findings)
+        finding = _by_rule(findings, "cluster_capacity")
+        assert "workers=unavailable" in finding.evidence

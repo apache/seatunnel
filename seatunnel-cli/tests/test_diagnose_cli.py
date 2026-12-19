@@ -932,3 +932,71 @@ def test_a_running_job_does_not_ask_about_the_queue(engine):
     _run()
 
     assert not any(p.startswith("/pending-jobs") for p in engine.paths)
+
+
+def test_a_queue_response_without_pendingjobs_is_not_silently_accepted(engine):
+    # Review found a 200 with a body that has no `pendingJobs` printed only
+    # "Nothing to report" -- the queue lookup was absent from the
+    # inputs-complete check, so a missing input read as a clean bill of
+    # health. A 200 is not the same as data.
+    engine.script = _routed(
+        {
+            "jobId": "852",
+            "jobStatus": "PENDING",
+            "diagnostics": {"generatedAt": _NOW, "stateTimestamps": {"PENDING": _NOW - 5_000}},
+        },
+        {"pipelines": []},
+        pending={},
+    )
+
+    code, out = _run()
+
+    assert code == 0
+    assert "Could not read the scheduler queue" in out
+    assert "Nothing to report" not in out
+
+
+def test_an_empty_queue_means_the_job_left_it_and_stays_quiet(engine):
+    # An empty list is real data, not a gap: the job started between the two
+    # requests, which is the good outcome.
+    engine.script = _routed(
+        {
+            "jobId": "852",
+            "jobStatus": "PENDING",
+            "diagnostics": {"generatedAt": _NOW, "stateTimestamps": {"PENDING": _NOW - 5_000}},
+        },
+        {"pipelines": []},
+        pending={"pendingJobs": []},
+    )
+
+    code, out = _run()
+
+    assert code == 0
+    assert "Could not read the scheduler queue" not in out
+
+
+def test_the_jobs_own_tag_filter_reaches_the_placement_rules(engine):
+    # The tag filter is read from job-info's envOptions, not from the queue
+    # response, whose tagFilter is the caller's own query filter.
+    engine.script = _routed(
+        {
+            "jobId": "852",
+            "jobStatus": "PENDING",
+            "envOptions": {"job.mode": "BATCH", "tag_filter": {"group": "etl"}},
+        },
+        {"pipelines": []},
+        pending={
+            "pendingJobs": [{"jobId": 852, "totalTaskGroups": 2, "lackingTaskGroups": 2,
+                             "checkCount": 3}],
+            "clusterSnapshot": {
+                "totalSlots": 8, "freeSlots": 8, "workerCount": 1,
+                "workers": [{"address": "w1", "tags": {"group": "ml"}, "freeSlots": 8,
+                             "dynamicSlot": False}],
+            },
+        },
+    )
+
+    code, out = _run()
+
+    assert code == 0
+    assert "No registered worker carries the tags" in out
