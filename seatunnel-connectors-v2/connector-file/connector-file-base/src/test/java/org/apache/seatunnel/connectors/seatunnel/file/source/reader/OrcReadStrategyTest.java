@@ -25,8 +25,10 @@ import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.connectors.seatunnel.file.util.LocalFileSystemConf;
+import org.apache.seatunnel.connectors.seatunnel.file.writer.OrcWriteStrategyTest;
 
 import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.fs.FileSystem;
 import org.apache.orc.OrcFile;
 import org.apache.orc.Reader;
 import org.apache.orc.RecordReader;
@@ -105,18 +107,34 @@ public class OrcReadStrategyTest {
             elements.isNull[3] = true;
             elements.vector[4] = 4.75;
         }
-        try (Writer writer =
-                OrcFile.createWriter(
-                        new org.apache.hadoop.fs.Path(file.toURI()),
-                        OrcFile.writerOptions(new Configuration()).setSchema(schema))) {
-            writer.addRowBatch(batch);
+        LocalFileSystemConf.LocalConf hadoopConf =
+                new LocalFileSystemConf.LocalConf(FS_DEFAULT_NAME_DEFAULT) {
+                    @Override
+                    public String getFsHdfsImpl() {
+                        return OrcWriteStrategyTest.JavaLocalFileSystem.class.getName();
+                    }
+                };
+        Configuration configuration = hadoopConf.toConfiguration();
+        org.apache.hadoop.fs.Path path = new org.apache.hadoop.fs.Path(file.toURI());
+        try (FileSystem fileSystem = FileSystem.get(configuration)) {
+            fileSystem.setWriteChecksum(false);
+            OrcFile.WriterOptions options = OrcFile.writerOptions(configuration);
+            options.fileSystem(fileSystem);
+            options.overwrite(true);
+            options.setSchema(schema);
+            try (Writer writer = OrcFile.createWriter(path, options)) {
+                writer.addRowBatch(batch);
+            }
         }
 
-        OrcReadStrategy strategy = new OrcReadStrategy();
-        strategy.init(new LocalFileSystemConf.LocalConf(FS_DEFAULT_NAME_DEFAULT));
-        SeaTunnelRowType rowType = strategy.getSeaTunnelRowTypeInfo(file.getPath());
+        String fileUri = file.toURI().toString();
         TestCollector collector = new TestCollector();
-        strategy.read(file.getPath(), "", collector);
+        SeaTunnelRowType rowType;
+        try (OrcReadStrategy strategy = new OrcReadStrategy()) {
+            strategy.init(hadoopConf);
+            rowType = strategy.getSeaTunnelRowTypeInfo(fileUri);
+            strategy.read(fileUri, "", collector);
+        }
 
         List<SeaTunnelRow> rows = collector.getRows();
         Assertions.assertEquals(3, rows.size());
