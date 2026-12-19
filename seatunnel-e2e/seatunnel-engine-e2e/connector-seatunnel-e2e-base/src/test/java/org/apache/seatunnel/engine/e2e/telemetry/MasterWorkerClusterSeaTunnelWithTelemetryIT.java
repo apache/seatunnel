@@ -26,7 +26,12 @@ import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInfo;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.Network;
 import org.testcontainers.containers.output.Slf4jLogConsumer;
@@ -79,6 +84,10 @@ public class MasterWorkerClusterSeaTunnelWithTelemetryIT extends SeaTunnelContai
     private static final Path config = Paths.get(SEATUNNEL_HOME, "config");
 
     private static final String CLUSTER_HEALTH_METRIC_PREFIX = "seatunnel_engine_cluster_";
+
+    private static final String NO_JOB_RETRIES = "no-job-retries";
+
+    private String jobId;
 
     private static final String[] CLUSTER_HEALTH_METRICS = {
         "seatunnel_engine_cluster_safe",
@@ -273,7 +282,6 @@ public class MasterWorkerClusterSeaTunnelWithTelemetryIT extends SeaTunnelContai
     }
 
     @Override
-    @BeforeEach
     public void startUp() throws Exception {
 
         server = createServer("server", "master");
@@ -295,36 +303,93 @@ public class MasterWorkerClusterSeaTunnelWithTelemetryIT extends SeaTunnelContai
                             Assertions.assertEquals(
                                     2, response.jsonPath().getList("members").size());
                         });
-        String JobId =
+    }
+
+    @BeforeEach
+    void startClusterAndSubmitJob(TestInfo testInfo) throws Exception {
+        startUp();
+        jobId =
                 submitJob(
+                                "STREAMING",
                                 server,
                                 server.getMappedPort(5801),
                                 RestConstant.CONTEXT_PATH,
-                                "STREAMING",
+                                false,
                                 jobName,
-                                paramJobName)
+                                paramJobName,
+                                testInfo.getTags().contains(NO_JOB_RETRIES))
                         .getBody()
                         .jsonPath()
                         .getString("jobId");
-
+        Assertions.assertNotNull(jobId);
         Awaitility.await()
                 .atMost(2, TimeUnit.MINUTES)
+                .untilAsserted(() -> getJobInfo().body("jobStatus", equalTo("RUNNING")));
+    }
+
+    // Disable retries so the first failure reaches job history with no replacement worker.
+    @Tag(NO_JOB_RETRIES)
+    @ParameterizedTest
+    @CsvSource({"SIGTERM, WARN", "SIGKILL, ERROR"})
+    void testWorkerRemovalWithRunningTask(String signal, String expectedLevel) {
+        Awaitility.await()
+                .alias("the worker writes a row for job " + jobId)
+                .atMost(2, TimeUnit.MINUTES)
+                .pollInterval(1, TimeUnit.SECONDS)
+                .until(() -> secondServer.getLogs().contains("rowIndex=1:"));
+
+        DockerClientFactory.instance()
+                .client()
+                .killContainerCmd(secondServer.getContainerId())
+                .withSignal(signal)
+                .exec();
+
+        String failure = "JobException: The taskGroup(TaskGroupLocation{jobId=" + jobId + ",";
+        Awaitility.await()
+                .atMost(4, TimeUnit.MINUTES)
+                .pollInterval(1, TimeUnit.SECONDS)
                 .untilAsserted(
-                        () -> {
-                            Assertions.assertNotNull(JobId);
-                            given().get(
-                                            http
-                                                    + server.getHost()
-                                                    + colon
-                                                    + server.getFirstMappedPort()
-                                                    + CONTEXT_PATH
-                                                    + RestConstant.REST_URL_JOB_INFO
-                                                    + "/"
-                                                    + JobId)
-                                    .then()
-                                    .statusCode(200)
-                                    .body("jobStatus", equalTo("RUNNING"));
-                        });
+                        () ->
+                                getJobInfo()
+                                        .body("jobId", equalTo(jobId))
+                                        .body("jobStatus", equalTo("FAILED"))
+                                        .body("errorMsg", containsString(failure))
+                                        .body("errorMsg", containsString("deployed node("))
+                                        .body("errorMsg", containsString(") offline")));
+
+        // The async console appender can flush after the REST response becomes available.
+        Awaitility.await()
+                .atMost(30, TimeUnit.SECONDS)
+                .untilAsserted(() -> assertTerminalTaskLogs(expectedLevel, failure));
+    }
+
+    private void assertTerminalTaskLogs(String expectedLevel, String failure) {
+        // Other loggers may report pipeline cancellation at ERROR even for a planned shutdown.
+        String[] terminalLogs =
+                server.getLogs()
+                        .lines()
+                        .filter(line -> line.contains("PhysicalVertex - Job (" + jobId + "),"))
+                        .filter(line -> line.contains(" end with state FAILED "))
+                        .toArray(String[]::new);
+        Assertions.assertTrue(terminalLogs.length > 0, "Missing terminal task log for " + jobId);
+        for (String line : terminalLogs) {
+            Assertions.assertTrue(line.contains(" " + expectedLevel + " "), line);
+            Assertions.assertTrue(line.contains(failure), line);
+        }
+    }
+
+    private ValidatableResponse getJobInfo() {
+        return given().get(
+                        http
+                                + server.getHost()
+                                + colon
+                                + server.getFirstMappedPort()
+                                + CONTEXT_PATH
+                                + RestConstant.REST_URL_JOB_INFO
+                                + "/"
+                                + jobId)
+                .then()
+                .statusCode(200);
     }
 
     public void testGetMetrics(GenericContainer<?> server, String testClusterName, boolean isMaster)
@@ -844,26 +909,18 @@ public class MasterWorkerClusterSeaTunnelWithTelemetryIT extends SeaTunnelContai
     }
 
     private Response submitJob(
-            GenericContainer<?> container,
-            int port,
-            String contextPath,
-            String jobMode,
-            String jobName,
-            String paramJobName) {
-        return submitJob(jobMode, container, port, contextPath, false, jobName, paramJobName);
-    }
-
-    private Response submitJob(
             String jobMode,
             GenericContainer<?> container,
             int port,
             String contextPath,
             boolean isStartWithSavePoint,
             String jobName,
-            String paramJobName) {
+            String paramJobName,
+            boolean disableRetries) {
         String requestBody =
                 "{\n"
                         + "    \"env\": {\n"
+                        + (disableRetries ? "        \"job.retry.times\": 0,\n" : "")
                         + "        \"job.name\": \""
                         + jobName
                         + "\",\n"
