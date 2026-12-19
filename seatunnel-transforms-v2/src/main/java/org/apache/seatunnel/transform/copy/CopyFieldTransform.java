@@ -21,6 +21,8 @@ import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.Column;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.schema.event.AlterTableEvent;
+import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
 import org.apache.seatunnel.api.table.type.ArrayType;
 import org.apache.seatunnel.api.table.type.MapType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
@@ -127,6 +129,15 @@ public class CopyFieldTransform extends MultipleFieldOutputTransform {
         return fieldValues;
     }
 
+    /**
+     * Rebinds the configured source fields against the current input schema before building the
+     * output schema. This runs whenever the input table changes (construction, schema change events
+     * and {@link #setInputCatalogTable}), so the cached source indexes and types always follow the
+     * configured field names instead of the positions seen at construction time.
+     *
+     * <p>The source fields are resolved first so that a missing source field fails with an error
+     * naming that field rather than an NPE in {@link #getOutputColumns()}.
+     */
     @Override
     protected TableSchema transformTableSchema() {
         SeaTunnelRowType seaTunnelRowType =
@@ -134,6 +145,29 @@ public class CopyFieldTransform extends MultipleFieldOutputTransform {
         LinkedHashMap<String, String> fields = this.config.getFields();
         this.initOutputFields(seaTunnelRowType, fields);
         return super.transformTableSchema();
+    }
+
+    /**
+     * Adopts the upstream post-change table carried by the event when present, keeping this
+     * transform's table identifier, and otherwise applies the event to the current input. The
+     * engine and {@code ChainedMapTransform} may hand this transform the upstream produced table
+     * before dispatching the same event, so re-applying the event would move columns twice (for
+     * example {@code MODIFY COLUMN ... FIRST} after Filter) or take a column type from the DDL
+     * instead of the previous rule's output (ALL_MATCH chains). The produced table is written back
+     * to the event so that the next rule or downstream transform can adopt it.
+     */
+    @Override
+    public SchemaChangeEvent mapSchemaChangeEvent(SchemaChangeEvent event) {
+        if (event instanceof AlterTableEvent) {
+            CatalogTable changeAfter = event.getChangeAfter();
+            if (changeAfter != null) {
+                setInputCatalogTable(CatalogTable.of(inputCatalogTable.getTableId(), changeAfter));
+            } else {
+                super.mapSchemaChangeEvent(event);
+            }
+            event.setChangeAfter(getProducedCatalogTable());
+        }
+        return event;
     }
 
     private Object clone(String field, SeaTunnelDataType<?> dataType, Object value) {
