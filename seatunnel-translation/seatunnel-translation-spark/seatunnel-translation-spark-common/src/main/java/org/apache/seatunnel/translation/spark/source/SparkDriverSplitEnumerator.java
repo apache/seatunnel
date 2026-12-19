@@ -31,6 +31,9 @@ import org.apache.seatunnel.api.source.SupportCoordinate;
 import org.apache.seatunnel.api.source.event.EnumeratorCloseEvent;
 import org.apache.seatunnel.api.source.event.EnumeratorOpenEvent;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import lombok.Getter;
 
 import java.io.IOException;
@@ -38,14 +41,18 @@ import java.io.Serializable;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /** Enumerates splits once on the Spark driver for bounded, non-coordinated sources. */
 public final class SparkDriverSplitEnumerator {
+
+    private static final Logger LOG = LoggerFactory.getLogger(SparkDriverSplitEnumerator.class);
 
     private SparkDriverSplitEnumerator() {}
 
@@ -55,7 +62,7 @@ public final class SparkDriverSplitEnumerator {
     }
 
     public static <T, SplitT extends SourceSplit, StateT extends Serializable>
-            List<AssignedSplitPartition> enumerate(
+            Optional<List<AssignedSplitPartition>> enumerate(
                     SeaTunnelSource<T, SplitT, StateT> source, int parallelism, String jobId) {
         if (parallelism <= 0) {
             throw new IllegalArgumentException("Parallelism must be positive, got: " + parallelism);
@@ -107,10 +114,23 @@ public final class SparkDriverSplitEnumerator {
             }
         }
 
+        if (!context.allReadersSignaledNoMoreSplits(parallelism)) {
+            context.assignedSplits.clear();
+            LOG.info(
+                    "Split enumerator for source {} did not signal completion for all subtasks on Spark driver; falling back to executor-side split enumeration.",
+                    source.getPluginName());
+            return Optional.empty();
+        }
+
         Serializer<SplitT> splitSerializer = source.getSplitSerializer();
         List<AssignedSplitPartition> partitions = new ArrayList<>();
-        for (Map.Entry<Integer, List<SplitT>> entry : context.assignedSplits.entrySet()) {
+        Iterator<Map.Entry<Integer, List<SplitT>>> iterator =
+                context.assignedSplits.entrySet().iterator();
+        while (iterator.hasNext()) {
+            Map.Entry<Integer, List<SplitT>> entry = iterator.next();
+            int subtaskId = entry.getKey();
             List<SplitT> splits = entry.getValue();
+            iterator.remove();
             if (splits.isEmpty()) {
                 continue;
             }
@@ -127,9 +147,10 @@ public final class SparkDriverSplitEnumerator {
                             e);
                 }
             }
-            partitions.add(new AssignedSplitPartition(entry.getKey(), serializedSplits));
+            splits.clear();
+            partitions.add(new AssignedSplitPartition(subtaskId, serializedSplits));
         }
-        return partitions;
+        return Optional.of(partitions);
     }
 
     private static <SplitT extends SourceSplit, StateT extends Serializable> void drainPullSplits(

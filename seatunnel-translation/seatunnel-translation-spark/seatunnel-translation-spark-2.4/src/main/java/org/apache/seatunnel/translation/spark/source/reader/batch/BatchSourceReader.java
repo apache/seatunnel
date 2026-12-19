@@ -32,6 +32,7 @@ import org.apache.spark.sql.types.StructType;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 public class BatchSourceReader implements DataSourceReader {
 
@@ -66,39 +67,42 @@ public class BatchSourceReader implements DataSourceReader {
         if (plannedPartitions != null) {
             return plannedPartitions;
         }
-        List<InputPartition<InternalRow>> virtualPartitions;
         if (source instanceof SupportCoordinate) {
-            virtualPartitions = new ArrayList<>(1);
+            List<InputPartition<InternalRow>> virtualPartitions = new ArrayList<>(1);
             virtualPartitions.add(
                     new BatchPartition(
                             source, parallelism, jobId, 0, envOptions, multiTableManager));
-        } else if (SparkDriverSplitEnumerator.supportsDriverSideEnumeration(source)) {
-            List<SparkDriverSplitEnumerator.AssignedSplitPartition> assignedPartitions =
+            plannedPartitions = virtualPartitions;
+            return plannedPartitions;
+        }
+        if (SparkDriverSplitEnumerator.supportsDriverSideEnumeration(source)) {
+            Optional<List<SparkDriverSplitEnumerator.AssignedSplitPartition>> assignedPartitions =
                     SparkDriverSplitEnumerator.enumerate(source, parallelism, jobId);
-            virtualPartitions = new ArrayList<>(assignedPartitions.size());
-            for (SparkDriverSplitEnumerator.AssignedSplitPartition assigned : assignedPartitions) {
-                virtualPartitions.add(
-                        new BatchPartition(
-                                source,
-                                parallelism,
-                                jobId,
-                                assigned.getSubtaskId(),
-                                envOptions,
-                                multiTableManager,
-                                assigned.getSerializedSplits()));
+            if (assignedPartitions.isPresent()) {
+                List<SparkDriverSplitEnumerator.AssignedSplitPartition> assignedList =
+                        assignedPartitions.get();
+                List<InputPartition<InternalRow>> virtualPartitions =
+                        new ArrayList<>(assignedList.size());
+                for (SparkDriverSplitEnumerator.AssignedSplitPartition assigned : assignedList) {
+                    virtualPartitions.add(
+                            new BatchPartition(
+                                    source,
+                                    parallelism,
+                                    jobId,
+                                    assigned.getSubtaskId(),
+                                    envOptions,
+                                    multiTableManager,
+                                    assigned.getSerializedSplits()));
+                }
+                plannedPartitions = virtualPartitions;
+                return plannedPartitions;
             }
-        } else {
-            virtualPartitions = new ArrayList<>(parallelism);
-            for (int subtaskId = 0; subtaskId < parallelism; subtaskId++) {
-                virtualPartitions.add(
-                        new BatchPartition(
-                                source,
-                                parallelism,
-                                jobId,
-                                subtaskId,
-                                envOptions,
-                                multiTableManager));
-            }
+        }
+        List<InputPartition<InternalRow>> virtualPartitions = new ArrayList<>(parallelism);
+        for (int subtaskId = 0; subtaskId < parallelism; subtaskId++) {
+            virtualPartitions.add(
+                    new BatchPartition(
+                            source, parallelism, jobId, subtaskId, envOptions, multiTableManager));
         }
         plannedPartitions = virtualPartitions;
         return plannedPartitions;
