@@ -4,6 +4,16 @@
 
 ## dev
 
+### Zeta 成员加入集群时会检查版本
+
+每个 Zeta 成员现在都会上报自己的 SeaTunnel 版本，master 会拒绝与集群中已有版本无法共存的成员。在同一主版本内，只要加入后集群最多包含一个次版本及其下一个次版本（例如 3.2.x 和 3.3.x），成员就不会被拒绝。未被拒绝并不代表支持在一个集群中同时运行两个版本。
+
+不上报版本的旧版本成员同样会被拒绝。这会影响跨本次升级逐个重启节点的集群：一旦 master 运行新版本，仍在旧版本上的节点将无法再加入。请按照 [升级 SeaTunnel（Zeta）](../../engines/zeta/upgrade.md) 进行升级。
+
+运行旧版本的 master 不会执行该检查；当新版本节点成为 master 时，已在集群中的成员会继续保留。
+
+版本以成员属性 `seatunnel.version` 的形式保存，与节点的 tags 存放在一起。它会随 worker 的 tags 一起展示，通过 REST API 更新 tags 时会被保留，且不能作为 tag 设置。
+
 ### Paimon source：稳定的分片标识
 
 Paimon source 改用已有生成 ID，而非底层 Paimon split 的字符串表示来分配 reader。

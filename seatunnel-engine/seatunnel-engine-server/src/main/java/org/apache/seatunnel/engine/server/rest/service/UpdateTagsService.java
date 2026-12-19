@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.rest.service;
 
 import org.apache.seatunnel.common.utils.JsonUtils;
+import org.apache.seatunnel.engine.server.MemberVersionCheck;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 
 import com.hazelcast.cluster.impl.MemberImpl;
@@ -54,6 +55,7 @@ public class UpdateTagsService extends BaseService {
         // Read before the change, because updateAttribute replaces the whole tag set: without this
         // copy the tags a job was scheduled against are gone with no record of what they were.
         Map<String, String> previousTags = new HashMap<>(localMember.getAttributes());
+        keepMemberVersion(tags, previousTags);
         localMember.updateAttribute(tags);
         log.info(
                 "Node tags updated: node={}, {} -> {}",
@@ -61,5 +63,18 @@ public class UpdateTagsService extends BaseService {
                 previousTags,
                 tags);
         return new JsonObject().add("status", "success").add("message", "update node tags done.");
+    }
+
+    /**
+     * The SeaTunnel version of a member is stored with its tags but is not a tag that can be set:
+     * the new tags keep the version the member already reports.
+     */
+    static void keepMemberVersion(Map<String, String> tags, Map<String, String> previousTags) {
+        String version = previousTags.get(MemberVersionCheck.VERSION_ATTRIBUTE);
+        if (version == null) {
+            tags.remove(MemberVersionCheck.VERSION_ATTRIBUTE);
+        } else {
+            tags.put(MemberVersionCheck.VERSION_ATTRIBUTE, version);
+        }
     }
 }

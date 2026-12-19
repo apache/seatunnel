@@ -26,6 +26,7 @@ import com.hazelcast.internal.json.JsonObject;
 import com.hazelcast.spi.impl.InternalCompletableFuture;
 
 import java.net.UnknownHostException;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -79,6 +80,24 @@ public class BaseServiceHealthMetricsTest {
 
         Assertions.assertEquals(1, values.size());
         assertTimeoutEntry(values.get(0).asObject(), "127.0.0.1", 5801);
+    }
+
+    @Test
+    public void testMemberVersionIsReportedWhenTheMemberHasOne() throws Exception {
+        Map<Address, InternalCompletableFuture<Object>> futures = new LinkedHashMap<>();
+        futures.put(address(5801), future("isMaster=true, host=127.0.0.1, port=5801"));
+        futures.put(address(5802), future("isMaster=false, host=127.0.0.1, port=5802"));
+        futures.put(address(5803), future(null));
+        Map<Address, String> versions = new HashMap<>();
+        versions.put(address(5801), "3.2.0");
+        versions.put(address(5803), "3.3.0");
+
+        JsonArray values = new TestService().collectHealthMetrics(futures, versions);
+
+        Assertions.assertEquals("3.2.0", values.get(0).asObject().get("version").asString());
+        Assertions.assertNull(values.get(1).asObject().get("version"));
+        assertTimeoutEntry(values.get(2).asObject(), "127.0.0.1", 5803);
+        Assertions.assertEquals("3.3.0", values.get(2).asObject().get("version").asString());
     }
 
     @Test
