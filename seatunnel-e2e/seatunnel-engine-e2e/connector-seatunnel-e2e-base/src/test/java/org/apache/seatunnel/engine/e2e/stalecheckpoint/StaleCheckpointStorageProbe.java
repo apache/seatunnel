@@ -142,7 +142,10 @@ public final class StaleCheckpointStorageProbe {
         holdIfRequested(event);
     }
 
-    /** Records one {@code getLatestCheckpointByJobIdAndPipelineId} (takeover) read. */
+    /**
+     * Records one takeover read: a {@code getLatestCheckpointByJobIdAndPipelineId} call, or a
+     * strict {@code readV1Checkpoint} of a candidate by the dual-format restore reader.
+     */
     static void recordTakeoverRead(
             long storageInstance, String jobId, String pipelineId, PipelineState state) {
         TAKEOVER_READS.add(
@@ -346,7 +349,7 @@ public final class StaleCheckpointStorageProbe {
         }
     }
 
-    /** One {@code getLatestCheckpointByJobIdAndPipelineId} call and the state it returned. */
+    /** One takeover read (getter call or strict v1 candidate read) and the state it returned. */
     public static final class TakeoverRead {
 
         private final long sequence;
