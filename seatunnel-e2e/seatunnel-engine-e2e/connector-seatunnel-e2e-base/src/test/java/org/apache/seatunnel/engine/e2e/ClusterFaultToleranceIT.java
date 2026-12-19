@@ -106,14 +106,19 @@ public class ClusterFaultToleranceIT {
 
             node2 = SeaTunnelServerStarter.createHazelcastInstance(seaTunnelConfig);
 
-            // waiting all node added to cluster
+            // Both members must agree on the cluster membership before job submission.
             HazelcastInstanceImpl finalNode = node1;
+            HazelcastInstanceImpl secondNode = node2;
             Awaitility.await()
                     .atMost(10000, TimeUnit.MILLISECONDS)
                     .untilAsserted(
-                            () ->
-                                    Assertions.assertEquals(
-                                            2, finalNode.getCluster().getMembers().size()));
+                            () -> {
+                                Assertions.assertEquals(
+                                        2, finalNode.getCluster().getMembers().size());
+                                Assertions.assertEquals(
+                                        finalNode.getCluster().getMembers(),
+                                        secondNode.getCluster().getMembers());
+                            });
 
             Common.setDeployMode(DeployMode.CLIENT);
             ImmutablePair<String, String> testResources =

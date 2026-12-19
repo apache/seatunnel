@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server;
 
+import org.apache.seatunnel.shade.org.eclipse.jetty.server.HttpConnectionFactory;
 import org.apache.seatunnel.shade.org.eclipse.jetty.server.Server;
 import org.apache.seatunnel.shade.org.eclipse.jetty.server.ServerConnector;
 import org.apache.seatunnel.shade.org.eclipse.jetty.servlet.DefaultServlet;
@@ -122,7 +123,7 @@ public class JettyService {
             // multiple members can share the same HttpConfig.
             httpConnector = new ServerConnector(server);
             httpConnector.setPort(port);
-            server.addConnector(httpConnector);
+            addConnector(server, httpConnector);
         } else {
             httpConnector = null;
         }
@@ -142,6 +143,14 @@ public class JettyService {
         return boundPort > 0
                 ? boundPort
                 : seaTunnelConfig.getEngineConfig().getHttpConfig().getPort();
+    }
+
+    private static void addConnector(Server server, ServerConnector connector) {
+        connector
+                .getConnectionFactory(HttpConnectionFactory.class)
+                .getHttpConfiguration()
+                .setSendServerVersion(false);
+        server.addConnector(connector);
     }
 
     public void enableHttps(Server server, SeaTunnelConfig seaTunnelConfig) {
@@ -169,7 +178,7 @@ public class JettyService {
 
         ServerConnector sslConnector = new ServerConnector(server, sslContextFactory);
         sslConnector.setPort(httpsPort);
-        server.addConnector(sslConnector);
+        addConnector(server, sslConnector);
         log.info("SeaTunnel REST service will start on https port {}", httpsPort);
     }
 

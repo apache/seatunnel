@@ -40,7 +40,7 @@ import com.amazonaws.auth.BasicAWSCredentials;
 import com.amazonaws.client.builder.AwsClientBuilder;
 import com.amazonaws.services.s3.AmazonS3;
 import com.amazonaws.services.s3.AmazonS3ClientBuilder;
-import com.amazonaws.services.s3.model.AmazonS3Exception;
+import software.amazon.awssdk.services.s3.model.S3Exception;
 
 import java.io.FileNotFoundException;
 import java.time.Duration;
@@ -143,17 +143,17 @@ public class S3FileConnectDryRunIT extends TestSuiteBase implements TestResource
     void shouldRejectMissingBucketInContinuousMode() {
         Map<String, Object> config = sourceConfig(endpoint, "dry-run-missing", "/future");
         config.put("discovery_mode", "continuous");
-        AmazonS3Exception failure = assertThrows(AmazonS3Exception.class, () -> validate(config));
-        assertEquals(404, failure.getStatusCode());
-        assertEquals("NoSuchBucket", failure.getErrorCode());
+        S3Exception failure = assertThrows(S3Exception.class, () -> validate(config));
+        assertEquals(404, failure.statusCode());
+        assertEquals("NoSuchBucket", failure.awsErrorDetails().errorCode());
     }
 
     @Test
     void shouldRejectIncorrectCredentials() {
         Map<String, Object> config = sourceConfig(endpoint, BUCKET, "/events/data.json");
         config.put("secret_key", "incorrect-test-secret");
-        AmazonS3Exception failure = assertThrows(AmazonS3Exception.class, () -> validate(config));
-        assertEquals(403, failure.getStatusCode());
+        S3Exception failure = assertThrows(S3Exception.class, () -> validate(config));
+        assertEquals(403, failure.statusCode());
         assertTrue(failure.getMessage().contains("403"));
     }
 

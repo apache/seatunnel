@@ -22,13 +22,13 @@ import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
-import com.amazonaws.AmazonClientException;
 import com.amazonaws.auth.AWSCredentials;
 import com.amazonaws.auth.AWSCredentialsProvider;
 import com.amazonaws.auth.BasicAWSCredentials;
-import com.amazonaws.services.s3.model.AmazonS3Exception;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import software.amazon.awssdk.core.exception.ApiCallTimeoutException;
+import software.amazon.awssdk.services.s3.model.S3Exception;
 
 import java.io.Closeable;
 import java.io.IOException;
@@ -71,7 +71,7 @@ public class S3FileConnectDryRunWireIT extends TestSuiteBase {
             List<String> requests = server.requests();
             assertEquals(2, requests.size());
             assertEquals("HEAD /dry-run-events/events", requests.get(0));
-            assertTrue(requests.get(1).startsWith("GET /dry-run-events/?"), requests.toString());
+            assertTrue(requests.get(1).startsWith("GET /dry-run-events?"), requests.toString());
             assertTrue(requests.get(1).contains("max-keys=1"));
             assertTrue(requests.get(1).contains("prefix=events%2F"));
             assertTrue(requests.get(1).contains("delimiter=%2F"));
@@ -82,11 +82,11 @@ public class S3FileConnectDryRunWireIT extends TestSuiteBase {
     @Test
     void shouldPropagateForbiddenMetadataWithoutRetrying() throws Exception {
         try (MetadataServer server = new MetadataServer("forbidden")) {
-            AmazonS3Exception failure =
+            S3Exception failure =
                     assertThrows(
-                            AmazonS3Exception.class,
+                            S3Exception.class,
                             () -> S3FileConnectDryRunIT.validate(server.config()));
-            assertEquals(403, failure.getStatusCode());
+            assertEquals(403, failure.statusCode());
             assertEquals(1, server.requests().size());
         }
     }
@@ -102,11 +102,9 @@ public class S3FileConnectDryRunWireIT extends TestSuiteBase {
             config.put(
                     "fs.s3a.aws.credentials.provider", TrackingCredentialsProvider.class.getName());
             int closedBefore = TrackingCredentialsProvider.CLOSED.get();
-            AmazonClientException failure =
-                    assertThrows(
-                            AmazonClientException.class,
-                            () -> S3FileConnectDryRunIT.validate(config));
-            assertTrue(failure.getMessage().contains("Unable to execute HTTP request"));
+
+            assertThrows(
+                    ApiCallTimeoutException.class, () -> S3FileConnectDryRunIT.validate(config));
             assertEquals(1, server.requests().size());
             assertEquals(closedBefore + 1, TrackingCredentialsProvider.CLOSED.get());
         }

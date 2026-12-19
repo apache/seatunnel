@@ -532,6 +532,28 @@ public class JsonRowDataSerDeSchemaTest {
     }
 
     @Test
+    void testLongPropertyNamesDoNotDropRows() throws Exception {
+        SeaTunnelRowType schema =
+                new SeaTunnelRowType(new String[] {"name"}, new SeaTunnelDataType[] {STRING_TYPE});
+        for (boolean ignoreErrors : new boolean[] {false, true}) {
+            JsonDeserializationSchema deserializer =
+                    new JsonDeserializationSchema(false, ignoreErrors, schema);
+            for (String key :
+                    new String[] {
+                        "a".repeat(49999), "a".repeat(50000), "a".repeat(60000), "海".repeat(20000)
+                    }) {
+                String json = "{\"" + key + "\":1,\"name\":\"kept\"}";
+                assertEquals(
+                        "kept",
+                        deserializer
+                                .deserialize(json.getBytes(StandardCharsets.UTF_8))
+                                .getField(0));
+                assertEquals("kept", deserializer.deserialize(json).getField(0));
+            }
+        }
+    }
+
+    @Test
     public void testDeserializationNullRow() throws Exception {
         SeaTunnelRowType schema =
                 new SeaTunnelRowType(new String[] {"name"}, new SeaTunnelDataType[] {STRING_TYPE});
