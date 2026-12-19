@@ -29,7 +29,11 @@ import java.util.List;
 public interface SeaTunnelTransform<T>
         extends Serializable, PluginIdentifierInterface, SeaTunnelJobAware {
 
-    /** call it when Transformer initialed */
+    /**
+     * Initialize runtime resources before processing input.
+     *
+     * @throws TransformOpenException when initialization fails and the task cannot continue
+     */
     default void open() {}
 
     /**
