@@ -74,17 +74,18 @@ Redshift 兼容 PostgreSQL，因此连接器可以读取 JDBC 用户有权访问
 
 | Redshift 数据类型 | SeaTunnel 数据类型 |
 |------------------|------------------|
-| SMALLINT<br />INT2 | SHORT |
+| SMALLINT<br />INT2 | SMALLINT |
 | INTEGER<br />INT<br />INT4 | INT |
-| BIGINT<br />INT8<br />OID | LONG |
+| BIGINT<br />INT8 | BIGINT |
 | DECIMAL<br />NUMERIC | DECIMAL(precision, scale) |
+| DATE | DATE |
 | REAL<br />FLOAT4 | FLOAT |
 | DOUBLE_PRECISION<br />FLOAT8<br />FLOAT | DOUBLE |
 | BOOLEAN<br />BOOL | BOOLEAN |
 | CHAR<br />CHARACTER<br />NCHAR<br />BPCHAR<br />VARCHAR<br />CHARACTER_VARYING<br />NVARCHAR<br />TEXT<br />SUPER | STRING |
 | VARBYTE<br />BINARY_VARYING | BYTES |
-| TIME<br />TIME_WITH_TIME_ZONE<br />TIMETZ | LOCALTIME |
-| TIMESTAMP<br />TIMESTAMP_WITH_OUT_TIME_ZONE | LOCALDATETIME |
+| TIME<br />TIME_WITH_TIME_ZONE<br />TIMETZ | TIME |
+| TIMESTAMP<br />TIMESTAMP_WITH_OUT_TIME_ZONE | TIMESTAMP |
 | TIMESTAMPTZ | TIMESTAMP_TZ |
 
 ## 示例

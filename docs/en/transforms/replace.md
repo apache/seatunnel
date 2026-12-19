@@ -200,7 +200,7 @@ The expected `name` values are:
 | `test.xyz` | `A12B34` | `A#B34` |
 | `test.www` | `Plain` | `Plain` (passed through) |
 
-The examples use FakeSource's explicit `rows` option to provide fixed input values. The configurations were checked against the Replace option definitions, factory validation, and existing E2E fixtures, but were not run as part of this documentation-only change.
+The examples use FakeSource's explicit `rows` option to provide fixed input values.
 
 ## Changelog
 
