@@ -17,31 +17,79 @@
 
 package org.apache.seatunnel.core.starter.flink.execution;
 
+import org.apache.seatunnel.shade.com.typesafe.config.Config;
+import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
+
+import org.apache.seatunnel.api.common.JobContext;
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.PrimaryKey;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
+import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.schema.event.AlterTableAddColumnEvent;
+import org.apache.seatunnel.api.table.schema.event.AlterTableDropColumnEvent;
+import org.apache.seatunnel.api.table.schema.event.AlterTableModifyColumnEvent;
+import org.apache.seatunnel.api.table.schema.event.RestoreTableSchemaEvent;
 import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.transform.SeaTunnelFlatMapTransform;
 import org.apache.seatunnel.api.transform.SeaTunnelMapTransform;
+import org.apache.seatunnel.transform.exception.TransformCommonErrorCode;
+import org.apache.seatunnel.transform.exception.TransformException;
+import org.apache.seatunnel.transform.sql.SQLMultiCatalogFlatMapTransform;
+import org.apache.seatunnel.translation.flink.schema.BroadcastSchemaSinkOperator;
 import org.apache.seatunnel.translation.flink.schema.SchemaEvolutionControlMessage;
 
+import org.apache.flink.api.common.ExecutionConfig;
+import org.apache.flink.api.common.functions.RuntimeContext;
 import org.apache.flink.api.common.functions.util.ListCollector;
+import org.apache.flink.api.common.state.ListState;
+import org.apache.flink.api.common.state.State;
+import org.apache.flink.api.common.state.StateDescriptor;
+import org.apache.flink.api.common.state.ValueState;
+import org.apache.flink.api.common.state.ValueStateDescriptor;
+import org.apache.flink.api.common.typeinfo.TypeInformation;
+import org.apache.flink.api.common.typeutils.TypeSerializer;
 import org.apache.flink.configuration.Configuration;
+import org.apache.flink.core.memory.DataInputDeserializer;
+import org.apache.flink.core.memory.DataOutputSerializer;
+import org.apache.flink.runtime.execution.SuppressRestartsException;
+import org.apache.flink.runtime.state.StateInitializationContext;
+import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
+import org.apache.flink.streaming.api.functions.sink.SinkFunction;
+import org.apache.flink.streaming.api.graph.StreamEdge;
+import org.apache.flink.streaming.api.graph.StreamGraph;
+import org.apache.flink.streaming.api.graph.StreamNode;
+import org.apache.flink.streaming.api.operators.AbstractStreamOperator;
+import org.apache.flink.streaming.api.operators.Output;
+import org.apache.flink.streaming.api.operators.StreamOperatorStateHandler;
+import org.apache.flink.streaming.runtime.partitioner.KeyGroupStreamPartitioner;
+import org.apache.flink.streaming.runtime.streamrecord.StreamRecord;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class TransformExecuteProcessorTest {
 
@@ -230,6 +278,502 @@ class TransformExecuteProcessorTest {
         @Override
         public String getPluginName() {
             return "test";
+        }
+    }
+
+    @Test
+    void testExecuteRoutesSchemaEvolutionSqlTransformThroughKeyedOperator() throws Exception {
+        StreamExecutionEnvironment environment =
+                StreamExecutionEnvironment.getExecutionEnvironment();
+        environment.setParallelism(2);
+        FlinkRuntimeEnvironment runtimeEnvironment = mock(FlinkRuntimeEnvironment.class);
+        when(runtimeEnvironment.getStreamExecutionEnvironment()).thenReturn(environment);
+
+        Config transformConfig =
+                ConfigFactory.parseString(
+                        "plugin_name = \"Sql\"\n"
+                                + "plugin_input = \"products_src\"\n"
+                                + "plugin_output = \"products_sql\"\n"
+                                + "query = \"SELECT id, phone, weight FROM products_src\"");
+        TransformExecuteProcessor processor =
+                new TransformExecuteProcessor(
+                        new ArrayList<>(),
+                        ConfigFactory.empty(),
+                        Collections.singletonList(transformConfig),
+                        new JobContext());
+        processor.setRuntimeEnvironment(runtimeEnvironment);
+
+        CatalogTable inputTable = productsTable(BasicType.INT_TYPE, false);
+        DataStreamTableInfo upstream =
+                new DataStreamTableInfo(
+                        environment.fromCollection(
+                                Collections.singletonList(new SeaTunnelRow(0)),
+                                TypeInformation.of(SeaTunnelRow.class)),
+                        Collections.singletonList(inputTable),
+                        "products_src",
+                        true);
+
+        List<DataStreamTableInfo> outputs = processor.execute(Collections.singletonList(upstream));
+        DataStreamTableInfo sqlOutput = outputs.get(outputs.size() - 1);
+        assertTrue(sqlOutput.isSchemaEvolutionEnabled());
+        sqlOutput.getDataStream().addSink(new SinkFunction<SeaTunnelRow>() {});
+
+        StreamGraph streamGraph = environment.getStreamGraph();
+        StreamNode sqlNode =
+                streamGraph.getStreamNodes().stream()
+                        .filter(node -> "Sql-Transform".equals(node.getOperatorName()))
+                        .findFirst()
+                        .orElse(null);
+
+        assertNotNull(sqlNode);
+        assertNotNull(sqlNode.getStateKeySerializer());
+        assertEquals(
+                1,
+                sqlNode.getInEdges().stream()
+                        .map(StreamEdge::getPartitioner)
+                        .filter(KeyGroupStreamPartitioner.class::isInstance)
+                        .count());
+    }
+
+    @Test
+    void testSqlProjectionSchemaEvolutionAndRecoveryThroughFlinkProtocol() throws Exception {
+        CatalogTable initialInput = productsTable(BasicType.INT_TYPE, false);
+        String query =
+                "SELECT id, CONCAT(SUBSTRING(phone, 1, 3), '****') AS phone, "
+                        + "weight AS item_weight FROM products";
+        SqlProtocolPipeline pipeline = new SqlProtocolPipeline(initialInput, query);
+
+        pipeline.processData(0, new Object[] {1, "13812345678", 10});
+        assertEquals(1, pipeline.sinkOutput.size());
+        assertArrayEquals(
+                new Object[] {1, "138****", 10}, pipeline.sinkOutput.get(0).getValue().getFields());
+
+        CatalogTable afterAdd = productsTable(BasicType.INT_TYPE, true);
+        AlterTableAddColumnEvent addNotes =
+                AlterTableAddColumnEvent.add(
+                        initialInput.getTableId(),
+                        PhysicalColumn.of("notes", BasicType.STRING_TYPE, 64L, true, null, null));
+        addNotes.setChangeAfter(afterAdd);
+        pipeline.processControl(1, addNotes);
+        pipeline.processData(1, new Object[] {2, "13987654321", 20, "ignored-note"});
+
+        assertEquals(2, pipeline.sinkOutput.size());
+        assertNull(sinkSchemaEvent(pipeline.sinkOutput.get(1)));
+        assertArrayEquals(
+                new Object[] {2, "139****", 20}, pipeline.sinkOutput.get(1).getValue().getFields());
+
+        CatalogTable afterModify = productsTable(BasicType.LONG_TYPE, true);
+        AlterTableModifyColumnEvent modifyWeight =
+                AlterTableModifyColumnEvent.modify(
+                        initialInput.getTableId(),
+                        PhysicalColumn.of("weight", BasicType.LONG_TYPE, 20L, true, null, null));
+        modifyWeight.setChangeAfter(afterModify);
+        pipeline.processControl(2, modifyWeight);
+        pipeline.processData(2, new Object[] {3, "13600001111", 3000000000L, "still-ignored"});
+
+        assertEquals(4, pipeline.sinkOutput.size());
+        SchemaChangeEvent sinkModify = sinkSchemaEvent(pipeline.sinkOutput.get(2));
+        assertInstanceOf(AlterTableModifyColumnEvent.class, sinkModify);
+        assertEquals(
+                "item_weight", ((AlterTableModifyColumnEvent) sinkModify).getColumn().getName());
+        assertEquals(
+                BasicType.LONG_TYPE,
+                ((AlterTableModifyColumnEvent) sinkModify).getColumn().getDataType());
+        assertArrayEquals(
+                new Object[] {3, "136****", 3000000000L},
+                pipeline.sinkOutput.get(3).getValue().getFields());
+
+        SqlProtocolPipeline restored = pipeline.restore();
+        restored.processData(2, new Object[] {4, "13799998888", 4000000000L, "post-restore"});
+
+        assertEquals(2, restored.sinkOutput.size());
+        assertInstanceOf(
+                RestoreTableSchemaEvent.class, sinkSchemaEvent(restored.sinkOutput.get(0)));
+        assertArrayEquals(
+                new Object[] {4, "137****", 4000000000L},
+                restored.sinkOutput.get(1).getValue().getFields());
+
+        restored.processControl(3, new RestoreTableSchemaEvent(afterModify));
+        restored.processData(3, new Object[] {5, "13511112222", 5000000000L, "post-restore-2"});
+        assertEquals(4, restored.sinkOutput.size());
+        assertInstanceOf(
+                RestoreTableSchemaEvent.class, sinkSchemaEvent(restored.sinkOutput.get(2)));
+        assertArrayEquals(
+                new Object[] {5, "135****", 5000000000L},
+                restored.sinkOutput.get(3).getValue().getFields());
+
+        AlterTableDropColumnEvent dropPhone =
+                new AlterTableDropColumnEvent(initialInput.getTableId(), "phone");
+        SuppressRestartsException failure =
+                assertThrows(
+                        SuppressRestartsException.class,
+                        () -> restored.processControl(4, dropPhone));
+        TransformException cause = assertInstanceOf(TransformException.class, failure.getCause());
+        assertEquals(
+                TransformCommonErrorCode.SQL_SCHEMA_CHANGE_INCOMPATIBLE,
+                cause.getSeaTunnelErrorCode());
+    }
+
+    @Test
+    void testSqlStarProjectionPropagatesAddColumnAndSurvivesRestore() throws Exception {
+        CatalogTable initialInput = productsTable(BasicType.INT_TYPE, false);
+        SqlProtocolPipeline pipeline =
+                new SqlProtocolPipeline(initialInput, "SELECT * FROM products");
+
+        CatalogTable afterAdd = productsTable(BasicType.INT_TYPE, true);
+        AlterTableAddColumnEvent addNotes =
+                AlterTableAddColumnEvent.add(
+                        initialInput.getTableId(),
+                        PhysicalColumn.of("notes", BasicType.STRING_TYPE, 64L, true, null, null));
+        addNotes.setChangeAfter(afterAdd);
+
+        pipeline.processControl(1, addNotes);
+        pipeline.processData(1, new Object[] {1, "13800000000", 10, "hello"});
+
+        assertEquals(2, pipeline.sinkOutput.size());
+        assertInstanceOf(
+                AlterTableAddColumnEvent.class, sinkSchemaEvent(pipeline.sinkOutput.get(0)));
+        assertArrayEquals(
+                new Object[] {1, "13800000000", 10, "hello"},
+                pipeline.sinkOutput.get(1).getValue().getFields());
+
+        SqlProtocolPipeline restored = pipeline.restore();
+        restored.processData(1, new Object[] {2, "13900000000", 20, "world"});
+
+        assertEquals(2, restored.sinkOutput.size());
+        assertInstanceOf(
+                RestoreTableSchemaEvent.class, sinkSchemaEvent(restored.sinkOutput.get(0)));
+        assertArrayEquals(
+                new Object[] {2, "13900000000", 20, "world"},
+                restored.sinkOutput.get(1).getValue().getFields());
+    }
+
+    @Test
+    void testKeySelectorAndMultiTableSqlTransformIsolatePerTableStateAndDedupControls()
+            throws Exception {
+        CatalogTable tableA = productsTable("products_a", BasicType.INT_TYPE, false);
+        CatalogTable tableB = productsTable("products_b", BasicType.INT_TYPE, false);
+        String keyA = tableA.getTablePath().toString();
+        String keyB = tableB.getTablePath().toString();
+
+        SchemaEvolutionTransformFunction.TableKeySelector keySelector =
+                new SchemaEvolutionTransformFunction.TableKeySelector();
+
+        AlterTableAddColumnEvent addOnA =
+                AlterTableAddColumnEvent.add(
+                        tableA.getTableId(),
+                        PhysicalColumn.of("notes", BasicType.STRING_TYPE, 64L, true, null, null));
+        addOnA.setChangeAfter(productsTable("products_a", BasicType.INT_TYPE, true));
+        SeaTunnelRow controlA = broadcastControl(1, addOnA);
+
+        assertEquals(keyA, keySelector.getKey(controlA));
+
+        SeaTunnelRow rowB = new SeaTunnelRow(new Object[] {1, "13800000000", 10});
+        rowB.setTableId(keyB);
+        SchemaEvolutionControlMessage.requireSchemaChange(rowB, "producer#1");
+        assertEquals(keyB, keySelector.getKey(rowB));
+
+        Map<String, Object> configMap = new HashMap<>();
+        configMap.put("query", "SELECT * FROM products_a");
+        SQLMultiCatalogFlatMapTransform sqlTransform =
+                new SQLMultiCatalogFlatMapTransform(
+                        Arrays.asList(tableA.copy(), tableB.copy()),
+                        ReadonlyConfig.fromMap(configMap));
+
+        Map<String, SchemaEvolutionTransformFunction.TableSchemaState> stateByKey = new HashMap<>();
+        String[] currentKey = new String[1];
+        SchemaEvolutionTransformFunction function =
+                createKeyedFunction(
+                        sqlTransform,
+                        Arrays.asList(tableA.copy(), tableB.copy()),
+                        stateByKey,
+                        currentKey);
+
+        List<SeaTunnelRow> emitted = new ArrayList<>();
+        currentKey[0] = keyB;
+        function.flatMap(rowB, new ListCollector<>(emitted));
+        assertEquals(1, emitted.size());
+        assertEquals(keyB, emitted.get(0).getTableId());
+        assertEquals(
+                "producer#1", SchemaEvolutionControlMessage.requiredSchemaChangeId(emitted.get(0)));
+
+        currentKey[0] = keyA;
+        function.flatMap(controlA, new ListCollector<>(emitted));
+        function.flatMap(controlA, new ListCollector<>(emitted));
+        assertEquals(2, emitted.size());
+        assertTrue(SchemaEvolutionControlMessage.isSchemaBroadcast(emitted.get(1)));
+
+        SeaTunnelRow rowA = new SeaTunnelRow(new Object[] {2, "13900000000", 20, "new-note"});
+        rowA.setTableId(keyA);
+        SchemaEvolutionControlMessage.requireSchemaChange(rowA, "producer#1");
+        function.flatMap(rowA, new ListCollector<>(emitted));
+        assertEquals(3, emitted.size());
+        assertArrayEquals(
+                new Object[] {2, "13900000000", 20, "new-note"}, emitted.get(2).getFields());
+    }
+
+    @Test
+    void testKeyedMapTransformCopiesTableIdWhenOutputRowOmitsIt() throws Exception {
+        CatalogTable tableA = productsTable("products_a", BasicType.INT_TYPE, false);
+        String keyA = tableA.getTablePath().toString();
+        Map<String, SchemaEvolutionTransformFunction.TableSchemaState> stateByKey = new HashMap<>();
+        String[] currentKey = new String[] {keyA};
+
+        SchemaEvolutionTransformFunction function =
+                createKeyedFunction(
+                        new TestingMapTransform(false),
+                        Collections.singletonList(tableA),
+                        stateByKey,
+                        currentKey);
+
+        SeaTunnelRow input = new SeaTunnelRow(new Object[] {"before"});
+        input.setTableId(keyA);
+        SchemaEvolutionControlMessage.requireSchemaChange(input, FIRST_SCHEMA_CHANGE_ID);
+        List<SeaTunnelRow> output = new ArrayList<>();
+        function.flatMap(input, new ListCollector<>(output));
+
+        assertEquals(1, output.size());
+        assertEquals(keyA, output.get(0).getTableId());
+        assertEquals(
+                FIRST_SCHEMA_CHANGE_ID,
+                SchemaEvolutionControlMessage.requiredSchemaChangeId(output.get(0)));
+    }
+
+    private static CatalogTable productsTable(
+            org.apache.seatunnel.api.table.type.SeaTunnelDataType<?> weightType,
+            boolean withNotes) {
+        return productsTable("products", weightType, withNotes);
+    }
+
+    private static CatalogTable productsTable(
+            String tableName,
+            org.apache.seatunnel.api.table.type.SeaTunnelDataType<?> weightType,
+            boolean withNotes) {
+        TableIdentifier id = TableIdentifier.of("mysql", "shop", tableName);
+        TableSchema.Builder builder =
+                TableSchema.builder()
+                        .primaryKey(PrimaryKey.of("pk_id", Collections.singletonList("id")))
+                        .column(PhysicalColumn.of("id", BasicType.INT_TYPE, 11L, false, null, null))
+                        .column(
+                                PhysicalColumn.of(
+                                        "phone", BasicType.STRING_TYPE, 32L, true, null, null))
+                        .column(PhysicalColumn.of("weight", weightType, 20L, true, null, null));
+        if (withNotes) {
+            builder.column(
+                    PhysicalColumn.of("notes", BasicType.STRING_TYPE, 64L, true, null, null));
+        }
+        return CatalogTable.of(
+                id, builder.build(), Collections.emptyMap(), Collections.emptyList(), null);
+    }
+
+    private static SeaTunnelRow broadcastControl(long sequence, SchemaChangeEvent event) {
+        SeaTunnelRow control = new SeaTunnelRow(0);
+        Map<String, Object> options = new HashMap<>();
+        options.put(SchemaEvolutionControlMessage.SCHEMA_CHANGE_BROADCAST, event);
+        options.put(SchemaEvolutionControlMessage.SCHEMA_CHANGE_ID, "producer#" + sequence);
+        control.setOptions(options);
+        return control;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static SchemaEvolutionTransformFunction createKeyedFunction(
+            org.apache.seatunnel.api.transform.SeaTunnelTransform<SeaTunnelRow> transform,
+            List<CatalogTable> inputTables,
+            Map<String, SchemaEvolutionTransformFunction.TableSchemaState> states,
+            String[] currentKey)
+            throws Exception {
+        ValueState<SchemaEvolutionTransformFunction.TableSchemaState> stateHandle =
+                mock(ValueState.class);
+        when(stateHandle.value()).thenAnswer(call -> states.get(currentKey[0]));
+        doAnswer(
+                        call -> {
+                            states.put(currentKey[0], call.getArgument(0));
+                            return null;
+                        })
+                .when(stateHandle)
+                .update(any());
+        RuntimeContext runtimeContext = mock(RuntimeContext.class);
+        when(runtimeContext.getState(any(ValueStateDescriptor.class))).thenReturn(stateHandle);
+
+        SchemaEvolutionTransformFunction function =
+                new SchemaEvolutionTransformFunction(transform, inputTables);
+        function.setRuntimeContext(runtimeContext);
+        function.open(new Configuration());
+        return function;
+    }
+
+    private static SchemaChangeEvent sinkSchemaEvent(StreamRecord<SeaTunnelRow> record) {
+        Map<String, Object> options = record.getValue().getOptions();
+        if (options == null) {
+            return null;
+        }
+        return (SchemaChangeEvent) options.get(SchemaEvolutionControlMessage.SCHEMA_CHANGE_EVENT);
+    }
+
+    private static <T> T checkpointCopy(T value, Class<T> type) throws Exception {
+        TypeSerializer<T> serializer =
+                TypeInformation.of(type).createSerializer(new ExecutionConfig());
+        DataOutputSerializer out = new DataOutputSerializer(512);
+        serializer.serialize(value, out);
+        return serializer.deserialize(new DataInputDeserializer(out.getCopyOfBuffer()));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static final class SqlProtocolPipeline {
+        private final CatalogTable initialInput;
+        private final String query;
+        private final String tableKey;
+        private final Map<String, SchemaEvolutionTransformFunction.TableSchemaState>
+                transformStates = new HashMap<>();
+        private final Map<String, BroadcastSchemaSinkOperator.TableState> sinkStates =
+                new HashMap<>();
+        private final Map<String, List<BroadcastSchemaSinkOperator.PendingRow>> sinkRows =
+                new HashMap<>();
+        private final List<StreamRecord<SeaTunnelRow>> sinkOutput = new ArrayList<>();
+        private final SchemaEvolutionTransformFunction transformFunction;
+        private final BroadcastSchemaSinkOperator sinkOperator;
+
+        private SqlProtocolPipeline(CatalogTable initialInput, String query) throws Exception {
+            this.initialInput = initialInput;
+            this.query = query;
+            this.tableKey = initialInput.getTablePath().toString();
+
+            Map<String, Object> configMap = new HashMap<>();
+            configMap.put("query", query);
+            SQLMultiCatalogFlatMapTransform sqlTransform =
+                    new SQLMultiCatalogFlatMapTransform(
+                            Collections.singletonList(initialInput.copy()),
+                            ReadonlyConfig.fromMap(configMap));
+            List<CatalogTable> producedTables = sqlTransform.getProducedCatalogTables();
+
+            this.transformFunction =
+                    createKeyedFunction(
+                            sqlTransform,
+                            Collections.singletonList(initialInput.copy()),
+                            transformStates,
+                            new String[] {tableKey});
+            this.sinkOperator = createSinkOperator(producedTables, sinkStates, sinkRows);
+        }
+
+        private BroadcastSchemaSinkOperator createSinkOperator(
+                List<CatalogTable> sinkTables,
+                Map<String, BroadcastSchemaSinkOperator.TableState> states,
+                Map<String, List<BroadcastSchemaSinkOperator.PendingRow>> rows)
+                throws Exception {
+            ValueState<BroadcastSchemaSinkOperator.TableState> stateHandle = mock(ValueState.class);
+            ListState<BroadcastSchemaSinkOperator.PendingRow> rowHandle = mock(ListState.class);
+            when(stateHandle.value()).thenAnswer(call -> states.get(tableKey));
+            doAnswer(
+                            call -> {
+                                states.put(tableKey, call.getArgument(0));
+                                return null;
+                            })
+                    .when(stateHandle)
+                    .update(any());
+            when(rowHandle.get())
+                    .thenAnswer(call -> rows.getOrDefault(tableKey, Collections.emptyList()));
+            doAnswer(
+                            call -> {
+                                rows.computeIfAbsent(tableKey, k -> new ArrayList<>())
+                                        .add(call.getArgument(0));
+                                return null;
+                            })
+                    .when(rowHandle)
+                    .add(any());
+            doAnswer(
+                            call -> {
+                                rows.put(tableKey, new ArrayList<>(call.getArgument(0)));
+                                return null;
+                            })
+                    .when(rowHandle)
+                    .update(any());
+
+            BroadcastSchemaSinkOperator op =
+                    new BroadcastSchemaSinkOperator(sinkTables) {
+                        @Override
+                        public Object getCurrentKey() {
+                            return tableKey;
+                        }
+
+                        @Override
+                        protected <S extends State> S getPartitionedState(
+                                StateDescriptor<S, ?> descriptor) {
+                            if ("table-schema-progress".equals(descriptor.getName())) {
+                                return (S) stateHandle;
+                            }
+                            if ("table-schema-pending-rows".equals(descriptor.getName())) {
+                                return (S) rowHandle;
+                            }
+                            throw new IllegalArgumentException(descriptor.getName());
+                        }
+                    };
+            Output<StreamRecord<SeaTunnelRow>> collector = mock(Output.class);
+            doAnswer(
+                            call -> {
+                                sinkOutput.add(call.getArgument(0));
+                                return null;
+                            })
+                    .when(collector)
+                    .collect(any(StreamRecord.class));
+            Field outputField = AbstractStreamOperator.class.getDeclaredField("output");
+            outputField.setAccessible(true);
+            outputField.set(op, collector);
+            Field stateHandlerField = AbstractStreamOperator.class.getDeclaredField("stateHandler");
+            stateHandlerField.setAccessible(true);
+            stateHandlerField.set(op, mock(StreamOperatorStateHandler.class));
+            op.initializeState(mock(StateInitializationContext.class));
+            return op;
+        }
+
+        private void processControl(long sequence, SchemaChangeEvent event) throws Exception {
+            SeaTunnelRow control = broadcastControl(sequence, event);
+            List<SeaTunnelRow> emitted = new ArrayList<>();
+            transformFunction.flatMap(control, new ListCollector<>(emitted));
+            for (SeaTunnelRow row : emitted) {
+                sinkOperator.processElement(new StreamRecord<>(row, sequence));
+            }
+        }
+
+        private void processData(long requiredSequence, Object[] fields) throws Exception {
+            SeaTunnelRow row = new SeaTunnelRow(fields);
+            row.setTableId(tableKey);
+            if (requiredSequence > 0) {
+                SchemaEvolutionControlMessage.requireSchemaChange(
+                        row, "producer#" + requiredSequence);
+            }
+            List<SeaTunnelRow> emitted = new ArrayList<>();
+            transformFunction.flatMap(row, new ListCollector<>(emitted));
+            for (SeaTunnelRow out : emitted) {
+                sinkOperator.processElement(new StreamRecord<>(out, 100L));
+            }
+        }
+
+        private SqlProtocolPipeline restore() throws Exception {
+            SqlProtocolPipeline restored = new SqlProtocolPipeline(initialInput, query);
+            for (Map.Entry<String, SchemaEvolutionTransformFunction.TableSchemaState> entry :
+                    transformStates.entrySet()) {
+                restored.transformStates.put(
+                        entry.getKey(),
+                        checkpointCopy(
+                                entry.getValue(),
+                                SchemaEvolutionTransformFunction.TableSchemaState.class));
+            }
+            for (Map.Entry<String, BroadcastSchemaSinkOperator.TableState> entry :
+                    sinkStates.entrySet()) {
+                restored.sinkStates.put(
+                        entry.getKey(),
+                        checkpointCopy(
+                                entry.getValue(), BroadcastSchemaSinkOperator.TableState.class));
+            }
+            for (Map.Entry<String, List<BroadcastSchemaSinkOperator.PendingRow>> entry :
+                    sinkRows.entrySet()) {
+                List<BroadcastSchemaSinkOperator.PendingRow> copied = new ArrayList<>();
+                for (BroadcastSchemaSinkOperator.PendingRow row : entry.getValue()) {
+                    copied.add(checkpointCopy(row, BroadcastSchemaSinkOperator.PendingRow.class));
+                }
+                restored.sinkRows.put(entry.getKey(), copied);
+            }
+            return restored;
         }
     }
 }

@@ -212,7 +212,7 @@ sink {
 
 ## Schema evolution (DDL)
 
-When the upstream source emits schema change events (for example `MySQL-CDC` with `schema-changes.enabled = true`), the SQL transform translates every column-level change into a change of its own output instead of forwarding the upstream event. The event that reaches the sink therefore always describes the columns the sink actually receives. Only the Zeta engine delivers schema change events to transforms.
+When the upstream source emits schema change events (for example `MySQL-CDC` with `schema-changes.enabled = true`), the SQL transform translates every column-level change into a change of its own output instead of forwarding the upstream event. The event that reaches the sink therefore always describes the columns the sink actually receives. Both the Zeta and Flink engines deliver schema change events to transforms. On Flink, SQL transform schema evolution runs inside the checkpointed table-keyed data-plane protocol (see [Flink routing and recovery](../introduction/configuration/schema-evolution.md#flink-routing-and-recovery)).
 
 ```hocon
 transform {

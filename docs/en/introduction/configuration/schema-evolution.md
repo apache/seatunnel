@@ -71,7 +71,10 @@ across Flink subtasks.
 
 Schema controls and data use the same table-keyed channel. Each table's schema progress, latest
 schema and pending rows are checkpointed as keyed state and move together during supported
-rescaling. Controls are replicated to every configured table because source schema sequence
+rescaling. Transforms on schema-evolution streams use the same table-keyed protocol, checkpointing
+their committed input schema per table so recovery restores runtime schemas before processing
+dependent rows, and failing without restarts when a transform rejects an incompatible schema change.
+Controls are replicated to every configured table because source schema sequence
 numbers span tables; this adds control traffic proportional to the table count. Pending rows are
 limited per table to 100,000 records and approximately 64 MiB. State backend and task memory must
 still be sized for all tables assigned to a subtask, especially after scaling down.
