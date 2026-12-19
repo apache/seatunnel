@@ -4,6 +4,15 @@
 
 ## dev
 
+### Tablestore 源的作业结束条件与故障恢复
+
+`BATCH` 现在使用 `BaseData`，并等待 Tablestore 确认全量读取完成后再结束作业。恢复时会重新扫描未读完的表。
+`STREAMING` 会从检查点保存的时间戳开始重放增量记录。两种模式都可能产生重复记录。
+表的 Stream 日志保留时长至少要覆盖从重放时间戳到恢复时刻的间隔，并额外预留 5 分钟，否则恢复可能失败。
+
+升级前请先完成批作业。如果旧版检查点遗漏了正在读取的分片，请重新启动全量读取并与目标端数据核对。
+仅靠全量读取无法还原已更新或删除的行的历史变更。详见 [Tablestore 故障恢复](../../connectors/source/Tablestore.md#故障恢复)。
+
 ### Paimon source：稳定的分片标识
 
 Paimon source 改用已有生成 ID，而非底层 Paimon split 的字符串表示来分配 reader。

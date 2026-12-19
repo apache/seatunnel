@@ -23,29 +23,40 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+/**
+ * Keeps each table split pending until delivery succeeds. Every new reader needs an end-of-splits
+ * signal, including idle readers and readers restored after their splits were delivered. A late
+ * return schedules another signal for its current owner after reassignment.
+ *
+ * <p>Delivery and completion calls hold the same context lock as checkpointing. A slow call can
+ * delay a checkpoint, but the snapshot always sees the result of the call and its state update
+ * together.
+ */
 @Slf4j
 public class TableStoreSourceSplitEnumerator
         implements SourceSplitEnumerator<TableStoreSourceSplit, TableStoreSourceState> {
 
     private final SourceSplitEnumerator.Context<TableStoreSourceSplit> enumeratorContext;
-    private final Map<Integer, List<TableStoreSourceSplit>> pendingSplits;
+    // Key each reader's pending splits by ID so a retried return queues each split only once.
+    private final Map<Integer, Map<Integer, TableStoreSourceSplit>> pendingSplits = new HashMap<>();
+    // Remove a reader's marker only after signalNoMoreSplits returns successfully.
+    private final Set<Integer> pendingNoMoreSplits = new HashSet<>();
     private final TableStoreConfig tableStoreConfig;
 
-    private final Object stateLock = new Object();
-    private volatile boolean shouldEnumerate;
+    private boolean shouldEnumerate;
+    // Defer completion until the first run so all readers can return splits during restore.
+    private boolean started;
 
-    /**
-     * @param enumeratorContext
-     * @param tableStoreConfig
-     */
     public TableStoreSourceSplitEnumerator(
             Context<TableStoreSourceSplit> enumeratorContext, TableStoreConfig tableStoreConfig) {
         this(enumeratorContext, tableStoreConfig, null);
@@ -57,11 +68,16 @@ public class TableStoreSourceSplitEnumerator
             TableStoreSourceState sourceState) {
         this.enumeratorContext = enumeratorContext;
         this.tableStoreConfig = tableStoreConfig;
-        this.pendingSplits = new HashMap<>();
-        this.shouldEnumerate = sourceState == null;
+        this.shouldEnumerate = sourceState == null || sourceState.isShouldEnumerate();
+        // Readers checkpoint their splits, but not receipt of NoMoreSplits. Rebuild the markers
+        // for the current parallelism even when the checkpoint has no outstanding signals.
+        for (int reader = 0; reader < enumeratorContext.currentParallelism(); reader++) {
+            pendingNoMoreSplits.add(reader);
+        }
         if (sourceState != null) {
-            this.shouldEnumerate = sourceState.isShouldEnumerate();
-            this.pendingSplits.putAll(sourceState.getPendingSplits());
+            for (List<TableStoreSourceSplit> splits : sourceState.getPendingSplits().values()) {
+                splits.forEach(this::addPendingSplit);
+            }
         }
     }
 
@@ -70,76 +86,92 @@ public class TableStoreSourceSplitEnumerator
 
     @Override
     public void run() throws Exception {
-        Set<Integer> readers = enumeratorContext.registeredReaders();
-        if (shouldEnumerate) {
-            Set<TableStoreSourceSplit> newSplits = getTableStoreDBSourceSplit();
-            synchronized (stateLock) {
-                addPendingSplit(newSplits);
+        // Zeta holds the context lock while taking a snapshot and forwarding its barrier.
+        synchronized (enumeratorContext) {
+            if (shouldEnumerate) {
+                String[] tables = tableStoreConfig.getTable().split(",");
+                for (int i = 0; i < tables.length; i++) {
+                    addPendingSplit(
+                            new TableStoreSourceSplit(
+                                    i, tables[i], tableStoreConfig.getPrimaryKeys().get(i)));
+                }
                 shouldEnumerate = false;
             }
-            assignSplit(readers);
+            started = true;
+            // A retry or restore can have pending splits even after discovery has completed.
+            assignSplits(enumeratorContext.registeredReaders());
         }
     }
 
-    private void assignSplit(Set<Integer> readers) {
+    private void assignSplits(Set<Integer> readers) {
+        // Merge early returns with discovery before handing off a reader's first batch.
+        if (shouldEnumerate) {
+            return;
+        }
         for (int reader : readers) {
-            List<TableStoreSourceSplit> assignmentForReader = pendingSplits.remove(reader);
-            if (assignmentForReader != null && !assignmentForReader.isEmpty()) {
-                log.info("Assign splits {} to reader {}", assignmentForReader, reader);
-                try {
-                    enumeratorContext.assignSplit(reader, assignmentForReader);
-                } catch (Exception e) {
-                    log.error(
-                            "Failed to assign splits {} to reader {}",
-                            assignmentForReader,
-                            reader,
-                            e);
-                    pendingSplits.put(reader, assignmentForReader);
+            Map<Integer, TableStoreSourceSplit> splits = pendingSplits.get(reader);
+            if (splits == null) {
+                continue;
+            }
+            // Some engines deliver a list one split at a time. Only retire successful calls.
+            Iterator<TableStoreSourceSplit> pending = splits.values().iterator();
+            while (pending.hasNext()) {
+                TableStoreSourceSplit split = pending.next();
+                log.info(
+                        "Assign split {} for table {} to reader {}",
+                        split.getSplitId(),
+                        split.getTableName(),
+                        reader);
+                enumeratorContext.assignSplit(reader, split);
+                pending.remove();
+            }
+            pendingSplits.remove(reader);
+        }
+        // Other readers can still return work for this reader before the first run after restore.
+        if (started) {
+            for (int reader : readers) {
+                if (pendingNoMoreSplits.contains(reader)) {
+                    enumeratorContext.signalNoMoreSplits(reader);
+                    pendingNoMoreSplits.remove(reader);
                 }
             }
         }
     }
 
-    private Set<TableStoreSourceSplit> getTableStoreDBSourceSplit() {
-
-        Set<TableStoreSourceSplit> allSplit = new HashSet<>();
-        String tables = tableStoreConfig.getTable();
-        String[] tableArr = tables.split(",");
-        for (int i = 0; i < tableArr.length; i++) {
-            allSplit.add(
-                    new TableStoreSourceSplit(
-                            i, tableArr[i], tableStoreConfig.getPrimaryKeys().get(i)));
-        }
-        return allSplit;
-    }
-
-    private void addPendingSplit(Collection<TableStoreSourceSplit> splits) {
-        int readerCount = enumeratorContext.currentParallelism();
-        for (TableStoreSourceSplit split : splits) {
-            int ownerReader = split.getSplitId() % readerCount;
-            pendingSplits.computeIfAbsent(ownerReader, k -> new ArrayList<>()).add(split);
-        }
+    private int addPendingSplit(TableStoreSourceSplit split) {
+        int reader = split.getSplitId() % enumeratorContext.currentParallelism();
+        pendingSplits
+                .computeIfAbsent(reader, k -> new LinkedHashMap<>())
+                .putIfAbsent(split.getSplitId(), split);
+        return reader;
     }
 
     @Override
-    public void close() throws IOException {
-        // TODO Auto-generated method stub
-        throw new UnsupportedOperationException("Unimplemented method 'close'");
-    }
+    public void close() throws IOException {}
 
     @Override
     public void addSplitsBack(List<TableStoreSourceSplit> splits, int subtaskId) {
-        log.debug("Add back splits {} to tablestore.", splits);
-        if (!splits.isEmpty()) {
-            addPendingSplit(splits);
-            assignSplit(Collections.singleton(subtaskId));
-            enumeratorContext.signalNoMoreSplits(subtaskId);
+        log.debug("Reader {} returned {} Tablestore splits", subtaskId, splits.size());
+        if (splits.isEmpty()) {
+            return;
+        }
+        synchronized (enumeratorContext) {
+            Set<Integer> owners = new LinkedHashSet<>();
+            for (TableStoreSourceSplit split : splits) {
+                owners.add(addPendingSplit(split));
+            }
+            pendingNoMoreSplits.addAll(owners);
+            // Restored splits can arrive before the reader registers.
+            owners.retainAll(enumeratorContext.registeredReaders());
+            assignSplits(owners);
         }
     }
 
     @Override
     public int currentUnassignedSplitSize() {
-        return pendingSplits.size();
+        synchronized (enumeratorContext) {
+            return pendingSplits.values().stream().mapToInt(Map::size).sum();
+        }
     }
 
     @Override
@@ -148,15 +180,19 @@ public class TableStoreSourceSplitEnumerator
     @Override
     public void registerReader(int subtaskId) {
         log.debug("Register reader {} to TablestoreSplitEnumerator.", subtaskId);
-        if (!pendingSplits.isEmpty()) {
-            assignSplit(Collections.singleton(subtaskId));
+        synchronized (enumeratorContext) {
+            assignSplits(Collections.singleton(subtaskId));
         }
     }
 
     @Override
     public TableStoreSourceState snapshotState(long checkpointId) throws Exception {
-        synchronized (stateLock) {
-            return new TableStoreSourceState(shouldEnumerate, pendingSplits);
+        synchronized (enumeratorContext) {
+            Map<Integer, List<TableStoreSourceSplit>> snapshot = new HashMap<>();
+            pendingSplits.forEach(
+                    (reader, splits) -> snapshot.put(reader, new ArrayList<>(splits.values())));
+            return new TableStoreSourceState(
+                    shouldEnumerate, snapshot, new HashSet<>(pendingNoMoreSplits));
         }
     }
 
