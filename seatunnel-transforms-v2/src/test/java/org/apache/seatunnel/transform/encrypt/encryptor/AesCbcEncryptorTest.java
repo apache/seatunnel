@@ -36,8 +36,7 @@ class AesCbcEncryptorTest {
     private static final String TEST_KEY =
             "base64:"
                     + Base64.getEncoder()
-                            .encodeToString(
-                                    "1234567890123456".getBytes(StandardCharsets.UTF_8));
+                            .encodeToString("1234567890123456".getBytes(StandardCharsets.UTF_8));
 
     @BeforeEach
     void setUp() {
@@ -58,8 +57,7 @@ class AesCbcEncryptorTest {
     void testDecryptWithInvalidBase64CipherText() {
         SeaTunnelRuntimeException ex =
                 assertThrows(
-                        SeaTunnelRuntimeException.class,
-                        () -> encryptor.decrypt("not-base64!!!"));
+                        SeaTunnelRuntimeException.class, () -> encryptor.decrypt("not-base64!!!"));
 
         assertTrue(ex.getMessage().contains("Invalid Base64 encoding in encrypted value"));
     }
