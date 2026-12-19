@@ -701,6 +701,49 @@ jobs:
         with:
           id: ${{ matrix.java }}-${{ matrix.os }}
 
+  duckdb-native-appender-test:
+    name: DuckDB native Appender
+    needs: [ changes, sanity-check ]
+    if: needs.changes.outputs.api == 'true' || contains(fromJSON(needs.changes.outputs.ut-modules), 'connector-jdbc')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: Run DuckDB tests with the native Appender driver
+        run: >-
+          ./mvnw -B -T 1 -pl :connector-jdbc -am
+          -Dtest=DuckDBSourceAndSinkTest -Dsurefire.failIfNoSpecifiedTests=false
+          -Dduckdb.version=2.0.1.0 -DskipUT=false -DskipIT=true
+          -Dlicense.skipAddThirdParty=true -Dskip.ui=true --no-snapshot-updates test
+      - name: Verify that the native transaction and precision tests ran
+        working-directory: seatunnel-connectors-v2/connector-jdbc/target/surefire-reports
+        run: |
+          python3 - <<'PY'
+          from xml.etree import ElementTree
+
+          suite = ElementTree.parse(
+              'TEST-org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.duckdb.DuckDBSourceAndSinkTest.xml'
+          )
+          for name, minimum in (
+              ('rollsBackFailedAppenderBatchWithoutDiscardingEarlierCommit', 2),
+              ('preservesNativeAppenderBinaryAndTemporalPrecision', 1),
+          ):
+              cases = [case for case in suite.findall('testcase') if case.get('name').startswith(name)]
+              if len(cases) < minimum or any(case.find('skipped') is not None for case in cases):
+                  raise SystemExit(f'{name}: expected at least {minimum} executed cases with no skips')
+              print(f'{name}: {len(cases)} executed cases')
+          PY
+      - name: Upload test reports
+        if: failure()
+        uses: ./.github/actions/upload-test-reports
+        with:
+          id: duckdb-native-appender
+
   installer-check:
     name: Installer check
     needs: [ changes, sanity-check ]
