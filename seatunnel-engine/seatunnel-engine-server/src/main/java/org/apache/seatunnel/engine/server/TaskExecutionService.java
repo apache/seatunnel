@@ -71,7 +71,6 @@ import com.hazelcast.logging.ILogger;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 import lombok.NonNull;
-import lombok.SneakyThrows;
 
 import java.io.IOException;
 import java.net.URL;
@@ -83,7 +82,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -93,7 +91,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingDeque;
-import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -1365,19 +1362,13 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         AtomicBoolean keep = new AtomicBoolean(true);
         public AtomicReference<TaskTracker> exclusiveTaskTracker = new AtomicReference<>();
         final TaskCallTimer timer;
-        private Thread myThread;
         public LinkedBlockingDeque<TaskTracker> taskQueue;
-        private Future<?> thisTaskFuture;
-        private BlockingQueue<Future<?>> futureBlockingQueue;
 
         public CooperativeTaskWorker(
-                LinkedBlockingDeque<TaskTracker> taskQueue,
-                RunBusWorkSupplier runBusWorkSupplier,
-                BlockingQueue<Future<?>> futureBlockingQueue) {
+                LinkedBlockingDeque<TaskTracker> taskQueue, RunBusWorkSupplier runBusWorkSupplier) {
             logger.info(String.format("Created new BusWork : %s", this.hashCode()));
             this.taskQueue = taskQueue;
             this.timer = new TaskCallTimer(50, keep, runBusWorkSupplier, this);
-            this.futureBlockingQueue = futureBlockingQueue;
         }
 
         /**
@@ -1395,20 +1386,27 @@ public class TaskExecutionService implements DynamicMetricsProvider {
          *   <li>If task is done, mark it complete; otherwise, re-queue for next iteration
          * </ol>
          */
-        @SneakyThrows
         @Override
         public void run() {
-            thisTaskFuture = futureBlockingQueue.take();
-            futureBlockingQueue = null;
-            myThread = currentThread();
+            Thread workerThread = currentThread();
             while (keep.get() && isRunning) {
-                TaskTracker taskTracker =
-                        null != exclusiveTaskTracker.get()
-                                ? exclusiveTaskTracker.get()
-                                : taskQueue.takeFirst();
+                TaskTracker taskTracker = exclusiveTaskTracker.get();
+                if (taskTracker == null) {
+                    try {
+                        taskTracker = taskQueue.takeFirst();
+                    } catch (InterruptedException e) {
+                        // Recheck whether the service or the timer has stopped this worker.
+                        continue;
+                    }
+                }
                 TaskGroupExecutionTracker taskGroupExecutionTracker =
                         taskTracker.taskGroupExecutionTracker;
+                Long taskId = taskTracker.task.getTaskID();
+                TaskInterrupt taskInterrupt = new TaskInterrupt(workerThread);
+                taskGroupExecutionTracker.runningTaskInterrupts.put(taskId, taskInterrupt);
                 if (taskGroupExecutionTracker.executionCompletedExceptionally()) {
+                    taskInterrupt.finish();
+                    taskGroupExecutionTracker.runningTaskInterrupts.remove(taskId);
                     taskGroupExecutionTracker.taskDone(taskTracker.task);
                     if (null != exclusiveTaskTracker.get()) {
                         // If it's exclusive need to end the work
@@ -1418,8 +1416,6 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                         continue;
                     }
                 }
-                taskGroupExecutionTracker.currRunningTaskFuture.put(
-                        taskTracker.task.getTaskID(), thisTaskFuture);
                 // start timer, if it's exclusive, don't need to start
                 if (null == exclusiveTaskTracker.get()) {
                     timer.timerStart(taskTracker);
@@ -1427,7 +1423,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 ProgressState call = null;
                 try {
                     // run task
-                    myThread.setContextClassLoader(
+                    workerThread.setContextClassLoader(
                             executionContexts
                                     .get(taskGroupExecutionTracker.taskGroup.getTaskGroupLocation())
                                     .getClassLoaders()
@@ -1458,8 +1454,8 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 } finally {
                     // stop timer
                     timer.timerStop();
-                    taskGroupExecutionTracker.currRunningTaskFuture.remove(
-                            taskTracker.task.getTaskID());
+                    taskInterrupt.finish();
+                    taskGroupExecutionTracker.runningTaskInterrupts.remove(taskId);
                 }
                 // task call finished
                 if (null != call) {
@@ -1477,6 +1473,33 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /** An interrupt handle for one invocation on a reusable cooperative worker thread. */
+    private static final class TaskInterrupt implements Runnable {
+        private Thread workerThread;
+        private boolean interrupted;
+
+        private TaskInterrupt(Thread workerThread) {
+            this.workerThread = workerThread;
+        }
+
+        @Override
+        public synchronized void run() {
+            if (workerThread != null && !interrupted) {
+                workerThread.interrupt();
+                interrupted = true;
+            }
+        }
+
+        synchronized void finish() {
+            // Retire the handle under the same lock so a concurrent scan cannot deliver an
+            // interrupt after this worker moves on to another task group.
+            workerThread = null;
+            if (interrupted) {
+                Thread.interrupted();
             }
         }
     }
@@ -1505,11 +1528,9 @@ public class TaskExecutionService implements DynamicMetricsProvider {
          */
         public boolean runNewBusWork(boolean checkTaskQueue) {
             if (!checkTaskQueue || !taskQueue.isEmpty()) {
-                BlockingQueue<Future<?>> futureBlockingQueue = new LinkedBlockingQueue<>();
                 CooperativeTaskWorker cooperativeTaskWorker =
-                        new CooperativeTaskWorker(taskQueue, this, futureBlockingQueue);
-                Future<?> submit = executorService.submit(cooperativeTaskWorker);
-                futureBlockingQueue.add(submit);
+                        new CooperativeTaskWorker(taskQueue, this);
+                executorService.submit(cooperativeTaskWorker);
                 return true;
             }
             return false;
@@ -1531,7 +1552,11 @@ public class TaskExecutionService implements DynamicMetricsProvider {
 
         private final AtomicBoolean isCancel = new AtomicBoolean(false);
 
-        private final Map<Long, Future<?>> currRunningTaskFuture = new ConcurrentHashMap<>();
+        /**
+         * Interrupt handles for cooperative invocations. Publish before checking for cancellation
+         * so a concurrent cancellation can find the handle, and retire it when the invocation ends.
+         */
+        private final Map<Long, Runnable> runningTaskInterrupts = new ConcurrentHashMap<>();
 
         /** The concrete deployment whose tasks and resources are tracked by this instance. */
         private final TaskGroupContext context;
@@ -1602,7 +1627,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             }
             try {
                 blockingFutures.forEach(f -> f.cancel(true));
-                currRunningTaskFuture.values().forEach(f -> f.cancel(true));
+                runningTaskInterrupts.values().forEach(Runnable::run);
             } catch (CancellationException ignore) {
                 // ignore
             }
