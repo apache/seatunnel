@@ -19,12 +19,14 @@ package org.apache.seatunnel.engine.e2e;
 
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
+import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobExecutionEnvironment;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointHistoryEntry;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointInfo;
@@ -120,6 +122,8 @@ public class ClusterCheckpointDefaultsIT {
 
     /** Cluster-level checkpoint timeout, chosen long enough that no checkpoint can time out. */
     private static final long CLUSTER_CHECKPOINT_TIMEOUT_MILLIS = 60000L;
+
+    private static final long CLUSTER_SCHEMA_CHANGE_TIMEOUT_MILLIS = 90000L;
 
     /** Upper bound to wait for the expected cluster membership. */
     private static final long CLUSTER_FORMATION_TIMEOUT_SECONDS = 60L;
@@ -256,6 +260,7 @@ public class ClusterCheckpointDefaultsIT {
             // shut down, this phase would measure an unrelated transition.
             long streamingJobId = streamingJob.getJobId();
             awaitJobMasterOwnedBy(masterNode1, streamingJobId);
+            assertCheckpointTimeouts(jobMaster(masterNode1, streamingJobId));
             awaitJobOwnsSlots(workerNode, streamingJobId);
             long failoverBoundaryId = latestCompletedCheckpointId(masterNode2, streamingJobId);
             log.info(
@@ -272,6 +277,7 @@ public class ClusterCheckpointDefaultsIT {
             // would not be evidence of the new attempt's cadence.
             awaitJobMasterOwnedBy(masterNode2, streamingJobId);
             awaitJobStatus(streamingJob, JobStatus.RUNNING);
+            assertCheckpointTimeouts(jobMaster(masterNode2, streamingJobId));
             long failoverTriggerBoundary = System.currentTimeMillis();
             List<Long> afterFailover =
                     awaitCheckpointsTriggeredAfter(
@@ -423,13 +429,22 @@ public class ClusterCheckpointDefaultsIT {
         SeaTunnelConfig config = ConfigProvider.locateAndGetSeaTunnelConfig();
         config.getHazelcastConfig().setClusterName(clusterName);
         config.getEngineConfig().getHttpConfig().setEnabled(false);
-        config.getEngineConfig()
-                .getCheckpointConfig()
-                .setCheckpointInterval(CLUSTER_CHECKPOINT_INTERVAL_MILLIS);
-        config.getEngineConfig()
-                .getCheckpointConfig()
-                .setCheckpointTimeout(CLUSTER_CHECKPOINT_TIMEOUT_MILLIS);
+        CheckpointConfig checkpoint = config.getEngineConfig().getCheckpointConfig();
+        checkpoint.setCheckpointInterval(CLUSTER_CHECKPOINT_INTERVAL_MILLIS);
+        checkpoint.setCheckpointTimeout(CLUSTER_CHECKPOINT_TIMEOUT_MILLIS);
+        checkpoint.setSchemaChangeCheckpointTimeout(CLUSTER_SCHEMA_CHANGE_TIMEOUT_MILLIS);
         return config;
+    }
+
+    private static void assertCheckpointTimeouts(JobMaster master) {
+        CheckpointConfig checkpoint =
+                (CheckpointConfig)
+                        ReflectionUtils.getField(master, "jobCheckpointConfig").orElseThrow();
+        Assertions.assertEquals(
+                CLUSTER_CHECKPOINT_TIMEOUT_MILLIS, checkpoint.getCheckpointTimeout());
+        Assertions.assertEquals(
+                CLUSTER_SCHEMA_CHANGE_TIMEOUT_MILLIS,
+                checkpoint.getSchemaChangeCheckpointTimeout());
     }
 
     private static ClientJobProxy submit(

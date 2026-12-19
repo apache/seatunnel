@@ -22,6 +22,7 @@ import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
+import org.apache.seatunnel.engine.common.config.YamlSeaTunnelConfigBuilder;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
@@ -55,10 +56,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.map.IMap;
 
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -351,6 +356,45 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
         Assertions.assertTrue(
                 jobCheckpointConfig.isRetainAfterJobCancelled(),
                 "job-level env option should override retain-after-job-cancelled");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"90000, , 90000", "12000, , 12000", ", , 30000", "90000, 15000, 90000"})
+    void testJobInheritsSchemaChangeTimeout(
+            Long schemaChangeTimeout, Long jobTimeout, long expectedSchemaChangeTimeout)
+            throws Exception {
+        String yaml = "seatunnel:\n  engine:\n    checkpoint:\n      timeout: 45000\n";
+        if (schemaChangeTimeout != null) {
+            yaml += "      schema-change-timeout: " + schemaChangeTimeout + "\n";
+        }
+        CheckpointConfig defaults =
+                new YamlSeaTunnelConfigBuilder(
+                                new ByteArrayInputStream(yaml.getBytes(StandardCharsets.UTF_8)))
+                        .build()
+                        .getEngineConfig()
+                        .getCheckpointConfig();
+        Map<String, Object> envOptions = new HashMap<>();
+        if (jobTimeout != null) {
+            envOptions.put(EnvCommonOptions.CHECKPOINT_TIMEOUT.key(), jobTimeout);
+        }
+        JobMaster jobMaster =
+                newJobMaster(
+                        instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId(),
+                        "stream_fakesource_to_file.conf",
+                        "test_schema_change_timeout",
+                        false,
+                        envOptions);
+        jobMaster.getEngineConfig().setCheckpointConfig(defaults);
+        jobMaster.init(System.currentTimeMillis(), false);
+
+        CheckpointConfig actual =
+                (CheckpointConfig)
+                        ReflectionUtils.getField(jobMaster, "jobCheckpointConfig").orElseThrow();
+        Assertions.assertTrue(actual.isCheckpointEnable());
+        Assertions.assertEquals(
+                jobTimeout == null ? 45000L : jobTimeout, actual.getCheckpointTimeout());
+        Assertions.assertEquals(
+                expectedSchemaChangeTimeout, actual.getSchemaChangeCheckpointTimeout());
     }
 
     @Test
