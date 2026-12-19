@@ -25,19 +25,30 @@ import org.apache.seatunnel.api.configuration.util.OptionRule;
 import org.apache.seatunnel.api.configuration.util.OptionValidationException;
 import org.apache.seatunnel.api.configuration.util.RequiredOption;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.factory.TableSourceFactoryContext;
 import org.apache.seatunnel.common.constants.JobMode;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.config.IcebergCommonOptions;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.config.IcebergSinkOptions;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.config.IcebergSourceOptions;
+import org.apache.seatunnel.connectors.seatunnel.iceberg.exception.IcebergConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.sink.IcebergSink;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.sink.IcebergSinkFactory;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.source.IcebergSourceFactory;
+
+import org.apache.iceberg.PartitionSpec;
+import org.apache.iceberg.Schema;
+import org.apache.iceberg.catalog.Namespace;
+import org.apache.iceberg.catalog.TableIdentifier;
+import org.apache.iceberg.inmemory.InMemoryCatalog;
+import org.apache.iceberg.types.Types;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.MockedConstruction;
+import org.mockito.Mockito;
 
 import java.util.Arrays;
 import java.util.Collections;
@@ -209,6 +220,53 @@ class IcebergFactoryTest {
         Map<String, Object> config = sourceConfigWithTable();
         config.put("increment.scan-interval", 2000L);
         Assertions.assertDoesNotThrow(() -> validateSource(config));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"_row_id", "_last_updated_sequence_number"})
+    void sourceRejectsRowLineageQueryWithExplicitSchema(String lineageColumn) {
+        IcebergConnectorException exception =
+                Assertions.assertThrows(
+                        IcebergConnectorException.class,
+                        () -> explicitSchemaTables("id", "3", "id, " + lineageColumn));
+        Assertions.assertTrue(exception.getMessage().contains("an inferred schema"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"_row_id", "_last_updated_sequence_number"})
+    void sourceAcceptsPhysicalColumnWithLineageName(String column) throws Exception {
+        List<CatalogTable> tables = explicitSchemaTables(column, "2", column);
+        Assertions.assertArrayEquals(
+                new String[] {column}, tables.get(0).getTableSchema().getFieldNames());
+    }
+
+    private List<CatalogTable> explicitSchemaTables(
+            String column, String version, String projection) throws Exception {
+        // Use a real Iceberg table without requiring Hadoop native tools on Windows.
+        try (InMemoryCatalog catalog = new InMemoryCatalog();
+                MockedConstruction<IcebergCatalogLoader> ignored =
+                        Mockito.mockConstruction(
+                                IcebergCatalogLoader.class,
+                                (loader, context) ->
+                                        Mockito.when(loader.loadCatalog()).thenReturn(catalog))) {
+            catalog.initialize("seatunnel", Collections.emptyMap());
+            catalog.createNamespace(Namespace.of("database1"));
+            catalog.createTable(
+                    TableIdentifier.of("database1", "source_table"),
+                    new Schema(Types.NestedField.required(1, column, Types.LongType.get())),
+                    PartitionSpec.unpartitioned(),
+                    Map.of("format-version", version));
+            Map<String, Object> config = sourceConfigWithTable();
+            config.put("schema", Map.of("fields", Map.of(column, "BIGINT")));
+            config.put("query", "SELECT " + projection + " FROM source_table");
+            TableSourceFactoryContext context =
+                    new TableSourceFactoryContext(
+                            ReadonlyConfig.fromMap(config), getClass().getClassLoader());
+            return new IcebergSourceFactory()
+                    .createSource(context)
+                    .createSource()
+                    .getProducedCatalogTables();
+        }
     }
 
     // rejected configs
