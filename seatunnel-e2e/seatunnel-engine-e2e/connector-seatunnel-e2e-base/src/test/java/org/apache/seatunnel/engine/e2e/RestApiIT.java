@@ -81,6 +81,7 @@ import static org.apache.seatunnel.engine.server.rest.RestConstant.CONTEXT_PATH;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
@@ -866,7 +867,14 @@ public class RestApiIT {
                                                         "jobDag.envOptions.'job.mode'",
                                                         equalTo("BATCH"))
                                                 .body("jobName", equalTo("fake_to_console"))
-                                                .body("jobStatus", equalTo("FINISHED"));
+                                                .body("jobStatus", equalTo("FINISHED"))
+                                                .body(RestConstant.CREATE_TIME, notNullValue())
+                                                .body(
+                                                        RestConstant.CREATE_TIME_MILLIS,
+                                                        greaterThan(0L))
+                                                .body(
+                                                        RestConstant.FINISH_TIME_MILLIS,
+                                                        greaterThan(0L));
 
                                         given().get(
                                                         HOST
@@ -933,7 +941,14 @@ public class RestApiIT {
                                                         "jobDag.envOptions.'job.mode'",
                                                         equalTo("BATCH"))
                                                 .body("jobName", equalTo("fake_to_console"))
-                                                .body("jobStatus", equalTo("FINISHED"));
+                                                .body("jobStatus", equalTo("FINISHED"))
+                                                .body(RestConstant.CREATE_TIME, notNullValue())
+                                                .body(
+                                                        RestConstant.CREATE_TIME_MILLIS,
+                                                        greaterThan(0L))
+                                                .body(
+                                                        RestConstant.FINISH_TIME_MILLIS,
+                                                        greaterThan(0L));
                                     });
                         });
     }
