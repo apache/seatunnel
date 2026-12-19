@@ -113,6 +113,7 @@ public class CheckpointExpiryPipelineScopeIT {
     public void testCheckpointExpiryRestartsOnlyItsOwnPipeline() throws Exception {
         String clusterName = "CheckpointExpiryPipelineScopeIT_" + System.currentTimeMillis();
         ClientJobProxy job = null;
+        String oldSkipSleep = System.getProperty(InMemorySinkWriter.SKIP_CHECKPOINT_SLEEP);
         try {
             SeaTunnelConfig seaTunnelConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
             seaTunnelConfig.getHazelcastConfig().setClusterName(clusterName);
@@ -408,8 +409,8 @@ public class CheckpointExpiryPipelineScopeIT {
 
             // ---- Phase 6: the job still cancels cleanly.
             // A cancel that meets an expiry of the expiring pipeline can end the job FAILED. So let
-            // its sink stop sleeping first. Once a restored run has completed a checkpoint, its
-            // checkpoints no longer expire, and the cancel cannot race with a timeout.
+            // its sink stop sleeping first, which removes the cause of the expiries in this test,
+            // and wait until a restored run has completed a checkpoint.
             System.setProperty(InMemorySinkWriter.SKIP_CHECKPOINT_SLEEP, "true");
             SubPlan expiringPipeline = pipeline(coordinatorService, jobId, expiringId);
             Awaitility.await()
@@ -434,7 +435,11 @@ public class CheckpointExpiryPipelineScopeIT {
             job.cancelJob();
             awaitStatus(coordinatorService, jobId, JobStatus.CANCELED);
         } finally {
-            System.clearProperty(InMemorySinkWriter.SKIP_CHECKPOINT_SLEEP);
+            if (oldSkipSleep == null) {
+                System.clearProperty(InMemorySinkWriter.SKIP_CHECKPOINT_SLEEP);
+            } else {
+                System.setProperty(InMemorySinkWriter.SKIP_CHECKPOINT_SLEEP, oldSkipSleep);
+            }
             if (job != null) {
                 try {
                     job.cancelJob();
