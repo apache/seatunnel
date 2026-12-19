@@ -43,10 +43,12 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -355,27 +357,152 @@ public abstract class AbstractResourceManager implements ResourceManager {
     public CompletableFuture<Void> releaseResources(long jobId, List<SlotProfile> profiles) {
         CompletableFuture<Void> completableFuture = new CompletableFuture<>();
         List<CompletableFuture<Void>> futures = new ArrayList<>();
+        // Track the live workers whose slot releases completed successfully. Their
+        // post-release profile sync must still run when a different worker's release
+        // fails, so the master keeps an accurate free-slot view of the healthy
+        // workers while the original release error stays the propagated failure.
+        Set<Address> releasedWorkers = ConcurrentHashMap.newKeySet();
         for (SlotProfile profile : profiles) {
-            futures.add(releaseResource(jobId, profile));
+            futures.add(
+                    releaseResource(jobId, profile, false)
+                            .whenComplete(
+                                    (unused, error) -> {
+                                        if (error == null
+                                                && nodeEngine
+                                                                .getClusterService()
+                                                                .getMember(profile.getWorker())
+                                                        != null) {
+                                            releasedWorkers.add(profile.getWorker());
+                                        }
+                                    }));
         }
         CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]))
                 .whenComplete(
                         (r, e) -> {
-                            if (e != null) {
-                                completableFuture.completeExceptionally(e);
-                            } else {
-                                completableFuture.complete(null);
-                            }
+                            refreshWorkerProfiles(releasedWorkers)
+                                    .whenComplete(
+                                            (unused, refreshError) -> {
+                                                if (e != null) {
+                                                    completableFuture.completeExceptionally(e);
+                                                } else if (refreshError != null) {
+                                                    completableFuture.completeExceptionally(
+                                                            refreshError);
+                                                } else {
+                                                    completableFuture.complete(null);
+                                                }
+                                            });
                         });
         return completableFuture;
     }
 
+    /**
+     * Refreshes the master-side worker profile cache for the given workers.
+     *
+     * <p>This is invoked from the resource-release critical path AFTER the slot release future has
+     * already completed on the worker side. We deduplicate by worker so a batch release that
+     * targets several slots on the same worker only triggers one profile sync, and we apply the
+     * refreshed profile to {@code registerWorker} via {@link #heartbeat(WorkerProfile)}.
+     *
+     * <p>Note: refresh failures are intentionally propagated to the caller. The slot itself has
+     * already been released, so the master cache will be temporarily stale; surfacing the failure
+     * lets the outer release future fail loudly rather than silently diverging from the worker
+     * state until the next heartbeat corrects it.
+     *
+     * <p>The returned future is composed with the profile application: application is chained on
+     * each worker's own refresh future, and the aggregate of those application futures settles the
+     * returned future. A synchronous dispatch failure, a failed refresh or an exception thrown
+     * while applying a refreshed profile (for example {@link #heartbeat(WorkerProfile)} joining a
+     * reset of a worker that was just removed from the cluster) completes the returned future
+     * exceptionally instead of leaving it pending forever, while the workers whose refresh and
+     * application succeed still have their fresh profiles applied - one worker's failure must not
+     * discard another worker's already-returned snapshot.
+     */
+    private CompletableFuture<Void> refreshWorkerProfiles(Collection<Address> workers) {
+        CompletableFuture<Void> result = new CompletableFuture<>();
+        if (workers.isEmpty()) {
+            result.complete(null);
+            return result;
+        }
+
+        // Profile application is composed on each worker's own refresh future instead of one
+        // shared stage, so a failed refresh - or an exception thrown while applying one
+        // worker's profile - cannot suppress the application of the other workers' fresh
+        // profiles. The aggregate below still fails when any worker failed, so the release
+        // caller keeps the loud-failure contract.
+        List<CompletableFuture<Void>> applications = new ArrayList<>(workers.size());
+        for (Address worker : workers) {
+            CompletableFuture<WorkerProfile> refresh;
+            try {
+                refresh = this.sendToMember(new SyncWorkerProfileOperation(), worker);
+            } catch (Throwable startError) {
+                // A synchronous dispatch failure becomes this worker's failed future so the
+                // loop still starts the other workers' refreshes.
+                refresh = new CompletableFuture<>();
+                refresh.completeExceptionally(startError);
+            }
+            applications.add(
+                    refresh.thenAccept(
+                            workerProfile -> {
+                                if (workerProfile != null) {
+                                    heartbeat(workerProfile);
+                                }
+                            }));
+        }
+        CompletableFuture.allOf(applications.toArray(new CompletableFuture[0]))
+                .whenComplete(
+                        (unused, error) -> {
+                            if (error != null) {
+                                result.completeExceptionally(error);
+                            } else {
+                                result.complete(null);
+                            }
+                        });
+        return result;
+    }
+
     @Override
     public CompletableFuture<Void> releaseResource(long jobId, SlotProfile profile) {
+        return releaseResource(jobId, profile, true);
+    }
+
+    /**
+     * Releases a single slot on its owning worker.
+     *
+     * <p>The {@code refreshWorkerProfile} flag controls whether the master-side worker profile
+     * cache is refreshed by this call. The single-slot entry point passes {@code true} so the
+     * profile sync runs immediately after the slot release completes; the batch path {@link
+     * #releaseResources(long, List)} passes {@code false} and refreshes each involved worker once
+     * after all releases finish, instead of syncing per slot. When refreshing, a profile-sync
+     * failure is propagated to the returned future even though the slot itself has already been
+     * released (see {@link #refreshWorkerProfiles(Collection)}).
+     */
+    private CompletableFuture<Void> releaseResource(
+            long jobId, SlotProfile profile, boolean refreshWorkerProfile) {
         if (nodeEngine.getClusterService().getMember(profile.getWorker()) != null) {
-            CompletableFuture<WorkerProfile> future =
+            CompletableFuture<Object> releaseFuture =
                     sendToMember(new ReleaseSlotOperation(jobId, profile), profile.getWorker());
-            return future.thenAccept(this::heartbeat);
+            CompletableFuture<Void> result = new CompletableFuture<>();
+            releaseFuture.whenComplete(
+                    (unused, error) -> {
+                        if (error != null) {
+                            result.completeExceptionally(error);
+                            return;
+                        }
+                        if (!refreshWorkerProfile) {
+                            result.complete(null);
+                            return;
+                        }
+                        refreshWorkerProfiles(Collections.singleton(profile.getWorker()))
+                                .whenComplete(
+                                        (refreshUnused, refreshError) -> {
+                                            if (refreshError != null) {
+                                                result.completeExceptionally(refreshError);
+                                            } else {
+                                                result.complete(null);
+                                            }
+                                        });
+                    });
+            return result;
         } else {
             return CompletableFuture.completedFuture(null);
         }

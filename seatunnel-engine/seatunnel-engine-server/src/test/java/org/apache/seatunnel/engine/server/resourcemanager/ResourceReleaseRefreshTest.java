@@ -1,0 +1,342 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.seatunnel.engine.server.resourcemanager;
+
+import org.apache.seatunnel.engine.common.config.EngineConfig;
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ReleaseSlotOperation;
+import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ResetResourceOperation;
+import org.apache.seatunnel.engine.server.resourcemanager.opeartion.SyncWorkerProfileOperation;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
+
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
+import org.mockito.Mockito;
+
+import com.hazelcast.cluster.Address;
+import com.hazelcast.cluster.impl.MemberImpl;
+import com.hazelcast.spi.impl.NodeEngine;
+import com.hazelcast.spi.impl.operationservice.Operation;
+
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+
+public class ResourceReleaseRefreshTest {
+
+    private static final long JOB_ID = 100L;
+
+    @Test
+    public void testWorkerReturnsPostReleaseProfileForLegacyMasters() throws Exception {
+        Address worker = new Address("localhost", 5801);
+        SlotProfile slot = new SlotProfile(worker, 1, new ResourceProfile(), "sequence");
+        WorkerProfile released = workerProfile(worker, new SlotProfile[0]);
+        SeaTunnelServer server = Mockito.mock(SeaTunnelServer.class, Mockito.RETURNS_DEEP_STUBS);
+        Mockito.when(server.getSlotService().getWorkerProfile()).thenReturn(released);
+        ReleaseSlotOperation operation = new ReleaseSlotOperation(JOB_ID, slot);
+        operation.setService(server);
+
+        operation.runInternal();
+
+        InOrder order = Mockito.inOrder(server.getSlotService());
+        order.verify(server.getSlotService()).releaseSlot(JOB_ID, slot);
+        order.verify(server.getSlotService()).getWorkerProfile();
+        Assertions.assertSame(released, operation.getResponse());
+    }
+
+    @Test
+    public void testReleaseResourcesRefreshesWorkerProfileAfterBatchRelease() throws Exception {
+        Address worker = new Address("localhost", 5801);
+        SlotProfile firstSlot = new SlotProfile(worker, 1, new ResourceProfile(), "sequence");
+        SlotProfile secondSlot = new SlotProfile(worker, 2, new ResourceProfile(), "sequence");
+        TestResourceManager resourceManager =
+                new TestResourceManager(
+                        nodeEngineWithMember(worker),
+                        workerProfile(worker, new SlotProfile[] {firstSlot, secondSlot}),
+                        workerProfile(worker, new SlotProfile[] {}));
+
+        Assertions.assertTrue(resourceManager.slotActiveCheck(firstSlot));
+        Assertions.assertTrue(resourceManager.slotActiveCheck(secondSlot));
+
+        resourceManager.releaseResources(JOB_ID, Arrays.asList(firstSlot, secondSlot)).join();
+
+        Assertions.assertFalse(resourceManager.slotActiveCheck(firstSlot));
+        Assertions.assertFalse(resourceManager.slotActiveCheck(secondSlot));
+        Assertions.assertEquals(2, resourceManager.releaseCalls);
+        Assertions.assertEquals(1, resourceManager.refreshCalls);
+        // The stale release response must never be applied by the master: the sentinel
+        // returned by the release mock never lands in registerWorker, and the registry
+        // ends up holding exactly the profile returned by the post-batch sync.
+        Assertions.assertFalse(
+                resourceManager.registerWorker.containsKey(
+                        resourceManager.staleReleaseResponse.getAddress()));
+        Assertions.assertSame(
+                resourceManager.refreshedWorkerProfile, resourceManager.registerWorker.get(worker));
+    }
+
+    @Test
+    public void testReleaseResourceRefreshesWorkerProfileAfterSingleRelease() throws Exception {
+        Address worker = new Address("localhost", 5801);
+        SlotProfile slot = new SlotProfile(worker, 1, new ResourceProfile(), "sequence");
+        TestResourceManager resourceManager =
+                new TestResourceManager(
+                        nodeEngineWithMember(worker),
+                        workerProfile(worker, new SlotProfile[] {slot}),
+                        workerProfile(worker, new SlotProfile[] {}));
+
+        Assertions.assertTrue(resourceManager.slotActiveCheck(slot));
+
+        resourceManager.releaseResource(JOB_ID, slot).join();
+
+        Assertions.assertFalse(resourceManager.slotActiveCheck(slot));
+        Assertions.assertEquals(1, resourceManager.releaseCalls);
+        Assertions.assertEquals(1, resourceManager.refreshCalls);
+        // The single-slot path shares the consumption discipline of the batch path: the
+        // stale release response never lands in registerWorker, and the registry ends up
+        // holding exactly the profile returned by the post-release sync.
+        Assertions.assertFalse(
+                resourceManager.registerWorker.containsKey(
+                        resourceManager.staleReleaseResponse.getAddress()));
+        Assertions.assertSame(
+                resourceManager.refreshedWorkerProfile, resourceManager.registerWorker.get(worker));
+    }
+
+    @Test
+    public void testProfileApplicationFailureFailsTheReleaseFuture() throws Exception {
+        Address worker = new Address("localhost", 5801);
+        SlotProfile slot = new SlotProfile(worker, 1, new ResourceProfile(), "sequence");
+        // The worker is absent from registerWorker (the membership-removal window) and the
+        // reset the profile application joins fails: applying the refreshed snapshot now
+        // throws synchronously, which used to leave the release future JobMaster joins
+        // incomplete forever instead of failing loudly.
+        TestResourceManager resourceManager =
+                new TestResourceManager(
+                        nodeEngineWithMember(worker),
+                        workerProfile(worker, new SlotProfile[] {slot}),
+                        workerProfile(worker, new SlotProfile[] {}),
+                        false,
+                        true);
+
+        CompletableFuture<Void> release =
+                resourceManager.releaseResources(JOB_ID, Collections.singletonList(slot));
+
+        ExecutionException failure =
+                Assertions.assertThrows(
+                        ExecutionException.class, () -> release.get(10, TimeUnit.SECONDS));
+        Assertions.assertTrue(
+                failure.getCause().getMessage().contains(TestResourceManager.RESET_FAILURE_MESSAGE),
+                "the profile-application failure must be propagated with its original cause");
+        Assertions.assertEquals(1, resourceManager.releaseCalls);
+        Assertions.assertEquals(1, resourceManager.refreshCalls);
+    }
+
+    @Test
+    public void testFailedWorkerReleaseStillRefreshesSuccessfulWorkers() throws Exception {
+        Address healthyWorker = new Address("localhost", 5801);
+        Address failedWorker = new Address("localhost", 5803);
+        SlotProfile healthySlot =
+                new SlotProfile(healthyWorker, 1, new ResourceProfile(), "sequence");
+        SlotProfile failedSlot =
+                new SlotProfile(failedWorker, 2, new ResourceProfile(), "sequence");
+        TestResourceManager resourceManager =
+                new TestResourceManager(
+                        nodeEngineWithMember(healthyWorker, failedWorker),
+                        workerProfile(healthyWorker, new SlotProfile[] {healthySlot}),
+                        workerProfile(healthyWorker, new SlotProfile[] {}));
+        resourceManager.failReleaseFor(failedWorker);
+
+        CompletableFuture<Void> release =
+                resourceManager.releaseResources(JOB_ID, Arrays.asList(healthySlot, failedSlot));
+
+        // The release error stays the propagated failure...
+        ExecutionException failure =
+                Assertions.assertThrows(
+                        ExecutionException.class, () -> release.get(10, TimeUnit.SECONDS));
+        Assertions.assertTrue(
+                failure.getCause().getMessage().contains("simulated release failure"),
+                "the original release error must remain the propagated failure");
+        // ...while the worker whose release succeeded is still synchronized exactly once.
+        Assertions.assertEquals(2, resourceManager.releaseCalls);
+        Assertions.assertEquals(
+                Collections.singletonList(healthyWorker), resourceManager.refreshAddresses);
+        Assertions.assertSame(
+                resourceManager.refreshedWorkerProfile,
+                resourceManager.registerWorker.get(healthyWorker));
+    }
+
+    @Test
+    public void testFailedProfileRefreshStillAppliesHealthyWorkerProfile() throws Exception {
+        Address healthyWorker = new Address("localhost", 5801);
+        Address refreshFailedWorker = new Address("localhost", 5803);
+        SlotProfile healthySlot =
+                new SlotProfile(healthyWorker, 1, new ResourceProfile(), "sequence");
+        SlotProfile refreshFailedSlot =
+                new SlotProfile(refreshFailedWorker, 2, new ResourceProfile(), "sequence");
+        TestResourceManager resourceManager =
+                new TestResourceManager(
+                        nodeEngineWithMember(healthyWorker, refreshFailedWorker),
+                        workerProfile(healthyWorker, new SlotProfile[] {healthySlot}),
+                        workerProfile(healthyWorker, new SlotProfile[] {}));
+        resourceManager.failRefreshFor(refreshFailedWorker);
+
+        // Both releases succeed; only the later profile refresh of one worker fails.
+        CompletableFuture<Void> release =
+                resourceManager.releaseResources(
+                        JOB_ID, Arrays.asList(healthySlot, refreshFailedSlot));
+
+        // The aggregate still fails loudly with the refresh failure...
+        ExecutionException failure =
+                Assertions.assertThrows(
+                        ExecutionException.class, () -> release.get(10, TimeUnit.SECONDS));
+        Assertions.assertTrue(
+                failure.getCause().getMessage().contains("simulated profile refresh failure"),
+                "the refresh failure must be propagated to the release caller");
+        // ...each worker is synchronized exactly once...
+        Assertions.assertEquals(2, resourceManager.releaseCalls);
+        Assertions.assertEquals(
+                Arrays.asList(healthyWorker, refreshFailedWorker).size(),
+                resourceManager.refreshAddresses.size());
+        Assertions.assertEquals(
+                1, Collections.frequency(resourceManager.refreshAddresses, healthyWorker));
+        Assertions.assertEquals(
+                1, Collections.frequency(resourceManager.refreshAddresses, refreshFailedWorker));
+        // ...and the healthy worker's fresh profile is applied despite the sibling failure.
+        Assertions.assertSame(
+                resourceManager.refreshedWorkerProfile,
+                resourceManager.registerWorker.get(healthyWorker));
+        Assertions.assertFalse(resourceManager.slotActiveCheck(healthySlot));
+    }
+
+    private static NodeEngine nodeEngineWithMember(Address... workers) {
+        NodeEngine nodeEngine = Mockito.mock(NodeEngine.class, Mockito.RETURNS_DEEP_STUBS);
+        for (Address worker : workers) {
+            Mockito.when(nodeEngine.getClusterService().getMember(worker))
+                    .thenReturn(Mockito.mock(MemberImpl.class));
+        }
+        return nodeEngine;
+    }
+
+    private static WorkerProfile workerProfile(Address worker, SlotProfile[] assignedSlots) {
+        return new WorkerProfile(
+                worker,
+                new ResourceProfile(),
+                new ResourceProfile(),
+                false,
+                assignedSlots,
+                new SlotProfile[] {},
+                Collections.emptyMap());
+    }
+
+    private static class TestResourceManager extends AbstractResourceManager {
+        private static final String RESET_FAILURE_MESSAGE = "simulated reset failure";
+
+        private final WorkerProfile refreshedWorkerProfile;
+        private final WorkerProfile staleReleaseResponse;
+        private final Set<Address> releaseFailures = ConcurrentHashMap.newKeySet();
+        private final Set<Address> refreshFailures = ConcurrentHashMap.newKeySet();
+        private final List<Address> refreshAddresses = new CopyOnWriteArrayList<>();
+        private final boolean resetOperationFails;
+        private int releaseCalls;
+        private int refreshCalls;
+
+        private TestResourceManager(
+                NodeEngine nodeEngine,
+                WorkerProfile initialWorkerProfile,
+                WorkerProfile refreshedWorkerProfile)
+                throws Exception {
+            this(nodeEngine, initialWorkerProfile, refreshedWorkerProfile, true, false);
+        }
+
+        private TestResourceManager(
+                NodeEngine nodeEngine,
+                WorkerProfile initialWorkerProfile,
+                WorkerProfile refreshedWorkerProfile,
+                boolean registerInitialWorker,
+                boolean resetOperationFails)
+                throws Exception {
+            super(nodeEngine, new EngineConfig());
+            this.refreshedWorkerProfile = refreshedWorkerProfile;
+            this.resetOperationFails = resetOperationFails;
+            // The release mock answers with this stale snapshot under a foreign address,
+            // so a master that (wrongly) applies the release response leaves a detectable
+            // extra entry in registerWorker instead of being silently overwritten by the
+            // later profile sync.
+            this.staleReleaseResponse =
+                    workerProfile(
+                            new Address(
+                                    initialWorkerProfile.getAddress().getHost(),
+                                    initialWorkerProfile.getAddress().getPort() + 1),
+                            initialWorkerProfile.getAssignedSlots());
+            if (registerInitialWorker) {
+                registerWorker.put(initialWorkerProfile.getAddress(), initialWorkerProfile);
+            }
+        }
+
+        private void failReleaseFor(Address worker) {
+            releaseFailures.add(worker);
+        }
+
+        private void failRefreshFor(Address worker) {
+            refreshFailures.add(worker);
+        }
+
+        @SuppressWarnings("unchecked")
+        @Override
+        protected <E> CompletableFuture<E> sendToMember(Operation operation, Address address) {
+            if (operation instanceof ReleaseSlotOperation) {
+                releaseCalls++;
+                if (releaseFailures.contains(address)) {
+                    CompletableFuture<Object> failed = new CompletableFuture<>();
+                    failed.completeExceptionally(
+                            new IllegalStateException("simulated release failure for " + address));
+                    return (CompletableFuture<E>) failed;
+                }
+                return (CompletableFuture<E>)
+                        CompletableFuture.completedFuture(staleReleaseResponse);
+            }
+            if (operation instanceof SyncWorkerProfileOperation) {
+                refreshCalls++;
+                refreshAddresses.add(address);
+                if (refreshFailures.contains(address)) {
+                    CompletableFuture<Object> failed = new CompletableFuture<>();
+                    failed.completeExceptionally(
+                            new IllegalStateException(
+                                    "simulated profile refresh failure for " + address));
+                    return (CompletableFuture<E>) failed;
+                }
+                return (CompletableFuture<E>)
+                        CompletableFuture.completedFuture(refreshedWorkerProfile);
+            }
+            if (operation instanceof ResetResourceOperation && resetOperationFails) {
+                CompletableFuture<Object> failed = new CompletableFuture<>();
+                failed.completeExceptionally(new IllegalStateException(RESET_FAILURE_MESSAGE));
+                return (CompletableFuture<E>) failed;
+            }
+            return (CompletableFuture<E>) CompletableFuture.completedFuture(null);
+        }
+    }
+}
