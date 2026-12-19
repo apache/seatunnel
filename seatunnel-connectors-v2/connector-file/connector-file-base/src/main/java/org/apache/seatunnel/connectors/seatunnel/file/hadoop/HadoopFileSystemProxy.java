@@ -662,16 +662,28 @@ public class HadoopFileSystemProxy implements Serializable, Closeable {
         }
     }
 
+    /**
+     * Refreshes the Kerberos TGT when it is close to expiry.
+     *
+     * <p>{@link UserGroupInformation#checkTGTAndReloginFromKeytab()} interacts with JVM-global
+     * Kerberos state ({@code java.security.krb5.conf} and UGI configuration) in the same way as
+     * {@link HadoopLoginFactory#loginWithKerberos}. Running it under the same {@code
+     * synchronized(UserGroupInformation.class)} monitor and restoring this proxy's {@code krb5Path}
+     * prevents concurrent logins or relogins for different clusters from corrupting each other's
+     * Kerberos handshake (e.g., {@code KrbException 906}).
+     */
     private void maybeRelogin() {
-        if (!isAuthTypeKerberos) {
-            return;
-        }
-        if (userGroupInformation == null) {
+        if (!isAuthTypeKerberos || userGroupInformation == null) {
             return;
         }
         try {
             if (userGroupInformation.isFromKeytab()) {
-                userGroupInformation.checkTGTAndReloginFromKeytab();
+                synchronized (UserGroupInformation.class) {
+                    if (StringUtils.isNotEmpty(hadoopConf.getKrb5Path())) {
+                        System.setProperty("java.security.krb5.conf", hadoopConf.getKrb5Path());
+                    }
+                    userGroupInformation.checkTGTAndReloginFromKeytab();
+                }
             }
         } catch (IOException e) {
             log.warn("Kerberos re-login from keytab failed: {}", e.getMessage());
