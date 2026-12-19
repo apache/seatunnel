@@ -832,21 +832,18 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
                             serializeStates(writerStateSerializer.get(), states));
                 }
                 if (containAggCommitter) {
-                    CommitInfoT commitInfoT = null;
-                    if (lastCommitInfo.isPresent()) {
-                        commitInfoT = lastCommitInfo.get();
+                    // A writer with nothing to commit sends a null payload, which only triggers the
+                    // barrier. Serializers are not required to accept null.
+                    byte[] commitInfoBytes = null;
+                    if (lastCommitInfo.isPresent() && commitInfoSerializer.isPresent()) {
+                        commitInfoBytes =
+                                commitInfoSerializer.get().serialize(lastCommitInfo.get());
                     }
                     runningTask
                             .getExecutionContext()
                             .sendToMember(
                                     new SinkPrepareCommitOperation<CommitInfoT>(
-                                            barrier,
-                                            committerTaskLocation,
-                                            commitInfoSerializer.isPresent()
-                                                    ? commitInfoSerializer
-                                                            .get()
-                                                            .serialize(commitInfoT)
-                                                    : null),
+                                            barrier, committerTaskLocation, commitInfoBytes),
                                     committerTaskAddress)
                             .join();
                 }
