@@ -149,14 +149,20 @@ SeaTunnel Engine 使用 Hazelcast IMap 作为分布式内存键值存储。引�
 SeaTunnel Engine 还会创建一个短生命周期的内部 IMap：`engine_gracefulMemberRemoval`。
 当 Hazelcast 为一次进程内主动关闭发出 `SHUTTING_DOWN` 事件时，SeaTunnel 会在 Hazelcast 禁用
 分布式对象代理之前，将当前服务器成员的地址写入该 IMap。该机制同时支持 Hazelcast 默认的
-`TERMINATE` shutdown-hook 策略和 `GRACEFUL` 策略；`kill -9`、OOM kill 或网络分区等非正常退出
-不会写入标记。稳定的 Coordinator 在处理对应的 `memberRemoved` 事件后，会以尽力而为的方式移除
-该条精确标记。活跃 Master 切换期间，标记会保留到 TTL 过期，以便异步作业恢复能够正确分类
-恢复后的任务。
+`TERMINATE` shutdown-hook 策略和 `GRACEFUL` 策略。`kill -9`、OOM kill 或网络分区等非正常退出
+不会写入标记。
+
+请保持 Worker 与 Master 的时钟同步。Hazelcast 为标记设置了 5 分钟的 TTL。为避免地址复用时误用旧标记，
+Coordinator 还会校验关停时间戳。如果时间戳比 Coordinator 的当前时间早或晚超过 5 分钟，
+即使标记仍在 IMap 中，Coordinator 也会忽略它。
+
+稳定运行的 Coordinator 通知受影响的任务后，会尝试移除时间戳匹配的标记。恢复作业期间会跳过这次清理，
+以便异步恢复的任务在标记过期前读取它。如果标记清理后 Master 发生故障，内存中的分类结果也会丢失。
+新 Master 在恢复时发现 Worker 已离线且没有有效标记，就会以 `ERROR` 记录这次任务失败。
 
 - 如果标记存在且仍然有效，对应的 `deployed node offline` 任务失败会记录为 `WARN`。
 - 如果标记缺失、过期，或者根本没有写入，同样的离线失败仍然保持为 `ERROR`。
-- 该标记带有 5 分钟的 Hazelcast TTL，运维上应把它视为短期运行时状态，而不是长期历史数据。
+- 两种情况下任务状态均为 `FAILED`，日志级别不会改变作业历史中的失败详情。
 
 ### MapStore（磁盘持久化）
 

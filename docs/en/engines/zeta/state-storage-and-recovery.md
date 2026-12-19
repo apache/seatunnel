@@ -159,16 +159,22 @@ SeaTunnel Engine also creates a short-lived internal map named `engine_gracefulM
 When Hazelcast emits `SHUTTING_DOWN` for an intentional in-process shutdown, SeaTunnel writes the
 departing server member's address into this map before Hazelcast disables distributed-object proxies.
 This works with Hazelcast's default `TERMINATE` shutdown-hook policy as well as `GRACEFUL`; abrupt
-process loss such as `kill -9`, an OOM kill, or a network partition does not publish a marker. After
-classifying the corresponding `memberRemoved` event, a stable coordinator removes that exact marker
-on a best-effort basis. During active-master failover, the marker remains until its TTL expires so
-asynchronous job recovery can classify the restored task correctly.
+process loss such as `kill -9`, an OOM kill, or a network partition does not publish a marker.
+
+Keep worker and master clocks synchronized. Hazelcast expires the entry after five minutes. The
+coordinator also checks the shutdown timestamp to reject stale markers for a reused address. If
+the timestamp differs from the coordinator's clock by more than five minutes in either direction,
+the coordinator ignores the marker even if it is still in the map.
+
+After notifying the affected tasks, a stable coordinator tries to remove the matching marker.
+During recovery it skips this cleanup so restored tasks can still read the marker until it expires.
+If the master fails after cleanup, its in-memory classification is lost. A new master that finds
+the worker missing without a valid marker logs the offline task failure at `ERROR`.
 
 - If the marker is present and still valid, the resulting `deployed node offline` task failure is
   logged at `WARN`.
 - If the marker is absent, expired, or never written, the same offline failure remains at `ERROR`.
-- The marker uses a 5-minute Hazelcast TTL, so operators should treat it as ephemeral runtime state
-  rather than long-lived history.
+- Both paths report the task as `FAILED`. The log level does not change the failure details in job history.
 
 ### MapStore (disk-backed persistence)
 
