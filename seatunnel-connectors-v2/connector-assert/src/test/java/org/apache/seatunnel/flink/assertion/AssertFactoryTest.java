@@ -41,12 +41,17 @@ public class AssertFactoryTest {
         AssertSinkFactory factory = new AssertSinkFactory();
         OptionRule optionRule = factory.optionRule();
         Assertions.assertNotNull(optionRule);
-        Assertions.assertEquals(1, optionRule.getValueConstraints().size());
+        Assertions.assertEquals(2, optionRule.getValueConstraints().size());
         Assertions.assertEquals(
                 ConditionOperator.MAP_NOT_EMPTY,
                 optionRule.getValueConstraints().get(0).getOperator());
         Assertions.assertEquals(
                 AssertSinkOptions.RULES, optionRule.getValueConstraints().get(0).getOption());
+        Assertions.assertEquals(
+                ConditionOperator.EXTENSION,
+                optionRule.getValueConstraints().get(1).getOperator());
+        Assertions.assertEquals(
+                AssertSinkOptions.RULES, optionRule.getValueConstraints().get(1).getOption());
     }
 
     @Test

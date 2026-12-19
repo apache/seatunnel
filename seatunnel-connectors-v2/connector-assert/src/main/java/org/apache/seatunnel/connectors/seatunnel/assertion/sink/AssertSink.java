@@ -92,8 +92,7 @@ public class AssertSink extends AbstractSimpleSink<SeaTunnelRow, Void>
         // Per-assertion structural validation (row_rules/field_rules/catalog_table_rule content)
         // is intentionally kept here because it requires parsing the nested Map structure. The
         // top-level "rules must not be empty" check has been migrated to the declarative
-        // optionRule()
-        // via AssertRulesValidator in AssertSinkFactory (see #11007).
+        // optionRule() via AssertRulesValidator in AssertSinkFactory (see #11007).
         this.catalogTable = catalogTable;
     }
 

@@ -29,6 +29,7 @@ import org.apache.seatunnel.api.table.factory.TableSinkFactoryContext;
 import com.google.auto.service.AutoService;
 
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
@@ -59,9 +60,9 @@ public class AssertSinkFactory implements TableSinkFactory {
                             CATALOG_TABLE_RULES));
 
     /**
-     * Validates that the {@code rules} map contains at least one recognized rule key so that the
-     * assertion configuration is not empty. Migrated from the imperative check in {@link
-     * AssertSink} constructor.
+     * Validates that the {@code rules} map contains at least one recognized rule key with a
+     * non-empty value so that the assertion configuration is not empty. Migrated from the
+     * imperative check in {@link AssertSink} constructor.
      */
     private static class AssertRulesValidator implements ConditionExtension<Map<String, Object>> {
         @Override
@@ -75,11 +76,24 @@ public class AssertSinkFactory implements TableSinkFactory {
                 return false;
             }
             for (String key : VALID_RULE_KEYS) {
-                if (value.containsKey(key)) {
+                if (hasContent(value.get(key))) {
                     return true;
                 }
             }
             return false;
+        }
+
+        private static boolean hasContent(Object value) {
+            if (value == null) {
+                return false;
+            }
+            if (value instanceof Collection) {
+                return !((Collection<?>) value).isEmpty();
+            }
+            if (value instanceof Map) {
+                return !((Map<?, ?>) value).isEmpty();
+            }
+            return true;
         }
     }
 
