@@ -41,11 +41,11 @@ Read all the data in a split in a pollNext call. What splits are read will be sa
 
 |         name          |  type  | required | default value  | description |
 |-----------------------|--------|----------|----------------|-------------|
-| table_name            | string | no       | Required for single-table mode | Target Hive table name in the form `db1.table1`. When `use_regex = true`, this field uses `databasePattern.tablePattern` to match multiple tables. |
+| table_name            | string | no       | -              | Target Hive table name in the form `db1.table1`. Required in single-table mode (when `table_list` / `tables_configs` is not configured). When `use_regex = true`, this field uses `databasePattern.tablePattern` to match multiple tables. |
 | table_list            | array  | no       | -              | Multi-table configuration list. Each item is a self-contained configuration: options such as `table_name`, `metastore_uri` and the authentication/Hadoop settings are **not** inherited from the root block and must be repeated in every item (connector options outside `table_list` are ignored when `table_list` is present; framework-level options such as `plugin_output` and `parallelism` are still honoured). Takes precedence if both `table_list` and `tables_configs` are set. |
-| tables_configs        | array  | no       | Deprecated, use `table_list` instead | Deprecated multi-table configuration list. Hive is a structured data source, new jobs should use `table_list`. Kept for backward compatibility. |
+| tables_configs        | array  | no       | -              | Deprecated, use `table_list` instead. Hive is a structured data source, new jobs should use `table_list`. Kept for backward compatibility. |
 | use_regex             | boolean| no       | false          | Treat `table_name` as a regular expression that matches multiple tables. Works at the root level and inside each `table_list` / `tables_configs` entry. |
-| metastore_uri         | string | no       | Required for single-table mode | Hive metastore URI. Comma-separated values enable HA failover; whitespace is ignored. |
+| metastore_uri         | string | no       | -              | Hive metastore URI. Required in single-table mode (when `table_list` / `tables_configs` is not configured). Comma-separated values enable HA failover; whitespace is ignored. |
 | krb5_path             | string | no       | /etc/krb5.conf | Path of the `krb5.conf` file used for Kerberos authentication. |
 | kerberos_principal    | string | no       | -              | Principal for Kerberos authentication against Hive Metastore / HDFS. |
 | kerberos_keytab_path  | string | no       | -              | Path to the keytab file paired with `kerberos_principal`. |
