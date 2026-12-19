@@ -952,6 +952,11 @@ public class JobMaster {
      * cancellation is released instead of published, so it can never recreate ownership for a job
      * that is already tearing down.
      *
+     * <p>The {@code GRANT_COMPLETION_TIMEOUT_SECONDS} deadline covers the whole attempt — request
+     * creation, including the bounded live-profile refresh sweep the request layer may run
+     * synchronously, plus the wait for the grant — so a slow worker can delay one attempt but can
+     * never hold the allocation lock (and the matcher thread) past it.
+     *
      * @return {@code true} when every task group of the pipeline is now covered
      */
     public boolean tryAllocateWaitingPipeline(SubPlan subPlan) {
@@ -985,6 +990,14 @@ public class JobMaster {
             // whole job on the spot. ResourceRequestHandler#preCheckWorkerResource already
             // provides the cheap view-level check, and it sends no RPC at all when no worker
             // looks available.
+            // One deadline covers the WHOLE attempt: request creation (including #13381's
+            // synchronous live-profile refresh sweep, which runs before the aggregate future
+            // exists and is itself budget-bounded by the same amount) plus the wait for the
+            // grant. Bounding only the get() would let a slow refresh RPC hold the plan's
+            // allocation lock — and, from the matcher, the single matcher thread — past the
+            // intended grant deadline.
+            long attemptDeadlineNanos =
+                    System.nanoTime() + TimeUnit.SECONDS.toNanos(GRANT_COMPLETION_TIMEOUT_SECONDS);
             CompletableFuture<List<SlotProfile>> aggregateFuture =
                     ResourceUtils.applyResourceForSubPlan(
                             resourceManager,
@@ -1006,7 +1019,10 @@ public class JobMaster {
             }
             List<SlotProfile> slots;
             try {
-                slots = aggregateFuture.get(GRANT_COMPLETION_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                slots =
+                        aggregateFuture.get(
+                                Math.max(attemptDeadlineNanos - System.nanoTime(), 0L),
+                                TimeUnit.NANOSECONDS);
             } catch (TimeoutException e) {
                 // Bounded completion: one stalled allocation must not block unrelated eligible
                 // waiters on the admission thread or the single matcher thread. The grant stays

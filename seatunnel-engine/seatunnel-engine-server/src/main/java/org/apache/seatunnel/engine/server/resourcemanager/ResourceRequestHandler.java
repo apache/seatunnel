@@ -301,16 +301,32 @@ public class ResourceRequestHandler {
 
     /**
      * Replaces cached worker profiles with live ones from {@link
-     * AbstractResourceManager#syncLiveWorkerProfile}. Runs outside {@link
+     * AbstractResourceManager#syncLiveWorkerProfile(Address, long)}. Runs outside {@link
      * AbstractResourceManager#fixedSlotReservationLock()}. Only the first caller in a refresh round
      * performs the sweep; other handlers and retries in that round skip it.
+     *
+     * <p>The whole sweep is bounded by {@link
+     * AbstractResourceManager#LIVE_PROFILE_SYNC_BUDGET_NANOS}: each worker gets at most the
+     * remaining budget, and the sweep stops once the budget is spent. The sweep runs before the
+     * aggregate future is returned, so it must stay inside the caller's grant deadline — a slow
+     * worker may skip the refresh (the attempt then fails against the cached view and the pipeline
+     * stays registered for the next round) but must not stall the caller.
      */
     private void refreshWorkerProfilesFromLiveMembers() {
         if (!refreshRound.tryStartRefresh()) {
             return;
         }
+        long sweepDeadline =
+                System.nanoTime() + AbstractResourceManager.LIVE_PROFILE_SYNC_BUDGET_NANOS;
         for (Address address : new ArrayList<>(registerWorker.keySet())) {
-            WorkerProfile fresh = resourceManager.syncLiveWorkerProfile(address);
+            long remainingNanos = sweepDeadline - System.nanoTime();
+            if (remainingNanos <= 0) {
+                LOGGER.fine(
+                        "live worker profile refresh budget exhausted; the remaining cached"
+                                + " profiles stay stale for this round");
+                break;
+            }
+            WorkerProfile fresh = resourceManager.syncLiveWorkerProfile(address, remainingNanos);
             if (fresh != null) {
                 registerWorker.put(address, fresh);
             }

@@ -567,7 +567,7 @@ class ResourceRequestHandlerTest {
         AbstractResourceManager resourceManager =
                 new AbstractResourceManager(null, new EngineConfig()) {
                     @Override
-                    WorkerProfile syncLiveWorkerProfile(Address worker) {
+                    WorkerProfile syncLiveWorkerProfile(Address worker, long timeoutNanos) {
                         syncCalls.incrementAndGet();
                         // Live worker already released every slot from the previous job.
                         return new WorkerProfile(
@@ -651,7 +651,7 @@ class ResourceRequestHandlerTest {
         AbstractResourceManager resourceManager =
                 new AbstractResourceManager(null, new EngineConfig()) {
                     @Override
-                    WorkerProfile syncLiveWorkerProfile(Address worker) {
+                    WorkerProfile syncLiveWorkerProfile(Address worker, long timeoutNanos) {
                         syncCalls.incrementAndGet();
                         // Live worker agrees with the cache: only two fixed slots exist.
                         return new WorkerProfile(
@@ -750,7 +750,7 @@ class ResourceRequestHandlerTest {
         AbstractResourceManager resourceManager =
                 new AbstractResourceManager(null, new EngineConfig()) {
                     @Override
-                    WorkerProfile syncLiveWorkerProfile(Address worker) {
+                    WorkerProfile syncLiveWorkerProfile(Address worker, long timeoutNanos) {
                         syncCalls.incrementAndGet();
                         return workers.get(worker);
                     }

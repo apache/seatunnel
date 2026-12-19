@@ -56,6 +56,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
@@ -76,6 +77,13 @@ public abstract class AbstractResourceManager implements ResourceManager {
     private volatile boolean isRunning = true;
 
     @Getter private final SlotAllocationStrategy slotAllocationStrategy;
+
+    /**
+     * Overall budget for one synchronous live-profile refresh sweep; mirrors the grant deadline
+     * {@code JobMaster.GRANT_COMPLETION_TIMEOUT_SECONDS} gives one aggregate allocation attempt.
+     * See {@link #syncLiveWorkerProfile(Address, long)}.
+     */
+    static final long LIVE_PROFILE_SYNC_BUDGET_NANOS = TimeUnit.SECONDS.toNanos(30);
 
     /** Listener fired after every worker-truth update; see {@link #setResourceTruthListener}. */
     private volatile Runnable resourceTruthListener;
@@ -213,6 +221,21 @@ public abstract class AbstractResourceManager implements ResourceManager {
      *     NodeEngine}, the worker is not a slot service, or the sync fails
      */
     WorkerProfile syncLiveWorkerProfile(Address worker) {
+        return syncLiveWorkerProfile(worker, LIVE_PROFILE_SYNC_BUDGET_NANOS);
+    }
+
+    /**
+     * Fetches the worker's live slot profile with a bounded wait. The synchronous sweep happens
+     * while request creation still runs — before the aggregate future exists for the caller's grant
+     * deadline to cover — so an unbounded RPC here would stall the caller (the plan's allocation
+     * lock, and from the matcher the single matcher thread) past the intended grant deadline. The
+     * budget mirrors {@code JobMaster.GRANT_COMPLETION_TIMEOUT_SECONDS} so one refresh sweep can
+     * never outlive the allocation attempt it serves.
+     *
+     * @return the live profile, or {@code null} when the member is gone, this manager has no {@link
+     *     NodeEngine}, the worker is not a slot service, the sync fails, or it exceeds the budget
+     */
+    WorkerProfile syncLiveWorkerProfile(Address worker, long timeoutNanos) {
         if (worker == null || nodeEngine == null) {
             return null;
         }
@@ -221,7 +244,9 @@ public abstract class AbstractResourceManager implements ResourceManager {
         }
         try {
             WorkerProfile profile =
-                    (WorkerProfile) sendToMember(new SyncWorkerProfileOperation(), worker).join();
+                    (WorkerProfile)
+                            sendToMember(new SyncWorkerProfileOperation(), worker)
+                                    .get(timeoutNanos, TimeUnit.NANOSECONDS);
             if (profile != null) {
                 heartbeat(profile);
             }
