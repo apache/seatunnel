@@ -321,6 +321,8 @@ If the `dialect` option is not set and no dialect matches the url, SeaTunnel use
 
 The target database or catalog used in generated SQL mode. This option is required when `generate_sink_sql = true` and must not be combined with `query`.
 
+For Dameng, an instance exposes exactly one database and cannot create one, so `schema_save_mode` / `data_save_mode` accept either the instance database name or an existing schema name here. A name that matches neither still fails, because SeaTunnel cannot create a Dameng database. If the account cannot read the dynamic view `v$database`, an existing schema is still resolved through `ALL_USERS`.
+
 ### multi_table_sink_replica [int]
 
 The replica number of multi table sink writer. Only takes effect in multi-table jobs.

@@ -321,6 +321,8 @@ Postgres 9.5及以下版本，请设置为 `postgresLow` 来支持 CDC
 
 自动生成 SQL 模式下的目标 database 或 catalog。`generate_sink_sql = true` 时必填，不能与 `query` 同时使用。
 
+对于达梦，一个实例只对应一个 database，且无法创建 database，因此 `schema_save_mode` / `data_save_mode` 在此既接受实例的 database 名，也接受已存在的 schema 名。若两者都不匹配，作业仍会失败，因为 SeaTunnel 无法创建达梦的 database。若账号无法读取动态视图 `v$database`，仍会通过 `ALL_USERS` 识别已存在的 schema。
+
 ### multi_table_sink_replica [int]
 
 多表 sink writer 的副本数，仅在多表作业中生效。
