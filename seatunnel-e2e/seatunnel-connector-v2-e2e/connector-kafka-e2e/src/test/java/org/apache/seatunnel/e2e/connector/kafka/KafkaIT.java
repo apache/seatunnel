@@ -111,6 +111,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
@@ -308,6 +309,31 @@ public class KafkaIT extends AbstractKafkaIT {
         if (kafkaContainer != null) {
             kafkaContainer.close();
         }
+    }
+
+    @TestTemplate
+    public void testDebeziumDecimalModes(TestContainer container) throws Exception {
+        assertDebeziumDecimalMode(container, "string", "1234", 0);
+        assertDebeziumDecimalMode(container, "precise", "-26588.24", 2);
+    }
+
+    private void assertDebeziumDecimalMode(
+            TestContainer container, String mode, String expected, int scale) throws Exception {
+        String topic = "debezium_decimal_" + UUID.randomUUID();
+        createKafkaTopic(topic);
+        byte[] message =
+                "{\"op\":\"c\",\"before\":null,\"after\":{\"amount\":\"1234\"}}"
+                        .getBytes(StandardCharsets.UTF_8);
+        producer.send(new ProducerRecord<>(topic, null, message)).get();
+        Container.ExecResult result =
+                container.executeJob(
+                        "/debeziumFormatIT/debezium_decimal_to_assert.conf",
+                        Arrays.asList(
+                                "topic=" + topic,
+                                "mode=" + mode,
+                                "expected=" + expected,
+                                "scale=" + scale));
+        Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
     }
 
     @TestTemplate
