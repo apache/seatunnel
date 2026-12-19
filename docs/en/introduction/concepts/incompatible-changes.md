@@ -5,6 +5,12 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Zeta SQL: preserve FLOAT results when rounding
+
+`ROUND`, `CEIL`/`CEILING`, `FLOOR`, and `TRUNC`/`TRUNCATE` now return FLOAT values for FLOAT inputs, matching their declared output schema. Previously they returned DOUBLE values while declaring FLOAT, which could cause a `ClassCastException` when a JDBC sink bound the result to a FLOAT column.
+
+No configuration, schema, or checkpoint format changes are required. DOUBLE, integral, and DECIMAL inputs and each function's intermediate floating-point calculations are unchanged. Jobs writing the rounded result to a FLOAT column no longer need an extra cast. Nested expressions now consume the corrected FLOAT result, so their values can differ from those computed with the previous DOUBLE intermediate result. To request a DOUBLE result explicitly, cast the argument before rounding, for example `ROUND(CAST(value AS DOUBLE), 1)`.
+
 ### Paimon source: stable split identifiers
 
 Paimon source now uses its generated split ID instead of the underlying Paimon split string
