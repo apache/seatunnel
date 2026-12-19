@@ -59,7 +59,7 @@ Assert 是一个用于校验任务输出结果的数据接收器。它可以按�
 | rules.table-names                                                                              | ConfigList                                      | 否       | -       |
 | rules.tables_configs                                                                           | ConfigList                                      | 否       | -       |
 | rules.tables_configs.table_path                                                                | String                                          | 否       | -       |
-| multi_table_sink_replica                                                                       | int                                             | 否       | -       |
+| multi_table_sink_replica                                                                       | int                                             | 否       | 1       |
 | common-options                                                                                 |                                                 | 否       | -       |
 
 连接器只强制要求配置 `rules`。`rules` 里面的各类规则块是可选的，但至少应配置一条有实际校验意义的规则，否则 Assert sink 没有可校验的内容。
