@@ -45,6 +45,9 @@ public abstract class AbstractIntermediateQueue<T> {
 
     public abstract void received(Record<?> record);
 
+    /** Allows queues that track consumer positions to register before the first publication. */
+    public void registerConsumer(Collector<Record<?>> collector) {}
+
     public abstract void collect(Collector<Record<?>> collector) throws Exception;
 
     public abstract void close() throws IOException;
