@@ -38,8 +38,10 @@ public interface IFileReader<R> {
      * Passes records to the consumer.
      *
      * <p>Implementations should override this method to stream records without retaining the
-     * complete history in memory. The default implementation preserves compatibility with readers
-     * that only implement {@link #readAllData(Path)}.
+     * complete history in memory, and announce every file with {@link
+     * RecordConsumer#startFile(Path, long)}. The default implementation preserves compatibility
+     * with readers that only implement {@link #readAllData(Path)}; it cannot tell the files apart
+     * and announces none.
      */
     default void forEachData(Path parentPath, RecordConsumer<R> consumer) throws IOException {
         for (R record : readAllData(parentPath)) {
@@ -50,5 +52,17 @@ public interface IFileReader<R> {
     @FunctionalInterface
     interface RecordConsumer<R> {
         void accept(R record) throws IOException;
+
+        /**
+         * Called before the records of a file are passed. The records up to the next call are those
+         * of this file, in the order in which they were written to it. Files are passed in no
+         * particular order.
+         *
+         * @param writer identifies the writer of the file. Two files have the same writer only if
+         *     it is known in which order that writer wrote them.
+         * @param sequence place of the file among the files of its writer, which wrote a file with
+         *     a higher sequence later
+         */
+        default void startFile(Path writer, long sequence) throws IOException {}
     }
 }
