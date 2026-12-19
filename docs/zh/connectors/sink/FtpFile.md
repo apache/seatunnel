@@ -50,6 +50,8 @@ import ChangeLog from '../changelog/connector-file-ftp.md';
 | path                                  | string  | 是    | -                                          |                                                                           |
 | tmp_path                              | string  | 否    | /tmp/seatunnel                             | 结果文件将首先写入一个临时路径，然后使用 `mv` 命令将临时目录提交到目标目录。需要是一个FTP目录。                      |
 | connection_mode                       | string  | 否    | active_local                               | 目标FTP连接模式                                                                 |
+| ftps_mode                             | string  | 否    | NONE                                       | FTP over TLS 模式 |
+| ftps_ca_cert_path                     | string  | 否    | -                                          | 受信任的 PEM 证书文件路径 |
 | remote_verification_enabled           | boolean | 否    | true                                       | 是否启用FTP数据通道的远程主机验证                                                        |
 | control_encoding                      | string  | 否    | UTF-8                                      | FTP 控制连接的字符编码，路径包含空格或非 ASCII 字符时很有用                                      |
 | control_timeout                       | int     | 否    | 60000                                      | 读取 FTP 服务端控制连接应答的超时时间（毫秒），0 表示无限等待                                            |
@@ -116,6 +118,24 @@ import ChangeLog from '../changelog/connector-file-ftp.md';
 目标 FTP 连接模式是必需的，默认值为主动模式，支持以下几种模式：
 
 `active_local`（本地主动模式） `passive_local`（本地被动模式）
+
+### ftps_mode [string]
+
+默认值 `NONE` 使用普通 FTP。显式 FTPS（`EXPLICIT`）在登录前发送 `AUTH TLS`，通常使用端口 21。隐式 FTPS（`IMPLICIT`）从连接开始就使用 TLS，通常使用端口 990。请明确填写服务端口。
+
+启用 FTPS 时必须设置 `connection_mode = "passive_local"` 并保持 `remote_verification_enabled = true`。连接器校验主机名，要求控制通道与数据通道使用相同的服务器证书，并使用 `PROT P` 加密数据。协商失败会终止连接，不会回退到明文。当前不支持强制要求数据通道复用 TLS 会话的服务器。
+
+### ftps_ca_cert_path [string]
+
+默认使用 JVM 信任库。使用私有 CA 时，可指定 PEM 证书文件代替默认信任库。请确保所有运行连接器的节点均可读取同一路径的文件。在原有 `FtpFile` 配置中设置以下连接参数。
+
+```hocon
+host = "ftp.example.com"
+port = 21
+ftps_mode = "EXPLICIT"
+connection_mode = "passive_local"
+ftps_ca_cert_path = "/etc/seatunnel/ftp-ca.pem"
+```
 
 ### remote_verification_enabled [boolean]
 

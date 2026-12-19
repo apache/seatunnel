@@ -25,6 +25,10 @@ import java.util.HashMap;
 import java.util.Optional;
 
 public class FtpConf extends HadoopConf {
+    // Keep the FTP URI scheme for existing file operations. Only these filesystem settings select
+    // TLS.
+    public static final String FTPS_MODE = "fs.ftp.ftps.mode";
+    public static final String FTPS_CA_CERT_PATH = "fs.ftp.ftps.ca.cert.path";
     private static final String HDFS_IMPL =
             "org.apache.seatunnel.connectors.seatunnel.file.ftp.system.SeaTunnelFTPFileSystem";
     private static final String SCHEMA = "ftp";
@@ -43,6 +47,10 @@ public class FtpConf extends HadoopConf {
         return SCHEMA;
     }
 
+    /**
+     * Propagate the same trust settings to readers, writers and committers and reject unsafe
+     * combinations before connecting.
+     */
     public static HadoopConf buildWithConfig(ReadonlyConfig config) {
         String host = config.get(FtpFileBaseOptions.FTP_HOST);
         int port = config.get(FtpFileBaseOptions.FTP_PORT);
@@ -66,6 +74,24 @@ public class FtpConf extends HadoopConf {
         ftpOptions.put(
                 "fs.ftp.control.timeout",
                 String.valueOf(config.get(FtpFileBaseOptions.FTP_CONTROL_TIMEOUT)));
+        FtpFileBaseOptions.FtpsMode mode = config.get(FtpFileBaseOptions.FTPS_MODE);
+        Optional<String> caPath = config.getOptional(FtpFileBaseOptions.FTPS_CA_CERT_PATH);
+        if (mode != FtpFileBaseOptions.FtpsMode.NONE) {
+            if (config.get(FtpFileBaseOptions.FTP_CONNECTION_MODE)
+                            != FtpConnectionMode.PASSIVE_LOCAL
+                    || !config.get(FtpFileBaseOptions.FTP_REMOTE_VERIFICATION_ENABLED)) {
+                throw new IllegalArgumentException(
+                        "FTPS requires connection_mode=passive_local and remote_verification_enabled=true");
+            }
+            ftpOptions.put(FTPS_MODE, mode.name());
+        }
+        if (caPath.isPresent()) {
+            if (mode == FtpFileBaseOptions.FtpsMode.NONE || caPath.get().trim().isEmpty()) {
+                throw new IllegalArgumentException(
+                        "ftps_ca_cert_path requires a non-empty path and EXPLICIT or IMPLICIT ftps_mode");
+            }
+            ftpOptions.put(FTPS_CA_CERT_PATH, caPath.get());
+        }
         hadoopConf.setExtraOptions(ftpOptions);
         return hadoopConf;
     }
