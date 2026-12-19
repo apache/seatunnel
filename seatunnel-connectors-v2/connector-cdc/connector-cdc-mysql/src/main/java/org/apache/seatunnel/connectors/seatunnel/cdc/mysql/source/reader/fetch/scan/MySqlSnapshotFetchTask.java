@@ -154,7 +154,9 @@ public class MySqlSnapshotFetchTask implements FetchTask<SourceSplitBase> {
                         .getDbzConfiguration()
                         .edit()
                         .with(MySqlSourceConfigFactory.SCHEMA_CHANGE_KEY, "false")
-                        .with("table.include.list", split.getTableId().toString())
+                        .with(
+                                MySqlConnectorConfig.TABLE_INCLUDE_LIST,
+                                context.getTableIncludePattern(split.getTableId()))
                         // Disable heartbeat event in snapshot split fetcher
                         .with(Heartbeat.HEARTBEAT_INTERVAL, 0)
                         .build();
