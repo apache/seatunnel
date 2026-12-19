@@ -206,13 +206,21 @@ things:
 
 | What you see | Meaning |
 |--------------|---------|
-| `📋 Generated SeaTunnel Config` (green) with `Dry-run: PASSED` | Local checks and the engine's own `--check` both accepted it. |
+| `📋 Generated SeaTunnel Config` (green) with `Dry-run: PASSED` | Nothing rejected it: the local checks passed, and the engine's `--check` either passed **or was not available to run**. See the note below. |
 | `⚠ Generated SeaTunnel Config (did not pass validation)` (yellow), plus an `⚠ Unresolved validation failure` panel | A gate rejected it and the repair attempts ran out. The config is still returned and saved, because one that needs a single edit beats none — but it is not finished. The panel holds the error verbatim. |
-| `**Dry-run note:**` in the explanation, or `Dry-run Incomplete` from `/check` | The check could **not run** — no engine installed, the launcher failed to start, or the check timed out. This is not a verdict on your config, so nothing is rewritten. Fix the environment and run `/check` again. |
+| `**Dry-run note:**` in the explanation, or `Dry-run Incomplete` from `/check` | The check started but could **not** reach a verdict — the launcher failed to start, or the check timed out. This is not a verdict on your config, so nothing is rewritten. Fix the environment and run `/check` again. |
 
-The third case is deliberately kept separate from a rejection: a config the
+The last case is deliberately kept separate from a rejection: a config the
 engine never evaluated is not repaired, because there is no error to repair
 from.
+
+:::note
+With no engine installed there is nothing to run `--check` with, and the
+result is reported as `Dry-run: PASSED` — so a green result means "nothing
+rejected this", not "the engine verified this". `/check` is explicit about the
+difference and prints `Engine --check: SKIPPED (seatunnel.sh not found)`, so
+use it when you need to know whether the engine actually saw the config.
+:::
 
 ## Tips for Good Results
 

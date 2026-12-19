@@ -195,11 +195,15 @@ seatunnel
 
 | 你会看到 | 含义 |
 |---------|------|
-| `📋 Generated SeaTunnel Config`（绿色）并带 `Dry-run: PASSED` | 本地检查和引擎自身的 `--check` 都已通过。 |
+| `📋 Generated SeaTunnel Config`（绿色）并带 `Dry-run: PASSED` | 没有任何关卡拒绝它：本地检查通过，且引擎的 `--check` 要么通过、**要么根本没能运行**。详见下方说明。 |
 | `⚠ Generated SeaTunnel Config (did not pass validation)`（黄色），并附 `⚠ Unresolved validation failure` 面板 | 某个关卡拒绝了它，且修复次数已用尽。配置仍会返回并保存——只差一处修改的配置好过没有——但它并未完成。面板中是原样的错误信息。 |
-| 说明中出现 `**Dry-run note:**`，或 `/check` 输出 `Dry-run Incomplete` | 检查**没有跑起来**——没有安装引擎、launcher 启动失败，或检查超时。这不是对你配置的判定，因此不会触发任何重写。请修复环境后重新执行 `/check`。 |
+| 说明中出现 `**Dry-run note:**`，或 `/check` 输出 `Dry-run Incomplete` | 检查已启动但**无法得出判定**——launcher 启动失败，或检查超时。这不是对你配置的判定，因此不会触发任何重写。请修复环境后重新执行 `/check`。 |
 
-第三种情况被刻意与「被拒绝」区分开：引擎从未评估过的配置不会被修复，因为根本没有可供修复的错误。
+最后一种情况被刻意与「被拒绝」区分开：引擎从未评估过的配置不会被修复，因为根本没有可供修复的错误。
+
+:::note
+未安装引擎时没有东西可以执行 `--check`，此时结果会被报告为 `Dry-run: PASSED`——所以绿色结果的含义是「没有任何关卡拒绝它」，而**不是**「引擎已验证它」。`/check` 会明确区分这一点，输出 `Engine --check: SKIPPED (seatunnel.sh not found)`，需要确认引擎是否真的看过配置时请用它。
+:::
 
 ## 提问技巧
 
