@@ -17,284 +17,303 @@
 
 package org.apache.seatunnel.engine.server.execution;
 
+import org.apache.seatunnel.api.common.metrics.JobMetrics;
+import org.apache.seatunnel.api.serialization.DefaultSerializer;
+import org.apache.seatunnel.connectors.seatunnel.fake.source.FakeSourceSplit;
+import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
+import org.apache.seatunnel.engine.common.config.server.CheckpointStorageConfig;
+import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
+import org.apache.seatunnel.engine.server.checkpoint.ActionState;
+import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
+import org.apache.seatunnel.engine.server.checkpoint.CompletedCheckpoint;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import com.hazelcast.internal.serialization.Data;
-import com.hazelcast.internal.serialization.InternalSerializationService;
-import com.hazelcast.internal.serialization.impl.DefaultSerializationServiceBuilder;
-import com.hazelcast.internal.serialization.impl.HeapData;
 import lombok.extern.slf4j.Slf4j;
 
-import java.io.DataInputStream;
-import java.io.DataOutputStream;
-import java.io.EOFException;
 import java.io.IOException;
+import java.io.Serializable;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
+import static org.apache.seatunnel.api.common.metrics.MetricNames.SOURCE_RECEIVED_COUNT;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/**
- * Test-only prototype of a worker routing Zeta task groups to one JVM per job. A separate
- * supervisor can kill that worker without killing Surefire. No child joins the Hazelcast cluster.
- */
+/** Run the real Zeta server outside Surefire so the test can also simulate abrupt worker loss. */
 @Slf4j
 class JobSubprocessIsolationTest {
-
     @Test
     void isolatesJobsAndExitsOnWorkerLoss(@TempDir Path output) throws Exception {
-        Process worker = launch("worker", output.toString());
+        Path trace = output.resolve("worker.log");
+        Process worker =
+                new ProcessBuilder(
+                                Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                                "-Xmx512m",
+                                "-Dseatunnel.logs.path=" + output,
+                                "-cp",
+                                System.getProperty(
+                                        "surefire.real.class.path",
+                                        System.getProperty("java.class.path")),
+                                JobSubprocessIsolationTest.class.getName(),
+                                output.toString())
+                        .redirectErrorStream(true)
+                        .redirectOutput(trace.toFile())
+                        .start();
         List<ProcessHandle> jobs = List.of();
         try {
-            ProcessHandle a = awaitJob(worker, output, 1);
-            ProcessHandle b = awaitJob(worker, output, 2);
+            Path proof = output.resolve("recovered");
+            await().atMost(120, TimeUnit.SECONDS)
+                    .failFast("Worker exited", () -> !worker.isAlive())
+                    .until(() -> Files.exists(proof) && Files.size(proof) > 0);
             jobs = worker.children().collect(Collectors.toList());
-            assertEquals(2, jobs.size());
-            assertNotEquals(a, b);
-            assertTrue(jobs.containsAll(List.of(a, b)));
-            Path sibling = progress(output, 2, 1, b.pid());
-            for (int group : List.of(1, 2, 3)) {
-                Path file = progress(output, 1, group, a.pid());
-                await().atMost(10, TimeUnit.SECONDS)
-                        .until(() -> Files.exists(file) && Files.size(file) > 0);
-            }
-            long initial = Files.size(sibling);
-            await().atMost(10, TimeUnit.SECONDS).until(() -> Files.size(sibling) > initial);
-            log.info(
-                    "Worker {} runs job 1 groups 1, 2, 3 in JVM {} and job 2 group 1 in JVM {}",
-                    worker.pid(),
-                    a.pid(),
-                    b.pid());
-
-            assertTrue(a.destroyForcibly());
-            a.onExit().get(10, TimeUnit.SECONDS);
-            long before = Files.size(sibling);
-            await().atMost(10, TimeUnit.SECONDS).until(() -> Files.size(sibling) >= before + 3);
-            assertTrue(worker.isAlive());
-            assertTrue(b.isAlive());
-            log.info(
-                    "After JVM {} exited, job 2 in JVM {} advanced from {} to {} probe calls",
-                    a.pid(),
-                    b.pid(),
-                    before,
-                    Files.size(sibling));
-
+            assertEquals(1, jobs.size());
+            log.info("Worker {} verified {}", worker.pid(), Files.readString(proof));
             long start = System.nanoTime();
             worker.destroyForcibly();
             assertTrue(worker.waitFor(5, TimeUnit.SECONDS));
-            b.onExit().get(5, TimeUnit.SECONDS);
+            jobs.get(0).onExit().get(5, TimeUnit.SECONDS);
             assertTrue(System.nanoTime() - start < TimeUnit.SECONDS.toNanos(5));
-            log.info(
-                    "Job 2 exited after worker loss in {} ms",
-                    TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start));
+        } catch (Throwable error) {
+            List<String> lines = Files.readAllLines(trace);
+            log.error(
+                    "Worker trace: {}",
+                    String.join(
+                            System.lineSeparator(),
+                            lines.subList(Math.max(0, lines.size() - 60), lines.size())));
+            throw error;
         } finally {
-            // Retain the handles because orphans disappear from worker.children().
             jobs.forEach(ProcessHandle::destroyForcibly);
             worker.children().forEach(ProcessHandle::destroyForcibly);
-            worker.destroyForcibly().waitFor(5, TimeUnit.SECONDS);
+            worker.destroyForcibly();
+            worker.waitFor(10, TimeUnit.SECONDS);
         }
     }
 
-    /**
-     * The worker owns the write end of each deployment pipe. EOF tells a job that its worker
-     * disappeared, including when the worker could not run shutdown hooks.
-     */
+    /** Start a single Hazelcast member and let its normal scheduler deploy both jobs. */
     public static void main(String[] args) throws Exception {
-        InternalSerializationService serializer =
-                (InternalSerializationService) new DefaultSerializationServiceBuilder().build();
+        Worker worker = new Worker(Path.of(args[0]));
+        worker.before();
         try {
-            if ("worker".equals(args[0])) {
-                runWorker(serializer, args[1]);
-            } else {
-                runJob(serializer, Long.parseLong(args[0]));
-            }
-        } finally {
-            serializer.dispose();
-        }
-    }
-
-    private static ProcessHandle awaitJob(Process worker, Path output, long jobId) {
-        return await().atMost(30, TimeUnit.SECONDS)
-                .failFast("Worker exited before deployment", () -> !worker.isAlive())
-                .until(() -> findJob(worker, output, jobId), Optional::isPresent)
-                .get();
-    }
-
-    private static Optional<ProcessHandle> findJob(Process worker, Path output, long jobId) {
-        return worker.children()
-                .filter(p -> Files.exists(progress(output, jobId, 1, p.pid())))
-                .findFirst();
-    }
-
-    private static Process launch(String... args) throws IOException {
-        // Prefer Surefire's manifest jar. Expanding hundreds of dependencies can exceed
-        // the Windows command-line limit. Nested JVMs inherit the short class path.
-        String classPath =
-                System.getProperty(
-                        "surefire.real.class.path", System.getProperty("java.class.path"));
-        ProcessBuilder builder =
-                new ProcessBuilder(
-                        Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                        "-Xmx128m",
-                        "-cp",
-                        classPath,
-                        JobSubprocessIsolationTest.class.getName());
-        builder.command().addAll(List.of(args));
-        return builder.redirectErrorStream(true)
-                .redirectOutput(ProcessBuilder.Redirect.INHERIT)
-                .start();
-    }
-
-    /**
-     * Interleave jobs so the worker must look up an existing child when the next group arrives.
-     * Each frame carries the same nested Hazelcast Data objects used by PhysicalVertex.
-     */
-    private static void runWorker(InternalSerializationService serializer, String output)
-            throws Exception {
-        Map<Long, Process> jobs = new HashMap<>();
-        try {
-            long executionId = 0;
-            for (TaskGroupLocation location :
-                    List.of(
-                            new TaskGroupLocation(1, 1, 1), new TaskGroupLocation(2, 1, 1),
-                            new TaskGroupLocation(1, 1, 2), new TaskGroupLocation(1, 1, 3))) {
-                long jobId = location.getJobId();
-                Process child = jobs.get(jobId);
-                if (child == null) {
-                    child = launch(Long.toString(jobId));
-                    jobs.put(jobId, child);
-                }
-                Data task = serializer.toData(new ProbeTask(output, location));
-                TaskGroupImmutableInformation group =
-                        new TaskGroupImmutableInformation(
-                                jobId,
-                                ++executionId,
-                                TaskGroupType.DEFAULT,
-                                location,
-                                "probe",
-                                List.of(task),
-                                List.of(Set.of()),
-                                List.of(Set.of()));
-                Data payload = serializer.toData(group);
-                byte[] frame = payload.toByteArray();
-                DataOutputStream pipe = new DataOutputStream(child.getOutputStream());
-                pipe.writeInt(frame.length);
-                pipe.write(frame);
-                pipe.flush();
-            }
-            // EOF also bounds the lifetime of the worker if the test supervisor disappears.
+            worker.verifyRecovery();
             System.in.read();
         } finally {
-            jobs.values().forEach(Process::destroyForcibly);
+            worker.after();
         }
     }
 
-    /**
-     * Only the controlled, single-task test payload is supported. Keep pipe reads independent of
-     * task progress so even an active job observes worker death.
-     */
-    private static void runJob(InternalSerializationService serializer, long jobId)
-            throws Exception {
-        DataInputStream pipe = new DataInputStream(System.in);
-        while (true) {
-            int length;
-            try {
-                length = pipe.readInt();
-            } catch (EOFException workerGone) {
-                return;
-            }
-            // This test only sends small, single-task deployments.
-            if (length <= 0 || length > 1024 * 1024) {
-                throw new IOException("Unexpected deployment size " + length);
-            }
-            byte[] frame = new byte[length];
-            pipe.readFully(frame);
-            TaskGroupImmutableInformation info = serializer.toObject(new HeapData(frame));
-            if (info.getJobId() != jobId || info.getTaskGroupLocation().getJobId() != jobId) {
-                throw new IllegalArgumentException("Wrong job for " + info.getTaskGroupLocation());
-            }
-            if (info.getTasksData().size() != 1) {
-                throw new IllegalArgumentException("Expected a single probe per group");
-            }
-            Task task = serializer.toObject(info.getTasksData().get(0));
-            TaskGroup group =
-                    TaskGroupUtils.createTaskGroup(
-                            info.getTaskGroupType(),
-                            info.getTaskGroupLocation(),
-                            info.getTaskGroupName(),
-                            List.of(task));
-            group.init();
-            for (Task member : group.getTasks()) {
-                Thread thread = new Thread(() -> runTask(member), info.getTaskGroupName());
-                // Only the pipe reader owns the JVM lifetime. The probe holds no open resources.
-                thread.setDaemon(true);
-                thread.start();
-            }
-        }
-    }
+    private static final class Worker extends AbstractSeaTunnelServerTest<Worker> {
+        private final Path output;
+        private final Path trace;
 
-    private static void runTask(Task task) {
-        try {
-            try {
-                task.init();
-                while (!task.call().isDone()) {
-                    Thread.sleep(50);
-                }
-            } finally {
-                task.close();
-            }
-        } catch (Exception e) {
-            throw new IllegalStateException("Probe failed for task " + task.getTaskID(), e);
-        }
-    }
-
-    private static Path progress(Path output, long jobId, long groupId, long pid) {
-        return output.resolve(jobId + "-" + groupId + "-" + pid);
-    }
-
-    /**
-     * One byte per completed call lets the supervisor observe progress from the same task and
-     * process before and after the sibling crash.
-     */
-    private static final class ProbeTask implements Task {
-        private static final long serialVersionUID = 1L;
-        private final String output;
-        private final TaskGroupLocation location;
-
-        private ProbeTask(String output, TaskGroupLocation location) {
+        Worker(Path output) {
             this.output = output;
-            this.location = location;
+            trace = output.resolve("worker.log");
         }
 
         @Override
-        public ProgressState call() throws IOException {
-            Path file =
-                    progress(
-                            Path.of(output),
-                            location.getJobId(),
-                            location.getTaskGroupId(),
-                            ProcessHandle.current().pid());
-            Files.write(file, new byte[] {1}, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-            return ProgressState.MADE_PROGRESS;
+        public SeaTunnelConfig loadSeaTunnelConfig() {
+            SeaTunnelConfig config = super.loadSeaTunnelConfig();
+            CheckpointStorageConfig storage = new CheckpointStorageConfig();
+            storage.setStorage("localfile");
+            HashMap<String, String> options = new HashMap<>();
+            options.put("namespace", output.resolve("checkpoints").toString());
+            storage.setStoragePluginConfig(options);
+            CheckpointConfig checkpoint = new CheckpointConfig();
+            checkpoint.setStorage(storage);
+            config.getEngineConfig().setCheckpointConfig(checkpoint);
+            config.getEngineConfig().setJobProcessLimit(2);
+            config.getEngineConfig().setJobMetricsBackupInterval(1);
+            return config;
         }
 
-        @Override
-        public Long getTaskID() {
-            return location.getTaskGroupId();
+        /**
+         * Use the actual stored reader queue as the oracle, even if the last emitted row is
+         * replayed.
+         */
+        void verifyRecovery() throws Exception {
+            startJob(101L, "job_process_streaming.conf", false);
+            startJob(102L, "job_process_parallel.conf", false);
+            await().atMost(60, TimeUnit.SECONDS)
+                    .until(
+                            () ->
+                                    rows(101) >= 3
+                                            && rows(102) >= 2
+                                            && !checkpoints().isEmpty()
+                                            && sourceCount(102) > 0);
+            ProcessHandle a = job(101);
+            ProcessHandle b = job(102);
+            assertNotEquals(a, b);
+            assertEquals(2, ProcessHandle.current().children().count());
+            // The split enumerator and three parallel source groups share the same process.
+            for (int group = 1; group <= 4; group++) {
+                assertTrue(
+                        server.getTaskExecutionService()
+                                .isGroupActive(new TaskGroupLocation(102, 1, group)));
+            }
+            assertEquals(1, instance.getCluster().getMembers().size());
+            TaskDeployState rejected =
+                    server.getTaskExecutionService()
+                            .deployTask(
+                                    new TaskGroupImmutableInformation(
+                                            103L,
+                                            1L,
+                                            TaskGroupType.DEFAULT,
+                                            new TaskGroupLocation(103, 1, 1),
+                                            "over-capacity",
+                                            List.of(),
+                                            List.of(),
+                                            List.of()));
+            assertFalse(rejected.isSuccess());
+            assertTrue(rejected.getThrowableMsg().contains("job-process-limit"));
+            long originalCount = sourceCount(102);
+            assertTrue(a.destroyForcibly());
+            a.onExit().get(10, TimeUnit.SECONDS);
+            int before = rows(102);
+            CompletedCheckpoint checkpoint = checkpoints().get(0);
+            String expected = nextSplit(checkpoint);
+            assertNotEquals(firstSplit(Files.readString(trace)), expected);
+            await().atMost(40, TimeUnit.SECONDS)
+                    .until(
+                            () ->
+                                    rows(102) >= before + 3
+                                            && restoredOutput()
+                                            && sourceCount(102) > originalCount
+                                            && sourceCount(101) > 0
+                                            && checkpoints().stream()
+                                                    .anyMatch(
+                                                            c ->
+                                                                    c.getCheckpointId()
+                                                                            > checkpoint
+                                                                                    .getCheckpointId()));
+            ProcessHandle replacement = job(101);
+            assertNotEquals(a.pid(), replacement.pid());
+            assertEquals(b, job(102));
+            assertTrue(b.isAlive());
+            assertEquals(1, instance.getCluster().getMembers().size());
+            String text = Files.readString(trace);
+            assertEquals(
+                    expected,
+                    firstSplit(text.substring(text.lastIndexOf("launched job 101 JVM "))));
+            server.getCoordinatorService().cancelJob(101L);
+            replacement.onExit().get(20, TimeUnit.SECONDS);
+            await().atMost(15, TimeUnit.SECONDS)
+                    .until(
+                            () ->
+                                    server.getCoordinatorService().getJobStatus(101L)
+                                            == JobStatus.CANCELED);
+            Files.writeString(
+                    output.resolve("recovered"),
+                    "A "
+                            + a.pid()
+                            + " -> "
+                            + replacement.pid()
+                            + ", checkpoint "
+                            + checkpoint.getCheckpointId()
+                            + ", first restored split "
+                            + expected
+                            + ", B "
+                            + b.pid()
+                            + " advanced from "
+                            + before
+                            + " to "
+                            + rows(102)
+                            + " rows, A canceled");
+        }
+
+        private long sourceCount(long jobId) {
+            JobMetrics metrics = server.getCoordinatorService().getJobMetrics(jobId);
+            return metrics.metrics().stream()
+                    .filter(name -> name.startsWith(SOURCE_RECEIVED_COUNT))
+                    .flatMap(name -> metrics.get(name).stream())
+                    .mapToLong(value -> ((Number) value.value()).longValue())
+                    .sum();
+        }
+
+        private List<CompletedCheckpoint> checkpoints() {
+            return server.getCheckpointService().getLatestCheckpoint("101");
+        }
+
+        private String nextSplit(CompletedCheckpoint checkpoint) throws IOException {
+            for (ActionState action : checkpoint.getTaskStates().values()) {
+                for (ActionSubtaskState state : action.getSubtaskStates()) {
+                    if (state != null && state.getState() != null && !state.getState().isEmpty()) {
+                        List<byte[]> splits = state.getState();
+                        Object next =
+                                new DefaultSerializer<Serializable>().deserialize(splits.get(0));
+                        if (next instanceof FakeSourceSplit) {
+                            assertTrue(splits.size() < 120);
+                            return ((FakeSourceSplit) next).splitId();
+                        }
+                    }
+                }
+            }
+            throw new AssertionError(
+                    "Missing source state in checkpoint " + checkpoint.getCheckpointId());
+        }
+
+        private String firstSplit(String text) {
+            return text.lines()
+                    .filter(line -> line.contains("jobId=101,") && line.contains("batch of split("))
+                    .map(
+                            line ->
+                                    line.substring(
+                                            line.indexOf("batch of split(")
+                                                    + "batch of split(".length(),
+                                            line.indexOf(") for table")))
+                    .findFirst()
+                    .orElseThrow();
+        }
+
+        private int rows(long id) throws IOException {
+            return (int)
+                    Files.readString(trace)
+                            .lines()
+                            .filter(
+                                    line ->
+                                            line.startsWith("[" + id + "]")
+                                                    && line.contains("ConsoleSinkWriter")
+                                                    && line.contains("rowIndex="))
+                            .count();
+        }
+
+        private boolean restoredOutput() throws IOException {
+            String text = Files.readString(trace);
+            String prefix = "launched job 101 JVM ";
+            int start = text.lastIndexOf(prefix);
+            return start > text.indexOf(prefix)
+                    && text.substring(start)
+                            .lines()
+                            .anyMatch(
+                                    line -> line.startsWith("[101]") && line.contains("rowIndex="));
+        }
+
+        private ProcessHandle job(long id) throws IOException {
+            String text = Files.readString(trace);
+            String prefix = "launched job " + id + " JVM ";
+            long pid =
+                    Long.parseLong(
+                            text.substring(text.lastIndexOf(prefix) + prefix.length())
+                                    .lines()
+                                    .findFirst()
+                                    .orElseThrow()
+                                    .trim());
+            return ProcessHandle.current()
+                    .children()
+                    .filter(child -> child.pid() == pid)
+                    .findFirst()
+                    .orElseThrow();
         }
     }
 }

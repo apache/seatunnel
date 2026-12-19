@@ -37,6 +37,11 @@ public abstract class TaskOperation extends TracingOperation implements Identifi
     protected TaskLocation taskLocation;
 
     @Override
+    protected TaskLocation workerTarget() {
+        return taskLocation;
+    }
+
+    @Override
     public String getServiceName() {
         return SeaTunnelServer.SERVICE_NAME;
     }

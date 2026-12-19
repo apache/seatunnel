@@ -40,6 +40,11 @@ public class CheckpointErrorReportOperation extends TaskOperation {
     }
 
     @Override
+    protected TaskLocation workerTarget() {
+        return null;
+    }
+
+    @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
         server.getCoordinatorService()

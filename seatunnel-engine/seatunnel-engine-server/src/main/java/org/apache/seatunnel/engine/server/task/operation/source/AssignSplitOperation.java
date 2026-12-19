@@ -49,6 +49,11 @@ public class AssignSplitOperation<SplitT extends SourceSplit> extends TracingOpe
     }
 
     @Override
+    protected TaskLocation workerTarget() {
+        return taskID;
+    }
+
+    @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
         RetryUtils.retryWithException(

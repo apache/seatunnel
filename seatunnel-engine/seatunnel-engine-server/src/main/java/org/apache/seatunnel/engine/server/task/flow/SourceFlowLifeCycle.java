@@ -68,6 +68,7 @@ import java.util.stream.Collectors;
 
 import static org.apache.seatunnel.api.common.metrics.MetricNames.SOURCE_IDLE_NANOS;
 import static org.apache.seatunnel.api.common.metrics.MetricNames.SOURCE_READ_NANOS;
+import static org.apache.seatunnel.engine.server.execution.TaskExecutionContext.operations;
 import static org.apache.seatunnel.engine.server.task.AbstractTask.serializeStates;
 
 /**
@@ -234,8 +235,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
 
     private Address getEnumeratorTaskAddress() throws ExecutionException, InterruptedException {
         return (Address)
-                runningTask
-                        .getExecutionContext()
+                operations(runningTask.getExecutionContext())
                         .sendToMaster(new GetTaskGroupAddressOperation(enumeratorTaskLocation))
                         .get();
     }
@@ -331,7 +331,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
                                     + schemaChangePhase.get());
                 }
                 schemaChangePhase.set(SchemaChangePhase.createBeforePhase());
-                runningTask.triggerSchemaChangeBeforeCheckpoint().get();
+                runningTask.requestSchemaCheckpoint(true);
                 log.info("triggered schema-change-before checkpoint, stopping collect data");
             } else if (collector.captureSchemaChangeAfterCheckpointSignal()) {
                 if (schemaChangePhase.get() != null) {
@@ -340,7 +340,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
                                     + schemaChangePhase.get());
                 }
                 schemaChangePhase.set(SchemaChangePhase.createAfterPhase());
-                runningTask.triggerSchemaChangeAfterCheckpoint().get();
+                runningTask.requestSchemaCheckpoint(false);
                 log.info("triggered schema-change-after checkpoint, stopping collect data");
             }
         } else {
@@ -364,8 +364,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
         // ready close this reader
         try {
             this.prepareClose = true;
-            runningTask
-                    .getExecutionContext()
+            operations(runningTask.getExecutionContext())
                     .sendToMember(
                             new SourceNoMoreElementOperation(
                                     currentTaskLocation, enumeratorTaskLocation),
@@ -387,8 +386,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
      */
     private void register() {
         try {
-            runningTask
-                    .getExecutionContext()
+            operations(runningTask.getExecutionContext())
                     .sendToMember(
                             new SourceRegisterOperation(
                                     currentTaskLocation, enumeratorTaskLocation),
@@ -442,8 +440,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
      */
     public void requestSplit() {
         try {
-            runningTask
-                    .getExecutionContext()
+            operations(runningTask.getExecutionContext())
                     .sendToMember(
                             new RequestSplitOperation(currentTaskLocation, enumeratorTaskLocation),
                             enumeratorTaskAddress)
@@ -456,8 +453,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
 
     public void sendSourceEventToEnumerator(SourceEvent sourceEvent) {
         try {
-            runningTask
-                    .getExecutionContext()
+            operations(runningTask.getExecutionContext())
                     .sendToMember(
                             new SourceReaderEventOperation(
                                     enumeratorTaskLocation, currentTaskLocation, sourceEvent),
@@ -654,8 +650,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
                         .filter(Objects::nonNull)
                         .collect(Collectors.toList());
         try {
-            runningTask
-                    .getExecutionContext()
+            operations(runningTask.getExecutionContext())
                     .sendToMember(
                             new RestoredSplitOperation(enumeratorTaskLocation, splits, indexID),
                             enumeratorTaskAddress)

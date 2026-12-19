@@ -210,6 +210,14 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                     .key()
                     .equals(name)) {
                 engineConfig.setSlotServiceConfig(parseSlotServiceConfig(node));
+            } else if (ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_LIMIT
+                    .key()
+                    .equals(name)) {
+                engineConfig.setJobProcessLimit(getIntegerValue(name, getTextContent(node)));
+            } else if (ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_HEAP_MB
+                    .key()
+                    .equals(name)) {
+                engineConfig.setJobProcessHeapMb(getIntegerValue(name, getTextContent(node)));
             } else if (ServerConfigOptions.WorkerServerConfigOptions.TIMER_FLUSH_POOL_SIZE
                     .key()
                     .equals(name)) {

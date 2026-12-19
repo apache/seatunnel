@@ -589,6 +589,30 @@ mkdir -p $SEATUNNEL_HOME/logs
 
 > 如果 Worker 先于任何 Master 启动，它会在 `hazelcast.max.join.seconds`（默认 300 秒）内持续重试配置的 master 地址，并在等待期间输出 `This lite member cannot assume the master role ...` 日志。
 
+### 可选的作业子进程模式（实验性）
+
+Worker 默认使用线程执行任务。在测试集群验证故障隔离时，在每台 Worker 的 `seatunnel.yaml` 文件中加入以下配置，重启 Worker 后生效。
+
+```yaml
+seatunnel:
+  engine:
+    job-process-limit: 2
+    job-process-heap-mb: 512
+```
+
+| 配置项 | 类型 | 默认值 | 作用 |
+| --- | --- | --- | --- |
+| `job-process-limit` | Integer | `0` | 每台 Worker 的并发作业子进程上限。设为零时使用线程模式，不能为负数。 |
+| `job-process-heap-mb` | Integer | `512` | 每个子进程的 JVM 最大堆内存（`-Xmx`），单位为 MiB，必须为正数。 |
+
+只有父 Worker 加入 Hazelcast。同一作业在同一台 Worker 上的所有 TaskGroup 共用一个子进程。作业分布到两台 Worker 时，会使用两个子进程。并行度决定并行任务数。例如，一条流水线有一个分片枚举器和三个并行 Source 任务组，四个任务组都分配到同一台 Worker 时，只启动一个子进程。
+
+正数上限对该 Worker 上的所有作业生效。达到上限后，即使有空闲 Slot，Worker 也会拒绝新作业的部署。规划资源时，除子进程堆内存总量外，还需为父进程、堆外内存、线程栈和插件缓冲区预留空间。这两个参数无法限制进程的常驻内存或 CPU。子进程继承 Worker 的操作系统用户身份和环境变量，请只使用可信插件。
+
+子进程异常退出时，Worker 将该进程中的活跃任务组上报为失败，由 Zeta 按作业重试和 Checkpoint 策略恢复。所有 Worker 都需要能访问 Checkpoint 存储。Console 等非事务 Sink 可能重复输出上次成功快照后处理的数据。最后一个任务组退出后会释放子进程。父进程消失时，继承的管道关闭，子进程随之停止。
+
+此模式仅供测试。本地控制通道每个方向的待处理消息总量上限为 64 MiB，请求超时为 60 秒。超出字节上限或请求超时会关闭通道并终止对应作业的子进程。上线前需验证实际插件、状态大小和恢复行为。回退时先排空 Worker 上的作业，将 `job-process-limit` 设为 `0`，再重启 Worker。
+
 ## 8. 安装 SeaTunnel Engine 客户端
 
 ### 8.1 和服务端一样设置`SEATUNNEL_HOME`
