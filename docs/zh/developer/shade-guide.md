@@ -17,18 +17,20 @@ sidebar_position: 7
 | 模块 | 封装库 | 版本 |
 |------|--------|------|
 | `seatunnel-shade-guava` | Guava | 27.0-jre |
-| `seatunnel-shade-jackson` | Jackson | 2.15.4 |
+| `seatunnel-shade-jackson` | Jackson | 2.18.11 |
 | `seatunnel-shade-commons-lang3` | Commons Lang3 | 3.18.0 |
 | `seatunnel-shade-arrow` | Apache Arrow | 15.0.1 |
 | `seatunnel-shade-hikari` | HikariCP | 4.0.3 |
 | `seatunnel-shade-hazelcast` | Hazelcast | 5.3.5 |
-| `seatunnel-shade-hadoop3-uber` | Hadoop Client | 3.1.4 |
-| `seatunnel-shade-hadoop-aws` | Hadoop AWS | 3.1.4 |
+| `seatunnel-shade-hadoop3-uber` | Hadoop Client | 3.4.3 |
+| `seatunnel-shade-hadoop-aws` | Hadoop AWS | 3.4.3 |
 | `seatunnel-shade-scala-compiler` | Scala Compiler | 2.12.15 |
 | `seatunnel-shade-janino` | Janino | 3.1.12 |
 | `seatunnel-shade-calcite` | Apache Calcite | 1.38.0 |
-| `seatunnel-shade-jetty` | Jetty | 9.4.56 |
+| `seatunnel-shade-jetty` | Jetty | 9.4.58 |
 | `seatunnel-shade-thrift-service` | Apache Doris Thrift | 1.0.0 |
+
+正式发布前，可先在 Shade 候选代码上运行 `mvn -DskipTests install`，再让 SeaTunnel 使用同一个 Maven 本地仓库并添加 `-Dseatunnel.shade.version=3.0.2-SNAPSHOT`。构建前请核对两个仓库的各项依赖版本。合并前仍需用正式发布的包重新运行 CI。
 
 ## 版本约定
 
@@ -38,10 +40,10 @@ Shade 模块的版本号格式为：
 ${library.version}-${seatunnel.shade.version}
 ```
 
-例如：`seatunnel-shade-guava-27.0-jre-3.0.1.jar`
+例如：`seatunnel-shade-guava-27.0-jre-3.0.2.jar`
 
 - `27.0-jre` 是被封装的第三方库（Guava）的版本
-- `3.0.1` 是 SeaTunnel shade 版本（由 `seatunnel.shade.version` 属性控制）
+- `3.0.2` 是 SeaTunnel shade 版本（由 `seatunnel.shade.version` 属性控制）
 
 ## 仓库地址
 
@@ -54,9 +56,9 @@ ${library.version}-${seatunnel.shade.version}
 
 ```xml
 <properties>
-    <seatunnel.shade.version>3.0.1</seatunnel.shade.version>
+    <seatunnel.shade.version>3.0.2</seatunnel.shade.version>
     <seatunnel.shade.guava.version>27.0-jre</seatunnel.shade.guava.version>
-    <seatunnel.shade.hadoop.version>3.1.4</seatunnel.shade.hadoop.version>
+    <seatunnel.shade.hadoop.version>3.4.3</seatunnel.shade.hadoop.version>
     <!-- ... 其他 shade 模块版本 ... -->
 </properties>
 
@@ -170,7 +172,7 @@ git push origin v3.0.0.fix
        <parent>
            <groupId>org.apache.seatunnel</groupId>
            <artifactId>seatunnel-shade</artifactId>
-           <version>3.0.1</version>
+           <version>3.0.2</version>
        </parent>
 
        <artifactId>seatunnel-shade-newlib</artifactId>

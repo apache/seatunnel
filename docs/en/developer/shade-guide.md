@@ -17,18 +17,20 @@ For example, `seatunnel-shade-guava` shades Guava `27.0-jre` into `org.apache.se
 | Module | Library | Version |
 |--------|---------|---------|
 | `seatunnel-shade-guava` | Guava | 27.0-jre |
-| `seatunnel-shade-jackson` | Jackson | 2.15.4 |
+| `seatunnel-shade-jackson` | Jackson | 2.18.11 |
 | `seatunnel-shade-commons-lang3` | Commons Lang3 | 3.18.0 |
 | `seatunnel-shade-arrow` | Apache Arrow | 15.0.1 |
 | `seatunnel-shade-hikari` | HikariCP | 4.0.3 |
 | `seatunnel-shade-hazelcast` | Hazelcast | 5.3.5 |
-| `seatunnel-shade-hadoop3-uber` | Hadoop Client | 3.1.4 |
-| `seatunnel-shade-hadoop-aws` | Hadoop AWS | 3.1.4 |
+| `seatunnel-shade-hadoop3-uber` | Hadoop Client | 3.4.3 |
+| `seatunnel-shade-hadoop-aws` | Hadoop AWS | 3.4.3 |
 | `seatunnel-shade-scala-compiler` | Scala Compiler | 2.12.15 |
 | `seatunnel-shade-janino` | Janino | 3.1.12 |
 | `seatunnel-shade-calcite` | Apache Calcite | 1.38.0 |
-| `seatunnel-shade-jetty` | Jetty | 9.4.56 |
+| `seatunnel-shade-jetty` | Jetty | 9.4.58 |
 | `seatunnel-shade-thrift-service` | Apache Doris Thrift | 1.0.0 |
+
+For local validation before a release, install the Shade candidate with `mvn -DskipTests install`, then build SeaTunnel with the same Maven local repository and `-Dseatunnel.shade.version=3.0.2-SNAPSHOT`. Check the library versions in both projects first. Repeat CI with the published artifacts before merging.
 
 ## Version Convention
 
@@ -38,10 +40,10 @@ Shade module versions follow the pattern:
 ${library.version}-${seatunnel.shade.version}
 ```
 
-For example: `seatunnel-shade-guava-27.0-jre-3.0.1.jar`
+For example: `seatunnel-shade-guava-27.0-jre-3.0.2.jar`
 
 - `27.0-jre` is the version of the shaded library (Guava)
-- `3.0.1` is the SeaTunnel shade version (controlled by the `seatunnel.shade.version` property)
+- `3.0.2` is the SeaTunnel shade version (controlled by the `seatunnel.shade.version` property)
 
 ## Repository
 
@@ -54,9 +56,9 @@ In SeaTunnel's root `pom.xml`, all shade modules are centrally managed in `<depe
 
 ```xml
 <properties>
-    <seatunnel.shade.version>3.0.1</seatunnel.shade.version>
+    <seatunnel.shade.version>3.0.2</seatunnel.shade.version>
     <seatunnel.shade.guava.version>27.0-jre</seatunnel.shade.guava.version>
-    <seatunnel.shade.hadoop.version>3.1.4</seatunnel.shade.hadoop.version>
+    <seatunnel.shade.hadoop.version>3.4.3</seatunnel.shade.hadoop.version>
     <!-- ... other shade module versions ... -->
 </properties>
 
@@ -170,7 +172,7 @@ git push origin v3.0.0.fix
        <parent>
            <groupId>org.apache.seatunnel</groupId>
            <artifactId>seatunnel-shade</artifactId>
-           <version>3.0.1</version>
+           <version>3.0.2</version>
        </parent>
 
        <artifactId>seatunnel-shade-newlib</artifactId>

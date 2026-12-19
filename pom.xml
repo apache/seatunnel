@@ -62,16 +62,16 @@
         <revision>3.1.1-SNAPSHOT</revision>
         <seatunnel.config.shade.version>2.1.1</seatunnel.config.shade.version>
         <!-- The seatunnel shade version  e.g. ${seatunnel.shade.hazelcast.version}-${seatunnel.shade.version} -->
-        <seatunnel.shade.version>3.0.1</seatunnel.shade.version>
+        <seatunnel.shade.version>3.0.2</seatunnel.shade.version>
         <seatunnel.shade.arraw.version>15.0.1</seatunnel.shade.arraw.version>
         <seatunnel.shade.guava.version>27.0-jre</seatunnel.shade.guava.version>
-        <seatunnel.shade.hadoop.version>3.1.4</seatunnel.shade.hadoop.version>
-        <seatunnel.shade.hadoop-aws.version>3.1.4</seatunnel.shade.hadoop-aws.version>
+        <seatunnel.shade.hadoop.version>3.4.3</seatunnel.shade.hadoop.version>
+        <seatunnel.shade.hadoop-aws.version>3.4.3</seatunnel.shade.hadoop-aws.version>
         <seatunnel.shade.hazelcast.version>5.3.5</seatunnel.shade.hazelcast.version>
         <seatunnel.shade.hikari.version>4.0.3</seatunnel.shade.hikari.version>
-        <seatunnel.shade.jackson.version>2.15.4</seatunnel.shade.jackson.version>
+        <seatunnel.shade.jackson.version>2.18.11</seatunnel.shade.jackson.version>
         <seatunnel.shade.janino.version>3.1.12</seatunnel.shade.janino.version>
-        <seatunnel.shade.jetty.version>9.4.56.v20240826</seatunnel.shade.jetty.version>
+        <seatunnel.shade.jetty.version>9.4.58.v20250814</seatunnel.shade.jetty.version>
         <seatunnel.shade.scala-compiler.version>2.12</seatunnel.shade.scala-compiler.version>
         <seatunnel.shade.thrift-service.version>1.0.0</seatunnel.shade.thrift-service.version>
         <seatunnel.shade.commons-lang3.version>3.18.0</seatunnel.shade.commons-lang3.version>
@@ -167,7 +167,7 @@
         <jsqlparser.version>4.9</jsqlparser.version>
         <json-path.version>2.7.0</json-path.version>
         <groovy.version>4.0.16</groovy.version>
-        <jetty.version>9.4.56.v20240826</jetty.version>
+        <jetty.version>9.4.58.v20250814</jetty.version>
         <jakarta.servlet-api>4.0.4</jakarta.servlet-api>
         <hugegraph.client.version>1.7.0</hugegraph.client.version>
         <!-- Option args -->
@@ -577,6 +577,13 @@
                 <groupId>org.apache.seatunnel</groupId>
                 <artifactId>seatunnel-shade-hadoop-aws</artifactId>
                 <version>${seatunnel.shade.hadoop-aws.version}-${seatunnel.shade.version}</version>
+                <!-- The shaded jar contains S3A and its SDK. Do not load a second S3A implementation. -->
+                <exclusions>
+                    <exclusion>
+                        <groupId>org.apache.hadoop</groupId>
+                        <artifactId>hadoop-aws</artifactId>
+                    </exclusion>
+                </exclusions>
             </dependency>
 
             <dependency>
