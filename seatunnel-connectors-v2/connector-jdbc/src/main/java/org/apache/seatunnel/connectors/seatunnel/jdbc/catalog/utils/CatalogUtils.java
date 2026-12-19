@@ -335,6 +335,63 @@ public class CatalogUtils {
                 sqlQuery);
     }
 
+    /**
+     * Resolves a single physical table for metadata merging only when every result column has the
+     * same table origin and retains its physical name. A renamed column can otherwise inherit
+     * another column's comments or keys when the merge matches by label.
+     */
+    public static Optional<TablePath> getSinglePhysicalTablePath(ResultSetMetaData metadata) {
+        if (metadata == null) {
+            return Optional.empty();
+        }
+        try {
+            int columnCount = metadata.getColumnCount();
+            if (columnCount == 0) {
+                return Optional.empty();
+            }
+            TablePath tablePath = getPhysicalTablePath(metadata, 1);
+            if (tablePath == null) {
+                return Optional.empty();
+            }
+            for (int index = 2; index <= columnCount; index++) {
+                if (!tablePath.equals(getPhysicalTablePath(metadata, index))) {
+                    return Optional.empty();
+                }
+            }
+            return Optional.of(tablePath);
+        } catch (SQLException e) {
+            log.warn(
+                    "Failed to verify the physical table of the query result metadata, skip merging underlying table metadata",
+                    e);
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * Returns the origin table path for an unrenamed column, or {@code null} when its physical name
+     * or table cannot be verified (for example expression columns, or drivers such as Oracle/SQL
+     * Server/DuckDB that leave {@link ResultSetMetaData#getTableName(int)} blank). Blank
+     * catalog/schema values are normalized to {@code null}; filling them from a dialect default
+     * (database or schema) is the caller's responsibility, since only the caller knows how the
+     * target catalog maps namespaces.
+     */
+    private static TablePath getPhysicalTablePath(ResultSetMetaData metadata, int columnIndex)
+            throws SQLException {
+        String tableName = metadata.getTableName(columnIndex);
+        if (StringUtils.isBlank(tableName)) {
+            return null;
+        }
+        String columnName = metadata.getColumnName(columnIndex);
+        if (StringUtils.isBlank(columnName)
+                || !columnName.equals(metadata.getColumnLabel(columnIndex))) {
+            return null;
+        }
+        return TablePath.of(
+                StringUtils.defaultIfBlank(metadata.getCatalogName(columnIndex), null),
+                StringUtils.defaultIfBlank(metadata.getSchemaName(columnIndex), null),
+                tableName);
+    }
+
     public static CatalogTable getCatalogTable(
             ResultSetMetaData metadata,
             BiFunction<ResultSetMetaData, Integer, Column> columnConverter,
