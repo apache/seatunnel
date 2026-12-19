@@ -52,10 +52,13 @@ import org.mockito.Mockito;
 
 import com.hazelcast.flakeidgen.FlakeIdGenerator;
 import com.hazelcast.internal.serialization.Data;
+import com.hazelcast.internal.serialization.InternalSerializationService;
 import lombok.NonNull;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.PipedInputStream;
+import java.io.PipedOutputStream;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.util.ArrayList;
@@ -69,6 +72,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -86,6 +90,7 @@ import static org.apache.seatunnel.engine.server.execution.ExecutionState.FAILED
 import static org.apache.seatunnel.engine.server.execution.ExecutionState.FINISHED;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
@@ -94,6 +99,60 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
     long taskRunTime = 2000;
     long jobId = 10001;
     int pipeLineId = 100001;
+
+    @Test
+    void jobProcessFrameStopsBeforeExceedingItsRemainingByteBudget() {
+        JobProcessChannel.Frame frame = new JobProcessChannel.Frame(9);
+        frame.write(0);
+        frame.write(new byte[8], 0, 8);
+        assertThrows(IllegalStateException.class, () -> frame.write(0));
+        assertThrows(IllegalStateException.class, () -> frame.write(new byte[20], 0, 20));
+        assertEquals(9, frame.size());
+    }
+
+    /** A burst of blocked requests must not close IPC or starve cancellation and responses. */
+    @Test
+    void jobProcessChannelRejectsExcessWorkWithoutDisconnecting() throws Exception {
+        InternalSerializationService serializer =
+                (InternalSerializationService) nodeEngine.getSerializationService();
+        CountDownLatch entered = new CountDownLatch(32);
+        CountDownLatch release = new CountDownLatch(1);
+        try (PipedInputStream requests = new PipedInputStream();
+                PipedInputStream replies = new PipedInputStream();
+                PipedOutputStream upload = new PipedOutputStream(requests);
+                PipedOutputStream download = new PipedOutputStream(replies);
+                JobProcessChannel worker =
+                        new JobProcessChannel(serializer, replies, upload, error -> {});
+                JobProcessChannel child =
+                        new JobProcessChannel(serializer, requests, download, error -> {})) {
+            worker.start((command, input) -> null);
+            child.start(
+                    (command, input) -> {
+                        if ("invoke".equals(command)) {
+                            entered.countDown();
+                            release.await(20, TimeUnit.SECONDS);
+                        }
+                        return command;
+                    });
+            List<Future<String>> waiting = new ArrayList<>();
+            for (int i = 0; i < 32; i++) {
+                waiting.add(worker.request("invoke"));
+            }
+            assertTrue(entered.await(10, TimeUnit.SECONDS));
+            ExecutionException busy =
+                    assertThrows(
+                            ExecutionException.class,
+                            () -> worker.request("invoke").get(5, TimeUnit.SECONDS));
+            assertTrue(busy.getCause().getMessage().contains("busy"));
+            assertEquals("cancel", worker.request("cancel").get(5, TimeUnit.SECONDS));
+            release.countDown();
+            for (Future<String> result : waiting) {
+                assertEquals("invoke", result.get(5, TimeUnit.SECONDS));
+            }
+        } finally {
+            release.countDown();
+        }
+    }
 
     @BeforeAll
     public void before() {
@@ -785,6 +844,10 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                             new CompletableFuture<>(), previousContext, new CompletableFuture<>());
             previousTracker.taskDone(previousTask);
             Mockito.verify(oldTimerFlushFuture, Mockito.never()).cancel(false);
+            // A delayed worker cancellation can arrive after a replacement has occupied this
+            // location.
+            taskExecutionService.cancelTaskGroup(location, oldExecutionId);
+            Assertions.assertFalse(newCancellationFuture.isCancelled());
             oldTracker.taskDone(oldTask);
 
             Assertions.assertSame(newContext, executionContexts.get(location));
@@ -801,6 +864,8 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             Assertions.assertFalse(newAsyncFuture.isCancelled());
             Mockito.verify(newTimerFlushFuture, Mockito.never()).cancel(false);
             assertEquals(FINISHED, oldResultFuture.get().getExecutionState());
+            taskExecutionService.cancelTaskGroup(location, newExecutionId);
+            Assertions.assertTrue(newCancellationFuture.isCancelled());
         } finally {
             executionContexts.remove(location);
             cancellationFutures.remove(newContext);

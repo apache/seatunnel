@@ -49,6 +49,11 @@ public class SinkRegisterOperation extends TracingOperation implements Identifie
     }
 
     @Override
+    protected TaskLocation workerTarget() {
+        return committerTaskID;
+    }
+
+    @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
         Address readerAddress = getCallerAddress();

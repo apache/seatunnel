@@ -37,6 +37,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 
 import static org.apache.seatunnel.engine.common.utils.ExceptionUtil.sneaky;
+import static org.apache.seatunnel.engine.server.execution.TaskExecutionContext.operations;
 
 public abstract class AbstractTask implements Task {
     private static final long serialVersionUID = -2524701323779523718L;
@@ -106,7 +107,7 @@ public abstract class AbstractTask implements Task {
     }
 
     protected void reportTaskStatus(SeaTunnelTaskState status) {
-        getExecutionContext()
+        operations(getExecutionContext())
                 .sendToMaster(new TaskReportStatusOperation(taskLocation, status))
                 .join();
     }

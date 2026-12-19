@@ -30,6 +30,7 @@ import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.e2e.jobisolation.CheckpointIsolationProbeLog;
 import org.apache.seatunnel.engine.e2e.jobisolation.CheckpointIsolationProbeLog.Event;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 
 import org.awaitility.Awaitility;
@@ -46,6 +47,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -112,11 +114,22 @@ public class JobCheckpointIsolationIT {
 
     @Test
     public void testCheckpointErrorInOneJobDoesNotPerturbAnotherJob() throws Exception {
+        verifyIsolation(0);
+    }
+
+    /** Exercise the same failure and restore with a dedicated master and two workers. */
+    @Test
+    public void testCheckpointIsolationWithJobProcesses() throws Exception {
+        verifyIsolation(2);
+    }
+
+    private void verifyIsolation(int processLimit) throws Exception {
         prepareProbeDirectory();
 
-        String testClusterName = "JobCheckpointIsolationIT";
+        String testClusterName = "JobCheckpointIsolationIT-" + UUID.randomUUID();
         HazelcastInstanceImpl masterNode = null;
         HazelcastInstanceImpl workerNode = null;
+        HazelcastInstanceImpl secondWorker = null;
         SeaTunnelClient engineClient = null;
         ClientJobProxy faultyJob = null;
         ClientJobProxy neighbourJob = null;
@@ -124,10 +137,34 @@ public class JobCheckpointIsolationIT {
         try {
             SeaTunnelConfig masterConfig = getSeaTunnelConfig(testClusterName);
             SeaTunnelConfig workerConfig = getSeaTunnelConfig(testClusterName);
+            workerConfig.getEngineConfig().setJobProcessLimit(processLimit);
             masterNode = SeaTunnelServerStarter.createMasterHazelcastInstance(masterConfig);
+            if (processLimit > 0) {
+                // Four groups compete for a 1+3 slot layout. One job must cross the worker
+                // boundary.
+                workerConfig.getEngineConfig().getSlotServiceConfig().setSlotNum(1);
+                SeaTunnelConfig other = getSeaTunnelConfig(testClusterName);
+                other.getEngineConfig().getSlotServiceConfig().setSlotNum(3);
+                other.getEngineConfig().setJobProcessLimit(processLimit);
+                secondWorker = SeaTunnelServerStarter.createWorkerHazelcastInstance(other);
+            }
             workerNode = SeaTunnelServerStarter.createWorkerHazelcastInstance(workerConfig);
-            awaitClusterSize(masterNode, 2);
+            awaitClusterSize(masterNode, processLimit > 0 ? 3 : 2);
 
+            if (processLimit > 0) {
+                // Membership precedes the slot-service heartbeat. Wait for both slot pools.
+                SeaTunnelServer master =
+                        masterNode.node.nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
+                Awaitility.await()
+                        .atMost(60, TimeUnit.SECONDS)
+                        .until(
+                                () ->
+                                        master.getCoordinatorService()
+                                                        .getResourceManager()
+                                                        .getRegisterWorker()
+                                                        .size()
+                                                == 2);
+            }
             Common.setDeployMode(DeployMode.CLUSTER);
             ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
             clientConfig.setClusterName(TestUtils.getClusterName(testClusterName));
@@ -162,6 +199,7 @@ public class JobCheckpointIsolationIT {
                     StandardOpenOption.WRITE);
             log.info("armed the injected checkpoint failure of the faulty job");
 
+            awaitClusterSize(masterNode, processLimit > 0 ? 3 : 2);
             awaitEventCount(FAULTY_PROBE, CheckpointIsolationProbeLog.FAIL, 1);
             awaitEventCount(FAULTY_PROBE, CheckpointIsolationProbeLog.RESTORE, 1);
             long restoreGateStart =
@@ -344,6 +382,9 @@ public class JobCheckpointIsolationIT {
             }
             if (workerNode != null) {
                 workerNode.shutdown();
+            }
+            if (secondWorker != null) {
+                secondWorker.shutdown();
             }
             if (masterNode != null) {
                 masterNode.shutdown();

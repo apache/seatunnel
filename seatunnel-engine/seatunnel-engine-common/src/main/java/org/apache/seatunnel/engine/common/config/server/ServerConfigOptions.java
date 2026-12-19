@@ -584,6 +584,19 @@ public class ServerConfigOptions {
         // The options for slot end
         /////////////////////////////////////////////////
 
+        public static final Option<Integer> JOB_PROCESS_LIMIT =
+                Options.key("job-process-limit")
+                        .intType()
+                        .defaultValue(0)
+                        .withDescription(
+                                "Maximum concurrent child JVMs per worker. Zero runs tasks in worker threads.");
+
+        public static final Option<Integer> JOB_PROCESS_HEAP_MB =
+                Options.key("job-process-heap-mb")
+                        .intType()
+                        .defaultValue(512)
+                        .withDescription("Maximum Java heap in MiB for each job process.");
+
         public static final Option<Integer> TIMER_FLUSH_POOL_SIZE =
                 Options.key("timer-flush-pool-size")
                         .intType()

@@ -463,10 +463,7 @@ public class TransformFlowLifeCycle<T> extends ActionFlowLifeCycle
                 stageConfig,
                 errorSinkWriter,
                 new StateStoreErrorHandlerCounter(
-                        seaTunnelTask
-                                .getExecutionContext()
-                                .getStateStores()
-                                .errorHandlerCounterStore(),
+                        seaTunnelTask.getExecutionContext().errorCounters(),
                         location.getJobId(),
                         location.getPipelineId(),
                         actionId,

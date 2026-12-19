@@ -44,9 +44,7 @@ public class CheckTaskGroupIsExecutingOperation extends TracingOperation
     public void runInternal() {
         SeaTunnelServer server = getService();
         try {
-            response =
-                    server.getTaskExecutionService().getActiveExecutionContext(taskGroupLocation)
-                            != null;
+            response = server.getTaskExecutionService().isGroupActive(taskGroupLocation);
         } catch (TaskGroupContextNotFoundException e) {
             response = false;
         }

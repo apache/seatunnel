@@ -43,6 +43,11 @@ public class CloseRequestOperation extends TracingOperation implements Identifie
     }
 
     @Override
+    protected TaskLocation workerTarget() {
+        return readerLocation;
+    }
+
+    @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
         RetryUtils.retryWithException(

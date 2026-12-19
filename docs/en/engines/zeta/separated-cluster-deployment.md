@@ -593,6 +593,43 @@ The logs will be written to `$SEATUNNEL_HOME/logs/seatunnel-engine-worker.log`.
 > `hazelcast.max.join.seconds` (default 300s) and log `This lite member cannot assume the master
 > role ...` while waiting.
 
+### Optional job processes on a worker (experimental)
+
+Workers run tasks in threads by default. To evaluate crash isolation on a test cluster, set the
+following options under `seatunnel.engine` in each worker's `seatunnel.yaml` and restart the workers.
+
+```yaml
+seatunnel:
+  engine:
+    job-process-limit: 2
+    job-process-heap-mb: 512
+```
+
+| Option | Type | Default | Effect |
+| --- | --- | --- | --- |
+| `job-process-limit` | Integer | `0` | Maximum live job JVMs per worker. Zero keeps thread execution. Negative values are invalid. |
+| `job-process-heap-mb` | Integer | `512` | Positive maximum Java heap in MiB per child JVM (`-Xmx`). |
+
+Only the worker joins Hazelcast. All task groups for a job on that worker share a child JVM.
+A job placed on two workers uses two children. Parallelism controls the number of parallel tasks.
+For example, a pipeline with a split enumerator and three parallel source groups can use one JVM
+when all four groups run on one worker.
+
+A positive limit applies to every job placed on that worker. The worker rejects a deployment
+above the limit, even when slots are free. Allow for the parent heap, native memory, thread stacks
+and plugin buffers in addition to the sum of the child heaps. These options do not cap resident
+memory or CPU. Use trusted plugins only. Children inherit the worker's OS identity and environment.
+
+An unexpected child exit fails its active groups. Zeta applies the configured job retry and
+checkpoint policy. Keep checkpoint storage accessible to every worker. Non-transactional sinks
+such as Console can replay output after the last completed checkpoint. The last group exiting
+releases its JVM. Loss of the parent closes the inherited pipe and stops the child.
+
+Use this mode only for testing. Each direction of the local control channel has a 64 MiB budget
+for pending payloads and a 60-second request timeout. Exceeding the byte budget or timing out
+closes the channel and stops that job process. Validate your plugins, state sizes and restore behavior before rollout.
+To revert, drain the workers, set `job-process-limit` to `0` and restart them.
+
 ## 8. Submit And Manage Jobs
 
 ### 8.1 Submit Jobs With The SeaTunnel Engine Client
