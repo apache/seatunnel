@@ -50,7 +50,44 @@ public final class ApplicationSpecification {
     private final int masterMemoryMb;
     private final int masterCpuCores;
     private final int masterPort;
+
+    /**
+     * Optional HTTP port published on the master service; when set it must differ from {@link
+     * #masterPort} and match {@code seatunnel.engine.http.port} in {@code seatunnel.yaml}.
+     */
+    private final Integer masterHttpPort;
+
     private final long startupTimeoutMillis;
+
+    /**
+     * Compatibility overload preserving the 3.1.0 constructor without an HTTP service port.
+     *
+     * <p>Delegates to the full constructor with {@code masterHttpPort} set to {@code null}.
+     */
+    public ApplicationSpecification(
+            String name,
+            String jobConfig,
+            long jobId,
+            Long restoreJobId,
+            int workerCount,
+            WorkerSpecification workerSpecification,
+            int masterMemoryMb,
+            int masterCpuCores,
+            int masterPort,
+            long startupTimeoutMillis) {
+        this(
+                name,
+                jobConfig,
+                jobId,
+                restoreJobId,
+                workerCount,
+                workerSpecification,
+                masterMemoryMb,
+                masterCpuCores,
+                masterPort,
+                null,
+                startupTimeoutMillis);
+    }
 
     /**
      * Validates resolved application settings without reading configuration or allocating
@@ -67,6 +104,7 @@ public final class ApplicationSpecification {
             int masterMemoryMb,
             int masterCpuCores,
             int masterPort,
+            Integer masterHttpPort,
             long startupTimeoutMillis) {
         if (name == null || name.trim().isEmpty()) {
             throw new IllegalArgumentException("Application name must not be empty");
@@ -92,6 +130,14 @@ public final class ApplicationSpecification {
             throw new IllegalArgumentException(
                     "application.master.port must be between 1 and 65535");
         }
+        if (masterHttpPort != null && (masterHttpPort < 1 || masterHttpPort > 65535)) {
+            throw new IllegalArgumentException(
+                    "application.master.http-port must be between 1 and 65535");
+        }
+        if (masterHttpPort != null && masterHttpPort == masterPort) {
+            throw new IllegalArgumentException(
+                    "application.master.http-port must differ from application.master.port");
+        }
         this.name = name;
         this.jobConfig = jobConfig;
         this.jobId = jobId;
@@ -102,6 +148,7 @@ public final class ApplicationSpecification {
         this.masterMemoryMb = masterMemoryMb;
         this.masterCpuCores = masterCpuCores;
         this.masterPort = masterPort;
+        this.masterHttpPort = masterHttpPort;
         this.startupTimeoutMillis = startupTimeoutMillis;
     }
 }

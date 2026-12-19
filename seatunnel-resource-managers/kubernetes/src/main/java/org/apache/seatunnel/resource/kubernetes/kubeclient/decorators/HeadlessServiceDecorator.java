@@ -35,8 +35,9 @@ import java.util.List;
 /**
  * Adds the headless Service used for master discovery to the application resources.
  *
- * <p>The Service selects exactly the master Pod of this application, and publishes not-ready
- * addresses so workers can join while the master is still starting.
+ * <p>The Service selects exactly the master Pod of this application, publishes not-ready addresses
+ * so workers can join while the master is still starting, and optionally declares the matching
+ * {@code http} port when {@code application.master.http-port} is configured.
  */
 public final class HeadlessServiceDecorator extends AbstractKubernetesStepDecorator {
     private final String applicationId;
@@ -53,24 +54,30 @@ public final class HeadlessServiceDecorator extends AbstractKubernetesStepDecora
                 KubernetesResourceIdentity.metadata(
                         applicationId, applicationId, KubernetesConstants.MASTER_ROLE);
         int port = parameters.getSpecification().getMasterPort();
+        V1ServiceSpec spec =
+                new V1ServiceSpec()
+                        .clusterIP(KubernetesConstants.HEADLESS_CLUSTER_IP)
+                        .publishNotReadyAddresses(true)
+                        .selector(metadata.getLabels())
+                        .addPortsItem(
+                                new V1ServicePort()
+                                        .name(KubernetesConstants.HAZELCAST_PORT_NAME)
+                                        .port(port)
+                                        .targetPort(new IntOrString(port)));
+        Integer httpPort = parameters.getSpecification().getMasterHttpPort();
+        if (httpPort != null) {
+            spec.addPortsItem(
+                    new V1ServicePort()
+                            .name(KubernetesConstants.HTTP_PORT_NAME)
+                            .port(httpPort)
+                            .targetPort(new IntOrString(httpPort)));
+        }
         return Collections.singletonList(
                 new KubernetesService(
                         new V1Service()
                                 .apiVersion(KubernetesConstants.CORE_API_VERSION)
                                 .kind(KubernetesConstants.SERVICE_KIND)
                                 .metadata(metadata)
-                                .spec(
-                                        new V1ServiceSpec()
-                                                .clusterIP(KubernetesConstants.HEADLESS_CLUSTER_IP)
-                                                .publishNotReadyAddresses(true)
-                                                .selector(metadata.getLabels())
-                                                .addPortsItem(
-                                                        new V1ServicePort()
-                                                                .name(
-                                                                        KubernetesConstants
-                                                                                .HAZELCAST_PORT_NAME)
-                                                                .port(port)
-                                                                .targetPort(
-                                                                        new IntOrString(port))))));
+                                .spec(spec)));
     }
 }

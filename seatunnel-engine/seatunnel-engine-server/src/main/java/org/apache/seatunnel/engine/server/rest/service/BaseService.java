@@ -1320,6 +1320,12 @@ public abstract class BaseService {
             Map<String, String> requestParams,
             SeaTunnelServer seaTunnelServer,
             Node node) {
+        if (seaTunnelServer != null
+                && seaTunnelServer.getResourceManagerFactory() != null
+                && seaTunnelServer.getResourceManagerFactory().isApplicationMode()) {
+            throw new IllegalArgumentException(
+                    "Submitting jobs via REST API is not supported in Application Mode");
+        }
         ReadonlyConfig envOptions = ReadonlyConfig.fromConfig(config.getConfig("env"));
         String jobName = envOptions.get(EnvCommonOptions.JOB_NAME);
 
