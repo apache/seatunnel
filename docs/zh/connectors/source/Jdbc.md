@@ -628,6 +628,12 @@ sink {
 
 ## 故障排查
 
+### JVM 时区变化后 TIMESTAMP 出现偏移
+
+对于不带时区的 `TIMESTAMP`，数据库中的 `03:04:05` 在不同 JVM 时区下都应读为 `03:04:05`。如果驱动无法直接返回 `LocalDateTime`，SeaTunnel 会使用 UTC 读取并转换时间戳。如果驱动也不支持传入 `Calendar`，SeaTunnel 会回退到不带该参数的 `getTimestamp`，此时结果可能受驱动和 JVM 时区影响。
+
+如果仍有偏移，请检查 JDBC 驱动是否支持 `getTimestamp(int, Calendar)`。
+
 ### 找不到 JDBC 驱动类
 
 确认每个执行节点的引擎对应目录中都有驱动 JAR，配置的 `driver` 类真实存在于该 JAR，并且添加 JAR 后已经重启受影响的进程。
