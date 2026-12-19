@@ -51,10 +51,10 @@ public class ExcelWriteStrategy extends AbstractWriteStrategy<ExcelGenerator> {
                 (k, v) -> {
                     try {
                         hadoopFileSystemProxy.createFile(k);
-                        FSDataOutputStream fileOutputStream =
-                                hadoopFileSystemProxy.getOutputStream(k);
-                        v.flushAndCloseExcel(fileOutputStream);
-                        fileOutputStream.close();
+                        try (FSDataOutputStream fileOutputStream =
+                                hadoopFileSystemProxy.getOutputStream(k)) {
+                            v.flushAndCloseExcel(fileOutputStream);
+                        }
                     } catch (IOException e) {
                         throw CommonError.fileOperationFailed("ExcelFile", "write", k, e);
                     }

@@ -26,8 +26,13 @@ import org.apache.seatunnel.common.utils.TimeUtils;
 import org.apache.seatunnel.connectors.seatunnel.file.sink.config.FileSinkConfig;
 import org.apache.seatunnel.connectors.seatunnel.file.sink.util.ExcelGenerator;
 
+import org.apache.poi.util.DefaultTempFileCreationStrategy;
+import org.apache.poi.util.TempFile;
+
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.alibaba.excel.EasyExcel;
 import com.alibaba.excel.context.AnalysisContext;
@@ -37,11 +42,15 @@ import lombok.extern.slf4j.Slf4j;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
@@ -142,6 +151,80 @@ public class ExcelGeneratorTest {
         assertTrue("Large file should exist", outputFile.exists());
         validateGeneratedFile(outputFile, 1048575, 0);
         validateGeneratedFile(outputFile, totalRows - 1048575, 1);
+    }
+
+    @Test
+    public void testDisposeRemovesTemporaryFilesAfterFlush(@TempDir Path tempDir)
+            throws IOException {
+        TempFile.setTempFileCreationStrategy(new DefaultTempFileCreationStrategy(tempDir.toFile()));
+        try {
+            when(fileSinkConfig.getMaxRowsInMemory()).thenReturn(1);
+            ExcelGenerator excelGenerator =
+                    new ExcelGenerator(sinkColumnsIndexInRow, rowType, fileSinkConfig);
+            for (int i = 0; i < 20; i++) {
+                excelGenerator.writeData(
+                        new SeaTunnelRow(
+                                new Object[] {i, "User" + i, 20, "user" + i + "@test.com"}));
+            }
+            assertTrue(
+                    "Expected SXSSF temporary file before flushing", countTempFiles(tempDir) > 0);
+
+            File outputFile = tempDir.resolve("dispose-test.xlsx").toFile();
+            try (FileOutputStream fos = new FileOutputStream(outputFile)) {
+                excelGenerator.flushAndCloseExcel(fos);
+            }
+
+            assertTrue("File should exist", outputFile.exists());
+            assertEquals(
+                    "Expected no SXSSF temporary files after flush", 0, countTempFiles(tempDir));
+            validateGeneratedFile(outputFile, 20, 0);
+        } finally {
+            TempFile.setTempFileCreationStrategy(new DefaultTempFileCreationStrategy());
+        }
+    }
+
+    @Test
+    public void testDisposeRemovesTemporaryFilesWhenWriteFails(@TempDir Path tempDir)
+            throws IOException {
+        TempFile.setTempFileCreationStrategy(new DefaultTempFileCreationStrategy(tempDir.toFile()));
+        try {
+            when(fileSinkConfig.getMaxRowsInMemory()).thenReturn(1);
+            ExcelGenerator excelGenerator =
+                    new ExcelGenerator(sinkColumnsIndexInRow, rowType, fileSinkConfig);
+            for (int i = 0; i < 20; i++) {
+                excelGenerator.writeData(
+                        new SeaTunnelRow(
+                                new Object[] {i, "User" + i, 20, "user" + i + "@test.com"}));
+            }
+            assertTrue(
+                    "Expected SXSSF temporary file before flushing", countTempFiles(tempDir) > 0);
+
+            OutputStream failingOutputStream =
+                    new OutputStream() {
+                        @Override
+                        public void write(int b) throws IOException {
+                            throw new IOException("simulated write failure");
+                        }
+                    };
+
+            Assertions.assertThrows(
+                    IOException.class,
+                    () -> excelGenerator.flushAndCloseExcel(failingOutputStream));
+            assertEquals(
+                    "Expected no SXSSF temporary files after failed flush",
+                    0,
+                    countTempFiles(tempDir));
+        } finally {
+            TempFile.setTempFileCreationStrategy(new DefaultTempFileCreationStrategy());
+        }
+    }
+
+    private long countTempFiles(Path tempDir) throws IOException {
+        try (Stream<Path> files = Files.walk(tempDir)) {
+            return files.filter(Files::isRegularFile)
+                    .filter(path -> path.getFileName().toString().startsWith("poi-sxssf-"))
+                    .count();
+        }
     }
 
     private void validateGeneratedFile(File file, int expectedDataRows, int sheetNo)
