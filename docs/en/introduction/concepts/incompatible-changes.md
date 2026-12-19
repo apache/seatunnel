@@ -5,6 +5,21 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Zeta checkpoint protocol requires a coordinated cluster upgrade
+
+Checkpoint operations and task status reports now carry execution IDs. Older members cannot
+decode the new operation types. Rolling upgrades across this protocol change are unsupported.
+All masters and workers must run the same version.
+
+1. Let batch jobs finish. For each streaming job, check connector compatibility, take a savepoint
+   and wait for `SAVEPOINT_DONE`. Keep the job ID and configuration. Do not cancel the job
+   in place of taking a savepoint.
+2. Stop every member of the old cluster before starting any member of the new cluster.
+3. Start all masters and workers on the same new version with access to the saved state.
+   Restore each streaming job with its original configuration and `-r <jobId>`, then verify its output.
+
+See the [Zeta upgrade guide](../../engines/zeta/upgrade.md) for the full procedure.
+
 ### Paimon source: stable split identifiers
 
 Paimon source now uses its generated split ID instead of the underlying Paimon split string
