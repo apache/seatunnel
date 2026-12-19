@@ -144,16 +144,14 @@ public abstract class AbstractSinkExecuteProcessor
                             envConfig, sinkConfig);
             DataStreamTableInfo stream =
                     fromSourceTable(sinkConfig, upstreamDataStreams).orElse(input);
-            DirtyRecordCollector dirtyCollector =
+            try (DirtyRecordCollector dirtyCollector =
                     createDirtyRecordCollector(
                             envConfig,
                             sinkConfig,
                             stream.getCatalogTables().isEmpty()
                                     ? null
                                     : stream.getCatalogTables().get(0),
-                            stream.getCatalogTables().size());
-            boolean dirtyCollectorClosed = false;
-            try {
+                            stream.getCatalogTables().size())) {
                 Map<TablePath, SeaTunnelSink> sinks = new HashMap<>();
                 List<MultiTableFailedTable> currentSkippedTables = new ArrayList<>();
 
@@ -202,8 +200,6 @@ public abstract class AbstractSinkExecuteProcessor
                 }
 
                 if (sinks.isEmpty()) {
-                    dirtyCollectorClosed = true;
-                    DirtyCollectorConfigProcessor.closeAfterPlanningFailure(dirtyCollector, null);
                     continue;
                 }
 
@@ -234,12 +230,10 @@ public abstract class AbstractSinkExecuteProcessor
                 if (sinkParallelism || envParallelism) {
                     dataStreamSink.setParallelism(parallelism);
                 }
-            } catch (RuntimeException | Error failure) {
-                if (!dirtyCollectorClosed) {
-                    DirtyCollectorConfigProcessor.closeAfterPlanningFailure(
-                            dirtyCollector, failure);
-                }
+            } catch (RuntimeException failure) {
                 throw failure;
+            } catch (Exception failure) {
+                throw new TaskExecuteException("Execute Flink sink failed", failure);
             }
         }
         if (!createdAnySink && !skippedTables.isEmpty()) {

@@ -64,7 +64,10 @@ public interface DirtyDataValidator extends Factory, Serializable {
      * Carries the validation decision and its optional diagnostic details.
      *
      * <p>A dirty result is dispositioned by the configured collector before any delegate write;
-     * validator execution failures must propagate instead of becoming clean decisions.
+     * validator execution failures must propagate instead of becoming clean decisions. Diagnostic
+     * {@code errorMessage} and {@code exception} values are free text not covered by {@link
+     * LogDirtyRecordCollector} field masking, so implementations should avoid embedding sensitive
+     * raw column values in those messages.
      */
     @Getter
     class ValidationResult implements Serializable {
