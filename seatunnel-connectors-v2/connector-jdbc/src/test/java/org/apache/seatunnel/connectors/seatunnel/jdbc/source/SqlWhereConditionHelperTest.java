@@ -1560,6 +1560,75 @@ public class SqlWhereConditionHelperTest {
         }
     }
 
+    @Test
+    public void testFromParenWithoutSpaceInjectsMissingOuterColumn() {
+        // "FROM(" hides the main FROM clause unless '(' is accepted after the keyword:
+        // the missing-column check then scans the whole statement and judges a column
+        // that only exists in the subquery as already selected.
+        String result =
+                SqlWhereConditionHelper.applyWhereConditionWithWrap(
+                        "select id from(select id, name from t) t", "name = 'x'", true);
+        Assertions.assertEquals(
+                "SELECT * FROM (select id , name from(select id, name from t) t) tmp"
+                        + " WHERE name = 'x'",
+                result);
+    }
+
+    @Test
+    public void testFromParenWithAndWithoutSpaceRewriteIdentically() {
+        String noSpace =
+                SqlWhereConditionHelper.applyWhereConditionWithWrap(
+                        "select id from(select id, name from t) t", "name = 'x'", true);
+        String spaced =
+                SqlWhereConditionHelper.applyWhereConditionWithWrap(
+                        "select id from (select id, name from t) t", "name = 'x'", true);
+        Assertions.assertEquals(spaced.replace("from (", "from("), noSpace);
+    }
+
+    @Test
+    public void testFromParenWithoutSpaceKeepsQualifiedWildcard() {
+        String result =
+                SqlWhereConditionHelper.applyWhereConditionWithWrap(
+                        "select t.* from(select id, name from t) t", "name = 'x'", true);
+        Assertions.assertEquals(
+                "SELECT * FROM (select t.* from(select id, name from t) t) tmp WHERE name = 'x'",
+                result);
+    }
+
+    @Test
+    public void testFromParenWithoutSpaceKeepsPlainWildcard() {
+        String result =
+                SqlWhereConditionHelper.applyWhereConditionWithWrap(
+                        "select * from(select id, name from t) t", "name = 'x'", true);
+        Assertions.assertEquals(
+                "SELECT * FROM (select * from(select id, name from t) t) tmp WHERE name = 'x'",
+                result);
+    }
+
+    @Test
+    public void testFromParenWithoutSpaceNestedSubqueryInsertsBeforeOuterFrom() {
+        String result =
+                SqlWhereConditionHelper.applyWhereConditionWithWrap(
+                        "select a from(select a from(select a from t) s) u", "b = 1", true);
+        Assertions.assertEquals(
+                "SELECT * FROM (select a , b from(select a from(select a from t) s) u) tmp"
+                        + " WHERE b = 1",
+                result);
+    }
+
+    @Test
+    public void testFromParenWildcardDoesNotInjectColumnAbsentFromStatement() {
+        // Discriminating case for the wildcard path: "age" appears nowhere in the
+        // statement, so without recognizing "FROM(" the missing-column scan injects
+        // it in front of t.*; with the fix the wildcard is kept and nothing injected.
+        String result =
+                SqlWhereConditionHelper.applyWhereConditionWithWrap(
+                        "select t.* from(select id, name from t) t", "age = 1", true);
+        Assertions.assertEquals(
+                "SELECT * FROM (select t.* from(select id, name from t) t) tmp WHERE age = 1",
+                result);
+    }
+
     // ==================== Tests for Unicode uppercase expansion (#12998) ====================
 
     @Test
