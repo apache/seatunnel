@@ -81,8 +81,9 @@ No configuration or checkpoint-format migration is required.
 
 ### Flink schema evolution: checkpoint protocol and table routing
 
-Flink CDC jobs with schema evolution enabled now keep sink schema progress and pending rows in
-table-keyed state. The source protocol and operator topology also differ from the former local
+Flink CDC jobs with schema evolution enabled now keep transform input schemas, sink schema progress
+and pending rows in table-keyed state (replacing the former stateless transform operator and
+previous sink/source implementations). The source protocol and operator topology also differ from the former local
 coordinator and broadcast/union-state implementations. Checkpoints and savepoints from those
 implementations are not supported upgrade inputs; there is no state migration adapter.
 `--allowNonRestoredState` is not a safe migration strategy: retaining source offsets while dropping

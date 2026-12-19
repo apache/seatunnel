@@ -91,7 +91,9 @@ progressing. This flow control is not an acknowledgement that an external transa
 connector flush, commit and DDL ordering must also be compatible. In particular, a prepared XA
 transaction is not a committed transaction.
 
-Earlier Flink schema-evolution checkpoints are not migrated to this keyed protocol. See
+Earlier Flink schema-evolution checkpoints and savepoints—including pipelines whose transforms
+previously ran as stateless operators before moving to this table-keyed stateful transform
+operator—are not migrated to this keyed protocol. See
 [incompatible changes](../concepts/incompatible-changes.md) before upgrading an existing job.
 
 ## Multi-database and multi-table routing

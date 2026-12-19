@@ -83,7 +83,8 @@ Source 在输出 schema 变更以及分配 Split 后（包括恢复）暂停轮�
 完成通知后继续，因此 checkpoint 必须持续开启并正常推进。这个流控不等于外部事务提交确认，
 连接器的 flush、commit 和 DDL 顺序仍需满足要求，特别是 XA prepare 不等于 commit。
 
-旧版 Flink schema evolution checkpoint 不会自动迁移到新的 keyed 协议。
+旧版 Flink schema evolution 的 checkpoint 与 savepoint（包括此前以无状态算子运行、现升级为按表 keyed
+有状态算子的 Transform 链路）不会自动迁移到新的 keyed 协议。
 升级已有任务前请阅读[不兼容变更](../concepts/incompatible-changes.md)。
 
 ## 多库多表路由

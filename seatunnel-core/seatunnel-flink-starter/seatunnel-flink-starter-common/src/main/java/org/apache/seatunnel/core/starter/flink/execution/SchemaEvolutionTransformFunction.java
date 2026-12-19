@@ -32,31 +32,43 @@ import org.apache.seatunnel.translation.flink.schema.SchemaEvolutionControlMessa
 
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.flink.api.common.functions.FlatMapFunction;
+import org.apache.flink.api.common.state.ListState;
+import org.apache.flink.api.common.state.ListStateDescriptor;
 import org.apache.flink.api.common.state.ValueState;
 import org.apache.flink.api.common.state.ValueStateDescriptor;
 import org.apache.flink.api.java.functions.KeySelector;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.runtime.execution.SuppressRestartsException;
+import org.apache.flink.runtime.state.FunctionInitializationContext;
+import org.apache.flink.runtime.state.FunctionSnapshotContext;
+import org.apache.flink.streaming.api.checkpoint.CheckpointedFunction;
 import org.apache.flink.util.Collector;
 
 import lombok.Getter;
 import lombok.Setter;
 
 import java.io.Serializable;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 final class SchemaEvolutionTransformFunction
         extends TransformExecuteProcessor.LifecycleAwareTransformFunction
-        implements FlatMapFunction<SeaTunnelRow, SeaTunnelRow> {
+        implements FlatMapFunction<SeaTunnelRow, SeaTunnelRow>, CheckpointedFunction {
 
     private static final long serialVersionUID = 1L;
     private static final String TABLE_STATE_NAME = "transform-table-schema-progress";
+    private static final String INITIAL_TABLES_STATE_NAME = "transform-initial-input-tables";
 
-    private final Map<String, CatalogTable> initialTables = new HashMap<>();
+    private final Map<String, CatalogTable> initialTables = new LinkedHashMap<>();
+    private transient ListState<CatalogTable> initialTablesState;
+    private transient Map<String, CatalogTable> baselineTables;
+    private transient Map<String, CatalogTable> currentInputTables;
     private transient ValueState<TableSchemaState> tableState;
     private transient Set<String> restoredTables;
 
@@ -69,6 +81,44 @@ final class SchemaEvolutionTransformFunction
     }
 
     @Override
+    public void initializeState(FunctionInitializationContext context) throws Exception {
+        initialTablesState =
+                context.getOperatorStateStore()
+                        .getUnionListState(
+                                new ListStateDescriptor<>(
+                                        INITIAL_TABLES_STATE_NAME, CatalogTable.class));
+        baselineTables = new LinkedHashMap<>();
+        if (context.isRestored()) {
+            for (CatalogTable table : initialTablesState.get()) {
+                if (table != null) {
+                    String key = table.getTablePath().toString();
+                    if (!baselineTables.containsKey(key)) {
+                        baselineTables.put(key, table.copy());
+                    }
+                }
+            }
+        }
+        for (Map.Entry<String, CatalogTable> entry : initialTables.entrySet()) {
+            if (!baselineTables.containsKey(entry.getKey())) {
+                baselineTables.put(entry.getKey(), entry.getValue().copy());
+            }
+        }
+    }
+
+    @Override
+    public void snapshotState(FunctionSnapshotContext context) throws Exception {
+        if (initialTablesState == null) {
+            return;
+        }
+        initialTablesState.clear();
+        if (getRuntimeContext().getIndexOfThisSubtask() == 0 && baselineTables != null) {
+            for (CatalogTable table : baselineTables.values()) {
+                initialTablesState.add(table.copy());
+            }
+        }
+    }
+
+    @Override
     public void open(Configuration parameters) {
         super.open(parameters);
         tableState =
@@ -77,6 +127,16 @@ final class SchemaEvolutionTransformFunction
                                 new ValueStateDescriptor<>(
                                         TABLE_STATE_NAME, TableSchemaState.class));
         restoredTables = new HashSet<>();
+        if (baselineTables == null) {
+            baselineTables = new LinkedHashMap<>();
+            for (Map.Entry<String, CatalogTable> entry : initialTables.entrySet()) {
+                baselineTables.put(entry.getKey(), entry.getValue().copy());
+            }
+        }
+        currentInputTables = new LinkedHashMap<>();
+        for (Map.Entry<String, CatalogTable> entry : initialTables.entrySet()) {
+            currentInputTables.put(entry.getKey(), entry.getValue().copy());
+        }
     }
 
     @Override
@@ -90,8 +150,22 @@ final class SchemaEvolutionTransformFunction
                                 .toString()
                         : row.getTableId();
         TableSchemaState state = tableState.value();
-        if (restoredTables.add(table) && state != null && state.latestInputTable != null) {
-            applySchemaChange(new RestoreTableSchemaEvent(state.latestInputTable.copy()));
+        if (table != null && restoredTables.add(table)) {
+            CatalogTable committedTable =
+                    state != null && state.latestInputTable != null
+                            ? state.latestInputTable
+                            : baselineTables.get(table);
+            CatalogTable liveTable = currentInputTables.get(table);
+            if (committedTable != null
+                    && ((state != null && state.latestInputTable != null)
+                            || liveTable == null
+                            || !committedTable.getTableSchema().equals(liveTable.getTableSchema())
+                            || !Objects.equals(
+                                    committedTable.getComment(), liveTable.getComment()))) {
+                CatalogTable restoredCopy = committedTable.copy();
+                currentInputTables.put(table, restoredCopy);
+                applySchemaChange(new RestoreTableSchemaEvent(restoredCopy.copy()));
+            }
         }
 
         if (isBroadcast) {
@@ -109,23 +183,57 @@ final class SchemaEvolutionTransformFunction
                 return;
             }
             SchemaChangeEvent event = SchemaEvolutionControlMessage.schemaChangeEvent(row);
-            CatalogTable inputAfter =
+            CatalogTable preInput = currentInputTables.get(table);
+            CatalogTable upstreamAfter =
                     event.getChangeAfter() != null ? event.getChangeAfter().copy() : null;
+            CatalogTable derivedAfter = deriveInputAfter(preInput, event);
+            if (upstreamAfter != null
+                    && !(event instanceof RestoreTableSchemaEvent)
+                    && (derivedAfter == null
+                            || !derivedAfter
+                                    .getTableSchema()
+                                    .equals(upstreamAfter.getTableSchema()))) {
+                // Hand upstream's actual produced column order to chained transforms before
+                // mapping.
+                Map<String, CatalogTable> handoffTables = new LinkedHashMap<>(currentInputTables);
+                handoffTables.put(table, upstreamAfter.copy());
+                transform.setInputCatalogTables(new ArrayList<>(handoffTables.values()));
+            }
             SchemaChangeEvent mappedEvent = applySchemaChange(event);
+            CatalogTable committedInput = upstreamAfter != null ? upstreamAfter : derivedAfter;
             if (state == null) {
                 state = new TableSchemaState();
             }
-            if (inputAfter == null) {
-                inputAfter = deriveInputAfter(table, state, event);
+            if (committedInput != null) {
+                state.latestInputTable = committedInput.copy();
+                currentInputTables.put(table, committedInput.copy());
             }
-            if (inputAfter != null) {
-                state.latestInputTable = inputAfter;
+            if (mappedEvent != null) {
+                List<CatalogTable> producedTables = transform.getProducedCatalogTables();
+                if (CollectionUtils.isNotEmpty(producedTables)) {
+                    for (CatalogTable producedTable : producedTables) {
+                        if (producedTable != null
+                                && producedTable.getTablePath().equals(mappedEvent.tablePath())) {
+                            mappedEvent.setChangeAfter(producedTable.copy());
+                            break;
+                        }
+                    }
+                }
             }
             state.appliedSequences.put(producer, sequence);
             tableState.update(state);
             collector.collect(
                     SchemaEvolutionControlMessage.transformedSchemaChangeRow(row, mappedEvent));
             return;
+        }
+
+        if (state == null && table != null) {
+            CatalogTable initialTable = currentInputTables.get(table);
+            if (initialTable != null) {
+                state = new TableSchemaState();
+                state.latestInputTable = initialTable.copy();
+                tableState.update(state);
+            }
         }
 
         if (transform instanceof SeaTunnelFlatMapTransform) {
@@ -170,27 +278,30 @@ final class SchemaEvolutionTransformFunction
         }
     }
 
-    private CatalogTable deriveInputAfter(
-            String table, TableSchemaState state, SchemaChangeEvent event) {
-        CatalogTable base =
-                state.latestInputTable != null ? state.latestInputTable : initialTables.get(table);
+    private CatalogTable deriveInputAfter(CatalogTable base, SchemaChangeEvent event) {
         if (base == null) {
             return null;
         }
-        TableSchema nextSchema =
-                new TableSchemaChangeEventDispatcher().reset(base.getTableSchema()).apply(event);
-        String nextComment =
-                event instanceof AlterTableCommentEvent
-                        ? ((AlterTableCommentEvent) event).getNewComment()
-                        : base.getComment();
-        return CatalogTable.of(
-                base.getTableId(),
-                nextSchema,
-                base.getOptions(),
-                base.getPartitionKeys(),
-                nextComment,
-                base.getTableId().getCatalogName(),
-                base.getMetadataSchema());
+        try {
+            TableSchema nextSchema =
+                    new TableSchemaChangeEventDispatcher()
+                            .reset(base.getTableSchema())
+                            .apply(event);
+            String nextComment =
+                    event instanceof AlterTableCommentEvent
+                            ? ((AlterTableCommentEvent) event).getNewComment()
+                            : base.getComment();
+            return CatalogTable.of(
+                    base.getTableId(),
+                    nextSchema,
+                    base.getOptions(),
+                    base.getPartitionKeys(),
+                    nextComment,
+                    base.getTableId().getCatalogName(),
+                    base.getMetadataSchema());
+        } catch (RuntimeException ignored) {
+            return null;
+        }
     }
 
     static final class TableKeySelector implements KeySelector<SeaTunnelRow, String> {
