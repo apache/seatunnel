@@ -95,6 +95,9 @@ public class TestSQLIT extends TestSuiteBase {
         Container.ExecResult nullReturnSql =
                 container.executeJob("/sql_transform/func_null_return.conf");
         Assertions.assertEquals(0, nullReturnSql.getExitCode());
+
+        Container.ExecResult sm4Sql = container.executeJob("/sql_transform/func_sm4.conf");
+        Assertions.assertEquals(0, sm4Sql.getExitCode());
     }
 
     @TestTemplate
