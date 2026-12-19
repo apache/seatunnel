@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.e2e;
 
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
+import org.apache.seatunnel.e2e.sink.inmemory.InMemorySinkWriter;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobExecutionEnvironment;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
@@ -406,38 +407,34 @@ public class CheckpointExpiryPipelineScopeIT {
                             });
 
             // ---- Phase 6: the job still cancels cleanly.
-            // Cancel while a fresh run of the expiring pipeline has its checkpoint in progress. The
-            // phases above end about 2 s after an expiry, which is also when the expiring run ends
-            // (its sink sleeps 5 s against a 3 s timeout). A cancel just before that run's restore
-            // leaves it FAILED, and the job with it; one just after cancels the restored run. The
-            // restore count is raised after the previous run's checkpoint failed and the pipeline
-            // was reset to CREATED, so a higher count with a checkpoint in progress is the new run,
-            // at most one checkpoint timeout (3 s) before that checkpoint expires.
-            long restoredBeforeCancel =
-                    pipelines(checkpointMonitor, jobId).get(expiringId).getCounts().getRestored();
+            // A cancel that meets an expiry of the expiring pipeline can end the job FAILED. So let
+            // its sink stop sleeping first. Once a restored run has completed a checkpoint, its
+            // checkpoints no longer expire, and the cancel cannot race with a timeout.
+            System.setProperty(InMemorySinkWriter.SKIP_CHECKPOINT_SLEEP, "true");
             SubPlan expiringPipeline = pipeline(coordinatorService, jobId, expiringId);
             Awaitility.await()
                     .atMost(60, TimeUnit.SECONDS)
-                    .pollInterval(50, TimeUnit.MILLISECONDS)
+                    .pollInterval(200, TimeUnit.MILLISECONDS)
                     .untilAsserted(
                             () -> {
-                                PipelineCheckpointOverview current =
-                                        pipelines(checkpointMonitor, jobId).get(expiringId);
                                 Assertions.assertTrue(
-                                        current.getCounts().getRestored() > restoredBeforeCancel,
-                                        "the expiring pipeline should restore again: "
+                                        pipelines(checkpointMonitor, jobId)
+                                                        .get(expiringId)
+                                                        .getCounts()
+                                                        .getCompleted()
+                                                > 0L,
+                                        "a restored run should complete a checkpoint once its sink "
+                                                + "stops sleeping: "
                                                 + describe(pipelines(checkpointMonitor, jobId)));
-                                Assertions.assertFalse(
-                                        current.getInProgress().isEmpty(),
-                                        "the restored run should have a checkpoint in progress");
                                 Assertions.assertEquals(
                                         PipelineStatus.RUNNING,
                                         expiringPipeline.getPipelineState(),
-                                        "the restored expiring pipeline should be RUNNING");
+                                        "the restored pipeline should be RUNNING");
                             });
             job.cancelJob();
             awaitStatus(coordinatorService, jobId, JobStatus.CANCELED);
         } finally {
+            System.clearProperty(InMemorySinkWriter.SKIP_CHECKPOINT_SLEEP);
             if (job != null) {
                 try {
                     job.cancelJob();
