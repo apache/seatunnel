@@ -45,7 +45,8 @@ public final class TimerFlushOptions {
      *
      * @param sdkEnv environment settings supplied through the SDK
      * @param fileEnv environment settings from the job definition
-     * @return the merged environment containing only explicitly supplied timer settings
+     * @return the full merged SDK and file environment, with file values taking precedence and no
+     *     defaults added for omitted timer settings
      */
     public static Map<String, Object> merge(
             Map<String, Object> sdkEnv, Map<String, Object> fileEnv) {
