@@ -1095,13 +1095,23 @@ public class JobMasterMasterFailoverResourceTest
             Assertions.assertNotNull(
                     retainedOwnership, "the confirmed pipeline must keep its ownership record");
             Assertions.assertFalse(retainedOwnership.isEmpty());
-            retainedOwnership
-                    .values()
-                    .forEach(
-                            slotProfile ->
-                                    Assertions.assertTrue(
-                                            resourceManager.slotActiveCheck(slotProfile),
-                                            "a retained slot must stay allocated to the job"));
+            // The master learns a just-assigned slot from the worker heartbeat, which can arrive
+            // after the pre-apply future completed. Wait for that update instead of asserting on
+            // the potentially stale registry snapshot.
+            awaitSlotsActive(resourceManager, Collections.singletonList(retainedOwnership));
+            // The retained ownership only names the confirmed pipeline. Wait for a heartbeat that
+            // reports the whole fixed capacity, so the retry can also reuse the allocations of the
+            // pipeline whose ownership write failed.
+            long deadline = System.currentTimeMillis() + 20000L;
+            while (resourceManager.getRegisterWorker().values().stream()
+                            .mapToInt(worker -> worker.getAssignedSlots().length)
+                            .sum()
+                    < SLOT_NUM) {
+                if (System.currentTimeMillis() > deadline) {
+                    Assertions.fail("the Worker must report every retained fixed slot as assigned");
+                }
+                Thread.sleep(100L);
+            }
             Assertions.assertNull(
                     realOwnershipMap.get(failedPipeline),
                     "the unpersisted pipeline ownership must be reverted");
