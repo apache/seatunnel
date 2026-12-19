@@ -39,6 +39,15 @@
     </properties>
 
     <dependencies>
+        <!-- Provided by the engine at runtime. With compile scope its transitive dependencies
+             promote netty-common 4.1.60.Final, pinned by the provided netty-buffer below, to a
+             runtime dependency of this module. -->
+        <dependency>
+            <groupId>org.apache.seatunnel</groupId>
+            <artifactId>seatunnel-api</artifactId>
+            <version>${project.version}</version>
+            <scope>provided</scope>
+        </dependency>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
             <artifactId>serializer-protobuf</artifactId>
