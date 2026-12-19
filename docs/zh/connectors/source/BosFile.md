@@ -76,8 +76,8 @@ import ChangeLog from '../changelog/connector-file-bos.md';
 | excel_use_header_line      | boolean | 否       | false                       |
 | excel_engine               | string  | 否   | POI                         |
 | poi_excel_max_file_size    | long    | 否   | 52428800                    |
-| xml_row_tag                | string  | 否   | -                           |
-| xml_use_attr_format        | boolean | 否   | -                           |
+| xml_row_tag | string | 条件必填 | - |
+| xml_use_attr_format | boolean | 条件必填 | - |
 | csv_use_header_line        | boolean | 否   | false                       |
 | file_filter_pattern        | string  | 否   | -                           |
 | filename_extension         | string  | 否   | -                           |
