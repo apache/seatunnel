@@ -167,7 +167,7 @@ transform {
 ### Simple
 
 > This example reads data from Kafka topics topic_1, topic_2, and topic_3 and prints it to the client. If you have not installed and deployed SeaTunnel yet, follow [Install SeaTunnel](../../getting-started/locally/deployment.md) first. Then follow [Quick Start With SeaTunnel Engine](../../getting-started/locally/quick-start-seatunnel-engine.md) to run this job.
-> In batch mode, during the enumerator sharding process, it will fetch the latest offset for each partition and use it as the stopping point.
+> In batch mode, the connector uses each partition's latest offset, fetched when the split is assigned, as the stopping point. If `start_mode = timestamp` is set together with `start_mode.end_timestamp`, consumption stops at the offset of that timestamp instead.
 
 ```hocon
 # Defining the runtime environment

@@ -36,7 +36,9 @@ import shaded.org.apache.tsfile.write.record.Tablet;
 import java.io.IOException;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 @Slf4j
 public class IoTDBv2RelationalSinkClient {
@@ -50,7 +52,7 @@ public class IoTDBv2RelationalSinkClient {
     private volatile Exception flushException;
     private volatile int curBatchSize;
 
-    private final List<String> tableNameList;
+    private final Map<String, Tablet> currentTablets = new HashMap<>();
     private final List<String> columnNames;
     private final List<ColumnCategory> columnCategories;
     private final List<TSDataType> columnDataTypes;
@@ -70,7 +72,6 @@ public class IoTDBv2RelationalSinkClient {
         this.columnNames = combineColumnNames(tagKeys, attributeKeys, fieldNames);
         this.columnCategories = generateColumnCategories(tagSize, attributeSize, fieldSize);
         this.columnDataTypes = generateColumnTypes(tagSize, attributeSize, fieldTypes);
-        this.tableNameList = new ArrayList<>();
     }
 
     private void tryInit() throws IOException {
@@ -128,17 +129,14 @@ public class IoTDBv2RelationalSinkClient {
         checkFlushException();
 
         String tableName = record.getTableName();
-        Tablet curTablet;
-        int tabletIndex = tableNameList.indexOf(tableName);
-        if (tabletIndex == -1) {
-            tableNameList.add(tableName);
+        Tablet curTablet = currentTablets.get(tableName);
+        // A single sink batch can span multiple fixed-capacity Tablets for the same table.
+        if (curTablet == null || curTablet.getRowSize() >= curTablet.getMaxRowNumber()) {
             curTablet = new Tablet(tableName, columnNames, columnDataTypes, columnCategories);
-            addValuesToTablet(record, curTablet, 0);
+            currentTablets.put(tableName, curTablet);
             batchList.add(curTablet);
-        } else {
-            curTablet = batchList.get(tabletIndex);
-            addValuesToTablet(record, curTablet, curTablet.getRowSize());
         }
+        addValuesToTablet(record, curTablet, curTablet.getRowSize());
         curBatchSize += 1;
 
         int batchSize = sinkConfig.getBatchSize();
@@ -244,7 +242,7 @@ public class IoTDBv2RelationalSinkClient {
             }
         }
         batchList.clear();
-        tableNameList.clear();
+        currentTablets.clear();
         curBatchSize = 0;
     }
 

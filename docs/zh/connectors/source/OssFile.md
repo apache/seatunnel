@@ -201,15 +201,15 @@ schema {
 | datetime_format            | string  | 否    | yyyy-MM-dd HH:mm:ss | 日期时间类型格式，用于告诉连接器如何将字符串转换为日期时间，支持以下格式：`yyyy-MM-dd HH:mm:ss` `yyyy.MM.dd HH:mm:ss` `yyyy/MM/dd HH:mm:ss` `yyyyMMddHHmmss`                              |
 | time_format                | string  | 否    | HH:mm:ss           | 时间类型格式，用于告诉连接器如何将字符串转换为时间，支持以下格式：`HH:mm:ss` `HH:mm:ss.SSS`                                                                                           |
 | filename_extension         | string  | 否    | -                  | 过滤文件名扩展名，用于过滤具有特定扩展名的文件。例如：`csv` `.txt` `json` `.xml`。                                                                                               |
-| skip_header_row_number     | long    | 否    | 0                  | 跳过前几行，但仅适用于txt和csv。例如，设置如下：`skip_header_row_number = 2`。然后SeaTunnel将跳过源文件的前2行                                                                        |
+| skip_header_row_number     | long    | 否    | 0                  | 跳过前几行，但仅适用于 txt、csv 和 excel。例如，设置如下：`skip_header_row_number = 2`。然后 SeaTunnel 将跳过源文件的前 2 行                                                                        |
 | csv_use_header_line        | boolean | 否    | false              | 是否使用标题行来解析文件，仅在file_format为`csv`且文件包含符合RFC 4180的标题行时使用                                                                                               |
 | schema                     | config  | 否    | -                  | 上游数据的schema。                                                                                                                                         |
 | sheet_name                 | string  | 否    | -                  | 读取工作簿的工作表，仅在file_format为excel时使用。                                                                                                                    |
 | excel_use_header_line | boolean | 否 | false | 使用 Excel 第一行作为表头按列名映射字段，仅在 file_format_type 为 excel 时使用。 |
 | excel_engine               | string  | 否    | POI                | 仅在 `file_format` 为 excel 时使用。支持的引擎包括 `POI` 和 `EasyExcel`。                                                                                                                                                                 |
 | poi_excel_max_file_size    | long    | 否    | 52428800           | 仅在 `file_format` 为 excel 且 `excel_engine` 为 POI 时使用。POI 引擎允许读取的最大 Excel 文件大小（默认 50 MB）。                                                                                                                                                                 |
-| xml_row_tag                | string  | 否    | -                  | 指定XML文件中数据行的标签名称，仅在file_format为xml时使用。                                                                                                               |
-| xml_use_attr_format        | boolean | 否    | -                  | 指定是否使用标签属性格式处理数据，仅在file_format为xml时使用。                                                                                                               |
+| xml_row_tag | string | 条件必填 | - | 指定XML文件中数据行的标签名称，仅在file_format为xml时使用。读取 `xml` 文件时必填。 |
+| xml_use_attr_format | boolean | 条件必填 | - | 指定是否使用标签属性格式处理数据，仅在file_format为xml时使用。读取 `xml` 文件时必填。 |
 | compress_codec             | string  | 否    | none               | 文件使用的压缩编解码器。                                                                                                                                         |
 | archive_compress_codec     | string  | 否    | none               | 文件使用的归档压缩编解码器。支持：`none` `zip` `tar` `tar.gz` `gz`。                                                                                                   |
 | encoding                   | string  | 否    | UTF-8 | 文件编码，仅在 `file_format_type` 为 `json`、`text`、`csv` 或 `xml` 时使用。 |

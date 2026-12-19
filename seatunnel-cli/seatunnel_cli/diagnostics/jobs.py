@@ -39,10 +39,16 @@ what is here and says nothing about what is not.
 
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass
 
 from seatunnel_cli.diagnostics.errors import parse_error
+
+# The engine prefixes every retained cause with the attempt it belongs to
+# (`SubPlan.retainRestoreCause`). Stripped before parsing so the attempt
+# number does not land inside the parsed failure text.
+_RESTORE_PREFIX_RE = re.compile(r"^restore\s+\d+:\s*")
 
 # How long a job may sit in a non-terminal state before it is worth
 # mentioning. Submitting, scheduling and deploying a pipeline legitimately
@@ -196,6 +202,77 @@ def _failure_findings(job_info: dict) -> list[Finding]:
     return findings
 
 
+def _cause_headline(text: str) -> str:
+    """A one-line name for a restore cause, keeping text the parser misses.
+
+    ``ParsedError.headline()`` falls back to the literal "unknown failure"
+    when it recognises neither an error code nor a Java exception. That throws
+    away the cause the engine actually recorded -- including its deliberate
+    "no error was recorded for this run" placeholder, which exists precisely
+    to distinguish an unexplained restart from an explained one. So the raw
+    text is used whenever the parser found nothing to name.
+    """
+    parsed = parse_error(text)
+    if parsed.code or parsed.exception:
+        return parsed.headline()
+    collapsed = " ".join(text.split())
+    return collapsed if len(collapsed) <= 200 else collapsed[:200] + "..."
+
+
+def _restore_cause_finding(pipeline_id, causes) -> Finding | None:
+    """Why the restarts happened, from the engine's retained causes.
+
+    ``restoreCauses`` is a list of ``"restore <n>: <text>"`` strings, oldest
+    first, that the engine keeps per pipeline. The counters alone say a
+    pipeline restarted five times; these say whether it was the same failure
+    five times -- which is the difference between one problem to fix and five.
+
+    Causes are grouped by parsed signature rather than printed in full: a
+    crash loop repeats one error, and sixteen near-identical stack traces
+    would bury the answer instead of giving it. Only the most common is named,
+    with a count.
+    """
+    if not isinstance(causes, list):
+        return None
+    texts = [c.strip() for c in causes if isinstance(c, str) and c.strip()]
+    if not texts:
+        return None
+
+    # Strip the engine's own "restore <n>: " prefix before parsing, so the
+    # attempt number does not end up inside the parsed failure text.
+    stripped = [_RESTORE_PREFIX_RE.sub("", t, count=1) for t in texts]
+
+    groups: dict[str, list[str]] = {}
+    for text in stripped:
+        parsed = parse_error(text)
+        # signature when the parser recognised a code or exception, the raw
+        # text otherwise, so unrecognised causes still group by being equal.
+        key = parsed.signature or text
+        groups.setdefault(key, []).append(text)
+
+    biggest = max(groups.values(), key=len)
+    headline = _cause_headline(biggest[0])
+    total = len(stripped)
+
+    if len(groups) == 1:
+        detail = (
+            f"Pipeline {pipeline_id} restarted for the same reason every time: {headline}."
+            if total > 1
+            else f"Pipeline {pipeline_id} restarted because: {headline}."
+        )
+    else:
+        detail = (
+            f"Pipeline {pipeline_id} restarted for {len(groups)} different reasons; "
+            f"the most frequent ({len(biggest)} of {total}) was: {headline}."
+        )
+    return Finding(
+        "info",
+        "pipeline_restore_causes",
+        detail,
+        f"restoreCauses={total} distinct={len(groups)}",
+    )
+
+
 def _crash_loop_findings(pipelines: list, now_ms: int) -> list[Finding]:
     """Restore counters, reported as a live problem only when they are one.
 
@@ -243,6 +320,14 @@ def _crash_loop_findings(pipelines: list, now_ms: int) -> list[Finding]:
         # calling it a crash loop would be plainly wrong.
         if status in _PIPELINE_ENDED:
             continue
+
+        # Past the restore-count gate and not a finished pipeline, so whatever
+        # branch fires below, the reader is about to be told this pipeline
+        # restarted. Answering "why" belongs with that, and is independent of
+        # which branch it is.
+        cause_finding = _restore_cause_finding(pipeline_id, pipeline.get("restoreCauses"))
+        if cause_finding is not None:
+            findings.append(cause_finding)
 
         # Failed: past tense. A failure that was not restorable, or one after
         # the budget ran out, is covered by the job-level failure finding; the

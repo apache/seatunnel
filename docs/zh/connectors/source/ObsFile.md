@@ -71,7 +71,7 @@ import ChangeLog from '../changelog/connector-file-obs.md';
 | file_format_type          | string  | 是  | -                   | 文件类型，支持以下文件类型：`text` `csv` `parquet` `orc` `json` `excel` `xml` `binary` `markdown` `pdf`                                    |
 | bucket                    | string  | 是  | -                   | OBS 文件系统的桶地址，例如：`obs://obs-bucket-name` |
 | access_key                | string  | 是  | -                   | OBS 文件系统的访问密钥                           |
-| access_secret             | string  | 是  | -                   | OBS 文件系统的访问密钥                           |
+| access_secret             | string  | 是  | -                   | OBS 文件系统的访问密钥对应的密码（secret）                |
 | endpoint                  | string  | 是  | -                   | OBS 文件系统的端点                             |
 | read_columns              | list    | 否  | -                   | 数据源的读取列列表                               |
 | read_partitions | list | 否 | - | 用户希望读取的分区列表，例如 `["year=2024"]`。设置后仅读取这些分区。 |
@@ -86,9 +86,9 @@ import ChangeLog from '../changelog/connector-file-obs.md';
 | datetime_format           | string  | 否  | yyyy-MM-dd HH:mm:ss | 日期时间类型格式                                |
 | time_format               | string  | 否  | HH:mm:ss            | 时间类型格式                                  |
 | filename_extension        | string  | 否  | -                   | 使用指定的文件扩展名筛选文件，例如 `csv`、`.txt`、`json` 或 `.xml`。 |
-| schema                    | config  | 否  | -                   | 读取 JSON、文本等格式时的字段定义。详见 [Schema 特性](../../introduction/concepts/schema-feature.md)。 |
-| xml_row_tag | string | 否 | - | 指定XML文件中数据行的标签名称，仅在file_format为xml时使用。 |
-| xml_use_attr_format | boolean | 否 | - | 指定是否使用标签属性格式处理数据，仅在file_format为xml时使用。 |
+| schema                    | config  | 条件必填 | -                 | 当 `file_format_type` 为 `text`、`json`、`excel` 或 `csv` 时必填；其他格式（如 `parquet`、`orc`）连接器可自动推断 schema。详见 [Schema 特性](../../introduction/concepts/schema-feature.md)。 |
+| xml_row_tag | string | 条件必填 | - | 指定XML文件中数据行的标签名称，仅在file_format为xml时使用。读取 `xml` 文件时必填。 |
+| xml_use_attr_format | boolean | 条件必填 | - | 指定是否使用标签属性格式处理数据，仅在file_format为xml时使用。读取 `xml` 文件时必填。 |
 | csv_use_header_line | boolean | 否 | false | 是否使用标题行来解析文件，仅在file_format为`csv`且文件包含符合RFC 4180的标题行时使用 |
 | compress_codec | string | 否 | none | 文件使用的压缩编解码器。 |
 | archive_compress_codec | string | 否 | none | 文件使用的归档压缩编解码器。支持：`none` `zip` `tar` `tar.gz` `gz`。 |
@@ -217,7 +217,7 @@ schema {
 
 > 如果文件类型指定为 `parquet`、`orc`，则不需要配置 schema 选项，连接器可以自动获取上游数据的 schema。
 >
-> 如果文件类型指定为 `text`、`csv`，可以选择是否指定 schema 信息。
+> 如果文件类型指定为 `text`、`csv`，则必须指定 schema 信息：连接器对 `text`、`json`、`excel`、`csv` 格式要求必须配置 `schema`，否则作业初始化会失败。
 >
 > 例如，上游数据如下：
 
@@ -226,12 +226,6 @@ schema {
 tyrantlucifer#26#male
 
 ```
-
-> 如果不配置数据 schema，连接器会将上游数据按如下处理：
-
-|        content        |
-|-----------------------|
-| tyrantlucifer#26#male |
 
 > 如果配置了数据 schema，除 CSV 文件类型外，还需要同时配置 `field_delimiter` 选项
 >
