@@ -451,6 +451,9 @@ public class StringFunction {
         }
         String regexp = (String) args.get(1);
         String replacement = (String) args.get(2);
+        if (regexp == null || replacement == null) {
+            return null;
+        }
         String regexpMode = null;
         if (args.size() >= 4) {
             regexpMode = (String) args.get(3);
@@ -491,6 +494,9 @@ public class StringFunction {
             return null;
         }
         String regexp = (String) args.get(1);
+        if (regexp == null) {
+            return null;
+        }
         String regexpMode = null;
         if (args.size() >= 3) {
             regexpMode = (String) args.get(2);
