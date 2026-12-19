@@ -116,6 +116,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -231,6 +232,21 @@ public class CoordinatorService {
     private ExecutorService executorService;
     private final ExecutorService metricsFetchExecutor;
 
+    /**
+     * Runs delayed terminal-job cleanup off the single-threaded master monitor executor, so one job
+     * blocked on a slow state-store removal cannot serialize cleanup of unrelated terminal jobs (or
+     * the monitor's periodic execution-info printing) behind it.
+     */
+    private final ExecutorService jobCleanupExecutor;
+
+    /**
+     * Job ids with a cleanup task currently running on {@link #jobCleanupExecutor}. The monitor
+     * executor used to serialize every cleanup, which also prevented two cleanups of the same job
+     * from overlapping; this set preserves that per-job guarantee now that different jobs clean up
+     * in parallel.
+     */
+    private final Set<Long> inFlightJobCleanups = ConcurrentHashMap.newKeySet();
+
     private final SeaTunnelServer seaTunnelServer;
 
     private final ScheduledExecutorService masterActiveListener;
@@ -286,6 +302,16 @@ public class CoordinatorService {
                         metricsFetchThreads,
                         new ThreadFactoryBuilder()
                                 .setNameFormat("seatunnel-metrics-fetch-%d")
+                                .setDaemon(true)
+                                .build());
+
+        int jobCleanupThreads =
+                Math.max(2, Math.min(8, Runtime.getRuntime().availableProcessors()));
+        this.jobCleanupExecutor =
+                Executors.newFixedThreadPool(
+                        jobCleanupThreads,
+                        new ThreadFactoryBuilder()
+                                .setNameFormat("seatunnel-job-cleanup-%d")
                                 .setDaemon(true)
                                 .build());
 
@@ -869,24 +895,65 @@ public class CoordinatorService {
                         record.getCreateTimeMillis()
                                 + engineConfig.getStateCleanupDelayMillis()
                                 - System.currentTimeMillis());
+        // Only the delay is scheduled on the (single-threaded) monitor executor. The cleanup
+        // itself, which performs synchronous state-store removals that can block, is dispatched
+        // to jobCleanupExecutor so unrelated terminal jobs clean up independently.
+        getJobCleanupScheduler()
+                .schedule(
+                        () -> dispatchPendingJobCleanup(jobId),
+                        remainingDelayMillis,
+                        TimeUnit.MILLISECONDS);
+    }
+
+    private ScheduledExecutorService getJobCleanupScheduler() {
         ScheduledExecutorService cleanupScheduler = seaTunnelServer.getMonitorService();
-        if (cleanupScheduler == null) {
-            cleanupScheduler = masterActiveListener;
+        return cleanupScheduler != null ? cleanupScheduler : masterActiveListener;
+    }
+
+    private void dispatchPendingJobCleanup(long jobId) {
+        if (!inFlightJobCleanups.add(jobId)) {
+            // A cleanup for this job is already running. Retry shortly instead of overlapping
+            // it, so a newer cleanup record for the same job id is still consumed afterwards.
+            try {
+                getJobCleanupScheduler()
+                        .schedule(() -> dispatchPendingJobCleanup(jobId), 1, TimeUnit.SECONDS);
+            } catch (RejectedExecutionException e) {
+                logger.warning(
+                        String.format(
+                                "Delayed job cleanup retry rejected for job %s: %s",
+                                jobId, ExceptionUtils.getMessage(e)),
+                        e);
+            }
+            return;
         }
-        cleanupScheduler.schedule(
-                () -> {
-                    try {
-                        processPendingJobCleanup(jobId, pendingJobCleanupIMap.get(jobId));
-                    } catch (Exception e) {
-                        logger.warning(
-                                String.format(
-                                        "Delayed job cleanup failed for job %s: %s",
-                                        jobId, ExceptionUtils.getMessage(e)),
-                                e);
-                    }
-                },
-                remainingDelayMillis,
-                TimeUnit.MILLISECONDS);
+        try {
+            jobCleanupExecutor.execute(
+                    () -> {
+                        try {
+                            IMap<Long, JobCleanupRecord> pendingCleanupIMap = pendingJobCleanupIMap;
+                            if (pendingCleanupIMap != null) {
+                                processPendingJobCleanup(jobId, pendingCleanupIMap.get(jobId));
+                            }
+                        } catch (Exception e) {
+                            logger.warning(
+                                    String.format(
+                                            "Delayed job cleanup failed for job %s: %s",
+                                            jobId, ExceptionUtils.getMessage(e)),
+                                    e);
+                        } finally {
+                            inFlightJobCleanups.remove(jobId);
+                        }
+                    });
+        } catch (RejectedExecutionException e) {
+            inFlightJobCleanups.remove(jobId);
+            // The coordinator is shutting down. Leave the cleanup record in the IMap so the
+            // next active master reschedules it from reschedulePendingJobCleanup().
+            logger.warning(
+                    String.format(
+                            "Delayed job cleanup rejected for job %s: %s",
+                            jobId, ExceptionUtils.getMessage(e)),
+                    e);
+        }
     }
 
     private void processPendingJobCleanup(long jobId, JobCleanupRecord record) {
@@ -2134,6 +2201,9 @@ public class CoordinatorService {
         }
         if (metricsFetchExecutor != null) {
             metricsFetchExecutor.shutdownNow();
+        }
+        if (jobCleanupExecutor != null) {
+            jobCleanupExecutor.shutdownNow();
         }
         if (pipelineCleanupScheduler != null) {
             pipelineCleanupScheduler.shutdown();
