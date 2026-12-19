@@ -67,6 +67,7 @@ import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.awaitility.Awaitility.await;
 
@@ -307,6 +308,36 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
         } finally {
             server.getCoordinatorService().cancelJob(jobId).join();
             testIMapRemovedAfterJobComplete(jobId, jobMaster);
+        }
+    }
+
+    /** An occupied pipeline must defer its own scanner pass without blocking its siblings. */
+    @Test
+    void testTerminalHistoryGuardIsScopedToOnePipeline() throws Exception {
+        long jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
+        JobMaster owner = newJobMaster(jobId, "batch_fake_to_console.conf", "history_guard", false);
+        PipelineLocation busy = new PipelineLocation(jobId, 1);
+        PipelineLocation sibling = new PipelineLocation(jobId, 2);
+        AtomicInteger cleaned = new AtomicInteger();
+        ExecutorService scanner = Executors.newSingleThreadExecutor();
+        try {
+            owner.runWithTerminalHistoryLock(
+                    busy,
+                    () ->
+                            scanner.submit(
+                                            () -> {
+                                                owner.tryRunAfterTerminalHistory(
+                                                        busy, () -> cleaned.addAndGet(10));
+                                                owner.tryRunAfterTerminalHistory(
+                                                        sibling, cleaned::incrementAndGet);
+                                            })
+                                    .get(5, TimeUnit.SECONDS));
+            Assertions.assertEquals(1, cleaned.get());
+            scanner.submit(() -> owner.tryRunAfterTerminalHistory(busy, cleaned::incrementAndGet))
+                    .get(5, TimeUnit.SECONDS);
+            Assertions.assertEquals(2, cleaned.get());
+        } finally {
+            scanner.shutdownNow();
         }
     }
 
