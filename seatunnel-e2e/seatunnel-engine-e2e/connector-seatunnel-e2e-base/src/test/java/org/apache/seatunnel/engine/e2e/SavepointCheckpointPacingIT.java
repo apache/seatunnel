@@ -72,8 +72,8 @@ import java.util.stream.Collectors;
  *   <li>a client-triggered savepoint requested inside that same window completes, the job reaches
  *       {@link JobStatus#SAVEPOINT_DONE}, and the savepoint record is selectable for {@code
  *       RestoreMode.SAVEPOINT} with an id newer than the last periodic checkpoint;
- *   <li>the savepoint is recorded as COMPLETED with {@link CheckpointType#SAVEPOINT_TYPE} and its
- *       completion stays far inside the min-pause window, i.e. it was not paced at all.
+ *   <li>the persisted savepoint is typed {@link CheckpointType#SAVEPOINT_TYPE} and its stored
+ *       completion timestamp stays far inside the min-pause window, i.e. it was not paced at all.
  * </ol>
  *
  * <p><b>Why this is a boundary with real regression risk.</b> Both gates live in the same "is this
@@ -233,28 +233,31 @@ public class SavepointCheckpointPacingIT {
                     "the savepoint id must be newer than the periodic checkpoint id: "
                             + savepointData);
 
-            CheckpointInfo savepointInfo =
-                    awaitCompletedCheckpointOfType(
-                            checkpointMonitor, jobId, CheckpointType.SAVEPOINT_TYPE);
-            Assertions.assertEquals(
-                    CheckpointStatus.COMPLETED,
-                    savepointInfo.getStatus(),
-                    "the savepoint must be recorded as completed: " + savepointInfo);
+            // The checkpoint monitor entry is released as soon as the job reaches a terminal
+            // status (issue #13992), so the post-terminal evidence comes from the persisted
+            // savepoint itself: its readability for RestoreMode.SAVEPOINT is the completed
+            // record, and its stored completion timestamp and checkpoint id carry the timing and
+            // admission facts the monitor history used to provide.
+            JobPipelineCheckpointData savepointCheckpoint = pipelineSavepoints.get(0);
             Assertions.assertTrue(
-                    savepointInfo.getCompletedTimestamp() - firstPeriodicCompletedAt
+                    savepointCheckpoint.getCompletedTimestamp() > 0L,
+                    "the persisted savepoint must carry a completion timestamp: "
+                            + savepointCheckpoint);
+            Assertions.assertTrue(
+                    savepointCheckpoint.getCompletedTimestamp() - firstPeriodicCompletedAt
                             < JOB_MIN_PAUSE_MILLIS,
-                    "the recorded savepoint completion must stay inside the pacing window: "
-                            + savepointInfo);
+                    "the persisted savepoint completion must stay inside the pacing window: "
+                            + savepointCheckpoint);
 
-            // The pacing was never lifted: the savepoint is the only checkpoint admitted after the
-            // first periodic one, so it did not piggyback on an extra periodic trigger.
+            // The pacing was never lifted: checkpoint ids are allocated one per admission, so the
+            // savepoint being the immediate successor of the first periodic checkpoint proves no
+            // periodic checkpoint was admitted between them and it did not piggyback on an extra
+            // periodic trigger.
             Assertions.assertEquals(
-                    1,
-                    completedCheckpointsOfType(
-                                    checkpointMonitor, jobId, CheckpointType.CHECKPOINT_TYPE)
-                            .size(),
+                    firstPeriodic.getCheckpointId() + 1,
+                    savepointCheckpoint.getCheckpointId(),
                     "no periodic checkpoint may be admitted inside the min-pause window: "
-                            + describeHistory(checkpointMonitor, jobId));
+                            + savepointCheckpoint);
         } finally {
             cancelQuietly(job);
             if (engineClient != null) {

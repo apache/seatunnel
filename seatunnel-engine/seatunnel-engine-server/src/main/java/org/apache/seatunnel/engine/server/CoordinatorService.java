@@ -1979,12 +1979,22 @@ public class CoordinatorService {
         return nodeEngine.getSerializationService().toObject(jobInfo.getJobImmutableInformation());
     }
 
+    /**
+     * Releases the checkpoint state of a job found already terminal after a master switch.
+     *
+     * <p>Mirrors {@code CheckpointManager#clearCheckpointIfNeed}: the checkpoint <em>storage</em>
+     * is deleted only for {@code FINISHED} and {@code CANCELED} (a {@code FAILED} job keeps its
+     * checkpoints as the recovery point, and a savepoint-stopped job keeps the savepoint), while
+     * the checkpoint <em>monitor entry</em> is released for every terminal status so the monitor
+     * map cannot grow without bound (see issue #13992).
+     */
     private void cleanupTerminalZombieCheckpointIfNecessary(
             long jobId, JobImmutableInformation jobImmutableInformation, JobStatus finalStatus) {
-        if (finalStatus != JobStatus.FINISHED && finalStatus != JobStatus.CANCELED) {
+        if (!finalStatus.isEndState()) {
             return;
         }
-        if (isCheckpointEnabled(jobImmutableInformation.getJobConfig())
+        if ((finalStatus == JobStatus.FINISHED || finalStatus == JobStatus.CANCELED)
+                && isCheckpointEnabled(jobImmutableInformation.getJobConfig())
                 && seaTunnelServer.getCheckpointService() != null) {
             if (finalStatus == JobStatus.CANCELED
                     && shouldRetainCheckpointAfterJobCancelled(jobImmutableInformation)) {
