@@ -145,6 +145,37 @@ public class NumericFunctionTest {
         Assertions.assertEquals(1.0e18d, outRow.getField(1));
     }
 
+    /**
+     * FLOAT inputs keep their type through ROUND/CEIL/FLOOR/TRUNC: the declared schema is FLOAT,
+     * so a Double result breaks downstream FLOAT binders with a ClassCastException.
+     */
+    @Test
+    public void testRoundingKeepsFloatType() {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"float_v"}, new SeaTunnelDataType[] {BasicType.FLOAT_TYPE});
+        SeaTunnelRow inputRow = new SeaTunnelRow(new Object[] {1.25f});
+
+        SQLEngine sqlEngine = SQLEngineFactory.getSQLEngine(SQLEngineFactory.EngineType.ZETA);
+        sqlEngine.init(
+                "test",
+                null,
+                rowType,
+                "select ROUND(float_v, 1) as round_v, CEIL(float_v) as ceil_v, "
+                        + "FLOOR(float_v) as floor_v, TRUNC(float_v, 1) as trunc_v from test");
+
+        SeaTunnelRowType outRowType = sqlEngine.typeMapping(null);
+        for (int i = 0; i < 4; i++) {
+            Assertions.assertEquals(BasicType.FLOAT_TYPE, outRowType.getFieldType(i));
+        }
+
+        SeaTunnelRow outRow = sqlEngine.transformBySQL(inputRow, rowType).get(0);
+        Assertions.assertEquals(1.3f, outRow.getField(0));
+        Assertions.assertEquals(2.0f, outRow.getField(1));
+        Assertions.assertEquals(1.0f, outRow.getField(2));
+        Assertions.assertEquals(1.2f, outRow.getField(3));
+    }
+
     /** DECIMAL values carry more digits than a double, so ROUND/TRUNC must stay exact. */
     @Test
     public void testRoundAndTruncKeepDecimalPrecision() {
