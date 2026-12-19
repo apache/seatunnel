@@ -115,7 +115,9 @@ monitoring and alerting:
 - `schemaEvolutionPendingCheckpoints`: remaining checkpoint completions before the paused `FlinkSourceReader` resumes polling
 - `schemaEvolutionSinkPendingRows`: buffered data rows awaiting schema controls across tables in `BroadcastSchemaSinkOperator`
 
-Earlier Flink schema-evolution checkpoints are not migrated to this keyed protocol. See
+Earlier Flink schema-evolution checkpoints and savepoints—including pipelines whose transforms
+previously ran as stateless operators before moving to this table-keyed stateful transform
+operator—are not migrated to this keyed protocol. See
 [incompatible changes](../concepts/incompatible-changes.md) before upgrading an existing job.
 
 ## Multi-database and multi-table routing

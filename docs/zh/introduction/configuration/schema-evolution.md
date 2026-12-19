@@ -103,7 +103,8 @@ Flink 在 schema evolution 算子和 Source Reader 上暴露了以下指标用�
 - `schemaEvolutionPendingCheckpoints`：`FlinkSourceReader` 恢复轮询前还需等待的 checkpoint 次数
 - `schemaEvolutionSinkPendingRows`：`BroadcastSchemaSinkOperator` 当前子任务各表缓冲的待下发数据行数
 
-旧版 Flink schema evolution checkpoint 不会自动迁移到新的 keyed 协议。
+旧版 Flink schema evolution 的 checkpoint 与 savepoint（包括此前以无状态算子运行、现升级为按表 keyed
+有状态算子的 Transform 链路）不会自动迁移到新的 keyed 协议。
 升级已有任务前请阅读[不兼容变更](../concepts/incompatible-changes.md)。
 
 ## 多库多表路由
