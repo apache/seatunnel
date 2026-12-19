@@ -32,8 +32,12 @@ import org.apache.seatunnel.connectors.seatunnel.file.sink.writer.ParquetWriteSt
 import org.apache.seatunnel.connectors.seatunnel.file.source.reader.ParquetReadStrategy;
 import org.apache.seatunnel.connectors.seatunnel.file.util.LocalFileSystemConf;
 
+import org.apache.avro.LogicalTypes;
+import org.apache.avro.generic.GenericData;
+import org.apache.avro.generic.GenericRecord;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.parquet.hadoop.ParquetFileReader;
+import org.apache.parquet.hadoop.ParquetWriter;
 import org.apache.parquet.hadoop.metadata.FileMetaData;
 import org.apache.parquet.hadoop.util.HadoopInputFile;
 import org.apache.parquet.schema.LogicalTypeAnnotation;
@@ -44,13 +48,21 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import org.mockito.Mockito;
 
 import lombok.extern.slf4j.Slf4j;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -365,5 +377,155 @@ public class ParquetWriteStrategyTest {
         readStrategy.close();
         Assertions.assertEquals(1, readRows.size());
         return (LocalDateTime) readRows.get(0).getField(0);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testReusesDataModelSkipsAllocationOnWriterCacheHitAndRemainsSerializable()
+            throws Exception {
+        Map<String, Object> writeConfig = new HashMap<>();
+        writeConfig.put("tmp_path", TMP_PATH + "-cache");
+        writeConfig.put("path", "file:///tmp/seatunnel/parquet/cache");
+        writeConfig.put("file_format_type", FileFormat.PARQUET.name());
+
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"id", "name"},
+                        new SeaTunnelDataType[] {BasicType.INT_TYPE, BasicType.STRING_TYPE});
+        ParquetWriteStrategy strategy =
+                new ParquetWriteStrategy(
+                        new FileSinkConfig(ReadonlyConfig.fromMap(writeConfig), rowType));
+        LocalFileSystemConf.LocalConf hadoopConf =
+                new LocalFileSystemConf.LocalConf(FS_DEFAULT_NAME_DEFAULT);
+        strategy.setCatalogTable(
+                CatalogTableUtil.getCatalogTable("test", null, null, "test", rowType));
+        strategy.init(hadoopConf, "cache-test", "cache-test", 0);
+
+        Field beingWrittenWriterField =
+                ParquetWriteStrategy.class.getDeclaredField("beingWrittenWriter");
+        beingWrittenWriterField.setAccessible(true);
+        LinkedHashMap<String, ParquetWriter<GenericRecord>> writers =
+                (LinkedHashMap<String, ParquetWriter<GenericRecord>>)
+                        beingWrittenWriterField.get(strategy);
+
+        Field dataModelField = ParquetWriteStrategy.class.getDeclaredField("dataModel");
+        dataModelField.setAccessible(true);
+
+        ParquetWriter<GenericRecord> mockWriter = Mockito.mock(ParquetWriter.class);
+        String cachedPath = "file:///tmp/seatunnel/parquet/cache/part-0.parquet";
+        writers.put(cachedPath, mockWriter);
+
+        // Cache hit on existing writer must not allocate GenericData
+        Assertions.assertSame(mockWriter, strategy.getOrCreateOutputStream(cachedPath));
+        Assertions.assertNull(
+                dataModelField.get(strategy),
+                "dataModel must not be allocated when returning an already-open writer");
+
+        // Lazy initialization creates and reuses a single GenericData instance
+        Method getOrCreateDataModel =
+                ParquetWriteStrategy.class.getDeclaredMethod("getOrCreateDataModel");
+        getOrCreateDataModel.setAccessible(true);
+        GenericData firstModel = (GenericData) getOrCreateDataModel.invoke(strategy);
+        GenericData secondModel = (GenericData) getOrCreateDataModel.invoke(strategy);
+        Assertions.assertNotNull(firstModel);
+        Assertions.assertSame(firstModel, secondModel);
+        Assertions.assertNotNull(firstModel.getConversionFor(LogicalTypes.decimal(10, 2)));
+        Assertions.assertNotNull(firstModel.getConversionFor(LogicalTypes.date()));
+        Assertions.assertNull(firstModel.getConversionFor(LogicalTypes.localTimestampMillis()));
+
+        // Strategy must remain Java-serializable even after dataModel has been initialized
+        writers.clear();
+        ParquetWriteStrategy freshStrategy =
+                new ParquetWriteStrategy(
+                        new FileSinkConfig(ReadonlyConfig.fromMap(writeConfig), rowType));
+        getOrCreateDataModel.invoke(freshStrategy);
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        try (ObjectOutputStream oos = new ObjectOutputStream(baos)) {
+            oos.writeObject(freshStrategy);
+        }
+        try (ObjectInputStream ois =
+                new ObjectInputStream(new ByteArrayInputStream(baos.toByteArray()))) {
+            ParquetWriteStrategy deserialized = (ParquetWriteStrategy) ois.readObject();
+            Assertions.assertNull(dataModelField.get(deserialized));
+            Assertions.assertNotNull(getOrCreateDataModel.invoke(deserialized));
+        }
+
+        strategy.close();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testNestedRowSchemaCachedAndClearedOnFinishAndSchemaChange() throws Exception {
+        Map<String, Object> writeConfig = new HashMap<>();
+        writeConfig.put("tmp_path", TMP_PATH + "-nested");
+        writeConfig.put("path", "file:///tmp/seatunnel/parquet/nested");
+        writeConfig.put("file_format_type", FileFormat.PARQUET.name());
+
+        SeaTunnelRowType nestedType =
+                new SeaTunnelRowType(
+                        new String[] {"id", "UserName"},
+                        new SeaTunnelDataType[] {BasicType.INT_TYPE, BasicType.STRING_TYPE});
+        SeaTunnelRowType rootType =
+                new SeaTunnelRowType(new String[] {"user"}, new SeaTunnelDataType[] {nestedType});
+
+        ParquetWriteStrategy strategy =
+                new ParquetWriteStrategy(
+                        new FileSinkConfig(ReadonlyConfig.fromMap(writeConfig), rootType));
+        LocalFileSystemConf.LocalConf hadoopConf =
+                new LocalFileSystemConf.LocalConf(FS_DEFAULT_NAME_DEFAULT);
+        strategy.setCatalogTable(
+                CatalogTableUtil.getCatalogTable("test", null, null, "test", rootType));
+        strategy.init(hadoopConf, "nested-test", "nested-test", 0);
+
+        Method resolveObject =
+                ParquetWriteStrategy.class.getDeclaredMethod(
+                        "resolveObject", String.class, Object.class, SeaTunnelDataType.class);
+        resolveObject.setAccessible(true);
+
+        GenericRecord firstRecord =
+                (GenericRecord)
+                        resolveObject.invoke(
+                                strategy,
+                                "user",
+                                new SeaTunnelRow(new Object[] {1, "alice"}),
+                                nestedType);
+        GenericRecord secondRecord =
+                (GenericRecord)
+                        resolveObject.invoke(
+                                strategy,
+                                "user",
+                                new SeaTunnelRow(new Object[] {2, "bob"}),
+                                nestedType);
+
+        Assertions.assertEquals(1, firstRecord.get("id"));
+        Assertions.assertEquals("alice", firstRecord.get("username"));
+        Assertions.assertEquals(2, secondRecord.get("id"));
+        Assertions.assertEquals("bob", secondRecord.get("username"));
+        Assertions.assertSame(
+                firstRecord.getSchema(),
+                secondRecord.getSchema(),
+                "nested ROW Avro Schema should be reused from cache across rows");
+
+        Field cacheField = ParquetWriteStrategy.class.getDeclaredField("nestedSchemaCache");
+        cacheField.setAccessible(true);
+        Map<SeaTunnelRowType, ?> cache = (Map<SeaTunnelRowType, ?>) cacheField.get(strategy);
+        Assertions.assertEquals(1, cache.size());
+
+        strategy.finishAndCloseFile();
+        Assertions.assertTrue(
+                cache.isEmpty(), "nestedSchemaCache must be cleared on finishAndCloseFile");
+
+        // Re-populate and verify onSchemaChanged also clears cached nested schemas
+        resolveObject.invoke(
+                strategy, "user", new SeaTunnelRow(new Object[] {3, "carol"}), nestedType);
+        Assertions.assertEquals(1, cache.size());
+
+        Method onSchemaChanged = ParquetWriteStrategy.class.getDeclaredMethod("onSchemaChanged");
+        onSchemaChanged.setAccessible(true);
+        onSchemaChanged.invoke(strategy);
+        Assertions.assertTrue(
+                cache.isEmpty(), "nestedSchemaCache must be cleared on onSchemaChanged");
+
+        strategy.close();
     }
 }
