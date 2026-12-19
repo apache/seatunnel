@@ -56,6 +56,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 
 /**
@@ -537,6 +538,7 @@ public class TagFilterFailoverPlacementIT {
             Address replacementAddress,
             Address nonMatchingAddress,
             long targetCheckpointBeforeWorkerLoss) {
+        AtomicLong restoredCheckpointBaseline = new AtomicLong();
         Awaitility.await()
                 .atMost(FAILOVER_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .pollInterval(POLL_INTERVAL_MILLIS, TimeUnit.MILLISECONDS)
@@ -569,13 +571,21 @@ public class TagFilterFailoverPlacementIT {
                                     "the restored target must still expose its completed"
                                             + " checkpoints");
                             Assertions.assertTrue(
-                                    newest.getCheckpointId() > targetCheckpointBeforeWorkerLoss,
-                                    "checkpoint "
+                                    newest.getCheckpointId() >= targetCheckpointBeforeWorkerLoss,
+                                    "the restored target must still expose checkpoint "
                                             + targetCheckpointBeforeWorkerLoss
-                                            + " preceded the worker loss; the restored target "
-                                            + "must complete a newer checkpoint, but its newest is "
+                                            + " or a later one, but its newest is "
                                             + newest.getCheckpointId());
+                            restoredCheckpointBaseline.set(newest.getCheckpointId());
                         });
+        // Record the baseline only after the restored placement is observed. A checkpoint that
+        // completed between the pre-shutdown sample and the worker loss must not satisfy the
+        // post-restore continuity check.
+        awaitCheckpoint(
+                jobClient,
+                targetJobId,
+                restoredCheckpointBaseline.get() + 1,
+                "after the restored target was placed on the replacement worker");
     }
 
     private static void awaitTargetReleasedWhileHolderRemains(
