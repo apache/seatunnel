@@ -17,15 +17,23 @@
 
 package org.apache.seatunnel.api.table.schema.handler;
 
+import org.apache.seatunnel.api.serialization.DefaultSerializer;
+import org.apache.seatunnel.api.table.catalog.ConstraintKey;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.PrimaryKey;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.catalog.VectorIndex;
 import org.apache.seatunnel.api.table.schema.event.AlterTableAddColumnEvent;
+import org.apache.seatunnel.api.table.schema.event.AlterTableChangeColumnEvent;
 import org.apache.seatunnel.api.table.schema.exception.SchemaEvolutionException;
 import org.apache.seatunnel.api.table.type.BasicType;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+
+import java.util.Arrays;
+import java.util.Collections;
 
 class AlterTableSchemaEventHandlerTest {
 
@@ -60,6 +68,72 @@ class AlterTableSchemaEventHandlerTest {
                                                 TABLE, column("c"), "missing")));
 
         Assertions.assertTrue(failure.getMessage().contains("missing"), failure.getMessage());
+    }
+
+    @Test
+    void renamedCompositeKeyRetainsOrderAndAutoIdMetadata() {
+        TableSchema original =
+                TableSchema.builder()
+                        .columns(schema("id", "tenant", "payload").getColumns())
+                        .primaryKey(PrimaryKey.of("pk", Arrays.asList("tenant", "id"), true))
+                        .build();
+
+        TableSchema renamed =
+                new AlterTableSchemaEventHandler()
+                        .reset(original)
+                        .apply(AlterTableChangeColumnEvent.change(TABLE, "id", column("uid")));
+
+        Assertions.assertEquals(
+                PrimaryKey.of("pk", Arrays.asList("tenant", "uid"), true), renamed.getPrimaryKey());
+        Assertions.assertEquals(
+                Arrays.asList("tenant", "id"), original.getPrimaryKey().getColumnNames());
+    }
+
+    @Test
+    void renamedConstraintColumnsSurviveSchemaSerialization() throws Exception {
+        ConstraintKey composite =
+                ConstraintKey.of(
+                        ConstraintKey.ConstraintType.UNIQUE_KEY,
+                        "uk",
+                        Arrays.asList(
+                                ConstraintKey.ConstraintKeyColumn.of(
+                                        "tenant", ConstraintKey.ColumnSortType.ASC),
+                                ConstraintKey.ConstraintKeyColumn.of(
+                                        "id", ConstraintKey.ColumnSortType.DESC)));
+        ConstraintKey vector =
+                ConstraintKey.of(
+                        ConstraintKey.ConstraintType.VECTOR_INDEX_KEY,
+                        "vk",
+                        Collections.singletonList(new VectorIndex("vec", "id", "HNSW", "L2")));
+        TableSchema original =
+                TableSchema.builder()
+                        .columns(schema("id", "tenant").getColumns())
+                        .constraintKey(composite)
+                        .constraintKey(vector)
+                        .build();
+        TableSchema renamed =
+                new AlterTableSchemaEventHandler()
+                        .reset(original)
+                        .apply(AlterTableChangeColumnEvent.change(TABLE, "id", column("uid")));
+        DefaultSerializer<TableSchema> serializer = new DefaultSerializer<>();
+        TableSchema restored = serializer.deserialize(serializer.serialize(renamed));
+        ConstraintKey unique = restored.getConstraintKeys().get(0);
+        Assertions.assertEquals("uk", unique.getConstraintName());
+        Assertions.assertEquals(
+                ConstraintKey.ConstraintType.UNIQUE_KEY, unique.getConstraintType());
+        Assertions.assertEquals(
+                Arrays.asList(
+                        composite.getColumnNames().get(0),
+                        ConstraintKey.ConstraintKeyColumn.of(
+                                "uid", ConstraintKey.ColumnSortType.DESC)),
+                unique.getColumnNames());
+        VectorIndex restoredVector =
+                (VectorIndex) restored.getConstraintKeys().get(1).getColumnNames().get(0);
+        Assertions.assertEquals("uid", restoredVector.getColumnName());
+        Assertions.assertEquals("vec", restoredVector.getIndexName());
+        Assertions.assertEquals(VectorIndex.IndexType.HNSW, restoredVector.getIndexType());
+        Assertions.assertEquals(VectorIndex.MetricType.L2, restoredVector.getMetricType());
+        Assertions.assertEquals("id", composite.getColumnNames().get(1).getColumnName());
     }
 
     private static PhysicalColumn column(String name) {

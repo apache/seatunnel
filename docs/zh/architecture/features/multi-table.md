@@ -195,6 +195,7 @@ sink {
 
 要点:
 - 以主键（或业务唯一键）做哈希，将同一键稳定映射到同一副本
+- 对于非空的键，`byte[]` 使用 `Arrays.hashCode` 按内容计算哈希值，其他类型使用 `hashCode()`。空键写入第 0 个队列。表结构变更后，路由使用写入器更新后的列索引。
 - 当前实现: $replica = (hash(pk) \mathbin{\&} \mathrm{Integer.MAX\_VALUE}) \bmod replicaNum$
 
 :::note
