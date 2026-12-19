@@ -191,7 +191,10 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
 
     @Override
     public void close() throws IOException {
-        super.close();
+        if (!beginClose()) {
+            return;
+        }
+        releaseRestoreFuture();
         aggregatedCommitter.close();
         progress.done();
         completableFuture.complete(null);

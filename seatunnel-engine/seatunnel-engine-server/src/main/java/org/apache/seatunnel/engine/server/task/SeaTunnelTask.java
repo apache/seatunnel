@@ -470,16 +470,17 @@ public abstract class SeaTunnelTask extends AbstractTask {
      * lifecycle throws an {@link IOException}, the error is collected but does not prevent the
      * remaining lifecycles from being closed.
      *
-     * @throws IOException if the parent {@link AbstractTask#close()} or any lifecycle close fails
+     * @throws IOException if restoring cleanup or any lifecycle close fails. A second call is a
+     *     no-op so worker rollback cannot close the same flows again.
      */
     @Override
     public void close() throws IOException {
-        IOException[] closeException = {null};
-        try {
-            super.close();
-        } catch (IOException e) {
-            closeException[0] = e;
+        // One claim for CLOSED, CANCELLING, and a later worker rollback close.
+        if (!beginClose()) {
+            return;
         }
+        IOException[] closeException = {null};
+        releaseRestoreFuture();
         MDCTracer.tracing(allCycles.stream())
                 .forEach(
                         flowLifeCycle -> {
