@@ -37,3 +37,4 @@ seatunnel:
     telemetry:
       metric:
         enabled: true
+        job-status-enabled: true

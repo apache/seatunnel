@@ -31,11 +31,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import org.mockito.Mockito;
 
 import com.hazelcast.internal.serialization.Data;
+import com.hazelcast.map.IMap;
 
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 
@@ -48,6 +52,90 @@ class JobHistoryServiceTest extends AbstractSeaTunnelServerTest {
     private static final Long JOB_1 = System.currentTimeMillis() + 1L;
     private static final Long JOB_2 = System.currentTimeMillis() + 2L;
     private static final Long JOB_3 = System.currentTimeMillis() + 3L;
+
+    /**
+     * Exercises real Hazelcast predicate/paging, the finish-time boundary and overflow signal.
+     * Non-Comparable history values require key paging, while future and missing finish times must
+     * be excluded.
+     */
+    @Test
+    void testJobStatusMetricsBoundsTerminalHistory() {
+        IMap<Long, JobHistoryService.JobState> states =
+                nodeEngine.getHazelcastInstance().getMap("telemetry-terminal-state-test");
+        long cutoff = System.currentTimeMillis() - 1000;
+        states.put(
+                1L,
+                new JobHistoryService.JobState(
+                        1L, "old", JobStatus.FAILED, cutoff - 100, null, cutoff - 1, null, null));
+        states.put(
+                2L,
+                new JobHistoryService.JobState(
+                        2L, "same-name", JobStatus.FAILED, cutoff - 50, null, cutoff, null, null));
+        states.put(
+                3L,
+                new JobHistoryService.JobState(
+                        3L, "same-name", JobStatus.FINISHED, cutoff, null, cutoff + 1, null, null));
+        states.put(
+                4L,
+                new JobHistoryService.JobState(
+                        4L, "future", JobStatus.FAILED, cutoff, null, cutoff + 3, null, null));
+        states.put(
+                5L,
+                new JobHistoryService.JobState(
+                        5L, "missing-finish", JobStatus.FAILED, cutoff, null, null, null, null));
+        Map<Long, JobMaster> owned = new HashMap<>();
+        try (JobHistoryService history =
+                new JobHistoryService(
+                        nodeEngine,
+                        nodeEngine.getHazelcastInstance().getMap("telemetry-running-state-test"),
+                        LOGGER,
+                        Collections.emptyMap(),
+                        owned,
+                        states,
+                        nodeEngine.getHazelcastInstance().getMap("telemetry-finished-metrics-test"),
+                        nodeEngine.getHazelcastInstance().getMap("telemetry-finished-dag-test"),
+                        10)) {
+            JobHistoryService.JobStatusMetrics complete =
+                    history.getJobStatusMetrics(cutoff, cutoff + 2, 2);
+            Assertions.assertFalse(complete.isTerminalJobsTruncated());
+            Assertions.assertEquals(2, complete.getJobs().size());
+            Assertions.assertEquals(2L, complete.getJobs().get(0).getJobId().longValue());
+            Assertions.assertEquals(JobStatus.FAILED, complete.getJobs().get(0).getJobStatus());
+            Assertions.assertEquals(3L, complete.getJobs().get(1).getJobId().longValue());
+            Assertions.assertEquals(JobStatus.FINISHED, complete.getJobs().get(1).getJobStatus());
+            JobHistoryService.JobStatusMetrics limited =
+                    history.getJobStatusMetrics(cutoff, cutoff + 2, 1);
+            Assertions.assertTrue(limited.isTerminalJobsTruncated());
+            Assertions.assertEquals(1, limited.getJobs().size());
+            Assertions.assertEquals(2L, limited.getJobs().get(0).getJobId().longValue());
+            Assertions.assertEquals(5, states.size(), "Telemetry must not mutate REST history");
+
+            // Delayed cleanup can keep terminal masters in the live map before archival.
+            // Those records must share the same window and cap as distributed history.
+            JobMaster terminalMaster = Mockito.mock(JobMaster.class);
+            JobImmutableInformation information = Mockito.mock(JobImmutableInformation.class);
+            Mockito.when(information.getJobId()).thenReturn(8L);
+            Mockito.when(information.getJobName()).thenReturn("owned-terminal");
+            Mockito.when(terminalMaster.getJobImmutableInformation()).thenReturn(information);
+            Mockito.when(terminalMaster.getJobStatus()).thenReturn(JobStatus.FAILED);
+            Mockito.when(terminalMaster.getStateTimestamp(JobStatus.FAILED)).thenReturn(cutoff + 1);
+            owned.put(8L, terminalMaster);
+            JobHistoryService.JobStatusMetrics ownedOverflow =
+                    history.getJobStatusMetrics(cutoff, cutoff + 2, 2);
+            Assertions.assertTrue(ownedOverflow.isTerminalJobsTruncated());
+            Assertions.assertEquals(2, ownedOverflow.getJobs().size());
+            Assertions.assertEquals(8L, ownedOverflow.getJobs().get(0).getJobId().longValue());
+            for (Long finished : new Long[] {cutoff - 1, cutoff + 3, null}) {
+                Mockito.when(terminalMaster.getStateTimestamp(JobStatus.FAILED))
+                        .thenReturn(finished);
+                JobHistoryService.JobStatusMetrics expiredOwner =
+                        history.getJobStatusMetrics(cutoff, cutoff + 2, 2);
+                Assertions.assertFalse(expiredOwner.isTerminalJobsTruncated());
+                Assertions.assertEquals(2, expiredOwner.getJobs().size());
+                Assertions.assertEquals(2L, expiredOwner.getJobs().get(0).getJobId().longValue());
+            }
+        }
+    }
 
     @Test
     public void testlistJobState() throws Exception {
