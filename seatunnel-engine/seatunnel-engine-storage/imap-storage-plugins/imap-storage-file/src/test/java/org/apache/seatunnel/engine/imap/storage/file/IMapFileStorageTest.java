@@ -162,23 +162,13 @@ public class IMapFileStorageTest {
         try {
             Assertions.assertTrue(storage.store("key", "value"));
             Path region = regionPath(storage);
-            Field handlerField = WALDisruptor.class.getDeclaredField("handler");
-            handlerField.setAccessible(true);
-            WALWorkHandler handler = (WALWorkHandler) handlerField.get(storage.walDisruptor);
-            Field writerField = WALWorkHandler.class.getDeclaredField("writer");
-            writerField.setAccessible(true);
-            WALWriter writer = (WALWriter) writerField.get(handler);
-            Field registrationField = WALWriter.class.getDeclaredField("compactionRegistration");
-            registrationField.setAccessible(true);
-            ((Closeable) registrationField.get(writer)).close();
-            registrationField.set(
-                    writer,
-                    (Closeable)
-                            () -> {
-                                if (running.get()) {
-                                    throw new IOException("compaction still running");
-                                }
-                            });
+            replaceCompactionRegistration(
+                    storage,
+                    () -> {
+                        if (running.get()) {
+                            throw new IOException("compaction still running");
+                        }
+                    });
 
             Assertions.assertThrows(IMapStorageException.class, () -> storage.destroy(true));
             Assertions.assertTrue(storage.fs.exists(region));
@@ -191,6 +181,63 @@ public class IMapFileStorageTest {
             running.set(false);
             storage.destroy(true);
         }
+    }
+
+    /**
+     * A stop can also fail with an unchecked exception, which is how the WAL writer reports a
+     * backlog that did not drain in time. It must name the map and region and retain the files, as
+     * a checked failure does.
+     */
+    @Test
+    void testStopFailingWithAnUncheckedExceptionNamesTheMapAndRetainsStorage() throws Exception {
+        IMapFileStorage storage = new IMapFileStorage();
+        storage.initialize(compactionProperties("unchecked-stop"));
+        AtomicBoolean failing = new AtomicBoolean(true);
+        try {
+            Assertions.assertTrue(storage.store("key", "value"));
+            Path region = regionPath(storage);
+            IMapStorageException timeout =
+                    new IMapStorageException("WALDisruptor close timeout error");
+            replaceCompactionRegistration(
+                    storage,
+                    () -> {
+                        if (failing.get()) {
+                            throw timeout;
+                        }
+                    });
+
+            IMapStorageException failure =
+                    Assertions.assertThrows(
+                            IMapStorageException.class, () -> storage.destroy(true));
+            Assertions.assertSame(timeout, failure.getCause());
+            Assertions.assertTrue(
+                    failure.getMessage().contains("unchecked-stop")
+                            && failure.getMessage().contains(storage.region),
+                    failure.getMessage());
+            Assertions.assertTrue(storage.fs.exists(region));
+
+            failing.set(false);
+            storage.destroy(true);
+            Assertions.assertFalse(storage.fs.exists(region));
+        } finally {
+            failing.set(false);
+            storage.destroy(true);
+        }
+    }
+
+    /** Replaces what a stop closes first, so that a test decides how the stop fails. */
+    private static void replaceCompactionRegistration(
+            IMapFileStorage storage, Closeable replacement) throws Exception {
+        Field handlerField = WALDisruptor.class.getDeclaredField("handler");
+        handlerField.setAccessible(true);
+        WALWorkHandler handler = (WALWorkHandler) handlerField.get(storage.walDisruptor);
+        Field writerField = WALWorkHandler.class.getDeclaredField("writer");
+        writerField.setAccessible(true);
+        WALWriter writer = (WALWriter) writerField.get(handler);
+        Field registrationField = WALWriter.class.getDeclaredField("compactionRegistration");
+        registrationField.setAccessible(true);
+        ((Closeable) registrationField.get(writer)).close();
+        registrationField.set(writer, replacement);
     }
 
     @Test

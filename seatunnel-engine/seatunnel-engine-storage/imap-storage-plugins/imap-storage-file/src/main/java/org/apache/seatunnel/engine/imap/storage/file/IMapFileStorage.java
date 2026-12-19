@@ -301,9 +301,10 @@ public class IMapFileStorage implements IMapStorage {
          */
         try {
             walDisruptor.close();
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
             // A timed-out compactor can still be using these files. Never delete its directory
             // until a later close confirms that both compaction and WAL writes have stopped.
+            // A WAL backlog that does not drain in time is reported as an unchecked exception.
             throw new IMapStorageException(
                     e,
                     "Cannot stop IMap storage for map %s, region %s; retained files",
