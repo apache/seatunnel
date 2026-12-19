@@ -21,6 +21,7 @@ import org.apache.seatunnel.api.source.SeaTunnelSource;
 import org.apache.seatunnel.api.source.SupportCoordinate;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.translation.spark.execution.MultiTableManager;
+import org.apache.seatunnel.translation.spark.source.SparkDriverSplitEnumerator;
 import org.apache.seatunnel.translation.spark.source.partition.batch.BatchPartition;
 
 import org.apache.spark.sql.catalyst.InternalRow;
@@ -31,6 +32,7 @@ import org.apache.spark.sql.types.StructType;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 public class BatchSourceReader implements DataSourceReader {
 
@@ -39,6 +41,8 @@ public class BatchSourceReader implements DataSourceReader {
     protected final Integer parallelism;
     private Map<String, String> envOptions;
     private final MultiTableManager multiTableManager;
+
+    private List<InputPartition<InternalRow>> plannedPartitions;
 
     public BatchSourceReader(
             SeaTunnelSource<SeaTunnelRow, ?, ?> source,
@@ -59,26 +63,48 @@ public class BatchSourceReader implements DataSourceReader {
     }
 
     @Override
-    public List<InputPartition<InternalRow>> planInputPartitions() {
-        List<InputPartition<InternalRow>> virtualPartitions;
+    public synchronized List<InputPartition<InternalRow>> planInputPartitions() {
+        if (plannedPartitions != null) {
+            return plannedPartitions;
+        }
         if (source instanceof SupportCoordinate) {
-            virtualPartitions = new ArrayList<>(1);
+            List<InputPartition<InternalRow>> virtualPartitions = new ArrayList<>(1);
             virtualPartitions.add(
                     new BatchPartition(
                             source, parallelism, jobId, 0, envOptions, multiTableManager));
-        } else {
-            virtualPartitions = new ArrayList<>(parallelism);
-            for (int subtaskId = 0; subtaskId < parallelism; subtaskId++) {
-                virtualPartitions.add(
-                        new BatchPartition(
-                                source,
-                                parallelism,
-                                jobId,
-                                subtaskId,
-                                envOptions,
-                                multiTableManager));
+            plannedPartitions = virtualPartitions;
+            return plannedPartitions;
+        }
+        if (SparkDriverSplitEnumerator.supportsDriverSideEnumeration(source)) {
+            Optional<List<SparkDriverSplitEnumerator.AssignedSplitPartition>> assignedPartitions =
+                    SparkDriverSplitEnumerator.enumerate(source, parallelism, jobId);
+            if (assignedPartitions.isPresent()) {
+                List<SparkDriverSplitEnumerator.AssignedSplitPartition> assignedList =
+                        assignedPartitions.get();
+                List<InputPartition<InternalRow>> virtualPartitions =
+                        new ArrayList<>(assignedList.size());
+                for (SparkDriverSplitEnumerator.AssignedSplitPartition assigned : assignedList) {
+                    virtualPartitions.add(
+                            new BatchPartition(
+                                    source,
+                                    parallelism,
+                                    jobId,
+                                    assigned.getSubtaskId(),
+                                    envOptions,
+                                    multiTableManager,
+                                    assigned.getSerializedSplits()));
+                }
+                plannedPartitions = virtualPartitions;
+                return plannedPartitions;
             }
         }
-        return virtualPartitions;
+        List<InputPartition<InternalRow>> virtualPartitions = new ArrayList<>(parallelism);
+        for (int subtaskId = 0; subtaskId < parallelism; subtaskId++) {
+            virtualPartitions.add(
+                    new BatchPartition(
+                            source, parallelism, jobId, subtaskId, envOptions, multiTableManager));
+        }
+        plannedPartitions = virtualPartitions;
+        return plannedPartitions;
     }
 }
