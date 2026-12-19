@@ -47,7 +47,7 @@ import ChangeLog from '../changelog/connector-file-oss.md';
 
 ## Data Type Mapping
 
-If write to `csv`, `text`, `json` file type, All column will be string.
+If write to `csv` or `text` file type, all columns are written as strings.
 
 ### Orc File Type
 
@@ -125,7 +125,7 @@ If write to `csv`, `text`, `json` file type, All column will be string.
 | csv_string_quote_mode                 | enum    | no       | MINIMAL                                    | Only used when file_format is csv.                                                                                                                                              |
 | xml_root_tag                          | string  | no       | RECORDS                                    | Only used when file_format is xml.                                                                                                                                              |
 | xml_row_tag                           | string  | no       | RECORD                                     | Only used when file_format is xml.                                                                                                                                              |
-| xml_use_attr_format                   | boolean | no       | -                                          | Only used when file_format is xml.                                                                                                                                              |
+| xml_use_attr_format                   | boolean | conditional | -                                       | Required when writing `xml` files. Specifies whether to process data using the tag attribute format.                                                            |
 | single_file_mode                      | boolean | no       | false                                      | Each parallelism will only output one file. When this parameter is turned on, batch_size will not take effect. The output file name does not have a file block suffix.          |
 | create_empty_file_when_no_data        | boolean | no       | false                                      | When there is no data synchronization upstream, the corresponding data files are still generated.                                                                               |
 | parquet_avro_write_timestamp_as_int96 | boolean | no       | false                                      | Only used when file_format is parquet.                                                                                                                                          |
@@ -296,7 +296,7 @@ Specifies the tag name of the data rows within the XML file.
 
 ### xml_use_attr_format [boolean]
 
-Specifies Whether to process data using the tag attribute format.
+Required when writing `xml` files. Specifies whether to process data using the tag attribute format.
 
 ### parquet_avro_write_timestamp_as_int96 [boolean]
 

@@ -40,6 +40,7 @@ import com.hazelcast.map.IMap;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
@@ -83,6 +84,8 @@ public class FixSlotResourceTest extends AbstractSeaTunnelServerTest<FixSlotReso
                 resourceManager.applyResources(jobId, resourceProfiles, null).get();
         Assertions.assertEquals(slotProfiles.size(), 3);
         resourceManager.releaseResources(jobId, slotProfiles);
+        Assertions.assertEquals(
+                0, ((AbstractResourceManager) resourceManager).fixedSlotReservationCount());
     }
 
     @Test
@@ -105,12 +108,71 @@ public class FixSlotResourceTest extends AbstractSeaTunnelServerTest<FixSlotReso
                         () -> {
                             Assertions.assertEquals(
                                     totalSlots, resourceManager.getUnassignedSlots(null).size());
+                            Assertions.assertEquals(
+                                    0,
+                                    ((AbstractResourceManager) resourceManager)
+                                            .fixedSlotReservationCount());
                         });
         resourceProfiles.remove(0);
         List<SlotProfile> slotProfiles =
                 resourceManager.applyResources(jobId, resourceProfiles, null).get();
         Assertions.assertEquals(slotProfiles.size(), 3);
         resourceManager.releaseResources(jobId, slotProfiles);
+        Assertions.assertEquals(
+                0, ((AbstractResourceManager) resourceManager).fixedSlotReservationCount());
+    }
+
+    @Test
+    public void testConcurrentFixedSlotRequestsLeaveNoReservations() throws Exception {
+        ResourceManager resourceManager = server.getCoordinatorService().getResourceManager();
+        await().atMost(20000, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () -> {
+                            Assertions.assertEquals(
+                                    totalSlots, resourceManager.getUnassignedSlots(null).size());
+                        });
+
+        long baseJobId = System.nanoTime();
+        List<Long> jobIds = new ArrayList<>();
+        List<
+                        org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture<
+                                List<SlotProfile>>>
+                requests = new ArrayList<>();
+        for (int i = 0; i < totalSlots; i++) {
+            long jobId = baseJobId + i;
+            jobIds.add(jobId);
+            List<ResourceProfile> resourceProfiles = new ArrayList<>();
+            resourceProfiles.add(new ResourceProfile());
+            requests.add(resourceManager.applyResources(jobId, resourceProfiles, null));
+        }
+
+        List<SlotProfile> assigned = new ArrayList<>();
+        Set<Integer> assignedIds = new HashSet<>();
+        try {
+            for (int i = 0; i < requests.size(); i++) {
+                List<SlotProfile> slots = requests.get(i).get(20, TimeUnit.SECONDS);
+                Assertions.assertEquals(1, slots.size());
+                assigned.add(slots.get(0));
+                Assertions.assertTrue(assignedIds.add(slots.get(0).getSlotID()));
+            }
+            Assertions.assertEquals(totalSlots, assignedIds.size());
+        } finally {
+            for (int i = 0; i < assigned.size(); i++) {
+                List<SlotProfile> owned = new ArrayList<>();
+                owned.add(assigned.get(i));
+                resourceManager.releaseResources(jobIds.get(i), owned);
+            }
+        }
+        await().atMost(20000, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () -> {
+                            Assertions.assertEquals(
+                                    totalSlots, resourceManager.getUnassignedSlots(null).size());
+                            Assertions.assertEquals(
+                                    0,
+                                    ((AbstractResourceManager) resourceManager)
+                                            .fixedSlotReservationCount());
+                        });
     }
 
     @Test
@@ -157,9 +219,10 @@ public class FixSlotResourceTest extends AbstractSeaTunnelServerTest<FixSlotReso
     }
 
     @Test
-    public void testReRegisteredWorkerReleasesOnlySlotsOfFinishedJobs() {
+    public void testMasterStartupSyncReclaimsOnlySlotsOfFinishedJobs() {
         SlotService slotService = server.getSlotService();
-        ResourceManager resourceManager = server.getCoordinatorService().getResourceManager();
+        StandaloneResourceManager resourceManager =
+                new StandaloneResourceManager(nodeEngine, new EngineConfig());
         IMap<Long, JobInfo> runningJobInfo =
                 nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
         // Other tests release their slots asynchronously.
@@ -179,9 +242,13 @@ public class FixSlotResourceTest extends AbstractSeaTunnelServerTest<FixSlotReso
         Assertions.assertNotNull(tracked);
         Assertions.assertNotNull(orphan);
         try {
-            // The master forgets the worker, as after a master switch, and the worker re-registers
-            // while busy, so its reset is skipped.
-            resourceManager.getRegisterWorker().remove(slotService.getWorkerProfile().getAddress());
+            // On takeover the startup sync registers this worker before its first heartbeat.
+            resourceManager.syncExistingWorkerProfiles();
+            Assertions.assertTrue(
+                    resourceManager
+                            .getRegisterWorker()
+                            .containsKey(slotService.getWorkerProfile().getAddress()));
+            Assertions.assertTrue(isAssigned(slotService, orphan));
             resourceManager.heartbeat(slotService.getWorkerProfile());
 
             await().atMost(20000, TimeUnit.MILLISECONDS)
@@ -288,8 +355,9 @@ public class FixSlotResourceTest extends AbstractSeaTunnelServerTest<FixSlotReso
                 new StandaloneResourceManager(nodeEngine, new EngineConfig()) {
                     @Override
                     public CompletableFuture<Void> releaseResource(long owner, SlotProfile slot) {
-                        attempts.incrementAndGet();
-                        return lateRelease;
+                        return attempts.incrementAndGet() == 1
+                                ? lateRelease
+                                : CompletableFuture.completedFuture(null);
                     }
                 };
         try {
@@ -301,12 +369,14 @@ public class FixSlotResourceTest extends AbstractSeaTunnelServerTest<FixSlotReso
             Mockito.when(departure.getMember().getAddress()).thenReturn(profile.getAddress());
             manager.memberRemoved(departure);
 
-            // A new registration at this address has already completed its own reconciliation.
-            manager.getRegisterWorker().put(profile.getAddress(), profile);
+            // The replacement registers through the normal heartbeat path and finishes its own
+            // attempt.
+            manager.heartbeat(profile);
+            Assertions.assertEquals(2, attempts.get());
             lateRelease.completeExceptionally(new IllegalStateException("old worker departed"));
             manager.heartbeat(profile);
             Assertions.assertEquals(
-                    1, attempts.get(), "The old attempt must not requeue this address");
+                    2, attempts.get(), "The old attempt must not requeue this address");
             Assertions.assertTrue(isAssigned(service, orphan));
         } finally {
             service.releaseSlot(jobId, orphan);
