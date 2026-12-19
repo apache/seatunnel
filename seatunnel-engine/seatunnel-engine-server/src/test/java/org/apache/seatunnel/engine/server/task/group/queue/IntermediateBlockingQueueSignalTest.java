@@ -226,8 +226,11 @@ class IntermediateBlockingQueueSignalTest {
     }
 
     @Test
-    void dequeuedRecordUpdatesSizeWhenPrepareCloseDropsIt() throws Exception {
+    void dequeuedRowAndSignalUpdateSizeWhenPrepareCloseDropsThem() throws Exception {
         queue.received(new Record<>(new SeaTunnelRow(new Object[] {"value"})));
+        queue.received(new Record<>(FlushSignal.of(1L, 42L)));
+        Assertions.assertEquals(2L, totalSizeCounter.getCount());
+        Assertions.assertEquals(2L, sizeCounter.getCount());
         flow.setPrepareClose(true);
 
         RecordingCollector downstream = new RecordingCollector();

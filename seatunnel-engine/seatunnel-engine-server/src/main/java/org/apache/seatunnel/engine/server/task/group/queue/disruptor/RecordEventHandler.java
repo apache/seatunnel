@@ -18,7 +18,6 @@
 package org.apache.seatunnel.engine.server.task.group.queue.disruptor;
 
 import org.apache.seatunnel.api.common.metrics.Counter;
-import org.apache.seatunnel.api.signal.Signal;
 import org.apache.seatunnel.api.table.type.Record;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.transform.Collector;
@@ -59,28 +58,29 @@ public class RecordEventHandler implements EventHandler<RecordEvent> {
     }
 
     /**
-     * Processes one ring-buffer event and forwards the underlying record to the downstream chain.
+     * Counts a record until the collector returns or the consumer discards it during prepareClose.
      */
     @Override
     public void onEvent(RecordEvent recordEvent, long sequence, boolean endOfBatch)
             throws Exception {
-        handleRecord(recordEvent.getRecord(), collector);
-    }
-
-    private void handleRecord(Record<?> record, Collector<Record<?>> collector) throws Exception {
+        Record<?> record = recordEvent.getRecord();
         if (record == null) {
             return;
         }
         boolean metricsEnabled = runningTask != null && runningTask.isObservabilityEnabled();
+        handleRecord(record);
+        totalQueueSize.dec();
+        if (metricsEnabled) {
+            queueSize.dec();
+        }
+    }
+
+    private void handleRecord(Record<?> record) throws Exception {
         if (record.getData() instanceof Barrier) {
             CheckpointBarrier barrier = (CheckpointBarrier) record.getData();
             runningTask.ack(barrier);
             if (barrier.prepareClose(this.runningTask.getTaskLocation())) {
                 this.intermediateQueueFlowLifeCycle.setPrepareClose(true);
-            }
-        } else if (record.getData() instanceof Signal) {
-            if (this.intermediateQueueFlowLifeCycle.getPrepareClose()) {
-                return;
             }
         } else {
             if (this.intermediateQueueFlowLifeCycle.getPrepareClose()) {
@@ -101,9 +101,5 @@ public class RecordEventHandler implements EventHandler<RecordEvent> {
         }
 
         collector.collect(record);
-        totalQueueSize.dec();
-        if (metricsEnabled) {
-            queueSize.dec();
-        }
     }
 }
