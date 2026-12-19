@@ -27,6 +27,7 @@ import org.apache.seatunnel.core.starter.utils.CommandLineUtils;
 import org.apache.seatunnel.core.starter.utils.ConfigBuilder;
 import org.apache.seatunnel.core.starter.validation.ConfigValidationResult;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -44,6 +45,11 @@ import java.util.Collections;
 import java.util.List;
 
 public class SeaTunnelConfValidateCommandTest {
+
+    @AfterEach
+    void clearTransformRecording() {
+        DryRunTestTransformFactory.stopRecording();
+    }
 
     @Test
     public void testValidStaticDryRun() {
@@ -289,7 +295,7 @@ public class SeaTunnelConfValidateCommandTest {
 
     @Test
     public void testConnectDryRunDuplicateUnnamedOutputsWaitForOtherInput() {
-        DryRunTestTransformFactory.resetCreatedTables();
+        DryRunTestTransformFactory.startRecording();
         String defaultId = org.apache.seatunnel.api.table.factory.FactoryUtil.DEFAULT_ID;
         List<DryRunConnectValidator.PluginResult> results =
                 runConnectValidatorFromString(
@@ -339,7 +345,7 @@ public class SeaTunnelConfValidateCommandTest {
 
     @Test
     public void testConnectDryRunValidatesTransformsDeclaredOutOfDependencyOrder() {
-        DryRunTestTransformFactory.resetCreatedTables();
+        DryRunTestTransformFactory.startRecording();
         List<DryRunConnectValidator.PluginResult> results =
                 runConnectValidatorFromString(
                         "source {\n"
@@ -428,7 +434,7 @@ public class SeaTunnelConfValidateCommandTest {
 
     @Test
     public void testConnectDryRunExplicitEmptyInputUsesResolvedTerminalSchema() {
-        DryRunTestTransformFactory.resetCreatedTables();
+        DryRunTestTransformFactory.startRecording();
         List<DryRunConnectValidator.PluginResult> results =
                 runConnectValidatorFromString(
                         "source { DryRunTestSource { plugin_output = src } }\n"

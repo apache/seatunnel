@@ -470,29 +470,23 @@ public class MultipleTableJobConfigParser {
         List<ScheduledTransform> scheduledTransforms =
                 scheduleTransforms(transformConfigs, tableWithActionMap.keySet());
         for (ScheduledTransform scheduledTransform : scheduledTransforms) {
-            parseTransform(
-                    scheduledTransform.getActionIndex(),
-                    scheduledTransform.getConfig(),
-                    scheduledTransform.isLegacyFallback(),
-                    classLoader,
-                    tableWithActionMap,
-                    usedTransformNames);
+            parseTransform(scheduledTransform, classLoader, tableWithActionMap, usedTransformNames);
         }
     }
 
     private void parseTransform(
-            int index,
-            Config config,
-            boolean legacyFallback,
+            ScheduledTransform scheduledTransform,
             ClassLoader classLoader,
             LinkedHashMap<String, List<Tuple2<CatalogTable, Action>>> tableWithActionMap,
             Set<String> usedTransformNames) {
+        final Config config = scheduledTransform.getConfig();
         final ReadonlyConfig readonlyConfig = ReadonlyConfig.fromConfig(config);
         final String factoryId = getFactoryId(readonlyConfig);
-        final List<String> inputIds = getInputIds(readonlyConfig);
+        final List<String> inputIds = scheduledTransform.getInputIds();
+        final String tableId = scheduledTransform.getOutputId();
 
         List<Tuple2<CatalogTable, Action>> inputs;
-        if (legacyFallback) {
+        if (scheduledTransform.isLegacyFallback()) {
             // Tolerates incorrect configuration of a legacy simple graph.
             inputs = findLast(tableWithActionMap);
         } else {
@@ -503,9 +497,7 @@ public class MultipleTableJobConfigParser {
             if (!missingInputIds.isEmpty()) {
                 throw new JobDefineCheckException(
                         "Transform '"
-                                + readonlyConfig
-                                        .getOptional(ConnectorCommonOptions.PLUGIN_OUTPUT)
-                                        .orElse(DEFAULT_ID)
+                                + tableId
                                 + "' is missing scheduled inputs "
                                 + missingInputIds);
             }
@@ -518,8 +510,6 @@ public class MultipleTableJobConfigParser {
 
         // Plugin discovery only happens after all configured dependencies are available.
         Set<URL> jarUrls = new HashSet<>(getTransformPluginJarPaths(config));
-        final String tableId =
-                readonlyConfig.getOptional(ConnectorCommonOptions.PLUGIN_OUTPUT).orElse(DEFAULT_ID);
 
         Set<Action> inputActions =
                 inputs.stream()
@@ -544,7 +534,9 @@ public class MultipleTableJobConfigParser {
 
         transform.setJobContext(jobConfig.getJobContext());
         long id = idGenerator.getNextId();
-        String legacyActionName = JobConfigParser.createTransformActionName(index, factoryId);
+        String legacyActionName =
+                JobConfigParser.createTransformActionName(
+                        scheduledTransform.getActionIndex(), factoryId);
         String actionName = legacyActionName;
         String configuredName = getOptionalName(config);
         if (StringUtils.isNotBlank(configuredName)) {

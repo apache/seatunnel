@@ -41,7 +41,8 @@ public class DryRunTestTransformFactory implements TableTransformFactory {
     static final Option<String> EXPECTED_INPUT_TABLE =
             Options.key("expected_input_table").stringType().noDefaultValue();
 
-    private static final List<String> CREATED_TABLES = new ArrayList<>();
+    // Connect validation invokes the factory synchronously on the calling test thread.
+    private static final ThreadLocal<List<String>> CREATED_TABLES = new ThreadLocal<>();
 
     @Override
     public String factoryIdentifier() {
@@ -84,8 +85,9 @@ public class DryRunTestTransformFactory implements TableTransformFactory {
         CatalogTable producedTable =
                 CatalogTableUtil.getCatalogTable(
                         producedTableName, context.getCatalogTables().get(0).getSeaTunnelRowType());
-        synchronized (CREATED_TABLES) {
-            CREATED_TABLES.add(producedTableName);
+        List<String> createdTables = CREATED_TABLES.get();
+        if (createdTables != null) {
+            createdTables.add(producedTableName);
         }
         return () ->
                 new SeaTunnelTransform<Object>() {
@@ -106,15 +108,15 @@ public class DryRunTestTransformFactory implements TableTransformFactory {
                 };
     }
 
-    static void resetCreatedTables() {
-        synchronized (CREATED_TABLES) {
-            CREATED_TABLES.clear();
-        }
+    static void startRecording() {
+        CREATED_TABLES.set(new ArrayList<>());
+    }
+
+    static void stopRecording() {
+        CREATED_TABLES.remove();
     }
 
     static List<String> getCreatedTables() {
-        synchronized (CREATED_TABLES) {
-            return new ArrayList<>(CREATED_TABLES);
-        }
+        return new ArrayList<>(CREATED_TABLES.get());
     }
 }
