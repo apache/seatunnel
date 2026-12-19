@@ -377,6 +377,53 @@ public class PhysicalPlan {
     }
 
     /**
+     * Re-arms a cancellation that was persisted before an active-master switch.
+     *
+     * <p>A rebuilt plan whose job state is {@link JobStatus#CANCELING} must not re-enter the
+     * ordinary restore admission path: overwriting the persisted state with {@link
+     * JobStatus#PENDING} loses the cancellation intent and can deploy another execution while the
+     * retained worker task groups still own their slots. Instead keep the job in CANCELING and
+     * drive the same owned reclamation as the pending-cancellation retry: cancel the checkpoint
+     * coordinators, re-send the cancel request to retained worker executions and only release the
+     * slot ownership after their termination is confirmed.
+     */
+    public void resumeCancellationAfterMasterSwitch() {
+        if (!JobStatus.CANCELING.equals(getJobStatus())) {
+            return;
+        }
+        jobMaster.neverNeedRestore();
+        pipelineList.forEach(SubPlan::markCancelRequested);
+        jobMaster
+                .getExecutorService()
+                .submit(
+                        () -> {
+                            try {
+                                // The checkpoint coordinator is recreated on the new master, so
+                                // cancel it again before stopping the retained task groups.
+                                pipelineList.forEach(SubPlan::cancelPipeline);
+                                if (cancelDeployedTasksOfPendingJob()) {
+                                    updateJobState(JobStatus.CANCELED);
+                                    jobEndFuture.complete(new JobResult(JobStatus.CANCELED));
+                                    log.info(
+                                            "{} resumed and confirmed its persisted cancellation after the master switch",
+                                            jobFullName);
+                                } else {
+                                    log.warn(
+                                            "{} cannot reclaim its retained worker slots after the master switch, retrying the persisted cancellation",
+                                            jobFullName);
+                                    schedulePendingCancellationReclaimRetry();
+                                }
+                            } catch (Throwable e) {
+                                log.error(
+                                        "{} failed to resume the persisted cancellation after the master switch: {}",
+                                        jobFullName,
+                                        ExceptionUtils.getMessage(e));
+                                schedulePendingCancellationReclaimRetry();
+                            }
+                        });
+    }
+
+    /**
      * Waits until every task group this plan retained on a worker has terminated, or its worker is
      * gone. The deadline is shared by all task groups of the plan so a single unresponsive task
      * group cannot multiply the cancel latency.

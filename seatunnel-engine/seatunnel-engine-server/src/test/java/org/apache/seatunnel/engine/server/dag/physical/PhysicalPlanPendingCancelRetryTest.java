@@ -209,6 +209,32 @@ class PhysicalPlanPendingCancelRetryTest {
         verify(pipeline, atLeast(2)).renewCancelRequestsOfRetainedTasks();
     }
 
+    @Test
+    void shouldResumePersistedCancellationAfterMasterSwitchWithoutAdmissionOrEarlyRelease() {
+        PhysicalPlan plan = newPlan(JobStatus.CANCELING);
+        when(pipeline.getPipelineState()).thenReturn(PipelineStatus.CANCELING);
+        when(vertex.awaitExecutionTerminated(anyLong(), anyLong())).thenReturn(false, true);
+
+        plan.resumeCancellationAfterMasterSwitch();
+
+        await().atMost(5, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            Assertions.assertEquals(
+                                    JobStatus.CANCELING,
+                                    jobState.get(),
+                                    "the rebuilt plan must keep the persisted cancellation while the retained execution is still active");
+                            Mockito.verify(jobMaster, never()).releasePipelineResource(any());
+                        });
+        Mockito.verify(jobMaster, never()).preApplyResources();
+        Mockito.verify(jobMaster, never()).preApplyResources(any());
+        Mockito.verify(pipeline, never()).restorePipeline();
+        Mockito.verify(pipeline, never()).restorePipelineState();
+        Mockito.verify(pipeline, never()).startSubPlanStateProcess();
+
+        assertReleasedAfterRetry(plan, pipeline);
+    }
+
     /**
      * Waits for the scheduled retry and asserts that it re-sends the cancel, confirms termination
      * and only then releases the pipeline resource that owns the slots.
@@ -235,10 +261,15 @@ class PhysicalPlanPendingCancelRetryTest {
     }
 
     private PhysicalPlan newPlan() {
+        return newPlan(JobStatus.PENDING);
+    }
+
+    private PhysicalPlan newPlan(JobStatus initialState) {
         JobImmutableInformation jobImmutableInformation = mock(JobImmutableInformation.class);
         when(jobImmutableInformation.getJobId()).thenReturn(JOB_ID);
         when(jobImmutableInformation.getJobConfig()).thenReturn(new JobConfig());
 
+        jobState.set(initialState);
         PhysicalPlan plan =
                 new PhysicalPlan(
                         Collections.singletonList(pipeline),
@@ -249,7 +280,7 @@ class PhysicalPlanPendingCancelRetryTest {
                         runningJobStateTimestampsIMap);
         plan.setJobMaster(jobMaster);
         jobEndFuture = plan.initStateFuture();
-        Assertions.assertEquals(JobStatus.PENDING, plan.getJobStatus());
+        Assertions.assertEquals(initialState, plan.getJobStatus());
         return plan;
     }
 }
