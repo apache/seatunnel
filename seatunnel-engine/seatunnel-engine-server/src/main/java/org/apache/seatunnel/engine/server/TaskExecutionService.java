@@ -51,16 +51,19 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupUtils;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TaskTracker;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
+import org.apache.seatunnel.engine.server.operation.TraceCaptureOperation.Command;
 import org.apache.seatunnel.engine.server.service.jar.ServerConnectorPackageClient;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.NotifyTaskStatusOperation;
 import org.apache.seatunnel.engine.server.task.operation.ReportMetricsOperation;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.ReportMetricsOperationStats;
+import org.apache.seatunnel.engine.server.trace.StainTraceCapture;
 
 import org.apache.commons.collections4.CollectionUtils;
 
 import com.hazelcast.instance.impl.NodeState;
+import com.hazelcast.internal.json.JsonObject;
 import com.hazelcast.internal.metrics.DynamicMetricsProvider;
 import com.hazelcast.internal.metrics.MetricDescriptor;
 import com.hazelcast.internal.metrics.MetricsCollectionContext;
@@ -239,6 +242,12 @@ public class TaskExecutionService implements DynamicMetricsProvider {
 
     /** Scheduled executor for periodic tasks like metrics backup. */
     private final ScheduledExecutorService scheduledExecutorService;
+
+    /** Serializes local task attachment with the last accepted control for each live job. */
+    private final Object traceCaptureLock = new Object();
+
+    /** A stop must also fence operations on workers that have not yet received the start. */
+    private final Map<Long, Long> traceControlTimes = new HashMap<>();
 
     /** Client for managing connector packages on the server. */
     private final ScheduledThreadPoolExecutor timerFlushWorker;
@@ -899,6 +908,93 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      */
     public void notifyCleanTaskGroupContext(TaskGroupLocation taskGroupLocation) {
         finishedExecutionContexts.remove(taskGroupLocation);
+    }
+
+    /**
+     * Called under traceCaptureLock. The command's cluster timestamp is shared by every recipient.
+     * Stop wins ties. Retain the watermark only for the longest permitted capture window, after
+     * which no earlier start can legitimately collect rows. Reads never advance the watermark.
+     */
+    private boolean acceptTraceControl(long jobId, Command command, long issuedAt) {
+        long cutoff =
+                nodeEngine.getClusterService().getClusterTime() - TimeUnit.MINUTES.toMillis(5);
+        traceControlTimes.values().removeIf(time -> time <= cutoff);
+        Long previous = traceControlTimes.get(jobId);
+        if ((command == Command.START && issuedAt <= cutoff)
+                || (previous != null
+                        && (issuedAt < previous
+                                || (issuedAt == previous && command == Command.START)))) {
+            return false;
+        }
+        traceControlTimes.put(jobId, issuedAt);
+        return true;
+    }
+
+    /** Attach one bounded capture to all live tasks of this job on this worker. */
+    public String traceCapture(long jobId, Command command, long start) {
+        List<SeaTunnelTask> tasks = new ArrayList<>();
+        executionContexts.forEach(
+                (location, context) -> {
+                    if (location.getJobId() == jobId) {
+                        for (Task task : context.getTaskGroup().getTasks()) {
+                            if (task instanceof SeaTunnelTask) {
+                                tasks.add((SeaTunnelTask) task);
+                            }
+                        }
+                    }
+                });
+        if (tasks.isEmpty()) {
+            return null;
+        }
+        StainTraceCapture capture;
+        synchronized (traceCaptureLock) {
+            capture = null;
+            for (SeaTunnelTask task : tasks) {
+                capture = task.getTraceCapture();
+                if (capture != null) {
+                    break;
+                }
+            }
+            long now = System.currentTimeMillis();
+            if (command != Command.READ && !acceptTraceControl(jobId, command, start)) {
+                return capture == null
+                        ? new JsonObject().add("status", "IDLE").toString()
+                        : capture.snapshot(now, false).toString();
+            }
+            if (command == Command.START && (capture == null || !capture.active(now))) {
+                try {
+                    StainTraceCapture next =
+                            seaTunnelConfig.getEngineConfig().isStainTraceEnabled()
+                                    ? StainTraceCapture.create(tasks.get(0).getEnvOptions(), start)
+                                    : null;
+                    if (next == null) {
+                        return new JsonObject().add("status", "DISABLED").toString();
+                    }
+                    next.scheduleExpiry(scheduledExecutorService);
+                    if (capture != null) {
+                        capture.clear();
+                    }
+                    capture = next;
+                } catch (IllegalArgumentException invalid) {
+                    return new JsonObject().add("status", "INVALID_CONFIG").toString();
+                }
+            }
+            if (capture == null) {
+                return new JsonObject().add("status", "IDLE").toString();
+            }
+            if (command == Command.START) {
+                // A repeated start also covers tasks deployed since the first request.
+                for (SeaTunnelTask task : tasks) {
+                    task.setTraceCapture(capture);
+                }
+            } else if (command == Command.STOP) {
+                capture.stop();
+            }
+            if (command != Command.READ) {
+                return capture.snapshot(System.currentTimeMillis(), false).toString();
+            }
+        }
+        return capture.snapshot(System.currentTimeMillis(), true).toString();
     }
 
     @Override

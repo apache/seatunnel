@@ -39,6 +39,7 @@ import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.server.metrics.ConnectorMetricsCalcContext;
 import org.apache.seatunnel.engine.server.task.flow.OneInputFlowLifeCycle;
+import org.apache.seatunnel.engine.server.trace.StainTraceCapture;
 import org.apache.seatunnel.engine.server.trace.StainTraceConstants;
 import org.apache.seatunnel.engine.server.trace.StainTracePayload;
 import org.apache.seatunnel.engine.server.trace.StainTraceSampler;
@@ -81,6 +82,7 @@ public class SeaTunnelSourceCollector<T> implements Collector<T> {
     private FlowControlGate flowControlGate;
 
     private final long sourceTaskId;
+    private final SeaTunnelTask sourceTask;
     private final int stainTraceMaxEntriesPerTrace;
     private final Counter stainTraceBudgetThrottledTotal;
     private final Counter stainTraceSamplesGeneratedTotal;
@@ -231,6 +233,7 @@ public class SeaTunnelSourceCollector<T> implements Collector<T> {
                         tablePaths);
         flowControlGate = FlowControlGate.create(flowControlStrategy);
 
+        this.sourceTask = runningTask;
         this.sourceTaskId = runningTask.getTaskLocation().getTaskID();
         this.stainTraceBudgetThrottledTotal =
                 metricsContext.counter(StainTraceConstants.METRIC_BUDGET_THROTTLED_TOTAL);
@@ -460,5 +463,17 @@ public class SeaTunnelSourceCollector<T> implements Collector<T> {
             payload = result.getPayload();
         }
         StainTraceUtils.setPayload(row, payload);
+        StainTraceCapture capture = sourceTask.activeTraceCapture();
+        if (capture != null) {
+            capture.record(
+                    payload,
+                    sourceTaskId,
+                    "SOURCE",
+                    row,
+                    () ->
+                            rowType instanceof SeaTunnelRowType
+                                    ? (SeaTunnelRowType) rowType
+                                    : rowTypeMap.get(row.getTableId()));
+        }
     }
 }

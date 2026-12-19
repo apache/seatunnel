@@ -53,6 +53,7 @@ import org.apache.seatunnel.engine.server.rest.servlet.SubmitJobServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.SubmitJobsServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.SystemMonitoringServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.ThreadDumpServlet;
+import org.apache.seatunnel.engine.server.rest.servlet.TraceCaptureServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.UpdateTagsServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.WorkerResourceServlet;
 
@@ -95,6 +96,7 @@ import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_SUBM
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_SUBMIT_JOB_BY_UPLOAD_FILE;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_SYSTEM_MONITORING_INFORMATION;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_THREAD_DUMP;
+import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_TRACE_CAPTURE;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_UPDATE_TAGS;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_WORKER_RESOURCES;
 
@@ -286,6 +288,12 @@ public class JettyService {
         context.addServlet(currentNodeLogServlet, convertUrlToPath(REST_URL_LOG));
         context.addServlet(allLogNameServlet, convertUrlToPath(REST_URL_GET_ALL_LOG_NAME));
         context.addServlet(loggersServlet, convertUrlToPath(REST_URL_LOGGERS));
+        // Data previews must never be served on an unauthenticated HTTP endpoint.
+        if (httpConfig.isEnableBasicAuth()) {
+            context.addServlet(
+                    new ServletHolder(new TraceCaptureServlet(nodeEngine)),
+                    convertUrlToPath(REST_URL_TRACE_CAPTURE));
+        }
         context.addServlet(metricsServlet, convertUrlToPath(REST_URL_METRICS));
         context.addServlet(metricsServlet, convertUrlToPath(REST_URL_OPEN_METRICS));
         context.addServlet(realtimeMetricsServlet, convertUrlToPath(REST_URL_REALTIME_METRICS));

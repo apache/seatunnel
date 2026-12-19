@@ -154,6 +154,59 @@ env {
 }
 ```
 
+## Inspect sampled rows on demand
+
+Enable `seatunnel.engine.stain-trace-enabled` and Jetty Basic authentication
+(`seatunnel.engine.http.enable-basic-auth`). Use a trusted endpoint with TLS.
+Every authenticated operator with access to this endpoint can inspect the allowed fields.
+Set `BASE` to the Jetty URL including its context path, `ST_USER` to the operator name
+and `JOB_ID` to the running job ID. The capture policy belongs in the job's `env`.
+
+```hocon
+env {
+  stain_trace {
+    enabled = true
+    sample_interval = 100
+    data_capture {
+      enabled = true
+      include_fields = ["id", "amount", "phone"]
+      mask_fields = ["phone"]
+      max_rows = 100
+      max_bytes = 1048576
+      timeout_seconds = 30
+      retention_minutes = 10
+    }
+  }
+}
+```
+
+```shell
+curl -u "$ST_USER" -X POST "$BASE/trace/capture/$JOB_ID?action=start"
+curl -u "$ST_USER" "$BASE/trace/capture/$JOB_ID"
+curl -u "$ST_USER" -X POST "$BASE/trace/capture/$JOB_ID?action=stop"
+```
+
+Capture is disabled by default. Enabling the policy alone retains no samples.
+Start opens a window on the current workers and uses the existing sampling interval and trace budget.
+Starting again while active keeps the current window. Stop freezes the results for GET.
+A new start after stop or timeout replaces them. Results are transient and excluded from
+checkpoints and trace files. Task completion or failover can lose samples.
+
+Each worker keeps up to `max_rows` distinct trace IDs (1–1000) and `max_bytes` UTF-8
+snapshot bytes (1–1048576) per job. The window lasts `timeout_seconds` (1–300),
+then data expires after `retention_minutes` (1–60), measured from the scheduled end.
+The example uses the default limits. Specify 1–64 exact names in `include_fields`.
+`mask_fields` defaults to empty and takes precedence. Review aliases at every stage.
+Scalar values are displayed as strings. Nested values and strings longer than 1024 characters
+use placeholders. A sink uses only positions verified for the same upstream row on that worker. An unmatched row or missing schema can yield empty fields.
+
+Group `workers[].capture.samples` by `traceId` and compare `SOURCE`, each
+`TRANSFORM:<actionId>:<zero-based index>` and `SINK_IN:<actionId>` for the corresponding
+`taskId`. The preceding output is the input to the next step on a linear path.
+Only the first output of a split is previewed at a transform. Sink input does not prove a commit.
+Check `partial` (worker failure, 10-second deadline or 8 MiB aggregate response budget)
+and each worker's `status` and `skipped`. Limits or filtering can leave a trace incomplete.
+
 ## File Format
 
 ### Directory Structure
