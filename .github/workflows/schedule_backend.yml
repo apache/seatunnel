@@ -18,7 +18,10 @@
 name: Schedule Backend
 on:
   schedule:
-    - cron: '0 16 * * *'
+    # Use the dev push test profile six nights a week, off the top of the hour.
+    - cron: '23 16 * * 1-6'
+    # Cover the extra engine versions without repeating the standard matrix in long connector jobs.
+    - cron: '23 16 * * 0'
 
 concurrency:
   group: schedule-backend-${{ github.event.pull_request.number || github.ref }}
@@ -32,4 +35,5 @@ jobs:
     name: Run
     uses: ./.github/workflows/backend.yml
     with:
-      TEST_IN_PR: ${{ 'false' }}
+      TEST_IN_PR: ${{ github.repository == 'apache/seatunnel' && github.event.schedule == '23 16 * * 1-6' && 'true' || 'false' }}
+      EXTENDED_ENGINES_ONLY: ${{ github.repository == 'apache/seatunnel' && github.event.schedule == '23 16 * * 0' }}
