@@ -1276,7 +1276,7 @@ public class CheckpointCoordinator {
      * @param closedReason the reason why pending checkpoints are being closed; determines how
      *     monitoring and cleanup are handled
      */
-    protected void cleanPendingCheckpoint(CheckpointCloseReason closedReason) {
+    protected synchronized void cleanPendingCheckpoint(CheckpointCloseReason closedReason) {
         shutdown = true;
         isAllTaskReady.set(false);
         synchronized (lock) {
@@ -1436,7 +1436,12 @@ public class CheckpointCoordinator {
                 completedCheckpoint.getCheckpointTimestamp(),
                 completedCheckpoint.getCompletedTimestamp());
         final long checkpointId = completedCheckpoint.getCheckpointId();
-        completedCheckpointIds.addLast(String.valueOf(completedCheckpoint.getCheckpointId()));
+        // Cleanup uses the same monitor, so cancellation cannot clear this checkpoint
+        // mid-completion.
+        if (shutdown || !pendingCheckpoints.containsKey(checkpointId)) {
+            return;
+        }
+        completedCheckpointIds.addLast(String.valueOf(checkpointId));
         try {
             if (completedCheckpoint.getCheckpointType().notCompletedCheckpoint()) {
                 byte[] states = serializer.serialize(completedCheckpoint);
