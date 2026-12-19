@@ -13,9 +13,9 @@
       "fast_model": "us.anthropic.claude-haiku-4-5-20251001-v1:0"
     },
     {
-      "name": "claude-sonnet-4 (anthropic)",
+      "name": "claude-sonnet-4.6 (anthropic)",
       "provider": "anthropic",
-      "model": "claude-sonnet-4-20250514",
+      "model": "claude-sonnet-4-6",
       "fast_model": "claude-haiku-4-5-20251001"
     },
     {
