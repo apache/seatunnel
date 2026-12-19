@@ -21,10 +21,13 @@ import org.apache.seatunnel.api.metadata.MetadataConfig;
 
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
 import java.io.FileInputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Paths;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Unit tests for {@link YamlSeaTunnelDomConfigProcessor} focusing on Metadata config parsing. */
@@ -52,5 +55,23 @@ public class YamlSeaTunnelDomConfigProcessorTest {
         assertEquals("http://127.0.0.1:8090", metadataConfig.getProperties().get("test_config1"));
         assertEquals("test_metalake", metadataConfig.getProperties().get("test_config2"));
         assertEquals("test", metadataConfig.getProperties().get("test_config3"));
+    }
+
+    @Test
+    public void testParsePreviousVersionConnectorDir() {
+        String yaml =
+                "seatunnel:\n"
+                        + "  engine:\n"
+                        + "    previous-version-connector-dir: /opt/seatunnel/connectors-previous\n";
+
+        SeaTunnelConfig config =
+                new YamlSeaTunnelConfigBuilder(
+                                new ByteArrayInputStream(yaml.getBytes(StandardCharsets.UTF_8)))
+                        .build();
+
+        assertEquals(
+                "/opt/seatunnel/connectors-previous",
+                config.getEngineConfig().getPreviousVersionConnectorDir());
+        assertNull(new SeaTunnelConfig().getEngineConfig().getPreviousVersionConnectorDir());
     }
 }

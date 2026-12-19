@@ -28,9 +28,10 @@ import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
 
-import java.io.File;
 import java.net.URL;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -43,7 +44,10 @@ public class DefaultClassLoaderService implements ClassLoaderService {
     private final Map<Long, Map<String, ClassLoader>> classLoaderCache;
     private final Map<Long, Map<String, AtomicInteger>> classLoaderReferenceCount;
     private final NodeEngine nodeEngine;
+    private final ConnectorJarLocator jarLocator;
     public static final String SKIP_CHECK_JAR = "CLASSLOADER_SERVICE_SKIP_CHECK_JAR";
+    private static final String PREVIOUS_VERSION_CONNECTOR_DIR_KEY =
+            "seatunnel.engine.previous-version-connector-dir";
 
     /**
      * Creates the classloader service of one node.
@@ -52,8 +56,21 @@ public class DefaultClassLoaderService implements ClassLoaderService {
      * @param nodeEngine owning node for local artifact checks, or null when no node is available
      */
     public DefaultClassLoaderService(boolean cacheMode, NodeEngine nodeEngine) {
+        this(cacheMode, nodeEngine, new ConnectorJarLocator(null));
+    }
+
+    /**
+     * Creates the classloader service of one node.
+     *
+     * @param cacheMode whether loaders with equal jar identities are shared across jobs
+     * @param nodeEngine owning node for local artifact checks, or null when no node is available
+     * @param jarLocator finds a jar that is no longer at the path a job recorded for it
+     */
+    public DefaultClassLoaderService(
+            boolean cacheMode, NodeEngine nodeEngine, ConnectorJarLocator jarLocator) {
         this.cacheMode = cacheMode;
         this.nodeEngine = nodeEngine;
+        this.jarLocator = jarLocator;
         classLoaderCache = new ConcurrentHashMap<>();
         classLoaderReferenceCount = new ConcurrentHashMap<>();
         log.info("start classloader service" + (cacheMode ? " with cache mode" : ""));
@@ -77,27 +94,52 @@ public class DefaultClassLoaderService implements ClassLoaderService {
             classLoaderReferenceCount.get(jobId).get(key).incrementAndGet();
             return classLoaderMap.get(key);
         } else {
-            if (Objects.nonNull(nodeEngine)
-                    && !Boolean.parseBoolean(
-                            System.getenv().getOrDefault(SKIP_CHECK_JAR, "false"))) {
-                for (URL jar : jars) {
-                    File file = new File(jar.toURI().getPath());
-                    if (!file.exists()) {
-                        String host =
-                                ((NodeEngineImpl) nodeEngine).getNode().getThisAddress().getHost();
-                        throw new ClassLoaderException(
-                                ClassLoaderErrorCode.NOT_FOUND_JAR,
-                                "The jar file "
-                                        + jar
-                                        + " can not be found in node "
-                                        + host
-                                        + ", please ensure that the deployment paths of SeaTunnel on different nodes are consistent.");
-                    }
-                }
-            } else {
+            boolean checkJars =
+                    Objects.nonNull(nodeEngine)
+                            && !Boolean.parseBoolean(
+                                    System.getenv().getOrDefault(SKIP_CHECK_JAR, "false"));
+            if (!checkJars) {
                 log.debug("Run the test class without file checking");
             }
-            ClassLoader classLoader = new SeaTunnelChildFirstClassLoader(jars);
+            // The cache key stays the recorded jars, so the same job finds this loader again.
+            List<URL> locatedJars = new ArrayList<>(jars.size());
+            for (URL jar : jars) {
+                Optional<URL> located = jarLocator.locate(jar);
+                if (located.isPresent()) {
+                    // compared as text: URL.equals resolves host names
+                    if (!located.get().toString().equals(jar.toString())) {
+                        log.info(
+                                "The jar {} is not at its recorded path, using {}",
+                                jar,
+                                located.get());
+                    }
+                    locatedJars.add(located.get());
+                } else if (checkJars) {
+                    String host =
+                            ((NodeEngineImpl) nodeEngine).getNode().getThisAddress().getHost();
+                    throw new ClassLoaderException(
+                            ClassLoaderErrorCode.NOT_FOUND_JAR,
+                            "The jar file "
+                                    + jar
+                                    + " can not be found in node "
+                                    + host
+                                    + ", please ensure that the deployment paths of SeaTunnel on different nodes are consistent."
+                                    + jarLocator
+                                            .getPreviousVersionDir()
+                                            .map(
+                                                    dir ->
+                                                            " It is not in the previous-version connector directory "
+                                                                    + dir
+                                                                    + " either.")
+                                            .orElse(
+                                                    " If this node was upgraded while the job was running, set "
+                                                            + PREVIOUS_VERSION_CONNECTOR_DIR_KEY
+                                                            + " to a directory that holds the connector jars of the previous version."));
+                } else {
+                    locatedJars.add(jar);
+                }
+            }
+            ClassLoader classLoader = new SeaTunnelChildFirstClassLoader(locatedJars);
             log.info("Create classloader for job {} with jars {}", jobId, jars);
             classLoaderMap.put(key, classLoader);
             classLoaderReferenceCount.get(jobId).put(key, new AtomicInteger(1));

@@ -974,6 +974,54 @@ seatunnel:
 
 ------------------------------------------------------------------------------------------
 
+### 检查运行中作业的连接器 Jar
+
+<details>
+ <summary><code>GET</code> <code><b>/connector-jar-check</b></code> <code>(按节点返回正在运行的作业中该节点找不到的 jar。)</code></summary>
+
+#### 参数
+
+无。
+
+#### 响应
+
+```json
+[
+  {
+    "host": "10.0.0.8",
+    "port": 5801,
+    "missingJars": []
+  },
+  {
+    "host": "10.0.0.9",
+    "port": 5801,
+    "missingJars": [
+      {
+        "jobId": "733584788375666689",
+        "jobName": "orders_to_warehouse",
+        "jar": "file:/opt/seatunnel/connectors/connector-jdbc-3.1.0.jar"
+      }
+    ]
+  },
+  {
+    "host": "10.0.0.10",
+    "port": 5801,
+    "error": "timeout"
+  }
+]
+```
+
+#### 说明
+
+- 每个被询问的集群节点对应一个条目。`missingJars` 列出正在运行的作业中，该节点既不能在作业记录的路径下找到、也不能在其 `previous-version-connector-dir` 中找到的 jar。该作业的任务部署到该节点时会因 `NOT-FOUND-JAR` 失败。
+- 带有 `error`（`timeout`、`dispatch-failure`、`execution-failure` 或 `interrupted`）的条目没有 `missingJars`：该节点没有应答，因此无法得知其 jar 的情况。不支持该检查的旧版本节点会返回 `execution-failure`。
+- 对于 jar 保存在连接器 jar 存储中的作业，检查的是每个节点上的存储文件而不是记录的路径，此时 `jar` 为存储路径。这类作业不使用上一版本连接器目录。
+- 每次调用都会读取每个节点的文件系统。各节点并行询问，总共最多等待 10 秒。
+
+</details>
+
+------------------------------------------------------------------------------------------
+
 ### 提交作业
 
 <details>
