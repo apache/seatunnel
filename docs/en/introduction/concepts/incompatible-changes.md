@@ -5,11 +5,39 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Paimon source: stable split identifiers
+
+Paimon source now uses its generated split ID instead of the underlying Paimon split string
+for reader assignment. This fixes missing and duplicate split assignments when Spark readers
+independently enumerate the same fixed snapshot in different JVMs. Configuration options and
+serialized split fields are unchanged, but split IDs and hashed reader ownership change.
+Do not mix old and new connector artifacts within one job. Finish bounded jobs before upgrading;
+validate checkpoint/savepoint recovery and rescaling separately before upgrading stateful jobs.
+This change still requires independently enumerated plans to have a consistent split order.
+
+
 ### HTTP Source pagination with empty and multiline responses
 
 - Successful empty responses, including HTTP 200 with no body and HTTP 204, now update pagination even when `enable_multi_lines = false`. Previously, an empty body skipped the pagination state update and could keep the request loop running. An empty response now ends `PageNumber` pagination with an unknown total (`pageing.total_page_size = 0`) and ends `Cursor` pagination because it has no next cursor. A positive `pageing.total_page_size` still makes `PageNumber` continue through empty intermediate pages to the configured final page.
 - With `enable_multi_lines = true`, pagination now advances once per complete response. Unknown-total `PageNumber` pagination compares `pageing.batch_size` with the number of rows emitted from the whole response after field extraction, so a full page continues and a short or empty page stops. Cursor pagination uses the last nonblank line's cursor and stops when it is missing, empty or equal to the request cursor. Previously, updating progress per line could stop pagination prematurely. Non-multiline, non-empty responses retain the existing JSON-size calculation.
 - For APIs that return empty intermediate pages, configure a known positive `pageing.total_page_size` in `PageNumber` mode. For unknown-total or cursor pagination, adjust the API to return a non-empty page while more data is available, including a usable next cursor for `Cursor` mode. For multiline responses, set `pageing.batch_size` to the expected number of emitted rows per full response, including rows expanded by field extraction, and ensure the final nonblank line carries the next cursor when using `Cursor` mode.
+
+### IoTDBv2 sink applies the default batch size
+
+When `batch_size` is omitted, each IoTDBv2 writer now flushes every 1,024 records in both the tree and table models.
+If your job relies on flushing only before checkpoint commit and on close, set `batch_size = 0` explicitly.
+
+### IoTDB sources reject invalid root-level time partitions
+
+For single-table reads, the `IoTDB` and `IoTDBv2` sources now throw `IotdbConnectorException` when enumerating splits if `lower_bound > upper_bound` or `num_partitions <= 0`. Previously, reversed bounds or a negative partition count could produce no splits, and a zero count caused an `ArithmeticException`.
+
+When `lower_bound` equals `upper_bound`, both sources now create one partition to read that timestamp. Previously, they produced no splits and returned no rows.
+
+Before upgrading, set `num_partitions` to a positive integer and ensure `lower_bound <= upper_bound`.
+
+### Recover rows skipped by old IoTDB time partitions
+
+After upgrading, the `IoTDB` and `IoTDBv2` sources use the corrected time bounds when planning new splits. Resuming from an existing checkpoint or savepoint reuses the queries stored for previously planned splits, including their original bounds. To recover rows skipped by an old plan, start a fresh read of the affected time interval and reconcile the results with the data already in the sink.
 
 ### File connectors: ORC ZSTD output requires compatible readers
 
@@ -156,6 +184,14 @@ and 3.1.0 savepoints still match.
   - **Impact**: A table that was split on a nullable primary key or unique key column is now split on the next NOT NULL key column, or read as one split if it has none, so all its rows are read, with less parallelism if it falls back to one split. Tables split on a NOT NULL primary key or unique key column, `query` sources without `partition_column`, and jobs that set `partition_column` are not affected. A job restored from a checkpoint keeps the splits it had already planned; the change applies to the tables it splits after the restore.
   - **Migration Guide**: No configuration change is needed. To read such a table in parallel again, declare the key column `NOT NULL`, or set `partition_column` to a column without NULL values. If a downstream table was loaded by an affected job, reload it to get the rows that were skipped.
 
+### JDBC source: String hash chunks are capped at the explicit plugin parallelism
+
+- **Behavior change: a hash chunk plan of a String split key is capped at the source `parallelism` by default**
+  - **Affected component**: `seatunnel-connectors-v2/connector-jdbc` source, for a String split key whose dynamic split plan uses hash chunks.
+  - **Description**: The dynamic splitter planned hash chunks from the approximate row count and `split.size` alone, so a large table with a String split key could plan dozens of chunks. A hash chunk predicate wraps the split column in a hash function, which no index can serve, so every chunk scans the whole table and the total scan cost grows linearly with the chunk count. The new `split.hash-shard-parallelism-cap` option defaults to `true` and caps the chunk count at the `parallelism` that the source plugin sets explicitly. The chunks keep residues `0..N-1` of the same modulus, so they remain a partition of the same rows and every reader still gets work.
+  - **Impact**: A job that sets `parallelism` on the JDBC source and splits a String column by hash now plans at most `parallelism` chunks instead of the previous count, so each chunk reads more rows and the number of full-table scans is bounded by the reader count. Options, rows and the checkpoint split layout are unchanged. A source without plugin-level `parallelism` keeps the previous chunk count, because the effective reader count may then come from the `env` block, which the connector cannot observe.
+  - **Migration Guide**: No configuration change is needed. Set `split.hash-shard-parallelism-cap = false` to keep the previous chunk count, or index a numeric column and use it as `partition_column` so the chunks are index-served instead of hash chunks. A job restored from a checkpoint keeps the splits that were already planned and only caps the tables it splits after the restore.
+
 ### JDBC Sink: fail safely after losing uncommitted work
 
 - **Affected jobs**: non-XA JDBC sinks with checkpointing enabled and a manual-commit connection
@@ -218,6 +254,23 @@ Remove any manual offset used to compensate for this defect. Existing stored val
   - **Impact**: A nullable MAP column now yields `null` for a row that holds no map, where it previously yielded an empty map. A row that holds a genuinely empty map still yields an empty map, so absent and empty are no longer the same value. A nullable ROW column is now read instead of failing the whole split.
   - **Migration Guide**: Consumers that treated the previous empty map as "no value" need no change. A consumer that assumed every row carries a non-null map must handle `null` for that column.
 
+### Zeta SQL: FORMATDATETIME uses a fixed English locale
+
+- **Behavior change: the output of `FORMATDATETIME` no longer follows the worker's default locale**
+  - **Description**: `FORMATDATETIME` built its formatter with `DateTimeFormatter.ofPattern(format)`, which captures the JVM default locale. Any pattern letter that renders text rather than digits (`MMM`, `MMMM`, `LLLL`, `EEE`, `EEEE`, `ccc`, `a`, `G`, `QQQ`, `QQQQ`) was therefore translated into the language of whichever worker ran the transform, so the same job wrote `23 Oct 2026` on one worker and `23 Eki 2026` on another. `DAYNAME` and `MONTHNAME` were never affected, because they pin English, so the two disagreed on the same row. It now uses the same `Locale.ENGLISH` formatter as `FROM_UNIXTIME`, which the entry "FROM_UNIXTIME and UNIX_TIMESTAMP text patterns use English locale" below describes.
+  - **Impact on text**: On a worker whose default locale is English, text output is unchanged. On a worker with a non-English default locale, these names change from the local language to English, and are now stable across workers and environments.
+  - **Impact on the localised week fields**: the formatter locale also selects the week rules, through `WeekFields.of(locale)`, so the week based year `Y`, the week of year `w`, the week of month `W` and the numeric day of week `e` and `c` now follow the English rules on every worker: the week starts on Sunday, and one day is enough to make the first week. These patterns produce digits, so a numeric result is not by itself evidence that a pattern was unaffected. An English language regional default is not interchangeable either, because `en-GB` starts the week on Monday and requires 4 days. The same week rules apply to `FROM_UNIXTIME`, which uses the same formatter. Measured for `2021-01-01`, a Friday:
+
+    | pattern | was, `en-US` | was, `en-GB` | was, `de-DE` | was, `tr-TR` | was, `ja-JP` | now, every worker |
+    | --- | --- | --- | --- | --- | --- | --- |
+    | `YYYY` | `2021` | `2020` | `2020` | `2021` | `2021` | `2021` |
+    | `ww` | `01` | `53` | `53` | `01` | `01` | `01` |
+    | `W` | `1` | `0` | `0` | `1` | `1` | `1` |
+    | `e` | `6` | `5` | `5` | `5` | `6` | `6` |
+
+  - **Unaffected**: patterns built only from fields that are not locale dependent keep their previous output on every worker, including `y`, `M`, `d`, `H`, `m`, `s`, `S` and the day of year `D`, so an ordinary pattern such as `yyyy-MM-dd HH:mm:ss` is unchanged. Every pattern in `ZetaDateTimeFormat` is made only of such fields and is unchanged.
+  - **Migration Guide**: No configuration change is needed. If a downstream consumer relied on localised month or weekday text from a non-English worker, translate it downstream, since that text was never reproducible across workers. If a job keyed rows on `Y`, `w`, `W`, `e` or `c` and has to keep the ISO week numbering it got from a Monday based worker, compute that week upstream of the transform and pass it in as its own column, because `FORMATDATETIME` and `FROM_UNIXTIME` no longer take the week rules from the worker.
+
 ### ORC sink: a decimal that does not fit the target column now fails instead of being written as NULL
 
 - **Behavior change: an out-of-range `DECIMAL` fails the write rather than silently becoming `NULL`**
@@ -269,6 +322,13 @@ Remove any manual offset used to compensate for this defect. Existing stored val
   - **Description**: When the Zeta engine restores a pipeline after a worker failover (or retries it after a failure), the new attempt's runtime counters (`SourceReceivedCount`, `SinkWriteCount`, queue metrics) now start from zero. Previously the replacement attempt continued from the failed attempt's values, because task locations are stable across retries and the new attempt's counters were seeded from the shared metrics store, so finished-job metrics could include work already done and canceled by earlier attempts.
   - **Impact**: For batch jobs this removes over-counted finished-job metrics. For streaming jobs resumed after a failover, reported totals now restart at the new attempt's values instead of continuing the pre-failure totals; external dashboards or alerts that aggregate these counters must not read the reset as data loss. The reset is best effort: a worker report already in flight during the restore can still carry a stale value for at most a millisecond-scale window.
   - **Migration Guide**: No action is required for correctness. If you need lifetime totals that survive failovers, accumulate them outside the running job, for example from the stored metrics of finished jobs in the job history.
+
+### Zeta: slot allocation strategy state is scoped per job
+
+- **Behavior change: the deprecated `getWorkerAssignedSlots()` / `setWorkerAssignedSlots()` accessors of `SlotRatioStrategy` and `SystemLoadStrategy` no longer expose the engine's live allocation counters**
+  - **Description**: The engine used to keep a single shared slot-counter map per strategy and replace it every time a job started applying for resources, so one job's allocation round discarded the in-flight counters of every other job. Each strategy now keeps one counter map per job, keyed by job ID, and a reset drops only the counters of the supplied job. The deprecated accessors are still present for binary compatibility, but they describe the legacy unscoped bookkeeping only: the getter returns the exact map installed through the setter (the first direct `selectWorker(List)` call installs an empty map, before that the getter returns `null`), and the unscoped `selectWorker(List)` entry point still reads and updates that map. Engine allocations are recorded in the per-job maps, not in it. The setter keeps installing the caller's map reference rather than a copy, so updates through that reference keep driving the unscoped path.
+  - **Impact**: Extensions or diagnostics that read `getWorkerAssignedSlots()` to observe the master's live slot placement no longer see it: the value contains only what the caller installed, or what direct `selectWorker(List)` calls recorded. It cannot replace or inspect a running job's state. A pipeline restore still resets the whole job's counters, including the provisional counters of the job's other pipelines; that whole-job contract is intentional and unchanged.
+  - **Migration Guide**: No source or configuration change is required for existing jobs, and `SlotAllocationStrategy` implementations keep working because the job-aware methods are defaults. Code that needs job-aware placement must call `selectWorker(List, long jobId)` with the job ID and `resetJobState(long)` (or `ResourceManager.resetSlotAllocationState(long)`) to drop a job's counters. No per-job inspection API is supplied; do not use the deprecated accessors to observe engine placement. No wire-format or checkpoint-format migration is required.
 
 ### JSON format: `ARRAY` and `MAP` columns reject values of the wrong container type
 
