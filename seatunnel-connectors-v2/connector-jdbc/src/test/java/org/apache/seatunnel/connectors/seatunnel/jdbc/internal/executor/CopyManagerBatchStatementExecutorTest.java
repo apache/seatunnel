@@ -20,6 +20,7 @@ package org.apache.seatunnel.connectors.seatunnel.jdbc.internal.executor;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.type.LocalTimeType;
+import org.apache.seatunnel.api.table.type.PrimitiveByteArrayType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 
 import org.apache.commons.csv.CSVPrinter;
@@ -28,9 +29,32 @@ import org.junit.jupiter.api.Test;
 
 import java.time.LocalTime;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class CopyManagerBatchStatementExecutorTest {
+
+    @Test
+    public void testBytesUsePostgresByteaHexFormat() throws Exception {
+        TableSchema tableSchema =
+                TableSchema.builder()
+                        .column(
+                                PhysicalColumn.builder()
+                                        .name("payload")
+                                        .dataType(PrimitiveByteArrayType.INSTANCE)
+                                        .build())
+                        .build();
+        CopyManagerBatchStatementExecutor executor =
+                new CopyManagerBatchStatementExecutor("COPY test", tableSchema);
+        executor.csvPrinter = new CSVPrinter(new StringBuilder(), executor.csvFormat);
+
+        executor.addToBatch(new SeaTunnelRow(new Object[] {new byte[] {0, 1, (byte) 0xff}}));
+        executor.addToBatch(new SeaTunnelRow(new Object[] {new byte[0]}));
+        executor.addToBatch(new SeaTunnelRow(new Object[] {null}));
+        executor.csvPrinter.flush();
+
+        assertEquals("\"\\x0001ff\"\n\"\\x\"\n\n", executor.csvPrinter.getOut().toString());
+    }
 
     @Test
     public void testTimeValuePreservesMicroseconds() throws Exception {

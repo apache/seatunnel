@@ -313,6 +313,9 @@ INSERT batching。这时重复键是否报错，完全取决于目标表自身�
 
 `use_copy_statement = true` 会优先进入 PostgreSQL COPY 批量导入路径，而不是常规 INSERT / UPSERT 语句。也就是说，即使同时配置了 `primary_keys` 和 `enable_upsert = true`，COPY 仍然会优先执行。
 
+COPY 使用 PostgreSQL 的 `BYTEA` 十六进制格式写入 `BYTES` 值（以 `\x` 开头，每个字节用两位十六进制数表示）。
+空字节数组写入后是长度为 0 的 `BYTEA`，与 SQL `NULL` 有别。
+
 适合开启 COPY 的场景：
 
 - 目标是 PostgreSQL
