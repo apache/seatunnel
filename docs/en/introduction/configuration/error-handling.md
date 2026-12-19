@@ -160,6 +160,16 @@ When a Transform is determined to be a row-level error, **the record will be dro
 
 If both `mode = ROUTE` is enabled and an error sink is configured, this original record and exception information can still be written to the error table for troubleshooting and data backfilling.
 
+### Failed Count in the Job Summary
+
+When a job finishes, the SeaTunnel Engine (Zeta) client prints a job statistic table. Its `Total Failed Count` is the number of rows that Sink row-level error handling routed to the error sink (`ROUTE`) or dropped after logging (`LOG`), summed over all sinks and parallel tasks.
+
+- Rows that a Transform filters out, for example with a SQL `WHERE`, are not failed rows and are not counted.
+- Rows that a Transform rejects as row-level errors are not counted either. They are recorded in the logs and, with `ROUTE`, in the error table.
+- A system-level error fails the job. A failed job is reported as failed and does not print the statistic table.
+- A row that fails at more than one sink is counted once for each of those sinks.
+- A server version without the Sink error counters gives 0.
+
 ## Configuration and Parameter Description
 
 ### Where to Configure?
