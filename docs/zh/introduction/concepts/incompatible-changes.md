@@ -12,6 +12,12 @@ Paimon source 改用已有生成 ID，而非底层 Paimon split 的字符串表�
 同一作业内不要混用新旧 connector。升级前先完成有界作业；有状态作业应单独验证
 checkpoint/savepoint 恢复及扩缩容，再执行升级。此修改仍要求独立枚举的分片计划顺序一致。
 
+### Zeta 客户端：负责 Savepoint 的 Master 丢失后不再重放带 Savepoint 的停止请求
+
+- **影响组件**：`seatunnel-engine-client`（`SeaTunnelSavePointJobCodec`）以及 `SeaTunnelEngine.yaml` 中的 `savePointJob` 请求定义。
+- **变更说明**：`savePointJob` 请求现在被标记为不可重试。当带 Savepoint 的停止请求仍在等待 barrier 确认、而负责该请求的成员连接丢失时，调用方会收到错误，客户端不会再把同一个请求重放到新选举出的 Master 上。启用 Hazelcast 客户端全局 `redo-operation` 的客户端会覆盖该标记并保持重放，详见 [Master 丢失后的 Savepoint](../../engines/zeta/state-storage-and-recovery.md#master-丢失后的-savepoint)。
+- **兼容性影响**：依赖自动重放的调用方现在会看到失败。此前重放的请求会把刚恢复的作业重新推入 `DOING_SAVEPOINT`，其 Checkpoint 不会被确认，作业会在 `checkpoint.timeout` 之后失败。
+- **迁移指南**：重发前请先检查作业状态与 Checkpoint 历史，并等待恢复后的作业稳定处于 `RUNNING`。REST `stop-job` 接口不受影响：它从未使用客户端编解码代码。(#13486)
 
 ### HTTP Source 空响应与多行响应的分页
 
