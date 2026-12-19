@@ -79,6 +79,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
+import org.apache.seatunnel.engine.server.resourcemanager.AbstractResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
@@ -656,7 +657,16 @@ public class JobMaster {
      * @return the outcome of the round
      */
     public PreApplyResult preApplyResourcesWithCause(SubPlan subPlan) {
+        AbstractResourceManager abstractResourceManager = (AbstractResourceManager) resourceManager;
+        abstractResourceManager.beginWorkerProfileRefreshRound();
+        try {
+            return preApplyResourcesInRound(subPlan);
+        } finally {
+            abstractResourceManager.endWorkerProfileRefreshRound();
+        }
+    }
 
+    private PreApplyResult preApplyResourcesInRound(SubPlan subPlan) {
         long attemptSequence = preApplyAttemptSequence.incrementAndGet();
         currentPreApplyAttemptSequence = attemptSequence;
 
