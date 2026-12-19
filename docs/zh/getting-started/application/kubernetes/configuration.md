@@ -309,6 +309,7 @@ kubernetes {
           checkpoint:
             interval: 10000
             timeout: 60000
+            monitor-history-size: 64
       """
     data.hazelcast-master.yaml = """
       hazelcast:
@@ -365,6 +366,10 @@ kubernetes {
   worker.hazelcast-config = hazelcast-worker.yaml
 }
 ```
+
+:::note
+Application Master 会按配置保留 `seatunnel.engine.checkpoint.monitor-history-size`，用于控制每条流水线在内存中保留的 Checkpoint 历史条数（默认 `32`）。用于恢复的持久化 Checkpoint 保留数量则由 `seatunnel.engine.checkpoint.storage.max-retained` 单独控制。
+:::
 
 :::note
 引用型 ConfigMap 不会被修改或删除，挂载的 key 会在提交前校验；如果提交身份没有读取权限，校验会
