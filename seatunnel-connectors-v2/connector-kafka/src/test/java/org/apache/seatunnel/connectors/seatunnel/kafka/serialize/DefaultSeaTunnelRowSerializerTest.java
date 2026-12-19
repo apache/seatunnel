@@ -20,7 +20,10 @@ package org.apache.seatunnel.connectors.seatunnel.kafka.serialize;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
+import org.apache.seatunnel.api.table.type.ArrayType;
 import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.LocalTimeType;
+import org.apache.seatunnel.api.table.type.MapType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
@@ -29,8 +32,13 @@ import org.apache.seatunnel.connectors.seatunnel.kafka.sink.KafkaSinkFactory;
 import org.apache.seatunnel.format.avro.AvroDeserializationSchema;
 import org.apache.seatunnel.format.avro.AvroFormatOptions;
 import org.apache.seatunnel.format.avro.AvroSerializationSchema;
+import org.apache.seatunnel.format.avro.exception.SeaTunnelAvroFormatException;
 import org.apache.seatunnel.format.compatible.debezium.json.CompatibleDebeziumJsonDeserializationSchema;
 
+import org.apache.avro.Schema;
+import org.apache.avro.generic.GenericDatumReader;
+import org.apache.avro.generic.GenericRecord;
+import org.apache.avro.io.DecoderFactory;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.header.Header;
 
@@ -39,6 +47,7 @@ import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.time.OffsetDateTime;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -388,6 +397,65 @@ public class DefaultSeaTunnelRowSerializerTest {
         // The id and traceId should be excluded
         Assertions.assertFalse(valueString.contains("\"id\""));
         Assertions.assertFalse(valueString.contains("\"traceId\""));
+    }
+
+    @Test
+    void rejectsOffsetTimestampMapKeysBeforeWritingRows() {
+        MapType<?, ?> invalid =
+                new MapType<>(LocalTimeType.OFFSET_DATE_TIME_TYPE, BasicType.INT_TYPE);
+        SeaTunnelRowType nested =
+                new SeaTunnelRowType(
+                        new String[] {"entries"}, new SeaTunnelDataType<?>[] {invalid});
+        assertInvalidMapKey(invalid, "payload");
+        assertInvalidMapKey(
+                ArrayType.of(new MapType<>(BasicType.STRING_TYPE, nested)), "payload.entries");
+    }
+
+    private static void assertInvalidMapKey(SeaTunnelDataType<?> field, String path) {
+        SeaTunnelRowType type =
+                new SeaTunnelRowType(new String[] {"payload"}, new SeaTunnelDataType<?>[] {field});
+        SeaTunnelAvroFormatException error =
+                Assertions.assertThrows(
+                        SeaTunnelAvroFormatException.class,
+                        () ->
+                                DefaultSeaTunnelRowSerializer.create(
+                                        "events", type, MessageFormat.AVRO, null, null));
+        Assertions.assertTrue(error.getMessage().contains("TIMESTAMP_TZ"));
+        Assertions.assertTrue(error.getMessage().contains("'" + path + "'"));
+    }
+
+    @Test
+    void validatesOnlyFieldsWrittenToAvro() throws IOException {
+        SeaTunnelRowType type =
+                new SeaTunnelRowType(
+                        new String[] {"ts", "unused"},
+                        new SeaTunnelDataType<?>[] {
+                            LocalTimeType.OFFSET_DATE_TIME_TYPE,
+                            new MapType<>(LocalTimeType.OFFSET_DATE_TIME_TYPE, BasicType.INT_TYPE)
+                        });
+        DefaultSeaTunnelRowSerializer serializer =
+                DefaultSeaTunnelRowSerializer.create(
+                        "events",
+                        0,
+                        null,
+                        Collections.singletonList("ts"),
+                        type,
+                        MessageFormat.AVRO,
+                        null,
+                        null);
+        OffsetDateTime ts = OffsetDateTime.parse("1969-12-31T16:59:59.999999999-07:00");
+        ProducerRecord<byte[], byte[]> record =
+                serializer.serializeRow(new SeaTunnelRow(new Object[] {ts, null}));
+
+        Schema schema =
+                new Schema.Parser()
+                        .parse(
+                                "{\"type\":\"record\",\"name\":\"SeaTunnelRecord\",\"fields\":["
+                                        + "{\"name\":\"ts\",\"type\":[\"null\",{\"type\":\"long\",\"logicalType\":\"timestamp-micros\"}]}]}");
+        var decoder = DecoderFactory.get().binaryDecoder(record.value(), null);
+        GenericRecord result = new GenericDatumReader<GenericRecord>(schema).read(null, decoder);
+        Assertions.assertEquals(-1L, result.get("ts"));
+        Assertions.assertTrue(decoder.isEnd());
     }
 
     // avro_row_nullable is opt-in, so the sink has to keep emitting the legacy ROW layout when the
