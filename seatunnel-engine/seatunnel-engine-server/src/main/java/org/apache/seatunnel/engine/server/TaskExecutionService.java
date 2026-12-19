@@ -659,7 +659,8 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                                         new TaskExecutionState(
                                                 taskGroup.getTaskGroupLocation(),
                                                 ExecutionState.FAILED,
-                                                s);
+                                                s,
+                                                executionId);
                             }
                             logger.info(
                                     String.format(
@@ -1646,20 +1647,30 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                             String.format(
                                     "taskGroup %s complete with FINISHED", taskGroupLocation));
                     future.complete(
-                            new TaskExecutionState(taskGroupLocation, ExecutionState.FINISHED));
+                            new TaskExecutionState(
+                                    taskGroupLocation,
+                                    ExecutionState.FINISHED,
+                                    context.getExecutionId()));
                     return;
                 } else if (isCancel.get()) {
                     logger.info(
                             String.format(
                                     "taskGroup %s complete with CANCELED", taskGroupLocation));
                     future.complete(
-                            new TaskExecutionState(taskGroupLocation, ExecutionState.CANCELED));
+                            new TaskExecutionState(
+                                    taskGroupLocation,
+                                    ExecutionState.CANCELED,
+                                    context.getExecutionId()));
                     return;
                 } else {
                     logger.info(
                             String.format("taskGroup %s complete with FAILED", taskGroupLocation));
                     future.complete(
-                            new TaskExecutionState(taskGroupLocation, ExecutionState.FAILED, ex));
+                            new TaskExecutionState(
+                                    taskGroupLocation,
+                                    ExecutionState.FAILED,
+                                    ex,
+                                    context.getExecutionId()));
                 }
             }
             if (!isCancel.get() && ex != null) {

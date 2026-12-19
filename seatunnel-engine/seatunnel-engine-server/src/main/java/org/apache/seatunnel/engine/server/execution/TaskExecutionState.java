@@ -35,6 +35,12 @@ public class TaskExecutionState implements Serializable {
 
     private final String throwableMsg;
 
+    /**
+     * Deployment attempt that produced this terminal state. A value of {@code 0} means unknown (for
+     * example a state synthesized by the master or received from an older worker).
+     */
+    private final long executionId;
+
     public TaskExecutionState(
             TaskGroupLocation taskGroupLocation,
             ExecutionState executionState,
@@ -42,22 +48,47 @@ public class TaskExecutionState implements Serializable {
         this(
                 taskGroupLocation,
                 executionState,
-                throwable == null ? "" : ExceptionUtils.getMessage(throwable));
+                throwable == null ? "" : ExceptionUtils.getMessage(throwable),
+                0L);
     }
 
     public TaskExecutionState(TaskGroupLocation taskGroupLocation, ExecutionState executionState) {
-        this.taskGroupLocation = taskGroupLocation;
-        this.executionState = executionState;
-        this.throwableMsg = null;
+        this(taskGroupLocation, executionState, (String) null, 0L);
     }
 
     public TaskExecutionState(
             TaskGroupLocation taskGroupLocation,
             ExecutionState executionState,
             String throwableMsg) {
+        this(taskGroupLocation, executionState, throwableMsg, 0L);
+    }
+
+    public TaskExecutionState(
+            TaskGroupLocation taskGroupLocation, ExecutionState executionState, long executionId) {
+        this(taskGroupLocation, executionState, (String) null, executionId);
+    }
+
+    public TaskExecutionState(
+            TaskGroupLocation taskGroupLocation,
+            ExecutionState executionState,
+            Throwable throwable,
+            long executionId) {
+        this(
+                taskGroupLocation,
+                executionState,
+                throwable == null ? "" : ExceptionUtils.getMessage(throwable),
+                executionId);
+    }
+
+    public TaskExecutionState(
+            TaskGroupLocation taskGroupLocation,
+            ExecutionState executionState,
+            String throwableMsg,
+            long executionId) {
         this.taskGroupLocation = taskGroupLocation;
         this.executionState = executionState;
         this.throwableMsg = throwableMsg;
+        this.executionId = executionId;
     }
 
     public ExecutionState getExecutionState() {
@@ -70,5 +101,9 @@ public class TaskExecutionState implements Serializable {
 
     public TaskGroupLocation getTaskGroupLocation() {
         return taskGroupLocation;
+    }
+
+    public long getExecutionId() {
+        return executionId;
     }
 }

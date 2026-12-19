@@ -182,6 +182,45 @@ class RetryBackoffRestoreStateTest
         }
     }
 
+    @Test
+    void staleTerminalAfterDeploymentStartsIsRejectedByExecutionId() throws Exception {
+        Scenario scenario = newScenario();
+        try {
+            PhysicalVertex vertex = scenario.subPlan.getPhysicalVertexList().get(0);
+            vertex.startPhysicalVertex();
+            vertex.updateTaskState(ExecutionState.CANCELED);
+            vertex.resetForRestore();
+            vertex.initStateFuture();
+            vertex.stopPhysicalVertex();
+
+            long currentExecutionId = 42L;
+            vertex.setCurrentExecutionId(currentExecutionId);
+            vertex.updateTaskState(ExecutionState.DEPLOYING);
+            Assertions.assertEquals(ExecutionState.DEPLOYING, vertex.getExecutionState());
+
+            vertex.updateStateByExecutionService(
+                    new TaskExecutionState(
+                            vertex.getTaskGroupLocation(),
+                            ExecutionState.FAILED,
+                            "late from previous attempt",
+                            currentExecutionId - 1));
+
+            Assertions.assertEquals(ExecutionState.DEPLOYING, vertex.getExecutionState());
+            Assertions.assertEquals(0, scenario.subPlan.getFailedTaskNum().get());
+            Assertions.assertNull(scenario.subPlan.getErrorByPhysicalVertex().get());
+
+            vertex.updateStateByExecutionService(
+                    new TaskExecutionState(
+                            vertex.getTaskGroupLocation(),
+                            ExecutionState.FAILED,
+                            "failure from current attempt",
+                            currentExecutionId));
+            Assertions.assertEquals(ExecutionState.FAILED, vertex.getExecutionState());
+        } finally {
+            scenario.cleanup();
+        }
+    }
+
     private void startRestore(Scenario scenario) {
         prepareTerminal(scenario.subPlan);
         scenario.subPlan.updatePipelineState(PipelineStatus.FAILED);
