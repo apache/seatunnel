@@ -325,6 +325,8 @@ public class MysqlCDCCheckpointRestoreIT extends TestSuiteBase implements TestRe
                         });
 
         awaitJobStatus(container, restoreJobId, "RUNNING");
+        // Verify that the replacement reader also consumes writes following job recovery.
+        insertCheckpointRestoreRow(MYSQL_DATABASE, SOURCE_TABLE, 23);
         awaitSourceAndSinkConsistent(MYSQL_DATABASE, SOURCE_TABLE, SINK_TABLE);
 
         Assertions.assertEquals(1L, getRowCountById(MYSQL_DATABASE, SINK_TABLE, 1));
@@ -334,6 +336,7 @@ public class MysqlCDCCheckpointRestoreIT extends TestSuiteBase implements TestRe
         Assertions.assertEquals(2L, getRowCountById(MYSQL_DATABASE, SINK_TABLE, 12));
         Assertions.assertEquals(1L, getRowCountById(MYSQL_DATABASE, SINK_TABLE, 21));
         Assertions.assertEquals(1L, getRowCountById(MYSQL_DATABASE, SINK_TABLE, 22));
+        Assertions.assertEquals(1L, getRowCountById(MYSQL_DATABASE, SINK_TABLE, 23));
 
         container.stopJob(String.valueOf(restoreJobId));
         awaitJobStatus(container, restoreJobId, "CANCELED");

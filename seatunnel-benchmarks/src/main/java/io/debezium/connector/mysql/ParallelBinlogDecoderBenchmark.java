@@ -31,9 +31,7 @@ import org.openjdk.jmh.annotations.Threads;
 import org.openjdk.jmh.annotations.Warmup;
 
 import com.github.shyiko.mysql.binlog.event.Event;
-import com.github.shyiko.mysql.binlog.event.EventData;
 import com.github.shyiko.mysql.binlog.event.EventHeaderV4;
-import com.github.shyiko.mysql.binlog.event.EventType;
 import com.github.shyiko.mysql.binlog.event.TableMapEventData;
 import com.github.shyiko.mysql.binlog.event.WriteRowsEventData;
 import com.github.shyiko.mysql.binlog.event.deserialization.ColumnType;
@@ -51,9 +49,7 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/**
- * Compares the MySQL CDC synchronous and FIFO decoders using identical prepared row-event bodies.
- */
+/** Compares the MySQL CDC synchronous and FIFO decoders using identical prepared binlog frames. */
 @Threads(1)
 @Fork(1)
 @Warmup(iterations = 2, time = 1)
@@ -74,7 +70,7 @@ public class ParallelBinlogDecoderBenchmark extends BenchmarkBase {
     private final AtomicBoolean running = new AtomicBoolean();
     private final Semaphore completed = new Semaphore(0);
     private EventDeserializer parser;
-    private byte[][] bodies;
+    private byte[][] frames;
     private byte[] expectedPayload;
     private int rowsEmitted;
     private volatile Exception failure;
@@ -85,18 +81,15 @@ public class ParallelBinlogDecoderBenchmark extends BenchmarkBase {
     public void setup() throws IOException {
         expectedPayload = new byte[payloadBytes];
         Arrays.fill(expectedPayload, (byte) 'x');
-        bodies = new byte[EVENT_COUNT][];
-        for (int index = 0; index < bodies.length; index++) {
-            bodies[index] = rowBody(index * ROWS_PER_EVENT + 1, expectedPayload);
+        frames = new byte[EVENT_COUNT][];
+        for (int index = 0; index < frames.length; index++) {
+            frames[index] = rowFrame(index * ROWS_PER_EVENT + 1, expectedPayload);
         }
         TableMapEventData tableMap = new TableMapEventData();
         tableMap.setTableId(TABLE_ID);
         tableMap.setColumnTypes(
                 new byte[] {(byte) ColumnType.LONG.getCode(), (byte) ColumnType.VARCHAR.getCode()});
         tableMap.setColumnMetadata(new int[] {0, 512});
-        parser = new EventDeserializer();
-        ParallelBinlogEventDecoder.configureRows(
-                parser, Map.of(TABLE_ID, tableMap), decodeThreads > 1);
         if (decodeThreads > 1) {
             running.set(true);
             parallel =
@@ -121,6 +114,12 @@ public class ParallelBinlogDecoderBenchmark extends BenchmarkBase {
                         }
                     });
         }
+        parser =
+                parallel == null
+                        ? new EventDeserializer()
+                        : new EventDeserializer(parallel.frameHeaders());
+        ParallelBinlogEventDecoder.configureRows(
+                parser, Map.of(TABLE_ID, tableMap), parallel != null);
     }
 
     /**
@@ -130,14 +129,8 @@ public class ParallelBinlogDecoderBenchmark extends BenchmarkBase {
     @Benchmark
     @OperationsPerInvocation(INVOCATION_ROWS)
     public void decodeRows() throws Exception {
-        for (byte[] body : bodies) {
-            EventHeaderV4 header = new EventHeaderV4();
-            header.setEventType(EventType.EXT_WRITE_ROWS);
-            header.setEventLength(header.getHeaderLength() + body.length);
-            EventData data =
-                    parser.getEventDataDeserializer(EventType.EXT_WRITE_ROWS)
-                            .deserialize(new ByteArrayInputStream(body));
-            Event event = new Event(header, data);
+        for (byte[] frame : frames) {
+            Event event = parser.nextEvent(new ByteArrayInputStream(frame));
             if (parallel == null) {
                 verifyRows(event);
             } else {
@@ -187,19 +180,29 @@ public class ParallelBinlogDecoderBenchmark extends BenchmarkBase {
         }
     }
 
-    private static byte[] rowBody(int firstId, byte[] payload) throws IOException {
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        bytes.writeLong(TABLE_ID, 6);
-        bytes.writeInteger(0, 2);
-        bytes.writeInteger(2, 2);
-        bytes.write(2);
-        bytes.write(3);
+    /** Builds a complete EXT_WRITE_ROWS frame with no checksum for both parsers. */
+    private static byte[] rowFrame(int firstId, byte[] payload) throws IOException {
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        body.writeLong(TABLE_ID, 6);
+        body.writeInteger(0, 2);
+        body.writeInteger(2, 2);
+        body.write(2);
+        body.write(3);
         for (int index = 0; index < ROWS_PER_EVENT; index++) {
-            bytes.write(0);
-            bytes.writeInteger(firstId + index, 4);
-            bytes.writeInteger(payload.length, 2);
-            bytes.write(payload);
+            body.write(0);
+            body.writeInteger(firstId + index, 4);
+            body.writeInteger(payload.length, 2);
+            body.write(payload);
         }
-        return bytes.toByteArray();
+        byte[] rowData = body.toByteArray();
+        ByteArrayOutputStream frame = new ByteArrayOutputStream();
+        frame.writeInteger(0, 4); // Timestamp
+        frame.write(30); // EXT_WRITE_ROWS binlog event code
+        frame.writeInteger(1, 4); // Server ID
+        frame.writeLong(new EventHeaderV4().getHeaderLength() + rowData.length, 4);
+        frame.writeInteger(0, 4); // Next position
+        frame.writeInteger(0, 2); // Flags
+        frame.write(rowData);
+        return frame.toByteArray();
     }
 }

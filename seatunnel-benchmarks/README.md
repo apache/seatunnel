@@ -63,8 +63,9 @@ java -jar seatunnel-benchmarks/target/benchmarks.jar ParallelBinlogDecoderBenchm
   -p decodeThreads=1,2 -p payloadBytes=24 -wi 1 -i 1 -w 1s -r 1s
 ```
 
-This benchmark uses identical prepared MySQL row-event bodies for both paths and measures
-decoded rows per second. It verifies identifiers, payloads, and row order in both modes.
+This benchmark uses identical prepared MySQL binlog frames for both paths and measures
+decoded rows per second, including frame parsing and read-ahead admission. It verifies identifiers,
+payloads, and row order in both modes.
 The default matrix uses one, two, and three decode threads and 24-byte and 460-byte values.
 Run it explicitly by name. It needs no MySQL server, checkpoint coordinator, or sink.
 

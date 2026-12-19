@@ -44,8 +44,11 @@ import org.apache.kafka.connect.source.SourceRecord;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
+import com.github.shyiko.mysql.binlog.BinaryLogClient;
 import com.github.shyiko.mysql.binlog.event.DeleteRowsEventData;
 import com.github.shyiko.mysql.binlog.event.Event;
 import com.github.shyiko.mysql.binlog.event.EventData;
@@ -61,7 +64,12 @@ import com.github.shyiko.mysql.binlog.event.deserialization.EventDataDeserialize
 import com.github.shyiko.mysql.binlog.event.deserialization.EventDeserializer;
 import com.github.shyiko.mysql.binlog.io.ByteArrayInputStream;
 import com.github.shyiko.mysql.binlog.io.ByteArrayOutputStream;
+import io.debezium.DebeziumException;
+import io.debezium.config.Configuration;
+import io.debezium.connector.base.ChangeEventQueue;
+import io.debezium.pipeline.ErrorHandler;
 import io.debezium.relational.TableId;
+import io.debezium.util.Clock;
 
 import java.io.IOException;
 import java.io.Serializable;
@@ -89,6 +97,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -303,6 +312,81 @@ class ParallelBinlogEventDecoderTest {
         }
 
         assertEquals(List.of(stop), emitted);
+    }
+
+    @ParameterizedTest(name = "automatic reconnect: {0}")
+    @ValueSource(booleans = {true, false})
+    void rejectsReplacementStreamAfterEmittingTheOriginalPrefix(boolean reconnect)
+            throws Exception {
+        MySqlConnectorConfig config =
+                new MySqlConnectorConfig(
+                        Configuration.create()
+                                .with(MySqlConnectorConfig.SERVER_NAME, "test")
+                                .with(MySqlConnectorConfig.HOSTNAME, "localhost")
+                                .with(MySqlConnectorConfig.USER, "test")
+                                .with(MySqlConnectorConfig.SSL_MODE, "disabled")
+                                .build());
+        BinaryLogClient client = Mockito.mock(BinaryLogClient.class);
+        MySqlTaskContext taskContext = Mockito.mock(MySqlTaskContext.class);
+        Mockito.when(taskContext.getBinaryLogClient()).thenReturn(client);
+        ErrorHandler errorHandler =
+                new ErrorHandler(
+                        MySqlConnector.class, config, Mockito.mock(ChangeEventQueue.class));
+        MySqlStreamingChangeEventSource source =
+                new MySqlStreamingChangeEventSource(
+                        config,
+                        Mockito.mock(MySqlConnection.class),
+                        null,
+                        errorHandler,
+                        Clock.SYSTEM,
+                        taskContext,
+                        Mockito.mock(MySqlStreamingChangeEventSourceMetrics.class),
+                        2);
+        EventDeserializer parser = new EventDeserializer();
+        ParallelBinlogEventDecoder.configureRows(
+                parser, Map.of(TABLE_ID, tableMap(ColumnType.LONG)), true);
+        Event originalRow = rowEvent(parser, EventType.EXT_WRITE_ROWS, 4, 11);
+        IOException connectionFailure = new IOException("Connection closed");
+        List<Integer> values = new ArrayList<>();
+        AtomicBoolean running = new AtomicBoolean(true);
+        try (ParallelBinlogEventDecoder decoder =
+                new ParallelBinlogEventDecoder(
+                        2,
+                        Executors.defaultThreadFactory(),
+                        () -> running.get() && errorHandler.getProducerThrowable() == null)) {
+            MySqlStreamingChangeEventSource.ReaderThreadLifecycleListener listener =
+                    source
+                    .new ReaderThreadLifecycleListener(
+                            Mockito.mock(MySqlOffsetContext.class), decoder);
+            listener.onConnect(client);
+            decoder.enqueue(originalRow);
+            if (reconnect) {
+                listener.onConnect(client);
+            } else {
+                listener.onCommunicationFailure(client, connectionFailure);
+            }
+            decoder.enqueue(originalRow);
+            decoder.enqueue(rowEvent(parser, EventType.EXT_WRITE_ROWS, 4, 22));
+
+            decoder.emitInOrder(
+                    event -> {
+                        WriteRowsEventData data = event.getData();
+                        values.add(((Number) data.getRows().get(0)[0]).intValue());
+                        if (values.size() == 3) {
+                            running.set(false);
+                        }
+                    },
+                    error -> fail("Valid test row failed to decode", error));
+        }
+        assertEquals(List.of(11), values);
+        DebeziumException failure =
+                assertInstanceOf(DebeziumException.class, errorHandler.getProducerThrowable());
+        if (reconnect) {
+            assertTrue(failure.getMessage().contains("reconnected during parallel decoding"));
+        } else {
+            assertSame(connectionFailure, failure.getCause());
+        }
+        Mockito.verify(client, Mockito.never()).disconnect();
     }
 
     /**

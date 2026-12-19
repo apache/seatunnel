@@ -1587,6 +1587,8 @@ public class MySqlStreamingChangeEventSource
     protected final class ReaderThreadLifecycleListener implements LifecycleListener {
         private final MySqlOffsetContext offsetContext;
         private final ParallelBinlogEventDecoder decoder;
+        // The client invokes onConnect before reading events and serializes connection attempts.
+        private boolean connectedOnce;
 
         ReaderThreadLifecycleListener(
                 MySqlOffsetContext offsetContext, ParallelBinlogEventDecoder decoder) {
@@ -1618,6 +1620,17 @@ public class MySqlStreamingChangeEventSource
 
         @Override
         public void onConnect(BinaryLogClient client) {
+            if (decoder != null && connectedOnce) {
+                // The client's resume position can differ from the emitted offset. In GTID mode
+                // a reconnect can replay the current transaction behind its already queued rows.
+                reportAtReaderPosition(
+                        () ->
+                                errorHandler.setProducerThrowable(
+                                        new DebeziumException(
+                                                "MySQL binlog reconnected during parallel decoding; restart from the last checkpoint")));
+                return;
+            }
+            connectedOnce = true;
             // Set up the MDC logging context for this thread ...
             taskContext.configureLoggingContext("binlog");
 
@@ -1633,6 +1646,12 @@ public class MySqlStreamingChangeEventSource
         public void onCommunicationFailure(BinaryLogClient client, Exception ex) {
             LOGGER.debug("A communication failure event arrived", ex);
             logStreamingSourceState();
+            if (decoder != null) {
+                // This callback holds the client's connection lock. The fetch thread shuts down
+                // the client after the failure reaches the head of the FIFO.
+                reportAtReaderPosition(() -> errorHandler.setProducerThrowable(wrap(ex)));
+                return;
+            }
             try {
                 // Stop BinaryLogClient background threads
                 client.disconnect();
