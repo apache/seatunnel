@@ -566,6 +566,10 @@ older-server fallback.
 > |-------|----------|-----------|-----------------------------------------------------------------------------------|
 > | state | optional | string    | finished job status. `FINISHED`,`CANCELED`,`FAILED`,`SAVEPOINT_DONE`,`UNKNOWABLE` |
 
+Jobs are sorted by finish time, newest first, with missing times last. Sorting uses millisecond
+precision even though `finishTime` is displayed only to the second. Jobs with identical timestamps or
+with no finish time are ordered by numeric `jobId` in descending order.
+
 #### Responses
 
 ```json

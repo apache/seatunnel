@@ -558,6 +558,9 @@ network:
 > |-------|----------|--------|-----------------------------------------------------------------------------------|
 > | state | optional | string | finished job status. `FINISHED`,`CANCELED`,`FAILED`,`SAVEPOINT_DONE`,`UNKNOWABLE` |
 
+作业按完成时间降序排列，缺少完成时间的作业排在最后。响应中的 `finishTime` 只显示到秒，排序时使用毫秒级时间戳。
+时间戳完全相同或都缺少完成时间的作业按 `jobId` 的数值降序排列。
+
 #### 响应
 
 ```json

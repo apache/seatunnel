@@ -876,6 +876,11 @@ older-server fallback.
 > | page  | optional | int       | page number. Must be an integer greater than 0.                                   |
 > | rows  | optional | int       | page size, defaults to 10. Must be an integer greater than 0.                     |
 
+Jobs are sorted by finish time, newest first, with missing times last. Sorting uses millisecond
+precision even though `finishTime` is displayed only to the second. Jobs with identical timestamps or
+with no finish time are ordered by numeric `jobId` in descending order.
+The same ordering applies with and without pagination.
+
 When `page` is supplied, the response is wrapped as `{"data": [...], "total": n}`, where `total`
 is the number of jobs matching `state` before the page is applied. When it is omitted, the bare
 array is returned.
