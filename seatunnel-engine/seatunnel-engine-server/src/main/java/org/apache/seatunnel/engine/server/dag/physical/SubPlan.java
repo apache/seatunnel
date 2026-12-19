@@ -707,7 +707,10 @@ public class SubPlan {
                     .getCheckpointManager()
                     .reportedPipelineRunning(
                             this.getPipelineLocation().getPipelineId(),
-                            isCheckpointCoordinatorAlreadyStarted());
+                            isCheckpointCoordinatorAlreadyStarted(),
+                            // Only a takeover of the current run may keep its terminal checkpoint
+                            // status; a retry has to start the attempt fresh.
+                            true);
         }
         startSubPlanStateProcess();
     }
