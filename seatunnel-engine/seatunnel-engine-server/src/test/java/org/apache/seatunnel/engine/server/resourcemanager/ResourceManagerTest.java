@@ -17,14 +17,18 @@
 
 package org.apache.seatunnel.engine.server.resourcemanager;
 
+import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.SeatunnelApplicationConfig;
 import org.apache.seatunnel.engine.common.config.server.AllocateStrategy;
 import org.apache.seatunnel.engine.common.config.server.ApplicationOptions;
 import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
+import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.runtime.DeployType;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
+import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.RandomStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.Memory;
@@ -41,13 +45,16 @@ import org.mockito.ArgumentCaptor;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.internal.services.MembershipServiceEvent;
+import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngine;
 
 import java.io.IOException;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -590,5 +597,87 @@ public class ResourceManagerTest extends AbstractSeaTunnelServerTest<ResourceMan
                                 new RandomStrategy())
                         .preCheckWorkerResource(new ResourceProfile());
         Assertions.assertEquals(result.isPresent(), dynamicSlot);
+    }
+
+    /**
+     * The live-job view attached to a reset boundary must contain the jobs a restored master can
+     * still bring back, and only those: a cancel in flight still owns its slots, while a finished
+     * job's assignments are reclaimable.
+     */
+    @Test
+    void testCollectLiveAssignmentsUsesOnlyOwnedNonTerminalJobAllocations()
+            throws UnknownHostException {
+        AbstractResourceManager manager = (AbstractResourceManager) resourceManager;
+        IMap<Object, Object> runningJobState = instance.getMap(Constant.IMAP_RUNNING_JOB_STATE);
+        IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlots =
+                instance.getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
+
+        long runningJobId = 8_000_001L;
+        long cancellingJobId = 8_000_002L;
+        long finishedJobId = 8_000_003L;
+        long unrecordedLiveJobId = 8_000_004L;
+
+        SlotProfile runningAssignment = slotAssignment(runningJobId, 1, "alloc-running");
+        SlotProfile cancellingAssignment = slotAssignment(cancellingJobId, 2, "alloc-cancelling");
+        SlotProfile finishedAssignment = slotAssignment(finishedJobId, 3, "alloc-finished");
+        SlotProfile unrecordedAssignment =
+                slotAssignment(unrecordedLiveJobId, 4, "alloc-unrecorded");
+
+        PipelineLocation runningPipeline = new PipelineLocation(runningJobId, 1);
+        PipelineLocation cancellingPipeline = new PipelineLocation(cancellingJobId, 1);
+        PipelineLocation finishedPipeline = new PipelineLocation(finishedJobId, 1);
+
+        try {
+            runningJobState.put(runningJobId, JobStatus.RUNNING);
+            runningJobState.put(cancellingJobId, JobStatus.CANCELING);
+            runningJobState.put(finishedJobId, JobStatus.FINISHED);
+            runningJobState.put(unrecordedLiveJobId, JobStatus.RUNNING);
+            // Pipeline-level keys share this map and must not leak into the job id set.
+            runningJobState.put(new PipelineLocation(finishedJobId, 1), JobStatus.RUNNING);
+
+            ownedSlots.put(
+                    runningPipeline,
+                    ownedEntry(new TaskGroupLocation(runningJobId, 1, 1), runningAssignment));
+            ownedSlots.put(
+                    cancellingPipeline,
+                    ownedEntry(new TaskGroupLocation(cancellingJobId, 1, 1), cancellingAssignment));
+            ownedSlots.put(
+                    finishedPipeline,
+                    ownedEntry(new TaskGroupLocation(finishedJobId, 1, 1), finishedAssignment));
+            // unrecordedAssignment deliberately has no ownedSlots entry: a grant that only lived
+            // in the old master's memory must not be protected by its job being live.
+
+            Set<SlotProfile> liveAssignments = manager.collectLiveAssignments();
+
+            Assertions.assertTrue(liveAssignments.contains(runningAssignment));
+            Assertions.assertTrue(liveAssignments.contains(cancellingAssignment));
+            Assertions.assertFalse(liveAssignments.contains(finishedAssignment));
+            Assertions.assertFalse(liveAssignments.contains(unrecordedAssignment));
+        } finally {
+            runningJobState.remove(runningJobId);
+            runningJobState.remove(cancellingJobId);
+            runningJobState.remove(finishedJobId);
+            runningJobState.remove(unrecordedLiveJobId);
+            runningJobState.remove(new PipelineLocation(finishedJobId, 1));
+            ownedSlots.remove(runningPipeline);
+            ownedSlots.remove(cancellingPipeline);
+            ownedSlots.remove(finishedPipeline);
+        }
+    }
+
+    private static Map<TaskGroupLocation, SlotProfile> ownedEntry(
+            TaskGroupLocation location, SlotProfile slot) {
+        Map<TaskGroupLocation, SlotProfile> owned = new HashMap<>();
+        owned.put(location, slot);
+        return owned;
+    }
+
+    private static SlotProfile slotAssignment(long jobId, int slotId, String sequence)
+            throws UnknownHostException {
+        SlotProfile profile =
+                new SlotProfile(
+                        new Address("127.0.0.1", 5801), slotId, new ResourceProfile(), sequence);
+        profile.assign(jobId, sequence);
+        return profile;
     }
 }

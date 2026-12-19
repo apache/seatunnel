@@ -79,6 +79,13 @@ public class ResourceRequestHandler {
     private final AtomicBoolean completionStarted = new AtomicBoolean(false);
 
     /**
+     * When {@code true}, an attempt that cannot fit yet is logged at FINE: the declarative wait
+     * loop re-runs the attempt on every worker-truth update, so an unsuccessful attempt is the
+     * expected case there, not an error.
+     */
+    private final boolean quietFailures;
+
+    /**
      * Once-only gate for live-profile refresh sweeps, shared with the other handlers of the same
      * pre-apply round when the caller opened one.
      */
@@ -90,6 +97,22 @@ public class ResourceRequestHandler {
             ConcurrentMap<Address, WorkerProfile> registerWorker,
             AbstractResourceManager resourceManager,
             SlotAllocationStrategy slotAllocationStrategy) {
+        this(
+                jobId,
+                resourceProfile,
+                registerWorker,
+                resourceManager,
+                slotAllocationStrategy,
+                false);
+    }
+
+    public ResourceRequestHandler(
+            long jobId,
+            List<ResourceProfile> resourceProfile,
+            ConcurrentMap<Address, WorkerProfile> registerWorker,
+            AbstractResourceManager resourceManager,
+            SlotAllocationStrategy slotAllocationStrategy,
+            boolean quietFailures) {
         this.completableFuture = new CompletableFuture<>();
         this.resultSlotProfiles = new ConcurrentHashMap<>();
         this.jobId = jobId;
@@ -99,7 +122,19 @@ public class ResourceRequestHandler {
         this.allocateStrategy =
                 resourceManager.getEngineConfig().getSlotServiceConfig().getAllocateStrategy();
         this.slotAllocationStrategy = slotAllocationStrategy;
+        this.quietFailures = quietFailures;
         this.refreshRound = resourceManager.currentWorkerProfileRefreshRound();
+    }
+
+    /**
+     * Logs a failed attempt according to the caller's expectations (see {@link #quietFailures}).
+     */
+    private void logAttemptFailure(String message) {
+        if (quietFailures) {
+            LOGGER.fine(message);
+        } else {
+            LOGGER.warning(message);
+        }
     }
 
     public CompletableFuture<List<SlotProfile>> request(Map<String, String> tags) {
@@ -158,8 +193,15 @@ public class ResourceRequestHandler {
                                                                 retryTimes - 1,
                                                                 tags)
                                                         .get();
+                                            } catch (InterruptedException e) {
+                                                // The caller owns the interrupt policy: restore
+                                                // the flag so the interruption survives the retry
+                                                // machinery and still stops the allocation above
+                                                // this handler.
+                                                Thread.currentThread().interrupt();
+                                                requestSlotWithRetryError = e;
                                             } catch (Exception e) {
-                                                LOGGER.warning(
+                                                logAttemptFailure(
                                                         "request slot with retry error: "
                                                                 + e.getMessage());
                                                 requestSlotWithRetryError = e;
@@ -181,7 +223,7 @@ public class ResourceRequestHandler {
                                                                     failedIndex,
                                                                     resourceProfile.get(
                                                                             failedIndex));
-                                                    LOGGER.warning(failureMessage);
+                                                    logAttemptFailure(failureMessage);
                                                     completeRequestWithException(
                                                             toExternalException(
                                                                     failureMessage,
@@ -229,6 +271,14 @@ public class ResourceRequestHandler {
      */
     private List<CompletableFuture<SlotAndWorkerProfile>> requestSlotsWithStaleSnapshotRefresh(
             List<Integer> requestIndexes) {
+        if (Thread.currentThread().isInterrupted()) {
+            // The thread was interrupted (a matcher epoch reset or a job teardown) while this
+            // attempt or one of its retries was in flight: send nothing, reserve nothing. The
+            // caller's bounded grant wait throws immediately and attaches the abandoned-grant
+            // release, so the epoch that asked to stop never sees these grants, and the retry
+            // loop fails the attempt as a plain shortage instead.
+            return Collections.emptyList();
+        }
         SlotRequestRound firstRound = requestSlots(requestIndexes);
         List<CompletableFuture<SlotAndWorkerProfile>> allRequestFuture =
                 new ArrayList<>(firstRound.futures);
@@ -236,6 +286,13 @@ public class ResourceRequestHandler {
             return allRequestFuture;
         }
         refreshWorkerProfilesFromLiveMembers();
+        if (Thread.currentThread().isInterrupted()) {
+            // The refresh itself was interrupted mid-sweep (a worker sync after the first one
+            // threw): stop retries for this attempt instead of reserving and sending more slot
+            // requests for the epoch that asked to stop. What was already sent is released by
+            // the caller's abandoned-grant path.
+            return allRequestFuture;
+        }
         SlotRequestRound refreshedRound = requestSlots(firstRound.unsentIndexes);
         allRequestFuture.addAll(refreshedRound.futures);
         return allRequestFuture;
@@ -266,16 +323,39 @@ public class ResourceRequestHandler {
 
     /**
      * Replaces cached worker profiles with live ones from {@link
-     * AbstractResourceManager#syncLiveWorkerProfile}. Runs outside {@link
+     * AbstractResourceManager#syncLiveWorkerProfile(Address, long)}. Runs outside {@link
      * AbstractResourceManager#fixedSlotReservationLock()}. Only the first caller in a refresh round
      * performs the sweep; other handlers and retries in that round skip it.
+     *
+     * <p>The whole sweep is bounded by {@link
+     * AbstractResourceManager#LIVE_PROFILE_SYNC_BUDGET_NANOS}: each worker gets at most the
+     * remaining budget, and the sweep stops once the budget is spent. The sweep runs before the
+     * aggregate future is returned, so it must stay inside the caller's grant deadline — a slow
+     * worker may skip the refresh (the attempt then fails against the cached view and the pipeline
+     * stays registered for the next round) but must not stall the caller.
      */
     private void refreshWorkerProfilesFromLiveMembers() {
-        if (!refreshRound.tryStartRefresh()) {
+        if (!refreshRound.tryStartRefresh() || Thread.currentThread().isInterrupted()) {
             return;
         }
+        long sweepDeadline =
+                System.nanoTime() + AbstractResourceManager.LIVE_PROFILE_SYNC_BUDGET_NANOS;
         for (Address address : new ArrayList<>(registerWorker.keySet())) {
-            WorkerProfile fresh = resourceManager.syncLiveWorkerProfile(address);
+            if (Thread.currentThread().isInterrupted()) {
+                // An epoch reset interrupts the caller to stop its allocations; the sweep must
+                // stop too instead of syncing the remaining workers' profiles for grants the
+                // caller will abandon right after.
+                LOGGER.fine("live worker profile refresh interrupted; the sweep stops here");
+                break;
+            }
+            long remainingNanos = sweepDeadline - System.nanoTime();
+            if (remainingNanos <= 0) {
+                LOGGER.fine(
+                        "live worker profile refresh budget exhausted; the remaining cached"
+                                + " profiles stay stale for this round");
+                break;
+            }
+            WorkerProfile fresh = resourceManager.syncLiveWorkerProfile(address, remainingNanos);
             if (fresh != null) {
                 registerWorker.put(address, fresh);
             }
@@ -488,7 +568,7 @@ public class ResourceRequestHandler {
                                                 "Slot-%d@%s", slot.getSlotID(), slot.getWorker()))
                         .collect(Collectors.joining(", "));
 
-        LOGGER.warning(
+        logAttemptFailure(
                 String.format(
                         "Apply resource not success for job: %d, required: %d slots, applied: %d slots, "
                                 + "releasing slots: [%s], remaining: %d slots not assigned",
