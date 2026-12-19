@@ -193,6 +193,13 @@ public class ResourceRequestHandler {
                                                                 retryTimes - 1,
                                                                 tags)
                                                         .get();
+                                            } catch (InterruptedException e) {
+                                                // The caller owns the interrupt policy: restore
+                                                // the flag so the interruption survives the retry
+                                                // machinery and still stops the allocation above
+                                                // this handler.
+                                                Thread.currentThread().interrupt();
+                                                requestSlotWithRetryError = e;
                                             } catch (Exception e) {
                                                 logAttemptFailure(
                                                         "request slot with retry error: "
@@ -264,16 +271,28 @@ public class ResourceRequestHandler {
      */
     private List<CompletableFuture<SlotAndWorkerProfile>> requestSlotsWithStaleSnapshotRefresh(
             List<Integer> requestIndexes) {
+        if (Thread.currentThread().isInterrupted()) {
+            // The thread was interrupted (a matcher epoch reset or a job teardown) while this
+            // attempt or one of its retries was in flight: send nothing, reserve nothing. The
+            // caller's bounded grant wait throws immediately and attaches the abandoned-grant
+            // release, so the epoch that asked to stop never sees these grants, and the retry
+            // loop fails the attempt as a plain shortage instead.
+            return Collections.emptyList();
+        }
         SlotRequestRound firstRound = requestSlots(requestIndexes);
         List<CompletableFuture<SlotAndWorkerProfile>> allRequestFuture =
                 new ArrayList<>(firstRound.futures);
-        if (firstRound.unsentIndexes.isEmpty() || Thread.currentThread().isInterrupted()) {
-            // An interrupted thread must not keep reserving and sending slot requests: the
-            // caller's bounded grant wait throws immediately and attaches the abandoned-grant
-            // release, so the epoch that requested the interruption never sees these grants.
+        if (firstRound.unsentIndexes.isEmpty()) {
             return allRequestFuture;
         }
         refreshWorkerProfilesFromLiveMembers();
+        if (Thread.currentThread().isInterrupted()) {
+            // The refresh itself was interrupted mid-sweep (a worker sync after the first one
+            // threw): stop retries for this attempt instead of reserving and sending more slot
+            // requests for the epoch that asked to stop. What was already sent is released by
+            // the caller's abandoned-grant path.
+            return allRequestFuture;
+        }
         SlotRequestRound refreshedRound = requestSlots(firstRound.unsentIndexes);
         allRequestFuture.addAll(refreshedRound.futures);
         return allRequestFuture;

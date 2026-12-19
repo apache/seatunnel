@@ -1065,6 +1065,19 @@ public class JobMaster {
                 releaseSlotsQuietly(slots);
                 return false;
             }
+            // An interrupt can arrive while the grant races to completion: the timed get returns
+            // normally even with the flag set, so publishing here would hand new slot ownership
+            // to the epoch that just asked to stop (matcher reset, job teardown). Release exactly
+            // what this attempt was granted and leave the pipeline to the surviving epoch.
+            if (Thread.currentThread().isInterrupted()) {
+                LOGGER.info(
+                        String.format(
+                                "Discarding the granted slots of pipeline %s, the allocation was"
+                                        + " interrupted",
+                                subPlan.getPipelineFullName()));
+                releaseSlotsQuietly(slots);
+                return false;
+            }
             Map<TaskGroupLocation, CompletableFuture<SlotProfile>> futures =
                     physicalPlan.getPreApplyResourceFutures();
             for (int i = 0; i < needApplyLocations.size(); i++) {

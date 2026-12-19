@@ -640,6 +640,98 @@ class ResourceRequestHandlerTest {
     }
 
     @Test
+    void interruptedRefreshStopsRetriesAndSendsNoSlotRequest() throws Exception {
+        Address staleWorker = new Address("localhost", 5801);
+        Address freshWorker = new Address("localhost", 5802);
+        SlotProfile freeSlot = slot(freshWorker, 0);
+        // Stale view: neither worker shows a free slot, so the request cannot even start and the
+        // stale-snapshot refresh is the only thing that could find capacity for it.
+        ConcurrentMap<Address, WorkerProfile> workers = new ConcurrentHashMap<>();
+        workers.put(
+                staleWorker,
+                new WorkerProfile(
+                        staleWorker,
+                        new ResourceProfile(),
+                        new ResourceProfile(),
+                        false,
+                        new SlotProfile[0],
+                        new SlotProfile[0],
+                        Collections.emptyMap()));
+        workers.put(
+                freshWorker,
+                new WorkerProfile(
+                        freshWorker,
+                        new ResourceProfile(),
+                        new ResourceProfile(),
+                        false,
+                        new SlotProfile[0],
+                        new SlotProfile[0],
+                        Collections.emptyMap()));
+        AtomicInteger syncCalls = new AtomicInteger();
+        AtomicInteger requestSends = new AtomicInteger();
+        AbstractResourceManager resourceManager =
+                new AbstractResourceManager(null, new EngineConfig()) {
+                    @Override
+                    WorkerProfile syncLiveWorkerProfile(Address worker, long timeoutNanos) {
+                        if (syncCalls.incrementAndGet() == 1) {
+                            // The first refresh exposes a free slot — without the interruption
+                            // the refreshed round would send a request for it right away.
+                            return new WorkerProfile(
+                                    worker,
+                                    new ResourceProfile(),
+                                    new ResourceProfile(),
+                                    false,
+                                    new SlotProfile[0],
+                                    new SlotProfile[] {freeSlot},
+                                    Collections.emptyMap());
+                        }
+                        // The second sync hits the interruption; the catch in the real
+                        // implementation restores the flag, as modeled here.
+                        Thread.currentThread().interrupt();
+                        return null;
+                    }
+
+                    @Override
+                    protected <E> CompletableFuture<E> sendToMember(
+                            Operation operation, Address address) {
+                        if (!(operation instanceof RequestSlotOperation)) {
+                            throw new UnsupportedOperationException(operation.getClass().getName());
+                        }
+                        requestSends.incrementAndGet();
+                        return completedGate(new CompletableFuture<>());
+                    }
+
+                    @Override
+                    public void heartbeat(WorkerProfile workerProfile) {}
+                };
+
+        try {
+            CompletableFuture<List<SlotProfile>> request =
+                    new ResourceRequestHandler(
+                                    700L,
+                                    Collections.singletonList(new ResourceProfile()),
+                                    workers,
+                                    resourceManager,
+                                    new RandomStrategy())
+                            .request(Collections.emptyMap());
+
+            assertEquals(2, syncCalls.get(), "both workers were synced before the interruption");
+            assertEquals(
+                    0,
+                    requestSends.get(),
+                    "an interrupted refresh must stop retries for this attempt instead of"
+                            + " sending slot requests");
+            assertTrue(
+                    Thread.currentThread().isInterrupted(),
+                    "the interrupt flag must survive the refresh and the retry machinery");
+            assertThrows(ExecutionException.class, () -> request.get(10, TimeUnit.SECONDS));
+        } finally {
+            // Clear the flag so it cannot leak into other tests running on this thread.
+            Thread.interrupted();
+        }
+    }
+
+    @Test
     void liveShortageStillFailsAfterSyncWhenOnlyTwoFixedSlotsFree() throws Exception {
         Address workerAddress = new Address("localhost", 5801);
         SlotProfile slot0 = slot(workerAddress, 0);
