@@ -19,14 +19,19 @@ package org.apache.seatunnel.core.starter.spark.execution;
 
 import org.apache.seatunnel.shade.com.typesafe.config.Config;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
+import org.apache.seatunnel.shade.org.apache.commons.lang3.SerializationUtils;
 
 import org.apache.seatunnel.api.common.JobContext;
 import org.apache.seatunnel.api.configuration.RuntimeJobConfig;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.TableIdentifier;
+import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.connector.TableTransform;
 import org.apache.seatunnel.api.table.factory.TableTransformFactory;
 import org.apache.seatunnel.api.table.factory.TableTransformFactoryContext;
+import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.transform.SeaTunnelMapTransform;
 import org.apache.seatunnel.api.transform.SeaTunnelTransform;
@@ -43,6 +48,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.io.Serializable;
 import java.util.Collections;
 import java.util.List;
 
@@ -54,7 +60,7 @@ import static org.mockito.Mockito.verify;
 class TransformExecuteProcessorTest {
 
     @Test
-    void readsDynamicKeysFromTheSubmittedJob() throws Exception {
+    void readsDynamicKeysAfterFunctionSerialization() throws Exception {
         JobContext context =
                 JobContext.forSubmission(
                         RuntimeJobConfig.fromConfig(
@@ -100,24 +106,35 @@ class TransformExecuteProcessorTest {
                         new DatasetTableInfo(null, Collections.emptyList(), "input")));
         TaskContext task = mock(TaskContext.class);
         ArgumentCaptor<TaskCompletionListener> listener = registerCompletionListener(task);
-        MultiTableManager manager = mock(MultiTableManager.class);
+        CatalogTable table =
+                CatalogTable.of(
+                        TableIdentifier.of("catalog", "database", "input"),
+                        TableSchema.builder()
+                                .column(
+                                        PhysicalColumn.of(
+                                                "route",
+                                                BasicType.STRING_TYPE,
+                                                64L,
+                                                true,
+                                                null,
+                                                null))
+                                .build(),
+                        Collections.emptyMap(),
+                        Collections.emptyList(),
+                        "");
+        MultiTableManager manager = new MultiTableManager(new CatalogTable[] {table});
+        // Ship the transform and real row converters together before attaching task-local
+        // resources.
         TransformExecuteProcessor.TransformMapPartitionsFunction function =
-                new TransformExecuteProcessor.TransformMapPartitionsFunction(
-                        transform, manager, manager);
+                SerializationUtils.clone(
+                        new TransformExecuteProcessor.TransformMapPartitionsFunction(
+                                transform, manager, manager));
         function.initialize(task);
-        org.mockito.Mockito.when(manager.convert(org.mockito.Mockito.any(SeaTunnelRow.class)))
-                .thenAnswer(
-                        invocation ->
-                                new GenericRow(
-                                        new Object[] {
-                                            ((SeaTunnelRow) invocation.getArgument(0)).getField(0)
-                                        }));
         for (String key : new String[] {"east", "west"}) {
-            GenericRow input = new GenericRow(new Object[] {key});
-            doReturn(new SeaTunnelRow(new Object[] {key})).when(manager).reconvert(input);
+            GenericRow input = manager.convert(new SeaTunnelRow(new Object[] {key}));
+            GenericRow output = (GenericRow) function.call(input).next();
             Assertions.assertEquals(
-                    "east".equals(key) ? "alpha" : "beta",
-                    function.call(input).next().getString(0));
+                    "east".equals(key) ? "alpha" : "beta", manager.reconvert(output).getField(0));
         }
         verify(task).addTaskCompletionListener(listener.capture());
         listener.getValue().onTaskCompletion(task);
@@ -188,7 +205,7 @@ class TransformExecuteProcessorTest {
         return listener;
     }
 
-    private static class LifecycleTracker {
+    private static class LifecycleTracker implements Serializable {
         private int openCount;
         private int closeCount;
         private boolean failOnOpen;

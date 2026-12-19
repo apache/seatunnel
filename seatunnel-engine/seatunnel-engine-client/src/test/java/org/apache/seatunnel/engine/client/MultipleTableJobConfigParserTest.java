@@ -44,6 +44,7 @@ import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
+import org.apache.seatunnel.connectors.seatunnel.console.sink.ConsoleSink;
 import org.apache.seatunnel.core.starter.utils.ConfigBuilder;
 import org.apache.seatunnel.engine.common.config.DryRunSampleConfig;
 import org.apache.seatunnel.engine.common.config.JobConfig;
@@ -57,6 +58,8 @@ import org.apache.seatunnel.engine.core.parse.MultipleTableJobConfigParser;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedConstruction;
+import org.mockito.Mockito;
 
 import scala.Tuple2;
 
@@ -528,6 +531,110 @@ public class MultipleTableJobConfigParserTest {
         Assertions.assertEquals("test_db.test_schema.table2", failedTable.getTablePath());
         Assertions.assertEquals(MultiTableFailurePhase.DISCOVERY, failedTable.getPhase());
         Assertions.assertTrue(failedTable.getMessageSummary().contains("metadata read failed"));
+    }
+
+    @Test
+    void isolatesSinkBindingFailureRegardlessOfTableOrder() {
+        for (String bad : Arrays.asList("table1", "table2")) {
+            String healthy = bad.equals("table1") ? "table2" : "table1";
+            MultiTableSink sink =
+                    parseRoutingSinks(
+                            "CONTINUE_OTHER_TABLES", bad + " = {}, " + healthy + " = east");
+            Assertions.assertEquals(
+                    Collections.singleton(mockCatalogTable(healthy).getTablePath()),
+                    sink.getSinks().keySet());
+            Assertions.assertEquals(1, sink.getInitialFailedTables().size());
+            MultiTableFailedTable failure = sink.getInitialFailedTables().get(0);
+            Assertions.assertEquals(
+                    mockCatalogTable(bad).getTablePath().getFullName(), failure.getTablePath());
+            Assertions.assertEquals(MultiTableFailurePhase.SINK_INIT, failure.getPhase());
+        }
+    }
+
+    @Test
+    void rejectsSinkBindingFailureWhenFailFastOrNoHealthyTableRemains() {
+        IllegalStateException failure =
+                Assertions.assertThrows(
+                        IllegalStateException.class,
+                        () -> parseRoutingSinks("FAIL_FAST", "table1 = {}, table2 = east"));
+        Assertions.assertTrue(failure.getMessage().contains("scalar"));
+        JobDefineCheckException allSkipped =
+                Assertions.assertThrows(
+                        JobDefineCheckException.class,
+                        () ->
+                                parseRoutingSinks(
+                                        "CONTINUE_OTHER_TABLES", "table1 = {}, table2 = {}"));
+        Assertions.assertTrue(
+                allSkipped.getMessage().contains("All candidate sink tables were skipped"));
+    }
+
+    /**
+     * Exercise the real parser and failure policy with a sink that reads its own route at binding.
+     */
+    private MultiTableSink parseRoutingSinks(String policy, String routes) {
+        Common.setDeployMode(DeployMode.CLIENT);
+        Config base =
+                ConfigBuilder.of(
+                        Paths.get(
+                                ContentFormatUtilTest.getResource(
+                                        "/batch_fake_to_console_multi_table.conf")));
+        Config config =
+                ConfigFactory.parseString(
+                                "env.multi_table.failure_policy = "
+                                        + policy
+                                        + ", routes { "
+                                        + routes
+                                        + " }")
+                        .withFallback(base);
+        JobConfig job = new JobConfig();
+        job.setJobContext(new JobContext(42L));
+        MultipleTableJobConfigParser parser =
+                new MultipleTableJobConfigParser(config, new IdGenerator(), job) {
+                    @Override
+                    protected Tuple2<
+                                    SeaTunnelSource<Object, SourceSplit, Serializable>,
+                                    List<CatalogTable>>
+                            createAndPrepareSource(
+                                    int index,
+                                    ReadonlyConfig options,
+                                    ClassLoader loader,
+                                    String factory,
+                                    Function<PluginIdentifier, SeaTunnelSource> fallback) {
+                        return new Tuple2<>(
+                                new TestSeaTunnelSource(),
+                                Arrays.asList(
+                                        mockCatalogTable("table1"), mockCatalogTable("table2")));
+                    }
+                };
+        // Use the same ConsoleSink class in the factory and the scoped constructor mock.
+        ClassLoaderService loaders = Mockito.mock(ClassLoaderService.class);
+        Mockito.when(loaders.getClassLoader(Mockito.eq(42L), Mockito.anyCollection()))
+                .thenReturn(ConsoleSink.class.getClassLoader());
+        try (MockedConstruction<ConsoleSink> ignored =
+                Mockito.mockConstruction(
+                        ConsoleSink.class,
+                        (sink, context) -> {
+                            CatalogTable table = (CatalogTable) context.arguments().get(0);
+                            Mockito.doAnswer(
+                                            call -> {
+                                                RuntimeJobConfig submitted = call.getArgument(0);
+                                                Object route =
+                                                        submitted
+                                                                .get("routes")
+                                                                .get(
+                                                                        table.getTablePath()
+                                                                                .getTableName())
+                                                                .scalar();
+                                                Assertions.assertEquals("east", route);
+                                                return null;
+                                            })
+                                    .when(sink)
+                                    .setRuntimeJobConfig(Mockito.any(RuntimeJobConfig.class));
+                        })) {
+            List<Action> actions = parser.parse(loaders).getLeft();
+            Assertions.assertEquals(1, actions.size());
+            return (MultiTableSink) ((SinkAction<?, ?, ?, ?>) actions.get(0)).getSink();
+        }
     }
 
     @Test

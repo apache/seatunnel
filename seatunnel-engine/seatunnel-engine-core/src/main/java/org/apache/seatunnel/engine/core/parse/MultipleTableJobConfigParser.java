@@ -129,6 +129,7 @@ public class MultipleTableJobConfigParser {
 
     private final List<URL> commonPluginJars;
     private final Config seaTunnelJobConfig;
+    // Shared by all plugin callbacks before metadata providers expand the effective options.
     private final RuntimeJobConfig submittedConfig;
 
     private final ReadonlyConfig envOptions;
@@ -830,7 +831,13 @@ public class MultipleTableJobConfigParser {
                     catalogTable, factoryId, MultiTableFailurePhase.SINK_INIT, error);
         }
         sink.setJobContext(jobConfig.getJobContext());
-        sink.setRuntimeJobConfig(submittedConfig);
+        // A table-specific lookup can fail during binding. Preserve the legacy setter's behavior.
+        try {
+            sink.setRuntimeJobConfig(submittedConfig);
+        } catch (Exception error) {
+            return handleCreateSinkFailure(
+                    catalogTable, factoryId, MultiTableFailurePhase.SINK_INIT, error);
+        }
         SinkConfig actionConfig = new SinkConfig(catalogTable.getTableId().toTablePath());
         long id = idGenerator.getNextId();
         String actionName =

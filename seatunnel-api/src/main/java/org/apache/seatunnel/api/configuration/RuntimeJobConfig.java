@@ -38,7 +38,11 @@ public final class RuntimeJobConfig implements Serializable {
     private static final long serialVersionUID = 1L;
     private static final RuntimeJobConfig MISSING = new RuntimeJobConfig(null, true);
 
+    // A scalar, explicit null, or an immutable container whose children are RuntimeJobConfig nodes.
     private final Object value;
+
+    // Both missing and explicit null have a null payload. Keep the distinction across
+    // serialization.
     private final boolean missing;
 
     private RuntimeJobConfig(Object value, boolean missing) {
@@ -51,6 +55,7 @@ public final class RuntimeJobConfig implements Serializable {
         return freeze(config.root().unwrapped());
     }
 
+    /** Recursively copies each object and array so callers cannot mutate a nested container. */
     private static RuntimeJobConfig freeze(Object raw) {
         if (raw instanceof Map) {
             Map<String, RuntimeJobConfig> children = new LinkedHashMap<>();
@@ -67,13 +72,23 @@ public final class RuntimeJobConfig implements Serializable {
         return new RuntimeJobConfig(raw, false);
     }
 
-    /** A dot in the key is literal. Missing children remain missing on further lookups. */
+    /**
+     * Looks up one literal key, including any dots. Missing nodes propagate through further
+     * lookups.
+     *
+     * @throws IllegalStateException if this node exists but is not an object
+     */
     public RuntimeJobConfig get(String key) {
         Objects.requireNonNull(key, "key");
         return missing ? MISSING : fields().getOrDefault(key, MISSING);
     }
 
-    /** A non-negative index beyond the array returns a missing node. */
+    /**
+     * Returns a missing node if this node is missing or the index is past the end of the array.
+     *
+     * @throws IllegalArgumentException if the index is negative
+     * @throws IllegalStateException if this node exists but is not an array
+     */
     public RuntimeJobConfig get(int index) {
         if (index < 0) {
             throw new IllegalArgumentException("Expected a non-negative job configuration index");
@@ -88,6 +103,9 @@ public final class RuntimeJobConfig implements Serializable {
         return index < elements.size() ? (RuntimeJobConfig) elements.get(index) : MISSING;
     }
 
+    /**
+     * Only freeze creates object nodes, so every entry has a literal string key and a node value.
+     */
     @SuppressWarnings("unchecked")
     private Map<String, RuntimeJobConfig> fields() {
         if (!(value instanceof Map)) {
@@ -96,18 +114,30 @@ public final class RuntimeJobConfig implements Serializable {
         return (Map<String, RuntimeJobConfig>) value;
     }
 
+    /**
+     * Returns the read-only set of literal keys.
+     *
+     * @throws IllegalStateException if this node is missing or is not an object
+     */
     public Set<String> keys() {
         return fields().keySet();
     }
 
+    /**
+     * Counts direct children of an object or array.
+     *
+     * @throws IllegalStateException if this node is missing, null or a scalar
+     */
     public int size() {
         return value instanceof List ? ((List<?>) value).size() : fields().size();
     }
 
+    /** Returns true for an absent key or out-of-range index, including descendants of either. */
     public boolean isMissing() {
         return missing;
     }
 
+    /** Returns true only for a value explicitly set to null in the submitted configuration. */
     public boolean isNull() {
         return !missing && value == null;
     }

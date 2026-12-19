@@ -19,6 +19,7 @@ package org.apache.seatunnel.core.starter.flink.execution;
 
 import org.apache.seatunnel.shade.com.typesafe.config.Config;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
+import org.apache.seatunnel.shade.org.apache.commons.lang3.SerializationUtils;
 
 import org.apache.seatunnel.api.common.JobContext;
 import org.apache.seatunnel.api.configuration.RuntimeJobConfig;
@@ -45,6 +46,7 @@ import org.apache.flink.streaming.api.datastream.DataStream;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.io.Serializable;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -58,7 +60,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class TransformExecuteProcessorTest {
 
     @Test
-    void readsDynamicKeysFromTheSubmittedJob() throws Exception {
+    void readsDynamicKeysAfterFunctionSerialization() throws Exception {
         JobContext context =
                 JobContext.forSubmission(
                         RuntimeJobConfig.fromConfig(
@@ -106,8 +108,10 @@ class TransformExecuteProcessorTest {
         processor.execute(
                 Collections.singletonList(
                         new DataStreamTableInfo(null, Collections.emptyList(), "input")));
+        // Only the deserialized function should see the rows, as it would on a task manager.
         TransformExecuteProcessor.TransformMapFunction function =
-                new TransformExecuteProcessor.TransformMapFunction(transform);
+                SerializationUtils.clone(
+                        new TransformExecuteProcessor.TransformMapFunction(transform));
         function.open(new Configuration());
         Assertions.assertEquals(
                 "alpha", function.map(new SeaTunnelRow(new Object[] {"east"})).getField(0));
@@ -168,13 +172,13 @@ class TransformExecuteProcessorTest {
         Assertions.assertEquals(1, tracker.closeCount);
     }
 
-    private static class LifecycleTracker {
+    private static class LifecycleTracker implements Serializable {
         private int openCount;
         private int closeCount;
         private boolean failOnClose;
     }
 
-    private abstract static class TrackingTransform {
+    private abstract static class TrackingTransform implements Serializable {
         protected final LifecycleTracker tracker;
 
         private TrackingTransform(LifecycleTracker tracker) {

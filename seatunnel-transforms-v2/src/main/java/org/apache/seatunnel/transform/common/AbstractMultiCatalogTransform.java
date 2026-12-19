@@ -56,6 +56,10 @@ public abstract class AbstractMultiCatalogTransform implements SeaTunnelTransfor
     // Keep the actual rules available until binding, without changing serialized chain classes.
     private final transient List<SeaTunnelTransform<SeaTunnelRow>> rules = new ArrayList<>();
 
+    /**
+     * Binds every leaf during graph construction, before serialization discards the rule list. Each
+     * leaf that needs runtime access retains its own reference in the deployed chain.
+     */
     @Override
     public void setRuntimeJobConfig(RuntimeJobConfig config) {
         rules.forEach(rule -> rule.setRuntimeJobConfig(config));
