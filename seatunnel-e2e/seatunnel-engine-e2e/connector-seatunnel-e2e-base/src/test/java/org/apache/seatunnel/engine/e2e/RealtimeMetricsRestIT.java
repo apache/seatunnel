@@ -205,7 +205,8 @@ public class RealtimeMetricsRestIT {
                                             .extract()
                                             .as(Map.class);
                             Assertions.assertNotNull(resp);
-                            Assertions.assertNotNull(resp.get("bucketMs"));
+                            long bucketMs = toLong(resp.get("bucketMs"));
+                            Assertions.assertEquals(1000L, bucketMs);
                             List<Map<String, Object>> edges =
                                     (List<Map<String, Object>>) resp.get("edges");
                             Assertions.assertNotNull(edges);
@@ -221,7 +222,7 @@ public class RealtimeMetricsRestIT {
                             List<Map<String, Object>> points =
                                     (List<Map<String, Object>>) e0.get("points");
                             Assertions.assertNotNull(points);
-                            Assertions.assertFalse(points.isEmpty(), "edge points is empty");
+                            assertBackpressurePoints(points, bucketMs);
 
                             Map<String, Object> p0 = points.get(0);
                             assertRatio01(p0.get("queueFillRatio"));
@@ -235,6 +236,28 @@ public class RealtimeMetricsRestIT {
                                         "queueSize should not exceed queueCapacity");
                             }
                         });
+    }
+
+    private static void assertBackpressurePoints(List<Map<String, Object>> points, long bucketMs) {
+        // Wait for a second poll to check the intervening one-second buckets.
+        Assertions.assertTrue(points.size() >= 5, "waiting for a full poll interval");
+        long previousTs = -1L;
+        for (Map<String, Object> point : points) {
+            long ts = ((Number) point.get("ts")).longValue();
+            if (previousTs >= 0) {
+                Assertions.assertEquals(bucketMs, ts - previousTs);
+            }
+            previousTs = ts;
+            long blockedNs = ((Number) point.get("emitBlockedNs")).longValue();
+            long subtasks = ((Number) point.get("subtaskCount")).longValue();
+            double ratio = ((Number) point.get("bpRatio")).doubleValue();
+            Assertions.assertTrue(subtasks > 0);
+            assertRatio01(ratio);
+            Assertions.assertEquals(
+                    (double) blockedNs / (TimeUnit.MILLISECONDS.toNanos(bucketMs) * subtasks),
+                    ratio,
+                    1e-6);
+        }
     }
 
     private static void assertRatio01(Object value) {
