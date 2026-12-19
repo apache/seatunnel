@@ -26,12 +26,14 @@ import org.apache.seatunnel.engine.common.runtime.DeployType;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.RandomStrategy;
+import org.apache.seatunnel.engine.server.resourcemanager.opeartion.WorkerHeartbeatOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.Memory;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceID;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
+import org.apache.seatunnel.engine.server.service.slot.DefaultSlotService;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.RequestSlotOperationStats;
 
 import org.junit.jupiter.api.Assertions;
@@ -48,8 +50,10 @@ import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
@@ -383,6 +387,68 @@ public class ResourceManagerTest extends AbstractSeaTunnelServerTest<ResourceMan
                                 Collections.emptyMap()));
 
         Assertions.assertFalse(fakeResourceManager.slotActiveCheck(snapshot));
+    }
+
+    /**
+     * A Worker must be able to learn that this master decodes the compact fixed-slot heartbeat, and
+     * the compact payload must reach the resource manager with its allocation identity intact.
+     *
+     * <p>This is the negotiation that keeps a mixed-version rolling upgrade working: the response
+     * of a legacy heartbeat advertises the codec, so a Worker only switches after the master
+     * answered, and the switch does not change what the master registers. The test registers a
+     * synthetic profile on this node's own address, so the previous registration is restored
+     * afterwards and the slot accounting of the other tests is untouched.
+     */
+    @Test
+    void testWorkerHeartbeatAdvertisesAndDecodesTheCompactCodec() throws Exception {
+        Address worker = nodeEngine.getThisAddress();
+        ResourceProfile resource = new ResourceProfile(CPU.of(1), Memory.of(1024L));
+        SlotProfile assigned = new SlotProfile(worker, 0, resource, "heartbeat-sequence");
+        assigned.assign(42L, UUID.randomUUID().toString());
+        WorkerProfile profile =
+                new WorkerProfile(
+                        worker,
+                        resource,
+                        resource,
+                        false,
+                        new SlotProfile[] {assigned},
+                        new SlotProfile[0],
+                        Collections.singletonMap("group", "heartbeat"));
+
+        Map<Address, WorkerProfile> registerWorker =
+                server.getCoordinatorService().getResourceManager().getRegisterWorker();
+        WorkerProfile previous = registerWorker.put(profile.getAddress(), profile);
+        try {
+            DefaultSlotService slotService = (DefaultSlotService) server.getSlotService();
+            Object legacyResponse =
+                    slotService.sendToMaster(new WorkerHeartbeatOperation(profile, false)).join();
+            Assertions.assertEquals(
+                    WorkerHeartbeatOperation.COMPACT_HEARTBEAT_VERSION,
+                    legacyResponse,
+                    "a legacy heartbeat must be answered with the codec this master decodes");
+
+            Object compactResponse =
+                    slotService.sendToMaster(new WorkerHeartbeatOperation(profile, true)).join();
+            Assertions.assertEquals(
+                    WorkerHeartbeatOperation.COMPACT_HEARTBEAT_VERSION,
+                    compactResponse,
+                    "a compact heartbeat must be answered like a legacy one");
+
+            WorkerProfile registered = registerWorker.get(profile.getAddress());
+            Assertions.assertNotNull(registered);
+            Assertions.assertEquals(1, registered.getAssignedSlots().length);
+            SlotProfile registeredSlot = registered.getAssignedSlots()[0];
+            Assertions.assertEquals(assigned, registeredSlot);
+            Assertions.assertEquals(assigned.getOwnerJobID(), registeredSlot.getOwnerJobID());
+            Assertions.assertEquals(
+                    assigned.getResourceProfile(), registeredSlot.getResourceProfile());
+        } finally {
+            if (previous != null) {
+                registerWorker.put(profile.getAddress(), previous);
+            } else {
+                registerWorker.remove(profile.getAddress());
+            }
+        }
     }
 
     @Test
