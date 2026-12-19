@@ -133,11 +133,31 @@ import static org.apache.seatunnel.engine.server.metrics.JobMetricsUtil.toJobMet
 /** Coordinates job submission, scheduling, recovery, and event reporting on the master node. */
 public class CoordinatorService {
     private static final int PIPELINE_CLEANUP_INTERVAL_SECONDS = 60;
+
+    /**
+     * How often {@link #checkNewActiveMaster()} repeats the summary of an identical, still
+     * unrecovered activation failure. The poll runs every 100 ms, so without this cadence a
+     * persistent fault would log its full stack trace roughly ten times per second.
+     */
+    private static final long ACTIVATION_FAILURE_LOG_REPEAT_INTERVAL_MS = 60_000L;
+
     private final NodeEngineImpl nodeEngine;
     private final SeaTunnelEngineContext engineContext;
     private final ILogger logger;
 
     private volatile ResourceManager resourceManager;
+
+    /**
+     * The activation failure whose full stack trace was reported last by {@link
+     * #checkNewActiveMaster()}, and when. An identical failure repeating on every poll cycle of a
+     * persistent fault is summarized at the cadence of {@link
+     * ACTIVATION_FAILURE_LOG_REPEAT_INTERVAL_MS} instead of flooding the log. A tick that completes
+     * without a failure clears this state, so the next occurrence is reported with its full stack
+     * trace again. Only accessed while holding the monitor of {@link #checkNewActiveMaster()}.
+     */
+    private Throwable lastActivationFailure;
+
+    private long lastActivationFailureLogTimeMillis;
 
     /**
      * The current history view, returned by the Lombok getter including after coordinator teardown.
@@ -1286,16 +1306,80 @@ public class CoordinatorService {
                 seaTunnelServer.stopRealtimeMetricsService();
                 clearCoordinatorService();
             }
-        } catch (Exception e) {
+            // A tick that ran to completion without a failure ends the current failure episode,
+            // so the next activation failure is reported with its full stack trace again even
+            // when it is the same error as the episode before.
+            lastActivationFailure = null;
+        } catch (Throwable e) {
+            // This method runs as a fixed-rate task on masterActiveListener, and an uncaught
+            // Throwable - including an Error such as the NoClassDefFoundError of a missing
+            // optional dependency of the coordinator's own initialization - permanently cancels
+            // the schedule: the node would never check master ownership again and would never
+            // log a single line about why. Errors must therefore be reported here and the poll
+            // must keep retrying, exactly like the Exception path already promises. This is also
+            // the defensive pattern this class already applies to its other periodic task
+            // (cleanupPendingPipelines).
             isActive = false;
-            logger.severe("check new active master error, will retry later.", e);
-            seaTunnelServer.stopRealtimeMetricsService();
+            // The cleanup steps run inside the same fixed-rate task and BEFORE the failure is
+            // logged: a Throwable escaping either step would cancel the schedule exactly like
+            // the activation failure above does, and a logging failure must neither skip them
+            // nor kill the poll. Each step is guarded on its own, so a failing metrics shutdown
+            // cannot skip the coordinator cleanup, and neither failure can reach the poll.
+            try {
+                seaTunnelServer.stopRealtimeMetricsService();
+            } catch (Throwable ex) {
+                logger.warning("stop realtime metrics service failed.", ex);
+            }
             try {
                 clearCoordinatorService();
-            } catch (Exception ex) {
+            } catch (Throwable ex) {
                 logger.warning("clear coordinator service failed.", ex);
             }
+            // The dedup logger is the last leg of the handler: it formats a summary of a
+            // recurring failure, which itself can fail under the same Error it is reporting.
+            // A fixed-string line still reports the failure in that case, so the handler can
+            // no longer cancel the poll or skip any cleanup.
+            try {
+                logCheckNewActiveMasterFailure(e);
+            } catch (Throwable logFailure) {
+                logger.warning("check new active master error, will retry later.");
+            }
         }
+    }
+
+    /**
+     * Reports an activation failure of the fixed-rate master poll without flooding the log.
+     *
+     * <p>The first occurrence of a given error is reported at SEVERE with its full stack trace.
+     * When the identical error keeps recurring - one poll cycle every 100 ms against a fault that
+     * does not heal, such as an optional dependency missing from the classpath - the repeats
+     * collapse to a compact summary at most once per {@link
+     * ACTIVATION_FAILURE_LOG_REPEAT_INTERVAL_MS}. A different error is always reported with its
+     * full stack trace, as is the same error after a tick completed without a failure.
+     */
+    private void logCheckNewActiveMasterFailure(Throwable e) {
+        long now = System.currentTimeMillis();
+        Throwable previous = lastActivationFailure;
+        boolean sameFailure =
+                previous != null
+                        && previous.getClass() == e.getClass()
+                        && Objects.equals(previous.getMessage(), e.getMessage());
+        if (!sameFailure) {
+            logger.severe("check new active master error, will retry later.", e);
+        } else if (now - lastActivationFailureLogTimeMillis
+                >= ACTIVATION_FAILURE_LOG_REPEAT_INTERVAL_MS) {
+            logger.severe(
+                    "check new active master error, will retry later. The same error ("
+                            + e
+                            + ") keeps recurring; its full stack trace was logged on its first "
+                            + "occurrence and this summary repeats at most once per "
+                            + ACTIVATION_FAILURE_LOG_REPEAT_INTERVAL_MS / 1000
+                            + " seconds.");
+        } else {
+            return;
+        }
+        lastActivationFailure = e;
+        lastActivationFailureLogTimeMillis = now;
     }
 
     /**
