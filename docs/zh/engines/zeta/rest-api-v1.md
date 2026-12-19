@@ -680,6 +680,7 @@ network:
 > | restoreMode          | optional | string | 作业恢复的数据来源：`CHECKPOINT` 或 `SAVEPOINT`。详见 [作业恢复与重启](rest-api-job-lifecycle.md#6-作业恢复与重启)。 |
 > | restoreSourceJobId   | optional | string | 要恢复的作业 ID，使用 `CHECKPOINT` 时必填。使用 `SAVEPOINT` 时，省略此参数则使用 `jobId`。 |
 > | format               | optional | string | 配置风格,支持json、hocon 和 sql,默认 json |
+> | variables            | optional | string | 配置替换变量，参见 [配置变量](rest-api-v2.md#配置变量) |
 
 #### 请求体
 
@@ -742,6 +743,7 @@ network:
 > | restoreMode          | optional | string | 作业恢复的数据来源：`CHECKPOINT` 或 `SAVEPOINT`。详见 [作业恢复与重启](rest-api-job-lifecycle.md#6-作业恢复与重启)。 |
 > | restoreSourceJobId   | optional | string | 要恢复的作业 ID，使用 `CHECKPOINT` 时必填。使用 `SAVEPOINT` 时，省略此参数则使用 `jobId`。 |
 > | format               | optional | string | 配置风格,支持json、hocon 和 sql,默认 json |
+> | variables            | optional | string | 配置替换变量，参见 [配置变量](rest-api-v2.md#配置变量) |
 
 
 #### 请求体
