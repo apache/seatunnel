@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.connectors.seatunnel.file.config;
 
+import org.apache.seatunnel.api.common.SeaTunnelAPIErrorCode;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.options.ConnectorCommonOptions;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
@@ -72,6 +73,7 @@ public abstract class BaseFileSourceConfig implements Serializable {
             ReadonlyConfig readonlyConfig, CatalogTable catalogTableFromConfig) {
         this.baseFileSourceConfig = readonlyConfig;
         this.fileFormat = readonlyConfig.get(FileBaseSourceOptions.FILE_FORMAT_TYPE);
+        validateParseErrorHandleWay(readonlyConfig, fileFormat);
         this.readStrategy = ReadStrategyFactory.of(readonlyConfig, getHadoopConfig());
         this.fileDiscoveryDeferred = shouldDeferFileDiscovery(readonlyConfig);
         String rootPath = readonlyConfig.get(FileBaseSourceOptions.FILE_PATH);
@@ -91,6 +93,27 @@ public abstract class BaseFileSourceConfig implements Serializable {
                                         parsedCatalogTable,
                                         catalogTableFromConfig.getMetadataSchema()))
                         : parsedCatalogTable;
+    }
+
+    /**
+     * Rejects {@code parse_error_handle_way = SKIP} for formats that have no row-level parsing.
+     * Shared by every construction path so that the contract holds for all file sources.
+     */
+    public static void validateParseErrorHandleWay(
+            ReadonlyConfig readonlyConfig, FileFormat fileFormat) {
+        if (readonlyConfig.get(FileBaseSourceOptions.PARSE_ERROR_HANDLE_WAY)
+                        != ParseErrorHandleWay.SKIP
+                || fileFormat == FileFormat.TEXT
+                || fileFormat == FileFormat.JSON
+                || fileFormat == FileFormat.CSV) {
+            return;
+        }
+        throw new FileConnectorException(
+                SeaTunnelAPIErrorCode.CONFIG_VALIDATION_FAILED,
+                String.format(
+                        "Option '%s' = SKIP only supports file_format_type text, json and csv, "
+                                + "but got '%s'.",
+                        FileBaseSourceOptions.PARSE_ERROR_HANDLE_WAY.key(), fileFormat));
     }
 
     protected boolean shouldDeferFileDiscovery(ReadonlyConfig readonlyConfig) {

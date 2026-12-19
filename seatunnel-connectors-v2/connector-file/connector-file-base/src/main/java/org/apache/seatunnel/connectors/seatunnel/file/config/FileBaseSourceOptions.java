@@ -85,6 +85,16 @@ public class FileBaseSourceOptions extends FileBaseOptions {
                     .noDefaultValue()
                     .withDescription("The string that represents a null value");
 
+    public static final Option<ParseErrorHandleWay> PARSE_ERROR_HANDLE_WAY =
+            Options.key("parse_error_handle_way")
+                    .enumType(ParseErrorHandleWay.class)
+                    .defaultValue(ParseErrorHandleWay.FAIL)
+                    .withDescription(
+                            "How to handle a row that fails to be converted into a row. "
+                                    + "FAIL (default) fails the task, SKIP skips the row and "
+                                    + "continues. Only supported for text, json and csv file "
+                                    + "formats.");
+
     public static final Option<Boolean> PARSE_PARTITION_FROM_PATH =
             Options.key("parse_partition_from_path")
                     .booleanType()

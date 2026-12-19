@@ -30,6 +30,8 @@ import org.apache.seatunnel.connectors.seatunnel.file.source.BaseMultipleTableFi
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import java.io.IOException;
@@ -107,6 +109,52 @@ class BaseFileSourceConfigMetadataTest {
         Assertions.assertNotNull(exception.getCause().getCause());
         Assertions.assertTrue(exception.getCause().getCause().getStackTrace().length > 0);
         assertDoesNotExposeSensitiveSource(exception);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"orc", "parquet", "excel", "xml", "binary", "pdf", "markdown"})
+    void shouldRejectSkipForFormatsWithoutRowLevelParsing(String format) {
+        FileConnectorException exception =
+                Assertions.assertThrows(
+                        FileConnectorException.class, () -> createParseErrorConfig(format, "SKIP"));
+        Assertions.assertTrue(
+                exception
+                        .getMessage()
+                        .contains(FileBaseSourceOptions.PARSE_ERROR_HANDLE_WAY.key()));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"orc", "parquet", "excel", "xml", "binary", "pdf", "markdown"})
+    void shouldAcceptDefaultAndFailForAnyFormat(String format) {
+        Assertions.assertNotNull(createParseErrorConfig(format, null));
+        Assertions.assertNotNull(createParseErrorConfig(format, "FAIL"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"text", "json", "csv"})
+    void shouldAcceptSkipForRowLevelFormats(String format) {
+        Assertions.assertNotNull(createParseErrorConfig(format, "SKIP"));
+    }
+
+    private BaseFileSourceConfig createParseErrorConfig(String format, String way) {
+        Map<String, Object> values = new HashMap<>();
+        values.put(FileBaseSourceOptions.FILE_PATH.key(), "empty:///parse-error");
+        values.put(FileBaseSourceOptions.FILE_FORMAT_TYPE.key(), format);
+        values.put(FileBaseSourceOptions.DISCOVERY_MODE.key(), "continuous");
+        values.put(FileBaseSourceOptions.XML_ROW_TAG.key(), "row");
+        values.put(FileBaseSinkOptions.XML_USE_ATTR_FORMAT.key(), false);
+        if (way != null) {
+            values.put(FileBaseSourceOptions.PARSE_ERROR_HANDLE_WAY.key(), way);
+        }
+        return new TestFileSourceConfig(
+                ReadonlyConfig.fromMap(values),
+                CatalogTableUtil.getCatalogTable(
+                        "parse_error",
+                        new SeaTunnelRowType(
+                                new String[] {"id"},
+                                new org.apache.seatunnel.api.table.type.SeaTunnelDataType[] {
+                                    BasicType.STRING_TYPE
+                                })));
     }
 
     private BaseFileSourceConfig createConfig(
