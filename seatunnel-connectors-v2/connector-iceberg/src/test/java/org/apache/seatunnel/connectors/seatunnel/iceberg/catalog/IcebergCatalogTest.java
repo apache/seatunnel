@@ -35,6 +35,7 @@ import org.apache.seatunnel.connectors.seatunnel.iceberg.config.IcebergCommonOpt
 import org.apache.seatunnel.connectors.seatunnel.iceberg.config.IcebergSinkOptions;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.config.IcebergSourceConfig;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.config.IcebergSourceOptions;
+import org.apache.seatunnel.connectors.seatunnel.iceberg.config.SourceTableConfig;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.exception.IcebergConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.source.IcebergSource;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.source.reader.IcebergFileScanTaskReader;
@@ -77,6 +78,7 @@ import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.Mockito;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -243,9 +245,8 @@ class IcebergCatalogTest {
                     IcebergConnectorException.class,
                     () -> sourceSchema(v2, "select _row_id from table"));
 
-            IcebergCatalog multiTableCatalog =
-                    new IcebergCatalog(
-                            CATALOG_NAME,
+            ReadonlyConfig config =
+                    Mockito.spy(
                             ReadonlyConfig.fromMap(
                                     Map.of(
                                             IcebergCommonOptions.KEY_NAMESPACE.key(),
@@ -262,6 +263,10 @@ class IcebergCatalogTest {
                                                             "other.events",
                                                             "query",
                                                             "select id, _last_updated_sequence_number from table")))));
+            List<SourceTableConfig> tables = config.get(IcebergSourceOptions.KEY_TABLE_LIST);
+            tables.get(0).setNamespace("original");
+            Mockito.doReturn(tables).when(config).get(IcebergSourceOptions.KEY_TABLE_LIST);
+            IcebergCatalog multiTableCatalog = new IcebergCatalog(CATALOG_NAME, config);
             Assertions.assertArrayEquals(
                     new String[] {"id", "_row_id"},
                     multiTableCatalog
@@ -274,6 +279,8 @@ class IcebergCatalogTest {
                             .toCatalogTable(v3, TablePath.of("other", "events"))
                             .getTableSchema()
                             .getFieldNames());
+            Assertions.assertEquals("original", tables.get(0).getNamespace());
+            Assertions.assertNull(tables.get(1).getNamespace());
         }
     }
 

@@ -348,8 +348,7 @@ public class IcebergCatalog implements Catalog {
                     readonlyConfig.get(IcebergSourceOptions.KEY_TABLE_LIST);
             if (Objects.nonNull(tableConfigs)) {
                 for (SourceTableConfig config : tableConfigs) {
-                    if (config.setNamespace(readonlyConfig.get(IcebergSourceOptions.KEY_NAMESPACE))
-                            .getTablePath()
+                    if (config.getTablePath(readonlyConfig.get(IcebergSourceOptions.KEY_NAMESPACE))
                             .equals(tablePath)) {
                         return ExpressionUtils.parseSelectColumns(config.getQuery());
                     }
