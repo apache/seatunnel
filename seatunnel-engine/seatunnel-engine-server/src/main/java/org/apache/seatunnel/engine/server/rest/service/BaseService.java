@@ -44,6 +44,7 @@ import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.core.job.VertexInfo;
 import org.apache.seatunnel.engine.server.CoordinatorService;
+import org.apache.seatunnel.engine.server.MemberVersionCheck;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.dag.DAGUtils;
 import org.apache.seatunnel.engine.server.diagnostic.JobRuntimeDiagnostics;
@@ -80,6 +81,7 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -1417,8 +1419,10 @@ public abstract class BaseService {
 
         Set<Member> members = cluster.getMembers();
         Map<Address, InternalCompletableFuture<Object>> futures = new LinkedHashMap<>();
+        Map<Address, String> versions = new HashMap<>();
         for (Member member : members) {
             Address address = member.getAddress();
+            versions.put(address, member.getAttribute(MemberVersionCheck.VERSION_ATTRIBUTE));
             try {
                 futures.put(
                         address,
@@ -1429,7 +1433,7 @@ public abstract class BaseService {
                 futures.put(address, null);
             }
         }
-        return collectHealthMetrics(futures);
+        return collectHealthMetrics(futures, versions);
     }
 
     int getHealthMetricsTimeoutSeconds() {
@@ -1437,6 +1441,10 @@ public abstract class BaseService {
                 .getSeaTunnelConfig()
                 .getEngineConfig()
                 .getHealthMetricsTimeoutSeconds();
+    }
+
+    private static JsonObject withVersion(JsonObject memberInfo, String version) {
+        return version == null ? memberInfo : memberInfo.add("version", version);
     }
 
     private JsonObject unfinishedMember(Address address, String reason) {
@@ -1450,6 +1458,16 @@ public abstract class BaseService {
     }
 
     JsonArray collectHealthMetrics(Map<Address, InternalCompletableFuture<Object>> futures) {
+        return collectHealthMetrics(futures, Collections.emptyMap());
+    }
+
+    /**
+     * @param versions SeaTunnel version each member reports; a member that reports none has no
+     *     entry or a null one
+     */
+    JsonArray collectHealthMetrics(
+            Map<Address, InternalCompletableFuture<Object>> futures,
+            Map<Address, String> versions) {
         int timeoutSeconds = getHealthMetricsTimeoutSeconds();
         long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
         JsonArray jsonValues = new JsonArray();
@@ -1457,7 +1475,10 @@ public abstract class BaseService {
             Address address = entry.getKey();
             InternalCompletableFuture<Object> future = entry.getValue();
             if (future == null) {
-                jsonValues.add(unfinishedMember(address, "dispatch-failure"));
+                jsonValues.add(
+                        withVersion(
+                                unfinishedMember(address, "dispatch-failure"),
+                                versions.get(address)));
                 continue;
             }
             // clamp to a positive remaining time so already-completed futures are still collected
@@ -1465,7 +1486,10 @@ public abstract class BaseService {
             long remainingNanos = Math.max(1L, deadlineNanos - System.nanoTime());
             try {
                 String input = (String) future.get(remainingNanos, TimeUnit.NANOSECONDS);
-                jsonValues.add(parseSystemMonitoringMetrics(input, address));
+                jsonValues.add(
+                        withVersion(
+                                parseSystemMonitoringMetrics(input, address),
+                                versions.get(address)));
             } catch (TimeoutException e) {
                 log.warn(
                         "Timeout after {}s waiting for health metrics from {}",
@@ -1473,7 +1497,8 @@ public abstract class BaseService {
                         address);
                 // cancel() only releases the local future; it cannot stop the remote operation
                 future.cancel(false);
-                jsonValues.add(unfinishedMember(address, "timeout"));
+                jsonValues.add(
+                        withVersion(unfinishedMember(address, "timeout"), versions.get(address)));
             } catch (InterruptedException e) {
                 future.cancel(false);
                 Thread.currentThread().interrupt();
@@ -1483,7 +1508,10 @@ public abstract class BaseService {
                 break;
             } catch (ExecutionException e) {
                 log.error("Failed to get cluster health metrics from {}", address, e);
-                jsonValues.add(unfinishedMember(address, "execution-failure"));
+                jsonValues.add(
+                        withVersion(
+                                unfinishedMember(address, "execution-failure"),
+                                versions.get(address)));
             }
         }
         return jsonValues;
