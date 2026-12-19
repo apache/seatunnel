@@ -17,11 +17,26 @@
 
 package org.apache.seatunnel.core.starter.spark.execution;
 
+import org.apache.seatunnel.shade.com.typesafe.config.Config;
+import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
+
+import org.apache.seatunnel.api.common.JobContext;
+import org.apache.seatunnel.api.configuration.RuntimeJobConfig;
+import org.apache.seatunnel.api.configuration.util.OptionRule;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.connector.TableTransform;
+import org.apache.seatunnel.api.table.factory.TableTransformFactory;
+import org.apache.seatunnel.api.table.factory.TableTransformFactoryContext;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.transform.SeaTunnelMapTransform;
+import org.apache.seatunnel.api.transform.SeaTunnelTransform;
+import org.apache.seatunnel.translation.spark.execution.DatasetTableInfo;
+import org.apache.seatunnel.translation.spark.execution.MultiTableManager;
 
 import org.apache.spark.TaskContext;
+import org.apache.spark.sql.Dataset;
+import org.apache.spark.sql.Row;
+import org.apache.spark.sql.catalyst.expressions.GenericRow;
 import org.apache.spark.util.TaskCompletionListener;
 
 import org.junit.jupiter.api.Assertions;
@@ -37,6 +52,76 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 class TransformExecuteProcessorTest {
+
+    @Test
+    void readsDynamicKeysFromTheSubmittedJob() throws Exception {
+        JobContext context =
+                JobContext.forSubmission(
+                        RuntimeJobConfig.fromConfig(
+                                ConfigFactory.parseString(
+                                        "env.routes { east = alpha, west = beta }")));
+        TrackingMapTransform transform = new TrackingMapTransform(new LifecycleTracker());
+        TableTransformFactory factory =
+                new TableTransformFactory() {
+                    @Override
+                    public String factoryIdentifier() {
+                        return "routes";
+                    }
+
+                    @Override
+                    public OptionRule optionRule() {
+                        return OptionRule.builder().build();
+                    }
+
+                    @Override
+                    @SuppressWarnings("unchecked")
+                    public <T> TableTransform<T> createTransform(
+                            TableTransformFactoryContext factoryContext) {
+                        return () -> (SeaTunnelTransform<T>) transform;
+                    }
+                };
+        TransformExecuteProcessor processor =
+                new TransformExecuteProcessor(
+                        null, context, Collections.singletonList(ConfigFactory.empty())) {
+                    @Override
+                    protected List<TableTransformFactory> initializePlugins(
+                            List<? extends Config> configs) {
+                        return Collections.singletonList(factory);
+                    }
+
+                    @Override
+                    Dataset<Row> sparkTransform(SeaTunnelTransform plugin, DatasetTableInfo input) {
+                        Assertions.assertSame(transform, plugin);
+                        return input.getDataset();
+                    }
+                };
+        processor.execute(
+                Collections.singletonList(
+                        new DatasetTableInfo(null, Collections.emptyList(), "input")));
+        TaskContext task = mock(TaskContext.class);
+        ArgumentCaptor<TaskCompletionListener> listener = registerCompletionListener(task);
+        MultiTableManager manager = mock(MultiTableManager.class);
+        TransformExecuteProcessor.TransformMapPartitionsFunction function =
+                new TransformExecuteProcessor.TransformMapPartitionsFunction(
+                        transform, manager, manager);
+        function.initialize(task);
+        org.mockito.Mockito.when(manager.convert(org.mockito.Mockito.any(SeaTunnelRow.class)))
+                .thenAnswer(
+                        invocation ->
+                                new GenericRow(
+                                        new Object[] {
+                                            ((SeaTunnelRow) invocation.getArgument(0)).getField(0)
+                                        }));
+        for (String key : new String[] {"east", "west"}) {
+            GenericRow input = new GenericRow(new Object[] {key});
+            doReturn(new SeaTunnelRow(new Object[] {key})).when(manager).reconvert(input);
+            Assertions.assertEquals(
+                    "east".equals(key) ? "alpha" : "beta",
+                    function.call(input).next().getString(0));
+        }
+        verify(task).addTaskCompletionListener(listener.capture());
+        listener.getValue().onTaskCompletion(task);
+    }
 
     @Test
     void opensOnceAndClosesOnceOnTaskCompletion() {
@@ -130,8 +215,18 @@ class TransformExecuteProcessorTest {
             }
         }
 
+        private RuntimeJobConfig routes;
+
+        @Override
+        public void setRuntimeJobConfig(RuntimeJobConfig config) {
+            routes = config.get("env").get("routes");
+        }
+
         @Override
         public SeaTunnelRow map(SeaTunnelRow row) {
+            if (routes != null) {
+                row.setField(0, routes.get((String) row.getField(0)).scalar());
+            }
             return row;
         }
 

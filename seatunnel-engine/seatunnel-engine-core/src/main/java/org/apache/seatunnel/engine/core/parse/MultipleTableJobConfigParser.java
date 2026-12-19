@@ -31,6 +31,7 @@ import org.apache.seatunnel.api.common.multitable.MultiTableFailedTable;
 import org.apache.seatunnel.api.common.multitable.MultiTableFailureHelper;
 import org.apache.seatunnel.api.common.multitable.MultiTableFailurePhase;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.configuration.RuntimeJobConfig;
 import org.apache.seatunnel.api.configuration.util.ConfigValidator;
 import org.apache.seatunnel.api.metadata.MetadataConfig;
 import org.apache.seatunnel.api.metadata.MetadataProviderManager;
@@ -128,6 +129,7 @@ public class MultipleTableJobConfigParser {
 
     private final List<URL> commonPluginJars;
     private final Config seaTunnelJobConfig;
+    private final RuntimeJobConfig submittedConfig;
 
     private final ReadonlyConfig envOptions;
 
@@ -206,6 +208,8 @@ public class MultipleTableJobConfigParser {
         this.jobConfig = jobConfig;
         this.commonPluginJars = commonPluginJars;
         this.isStartWithSavePoint = isStartWithSavePoint;
+        // Metadata providers may inject credentials intended only for a specific connector.
+        this.submittedConfig = RuntimeJobConfig.fromConfig(seaTunnelJobConfig);
         this.seaTunnelJobConfig = handleDataSource(seaTunnelJobConfig, metaDataConfig);
         this.envOptions = ReadonlyConfig.fromConfig(seaTunnelJobConfig.getConfig("env"));
         this.pipelineCheckpoints = pipelineCheckpoints;
@@ -426,6 +430,7 @@ public class MultipleTableJobConfigParser {
         String actionName = JobConfigParser.createSourceActionName(configIndex, factoryId);
         SeaTunnelSource<Object, SourceSplit, Serializable> source = tuple2._1();
         source.setJobContext(jobConfig.getJobContext());
+        source.setRuntimeJobConfig(submittedConfig);
         FactoryUtil.ensureJobModeMatch(jobConfig.getJobContext(), source);
         SourceAction<Object, SourceSplit, Serializable> action =
                 new SourceAction<>(id, actionName, tuple2._1(), factoryUrls, new HashSet<>());
@@ -531,6 +536,7 @@ public class MultipleTableJobConfigParser {
                         new ArrayList<>(catalogTables), readonlyConfig, classLoader, factoryId);
 
         transform.setJobContext(jobConfig.getJobContext());
+        transform.setRuntimeJobConfig(submittedConfig);
         long id = idGenerator.getNextId();
         String legacyActionName = JobConfigParser.createTransformActionName(index, factoryId);
         String actionName = legacyActionName;
@@ -824,6 +830,7 @@ public class MultipleTableJobConfigParser {
                     catalogTable, factoryId, MultiTableFailurePhase.SINK_INIT, error);
         }
         sink.setJobContext(jobConfig.getJobContext());
+        sink.setRuntimeJobConfig(submittedConfig);
         SinkConfig actionConfig = new SinkConfig(catalogTable.getTableId().toTablePath());
         long id = idGenerator.getNextId();
         String actionName =

@@ -20,10 +20,36 @@ package org.apache.seatunnel.core.starter.execution;
 import org.apache.seatunnel.shade.com.typesafe.config.Config;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
 
+import org.apache.seatunnel.api.common.JobContext;
+import org.apache.seatunnel.api.configuration.RuntimeJobConfig;
+import org.apache.seatunnel.api.source.SeaTunnelJobAware;
+
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 public class RuntimeEnvironmentTest {
+
+    @Test
+    void runtimeViewUsesSubmittedOptionsBeforeMetadataExpansion() {
+        Config submitted = ConfigFactory.parseString("env {}, source = [{url = placeholder}]");
+        Config effective =
+                ConfigFactory.parseString(
+                        "env {job.mode = STREAMING}, source = [{url = resolved, password = injected}]");
+        JobContext context = RuntimeEnvironment.createJobContext(effective, submitted);
+        Assertions.assertTrue(context.isEnableCheckpoint());
+        class Consumer implements SeaTunnelJobAware {
+            RuntimeJobConfig source;
+
+            @Override
+            public void setRuntimeJobConfig(RuntimeJobConfig config) {
+                source = config.get("source").get(0);
+            }
+        }
+        Consumer plugin = new Consumer();
+        context.bindRuntimeJobConfig(plugin);
+        Assertions.assertEquals("placeholder", plugin.source.get("url").scalar());
+        Assertions.assertTrue(plugin.source.get("password").isMissing());
+    }
 
     @Test
     void testEnableCheckpoint() {

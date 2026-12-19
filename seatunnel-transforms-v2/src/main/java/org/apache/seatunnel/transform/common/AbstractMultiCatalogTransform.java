@@ -19,6 +19,7 @@ package org.apache.seatunnel.transform.common;
 
 import org.apache.seatunnel.api.configuration.Option;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.configuration.RuntimeJobConfig;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.schema.event.AlterTableEvent;
 import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
@@ -51,6 +52,14 @@ public abstract class AbstractMultiCatalogTransform implements SeaTunnelTransfor
     // Used only while constructing the per-table transforms; the constructed transforms are
     // serialized.
     protected final transient ReadonlyConfig transformLevelConfig;
+
+    // Keep the actual rules available until binding, without changing serialized chain classes.
+    private final transient List<SeaTunnelTransform<SeaTunnelRow>> rules = new ArrayList<>();
+
+    @Override
+    public void setRuntimeJobConfig(RuntimeJobConfig config) {
+        rules.forEach(rule -> rule.setRuntimeJobConfig(config));
+    }
 
     public AbstractMultiCatalogTransform(
             List<CatalogTable> inputCatalogTables, ReadonlyConfig config) {
@@ -107,7 +116,10 @@ public abstract class AbstractMultiCatalogTransform implements SeaTunnelTransfor
                                 buildTransform(
                                         inputCatalogTable, Collections.singletonList(config)));
                     } else {
-                        transformMap.put(tableId, createIdentityTransform(inputCatalogTable));
+                        SeaTunnelTransform<SeaTunnelRow> identity =
+                                createIdentityTransform(inputCatalogTable);
+                        rules.add(identity);
+                        transformMap.put(tableId, identity);
                     }
                 });
 
@@ -156,6 +168,7 @@ public abstract class AbstractMultiCatalogTransform implements SeaTunnelTransfor
             transforms.add(transform);
             currentCatalogTable = transform.getProducedCatalogTable();
         }
+        rules.addAll(transforms);
         return composeTransforms(transforms);
     }
 

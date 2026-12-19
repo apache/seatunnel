@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.client;
 
 import org.apache.seatunnel.shade.com.typesafe.config.Config;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
+import org.apache.seatunnel.shade.org.apache.commons.lang3.SerializationUtils;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.tuple.ImmutablePair;
 
 import org.apache.seatunnel.api.common.JobContext;
@@ -27,8 +28,10 @@ import org.apache.seatunnel.api.common.multitable.MultiTableFailedTable;
 import org.apache.seatunnel.api.common.multitable.MultiTableFailureHelper;
 import org.apache.seatunnel.api.common.multitable.MultiTableFailurePhase;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.configuration.RuntimeJobConfig;
 import org.apache.seatunnel.api.sink.multitablesink.MultiTableSink;
 import org.apache.seatunnel.api.source.Boundedness;
+import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
 import org.apache.seatunnel.api.source.SourceReader;
 import org.apache.seatunnel.api.source.SourceSplit;
@@ -61,6 +64,7 @@ import java.io.IOException;
 import java.io.Serializable;
 import java.net.URL;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
@@ -526,6 +530,66 @@ public class MultipleTableJobConfigParserTest {
         Assertions.assertTrue(failedTable.getMessageSummary().contains("metadata read failed"));
     }
 
+    @Test
+    void readerUsesTheConfigurationOfItsOwnSubmissionAcrossRetries() throws Exception {
+        Common.setDeployMode(DeployMode.CLIENT);
+        Config config =
+                ConfigBuilder.of(
+                        Paths.get(
+                                ContentFormatUtilTest.getResource(
+                                        "/batch_fake_to_console_multi_table.conf")));
+        TestSeaTunnelSource first = parseTestSource(config, "east");
+        TestSeaTunnelSource resubmitted = parseTestSource(config, "west");
+        List<Object> output = new ArrayList<>();
+        Collector<Object> collector =
+                new Collector<Object>() {
+                    @Override
+                    public void collect(Object record) {
+                        output.add(record);
+                    }
+
+                    @Override
+                    public Object getCheckpointLock() {
+                        return this;
+                    }
+                };
+        for (TestSeaTunnelSource source : Arrays.asList(first, resubmitted, resubmitted)) {
+            // Deploy the same submitted source again without creating any new checkpoint.
+            try (SourceReader<Object, SourceSplit> reader =
+                    SerializationUtils.clone(source).createReader(null)) {
+                reader.pollNext(collector);
+            }
+        }
+        Assertions.assertEquals(Arrays.asList("east", "west", "west"), output);
+    }
+
+    private TestSeaTunnelSource parseTestSource(Config base, String route) {
+        Config config =
+                ConfigFactory.parseString("env.custom_parameters.route = " + route)
+                        .withFallback(base);
+        JobConfig job = new JobConfig();
+        job.setJobContext(new JobContext(42L));
+        TestSeaTunnelSource source = new TestSeaTunnelSource();
+        MultipleTableJobConfigParser parser =
+                new MultipleTableJobConfigParser(config, new IdGenerator(), job) {
+                    @Override
+                    protected Tuple2<
+                                    SeaTunnelSource<Object, SourceSplit, Serializable>,
+                                    List<CatalogTable>>
+                            createAndPrepareSource(
+                                    int index,
+                                    ReadonlyConfig options,
+                                    ClassLoader loader,
+                                    String factory,
+                                    Function<PluginIdentifier, SeaTunnelSource> fallback) {
+                        return new Tuple2<>(
+                                source, Collections.singletonList(mockCatalogTable("table1")));
+                    }
+                };
+        parser.parse(null);
+        return source;
+    }
+
     private CatalogTable mockCatalogTable(String tableName) {
         return CatalogTable.of(
                 TableIdentifier.of(
@@ -548,9 +612,42 @@ public class MultipleTableJobConfigParserTest {
             return Boundedness.BOUNDED;
         }
 
+        private RuntimeJobConfig config;
+
+        @Override
+        public void setRuntimeJobConfig(RuntimeJobConfig config) {
+            this.config = config;
+        }
+
         @Override
         public SourceReader<Object, SourceSplit> createReader(SourceReader.Context readerContext) {
-            return null;
+            return new SourceReader<Object, SourceSplit>() {
+                @Override
+                public void pollNext(Collector<Object> output) {
+                    output.collect(
+                            config.get("env").get("custom_parameters").get("route").scalar());
+                }
+
+                @Override
+                public void open() {}
+
+                @Override
+                public void close() {}
+
+                @Override
+                public List<SourceSplit> snapshotState(long checkpointId) {
+                    return Collections.emptyList();
+                }
+
+                @Override
+                public void addSplits(List<SourceSplit> splits) {}
+
+                @Override
+                public void handleNoMoreSplits() {}
+
+                @Override
+                public void notifyCheckpointComplete(long checkpointId) {}
+            };
         }
 
         @Override

@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.e2e.siblingrestore;
 
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -39,9 +41,44 @@ public final class RetryableFailureGate {
 
     private static volatile CountDownLatch failurePermit = new CountDownLatch(1);
 
+    // Separate channel for the single-writer savepoint test. Record once per deployment.
+    private static final BlockingQueue<String> ROUTES = new ArrayBlockingQueue<>(3);
+
+    private static final AtomicBoolean FIRST_RESTORED_WRITER = new AtomicBoolean(true);
+
+    static boolean claimRestoredWriter() {
+        return FIRST_RESTORED_WRITER.compareAndSet(true, false);
+    }
+
+    public static void resetRoutes() {
+        FIRST_RESTORED_WRITER.set(true);
+        ROUTES.clear();
+    }
+
+    static void recordRoute(String route) {
+        ROUTES.add(route);
+    }
+
+    public static String awaitRoute() throws InterruptedException {
+        return ROUTES.poll(90, TimeUnit.SECONDS);
+    }
+
+    static volatile String initialOutput;
+    static volatile String restoredOutput;
+
+    public static String initialOutput() {
+        return initialOutput;
+    }
+
+    public static String restoredOutput() {
+        return restoredOutput;
+    }
+
     private RetryableFailureGate() {}
 
     public static void reset() {
+        initialOutput = null;
+        restoredOutput = null;
         FIRST_WRITER.set(true);
         FAILURE_THROWN.set(false);
         failurePermit = new CountDownLatch(1);

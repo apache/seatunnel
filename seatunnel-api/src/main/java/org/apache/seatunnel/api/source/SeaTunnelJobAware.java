@@ -18,11 +18,21 @@
 package org.apache.seatunnel.api.source;
 
 import org.apache.seatunnel.api.common.JobContext;
+import org.apache.seatunnel.api.configuration.RuntimeJobConfig;
 
 /** This interface defines the runtime environment of the SeaTunnel job. */
 public interface SeaTunnelJobAware {
 
     default void setJobContext(JobContext jobContext) {
         // nothing
+    }
+
+    /**
+     * Called during graph construction with the complete submitted configuration. Plugins needing
+     * runtime access should retain the view in a non-transient field and pass it to their readers
+     * or writers. The view can contain credentials. Never log it or put it in records or state.
+     */
+    default void setRuntimeJobConfig(RuntimeJobConfig config) {
+        // Legacy plugins need no configuration payload.
     }
 }

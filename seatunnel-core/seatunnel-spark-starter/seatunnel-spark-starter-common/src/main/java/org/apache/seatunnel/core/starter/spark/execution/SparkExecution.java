@@ -59,10 +59,13 @@ public class SparkExecution implements TaskExecution {
             sinkPluginExecuteProcessor;
 
     public SparkExecution(Config config) {
+        this(config, config);
+    }
+
+    /** Keep metadata provider substitutions local to the effective plugin options. */
+    public SparkExecution(Config config, Config submittedConfig) {
         this.sparkRuntimeEnvironment = SparkRuntimeEnvironment.getInstance(config);
-        JobContext jobContext = new JobContext();
-        jobContext.setJobMode(RuntimeEnvironment.getJobMode(config));
-        jobContext.setEnableCheckpoint(RuntimeEnvironment.getEnableCheckpoint(config));
+        JobContext jobContext = RuntimeEnvironment.createJobContext(config, submittedConfig);
 
         this.sourcePluginExecuteProcessor =
                 new SourceExecuteProcessor(
