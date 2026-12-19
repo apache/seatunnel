@@ -107,7 +107,12 @@ public class CheckpointMonitorService {
                                 .findFirst()
                                 .ifPresent(
                                         cp -> {
-                                            cp.setAcknowledgedSubtasks(acknowledged);
+                                            // The count is sampled before the monitor update, so
+                                            // an earlier acknowledgement can arrive last.
+                                            cp.setAcknowledgedSubtasks(
+                                                    Math.max(
+                                                            cp.getAcknowledgedSubtasks(),
+                                                            acknowledged));
                                             cp.setTotalSubtasks(total);
                                         }));
     }
