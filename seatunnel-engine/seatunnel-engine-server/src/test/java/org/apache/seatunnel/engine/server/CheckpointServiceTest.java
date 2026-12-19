@@ -21,6 +21,7 @@ import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
 import org.apache.seatunnel.engine.checkpoint.storage.exception.CheckpointStorageException;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
+import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
 import org.apache.seatunnel.engine.core.job.JobPipelineCheckpointData;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
@@ -81,6 +82,48 @@ class CheckpointServiceTest {
         Assertions.assertTrue(pipelineCheckpoints.isEmpty());
     }
 
+    @Test
+    void checkpointRestoreShouldFallBackToOlderHealthyCandidate() throws Exception {
+        CheckpointService checkpointService = new CheckpointService(new CheckpointConfig());
+        CheckpointStorage checkpointStorage =
+                stubCheckpointStorage(
+                        Arrays.asList(
+                                toPipelineState(
+                                        completedCheckpoint(
+                                                "job-3", 1, 5L, CheckpointType.CHECKPOINT_TYPE)),
+                                corruptedPipelineState("job-3", 1, 6L)));
+        setField(checkpointService, "checkpointStorage", checkpointStorage);
+
+        List<JobPipelineCheckpointData> pipelineCheckpoints =
+                checkpointService.getLatestCheckpointData("job-3", RestoreMode.CHECKPOINT);
+
+        Assertions.assertEquals(1, pipelineCheckpoints.size());
+        Assertions.assertEquals(5L, pipelineCheckpoints.get(0).getCheckpointId());
+        Assertions.assertEquals(
+                CheckpointType.CHECKPOINT_TYPE, pipelineCheckpoints.get(0).getCheckpointType());
+    }
+
+    @Test
+    void checkpointRestoreShouldFailWhenEveryCandidateIsCorrupted() throws Exception {
+        CheckpointService checkpointService = new CheckpointService(new CheckpointConfig());
+        CheckpointStorage checkpointStorage =
+                stubCheckpointStorage(
+                        Arrays.asList(
+                                corruptedPipelineState("job-4", 1, 7L),
+                                corruptedPipelineState("job-4", 1, 8L)));
+        setField(checkpointService, "checkpointStorage", checkpointStorage);
+
+        SeaTunnelEngineException exception =
+                Assertions.assertThrows(
+                        SeaTunnelEngineException.class,
+                        () ->
+                                checkpointService.getLatestCheckpointData(
+                                        "job-4", RestoreMode.CHECKPOINT));
+        Assertions.assertTrue(
+                exception.getMessage().contains("no healthy checkpoint is available"),
+                exception.getMessage());
+    }
+
     private static CompletedCheckpoint completedCheckpoint(
             String jobId, int pipelineId, long checkpointId, CheckpointType checkpointType) {
         long now = System.currentTimeMillis();
@@ -101,6 +144,16 @@ class CheckpointServiceTest {
                 .pipelineId(checkpoint.getPipelineId())
                 .checkpointId(checkpoint.getCheckpointId())
                 .states(new ProtoStuffSerializer().serialize(checkpoint))
+                .build();
+    }
+
+    private static PipelineState corruptedPipelineState(
+            String jobId, int pipelineId, long checkpointId) {
+        return PipelineState.builder()
+                .jobId(jobId.substring(jobId.indexOf('-') + 1))
+                .pipelineId(pipelineId)
+                .checkpointId(checkpointId)
+                .states(new byte[] {0x0A, (byte) 0xFF})
                 .build();
     }
 
