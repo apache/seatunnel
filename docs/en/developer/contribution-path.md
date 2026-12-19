@@ -157,6 +157,8 @@ The workflow selects jobs as follows:
 
 Check the jobs listed under the Backend `Build` before assuming that a green result includes every connector integration-test shard.
 
+The `Build` status on your PR links to the matching GitHub Actions run in your fork. SeaTunnel checks for updates every 15 minutes. A rerun on the same commit can put `Build` back into `Pending` until the new attempt finishes.
+
 ### If the Build check reports "Workflow run detection failed"
 
 This means no `Build` workflow run was found in your fork for the PR head commit — it is not a test failure. Recover as follows:
