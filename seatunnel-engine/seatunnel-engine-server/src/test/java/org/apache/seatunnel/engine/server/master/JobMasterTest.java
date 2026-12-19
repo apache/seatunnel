@@ -31,6 +31,7 @@ import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.TestUtils;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCloseReason;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinator;
@@ -352,6 +353,48 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
         Assertions.assertTrue(
                 jobCheckpointConfig.isRetainAfterJobCancelled(),
                 "job-level env option should override retain-after-job-cancelled");
+    }
+
+    /**
+     * A checkpoint-disabled batch job uses the unsupported checkpoint storage placeholder when
+     * checkpoint storage is unavailable. Its terminal completion must still publish the job history
+     * and complete the job result instead of aborting on the cleanup deletion.
+     */
+    @Test
+    void testTerminalCompletionPublishesHistoryWhenCheckpointStorageIsUnavailable()
+            throws Exception {
+        long jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
+        Object checkpointService =
+                ReflectionUtils.getField(server, "checkpointService").orElse(null);
+        try {
+            ReflectionUtils.setField(server, SeaTunnelServer.class, "checkpointService", null);
+            JobMaster jobMaster =
+                    newJobMaster(
+                            jobId,
+                            "batch_fake_to_console_without_checkpoint_interval.conf",
+                            "test_terminal_completion_without_checkpoint_storage",
+                            false);
+            jobMaster.init(System.currentTimeMillis(), false);
+
+            runningJobStateIMap.put(jobId, JobStatus.FINISHED);
+            jobMaster.getPhysicalPlan().completeJobEndFuture(new JobResult(JobStatus.FINISHED));
+
+            PassiveCompletableFuture<JobResult> resultFuture =
+                    jobMaster.getJobMasterCompleteFuture();
+            await().atMost(30, TimeUnit.SECONDS).until(resultFuture::isDone);
+            Assertions.assertEquals(JobStatus.FINISHED, resultFuture.get().getStatus());
+            Assertions.assertNotNull(
+                    server.getCoordinatorService().getJobHistoryService().getJobDAGInfo(jobId));
+            Assertions.assertEquals(
+                    JobStatus.FINISHED,
+                    server.getCoordinatorService()
+                            .getJobHistoryService()
+                            .getJobDetailState(jobId)
+                            .getJobStatus());
+        } finally {
+            ReflectionUtils.setField(
+                    server, SeaTunnelServer.class, "checkpointService", checkpointService);
+        }
     }
 
     @Test

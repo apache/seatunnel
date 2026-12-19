@@ -22,6 +22,7 @@ import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorageFactory;
 import org.apache.seatunnel.engine.checkpoint.storage.exception.CheckpointStorageException;
+import org.apache.seatunnel.engine.checkpoint.storage.localfile.LocalFileStorage;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.config.server.CheckpointStorageConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
@@ -56,6 +57,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.apache.seatunnel.engine.common.Constant.IMAP_RUNNING_JOB_STATE;
 
@@ -1008,17 +1010,28 @@ public class CheckpointManagerTest extends AbstractSeaTunnelServerTest {
     @Test
     public void testRejectedAllCompletedSavepointDoesNotSuppressTerminalCleanup() throws Exception {
         long jobId = (long) (Math.random() * 1000000L);
-        CheckpointStorage checkpointStorage = createCheckpointStorage();
+        // The storage resolves "latest" by the timestamp in the file name. Use a deterministic
+        // increasing clock so the regular checkpoint below is strictly newer than the completion
+        // marker without depending on wall-clock resolution.
+        AtomicLong fileTimestamp = new AtomicLong(System.currentTimeMillis());
+        CheckpointStorage checkpointStorage =
+                new LocalFileStorage(new HashMap<>()) {
+                    @Override
+                    public String getCheckPointName(PipelineState state) {
+                        return fileTimestamp.getAndIncrement()
+                                + "-0-"
+                                + state.getPipelineId()
+                                + "-"
+                                + state.getCheckpointId()
+                                + ".ser";
+                    }
+                };
         CheckpointManager checkpointManager =
                 createCheckpointManager(jobId, false, checkpointStorage, new CheckpointConfig(), 1);
         checkpointManager
                 .getCheckpointCoordinator(1)
                 .completePendingCheckpoint(
                         completedCheckpoint(jobId, 1, 3L, CheckpointType.COMPLETED_POINT_TYPE));
-        // The storage resolves "latest" by the millisecond timestamp in the file name. Ensure the
-        // regular checkpoint below is written in a strictly later millisecond so the assertion
-        // does not depend on a same-millisecond tie-break.
-        Thread.sleep(2L);
         // A regular checkpoint the job owns; terminal cleanup has to remove it.
         storeCompletedCheckpoint(checkpointStorage, jobId, 1, 2L, CheckpointType.CHECKPOINT_TYPE);
 

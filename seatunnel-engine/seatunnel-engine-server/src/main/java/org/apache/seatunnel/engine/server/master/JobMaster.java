@@ -427,7 +427,13 @@ public class JobMaster {
 
         @Override
         public void deleteCheckpoint(String jobId) {
-            throw unavailable();
+            // The placeholder is used for jobs whose checkpoint storage is unavailable, so
+            // there is no checkpoint data to remove. Terminal cleanup still calls this method
+            // for jobs without periodic checkpoints; throwing here would abort job completion.
+            LOGGER.fine(
+                    String.format(
+                            "Skip deleting checkpoints for job %s because checkpoint storage is unavailable",
+                            jobId));
         }
 
         @Override
@@ -437,13 +443,13 @@ public class JobMaster {
 
         @Override
         public void deleteCheckpoint(String jobId, String pipelineId, String checkpointId) {
-            throw unavailable();
+            // Nothing was persisted by this placeholder, so deleting is a no-op.
         }
 
         @Override
         public void deleteCheckpoint(
                 String jobId, String pipelineId, List<String> checkpointIdList) {
-            throw unavailable();
+            // Nothing was persisted by this placeholder, so deleting is a no-op.
         }
     }
 
