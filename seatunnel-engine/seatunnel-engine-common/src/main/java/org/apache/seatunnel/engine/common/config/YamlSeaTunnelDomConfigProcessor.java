@@ -188,12 +188,29 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
             } else if (ServerConfigOptions.MasterServerConfigOptions.JOB_METRICS_PARTITION_COUNT
                     .key()
                     .equals(name)) {
-                engineConfig.setJobMetricsPartitionCount(
-                        getIntegerValue(
-                                ServerConfigOptions.MasterServerConfigOptions
-                                        .JOB_METRICS_PARTITION_COUNT
-                                        .key(),
-                                getTextContent(node)));
+                // The option no longer affects anything, so the deprecation is reported first and
+                // an invalid value must not fail the configuration load: previously the parse and
+                // its positivity check ran before this warning, so an option that nothing reads
+                // could still abort startup and hide the hint.
+                LOGGER.warning(
+                        "job-metrics-partition-count is deprecated and ignored because running "
+                                + "job metrics are now partitioned by PipelineLocation.");
+                try {
+                    // Parsed directly instead of through Hazelcast's getIntegerValue(): that helper
+                    // reports a non-numeric value with InvalidConfigurationException, which is not
+                    // an
+                    // IllegalArgumentException, so a value such as "abc" would still abort the
+                    // configuration load for an option that nothing reads. Integer.parseInt throws
+                    // NumberFormatException, an IllegalArgumentException, so this single catch also
+                    // covers the positivity check of the deprecated setter.
+                    engineConfig.setJobMetricsPartitionCount(
+                            Integer.parseInt(getTextContent(node)));
+                } catch (IllegalArgumentException e) {
+                    LOGGER.warning(
+                            "Ignoring the invalid job-metrics-partition-count value and keeping the"
+                                    + " default: "
+                                    + e.getMessage());
+                }
             } else if (ServerConfigOptions.WorkerServerConfigOptions
                     .TASK_EXECUTION_THREAD_SHARE_MODE
                     .key()
