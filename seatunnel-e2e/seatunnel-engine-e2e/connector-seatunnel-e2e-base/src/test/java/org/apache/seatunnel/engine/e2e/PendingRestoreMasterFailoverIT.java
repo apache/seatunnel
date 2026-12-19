@@ -94,14 +94,10 @@ import java.util.function.Consumer;
  *   <li>the pending restore holds slices while it waits, starving the very capacity it needs.
  * </ul>
  *
- * <p><b>Why existing coverage does not reach it.</b> {@code SavepointRestoreCapacityAdmissionIT}
- * covers restore admission under slot starvation without a master switch. {@code
- * SavepointRestoreMasterFailoverIT} covers a restore that is already {@code RUNNING} before the
- * failover. {@code SavepointInFlightMasterFailoverIT} covers a savepoint request in flight during
- * the switch. {@code SplitClusterPendingJobLifecycleFailoverIT} covers pending <em>fresh</em> jobs.
- * No existing E2E fails over the active master while a restore is still queued behind occupied
- * slots, which is exactly where the rebuilt-from-distributed-state path and the savepoint
- * rehydration path meet.
+ * <p>{@code SavepointRestorePendingFailoverIT} also fails over a queued savepoint restore. It
+ * checks the restored writer state and adds a worker to provide capacity. Here the same worker must
+ * keep the occupying job's slices throughout the wait and hand them off on cancellation. We also
+ * check that the original savepoint remains selectable after the restore.
  *
  * <p><b>Contract asserted here.</b>
  *
@@ -131,9 +127,9 @@ import java.util.function.Consumer;
  * {@link #testPendingCancelAndStopOfRecoveredJobReleaseRetainedWorkerTasks()} pins that boundary
  * deterministically with a recovery gate the test owns.
  *
- * <p>Kept as its own class rather than added to an existing IT: the scenario needs a split cluster
- * (two master candidates plus one worker) whose active master is replaced mid-test, while the other
- * relevant classes either run a single hybrid node or never fail over at all.
+ * <p>Both cases use the same fixed pool and inspect live task groups and slice ownership. The
+ * second case controls admission directly so it can exercise both cancel and stop while the
+ * previous execution still owns the slices.
  */
 @Slf4j
 public class PendingRestoreMasterFailoverIT {

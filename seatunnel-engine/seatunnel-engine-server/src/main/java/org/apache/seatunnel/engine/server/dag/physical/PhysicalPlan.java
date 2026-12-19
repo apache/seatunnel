@@ -408,7 +408,9 @@ public class PhysicalPlan {
 
     /**
      * Revalidate a retry before resetting its terminal state. Pipelines can restore concurrently. A
-     * subplan already holds its own monitor, so it must never wait for the savepoint writer.
+     * subplan already holds its own monitor, so it must never wait for the savepoint writer. If the
+     * writer holds the gate, the caller completes this subplan in its terminal state. This retry is
+     * not replayed even if savepoint initiation fails and the job returns to RUNNING.
      */
     boolean tryRestorePipeline(BooleanSupplier restore) {
         if (!restoreGate.readLock().tryLock()) {
