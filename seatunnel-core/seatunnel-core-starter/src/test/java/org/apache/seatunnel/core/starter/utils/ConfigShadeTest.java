@@ -99,6 +99,22 @@ public class ConfigShadeTest {
     }
 
     @Test
+    public void testApiKeyIsMaskedOnlyInLogs() {
+        Config config =
+                ConfigFactory.parseMap(
+                        Map.of("sink", Arrays.asList(Map.of("api_key", "test-only-key"))));
+        Assertions.assertEquals(
+                "test-only-key", config.getConfigList("sink").get(0).getString("api_key"));
+        String rendered =
+                ConfigBuilder.mapToString(
+                        ConfigBuilder.configDesensitization(
+                                config.root().unwrapped(),
+                                ConfigShadeUtils.getLogDesensitizationOptions(config)));
+        Assertions.assertFalse(rendered.contains("test-only-key"));
+        Assertions.assertFalse(ConfigShadeUtils.getSensitiveOptions(config).contains("api_key"));
+    }
+
+    @Test
     public void testLogOnlySensitiveOptionsDoNotChangeDefaultDecryptOptions() {
         String jaasConfig =
                 "org.apache.kafka.common.security.scram.ScramLoginModule required "

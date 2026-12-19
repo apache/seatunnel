@@ -1042,3 +1042,25 @@ https://publicsuffix.org/list/public_suffix_list.dat
 
 It is subject to the terms of the Mozilla Public License, v. 2.0:
 https://mozilla.org/MPL/2.0/
+
+========================================================================
+Meilisearch sink HTTP transport notices
+========================================================================
+
+Apache HttpAsyncClient
+Copyright 2010-2021 The Apache Software Foundation
+
+This product includes software developed at
+The Apache Software Foundation (http://www.apache.org/).
+
+Apache HttpCore
+Copyright 2005-2021 The Apache Software Foundation
+
+This product includes software developed at
+The Apache Software Foundation (http://www.apache.org/).
+
+Apache HttpCore NIO
+Copyright 2005-2021 The Apache Software Foundation
+
+This product includes software developed at
+The Apache Software Foundation (http://www.apache.org/).

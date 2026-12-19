@@ -60,24 +60,18 @@ public class ConfigBuilder {
     public static Config of(@NonNull Path filePath) {
         log.info("Loading config file from path: {}", filePath);
         Optional<ConfigAdapter> adapterSupplier = ConfigAdapterUtils.selectAdapter(filePath);
-        Config config =
-                adapterSupplier
-                        .map(adapter -> of(adapter, filePath))
-                        .orElseGet(() -> ofInner(filePath));
-        log.info("Parsed config file: \n{}", config.root().render(CONFIG_RENDER_OPTIONS));
-        return config;
+        return adapterSupplier
+                .map(adapter -> of(adapter, filePath))
+                .orElseGet(() -> ofInner(filePath));
     }
 
     public static Config of(@NonNull Map<String, Object> objectMap) {
         log.info("Loading config file from objectMap");
-        Config config =
-                ConfigFactory.parseMap(objectMap)
-                        .resolve(ConfigResolveOptions.defaults().setAllowUnresolved(true))
-                        .resolveWith(
-                                ConfigFactory.systemProperties(),
-                                ConfigResolveOptions.defaults().setAllowUnresolved(true));
-        log.info("Parsed config file: \n{}", config.root().render(CONFIG_RENDER_OPTIONS));
-        return config;
+        return ConfigFactory.parseMap(objectMap)
+                .resolve(ConfigResolveOptions.defaults().setAllowUnresolved(true))
+                .resolveWith(
+                        ConfigFactory.systemProperties(),
+                        ConfigResolveOptions.defaults().setAllowUnresolved(true));
     }
 
     public static Config of(@NonNull ConfigAdapter configAdapter, @NonNull Path filePath) {
