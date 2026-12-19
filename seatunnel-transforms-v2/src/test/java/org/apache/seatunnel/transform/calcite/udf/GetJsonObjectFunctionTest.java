@@ -45,6 +45,16 @@ class GetJsonObjectFunctionTest {
     }
 
     @Test
+    void testExtractsDecimalBeyondDoublePrecision() {
+        Assertions.assertEquals(
+                "12345678901234567.89",
+                GetJsonObjectFunction.eval("{\"a\":12345678901234567.89}", "$.a"));
+        Assertions.assertEquals(
+                "[0.1234567890123456789]",
+                GetJsonObjectFunction.eval("{\"a\":[0.1234567890123456789]}", "$.a"));
+    }
+
+    @Test
     void testExtractsBooleanValue() {
         Assertions.assertEquals("true", GetJsonObjectFunction.eval("{\"a\":true}", "$.a"));
         Assertions.assertEquals("false", GetJsonObjectFunction.eval("{\"a\":false}", "$.a"));

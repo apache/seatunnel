@@ -81,6 +81,60 @@ public class SQLJsonFunctionsTest {
     }
 
     @Test
+    public void testExtractsDecimalBeyondDoublePrecision() {
+        // A double keeps about 17 significant digits; the extracted text must keep them all.
+        SeaTunnelRowType rowType = stringRowType("name");
+        Assertions.assertEquals(
+                "12345678901234567.89",
+                runSql(
+                                "select GET_JSON_OBJECT(name, '$.amount') as r from dual",
+                                rowType,
+                                "{\"amount\":12345678901234567.89}")
+                        .getField(0));
+        Assertions.assertEquals(
+                "0.1234567890123456789",
+                runSql(
+                                "select GET_JSON_OBJECT(name, '$.rate') as r from dual",
+                                rowType,
+                                "{\"rate\":0.1234567890123456789}")
+                        .getField(0));
+        Assertions.assertEquals(
+                "{\"amount\":12345678901234567.89}",
+                runSql(
+                                "select GET_JSON_OBJECT(name, '$.order') as r from dual",
+                                rowType,
+                                "{\"order\":{\"amount\":12345678901234567.89}}")
+                        .getField(0));
+    }
+
+    @Test
+    public void testExtractsDecimalAsWritten() {
+        // No rounding to a double and no switch to scientific notation.
+        SeaTunnelRowType rowType = stringRowType("name");
+        Assertions.assertEquals(
+                "0.00000015",
+                runSql(
+                                "select GET_JSON_OBJECT(name, '$.a') as r from dual",
+                                rowType,
+                                "{\"a\":0.00000015}")
+                        .getField(0));
+        Assertions.assertEquals(
+                "19.90",
+                runSql(
+                                "select GET_JSON_OBJECT(name, '$.a') as r from dual",
+                                rowType,
+                                "{\"a\":19.90}")
+                        .getField(0));
+        Assertions.assertEquals(
+                "100.0",
+                runSql(
+                                "select GET_JSON_OBJECT(name, '$.a') as r from dual",
+                                rowType,
+                                "{\"a\":100.0}")
+                        .getField(0));
+    }
+
+    @Test
     public void testExtractsBooleanValue() {
         SeaTunnelRow out =
                 runSql(
