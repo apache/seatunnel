@@ -162,4 +162,5 @@ Web UI 提供浅色和深色两种模式,页头语言选择器旁边的太阳/�
 - [运行时执行图](./runtime-execution-graph.md)
 - [实时指标图](./live-metrics-chart.md)
 - [作业生命周期 API](./rest-api-job-lifecycle.md)
+- [任务失败历史设计](./task-failure-history.md)
 - [安全](./security.md)
