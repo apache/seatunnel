@@ -82,7 +82,7 @@ public class AesGcmEncryptor extends AbstractAesEncryptor {
             decoded = Base64.getDecoder().decode(cipherText);
         } catch (IllegalArgumentException e) {
             throw CommonError.illegalArgument(
-                    cipherText, "Invalid Base64 encoding in encrypted value");
+                    "encrypted value", "Invalid Base64 encoding in encrypted value");
         }
 
         if (decoded.length < IV_SIZE + (TAG_BIT_LENGTH / 8)) {

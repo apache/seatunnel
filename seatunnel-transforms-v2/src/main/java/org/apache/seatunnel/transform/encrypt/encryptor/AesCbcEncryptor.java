@@ -80,7 +80,7 @@ public class AesCbcEncryptor extends AbstractAesEncryptor {
             decoded = Base64.getDecoder().decode(cipherText);
         } catch (IllegalArgumentException e) {
             throw CommonError.illegalArgument(
-                    cipherText, "Invalid Base64 encoding in encrypted value");
+                    "encrypted value", "Invalid Base64 encoding in encrypted value");
         }
         byte[] iv = new byte[IV_SIZE];
         if (decoded.length < IV_SIZE) {
