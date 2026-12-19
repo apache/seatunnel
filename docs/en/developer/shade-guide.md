@@ -21,7 +21,7 @@ For example, `seatunnel-shade-guava` shades Guava `27.0-jre` into `org.apache.se
 | `seatunnel-shade-commons-lang3` | Commons Lang3 | 3.18.0 |
 | `seatunnel-shade-arrow` | Apache Arrow | 15.0.1 |
 | `seatunnel-shade-hikari` | HikariCP | 4.0.3 |
-| `seatunnel-shade-hazelcast` | Hazelcast | 5.1.7 |
+| `seatunnel-shade-hazelcast` | Hazelcast | 5.3.5 |
 | `seatunnel-shade-hadoop3-uber` | Hadoop Client | 3.1.4 |
 | `seatunnel-shade-hadoop-aws` | Hadoop AWS | 3.1.4 |
 | `seatunnel-shade-scala-compiler` | Scala Compiler | 2.12.15 |

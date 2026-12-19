@@ -67,7 +67,7 @@
         <seatunnel.shade.guava.version>27.0-jre</seatunnel.shade.guava.version>
         <seatunnel.shade.hadoop.version>3.1.4</seatunnel.shade.hadoop.version>
         <seatunnel.shade.hadoop-aws.version>3.1.4</seatunnel.shade.hadoop-aws.version>
-        <seatunnel.shade.hazelcast.version>5.1.7</seatunnel.shade.hazelcast.version>
+        <seatunnel.shade.hazelcast.version>5.3.5</seatunnel.shade.hazelcast.version>
         <seatunnel.shade.hikari.version>4.0.3</seatunnel.shade.hikari.version>
         <seatunnel.shade.jackson.version>2.15.4</seatunnel.shade.jackson.version>
         <seatunnel.shade.janino.version>3.1.12</seatunnel.shade.janino.version>
