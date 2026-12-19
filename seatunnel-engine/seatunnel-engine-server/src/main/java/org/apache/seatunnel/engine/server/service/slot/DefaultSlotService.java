@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server.service.slot;
 import org.apache.seatunnel.engine.common.config.server.AllocateStrategy;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.common.utils.IdGenerator;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.WorkerHeartbeatOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
@@ -28,10 +29,13 @@ import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfi
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
+import org.apache.seatunnel.engine.server.serializable.ResourceDataSerializerHook;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.cluster.Member;
+import com.hazelcast.instance.EndpointQualifier;
+import com.hazelcast.internal.server.ServerConnectionManager;
 import com.hazelcast.logging.ILogger;
 import com.hazelcast.logging.Logger;
 import com.hazelcast.spi.impl.NodeEngineImpl;
@@ -360,15 +364,24 @@ public class DefaultSlotService implements SlotService {
      *
      * <p>{@link #sendToMaster} re-reads the active master address when it builds the invocation,
      * which can switch to an older member between the codec check and the send. Binding the
-     * invocation to the captured address keeps the compact payload on the member that advertised
-     * it, so a destination that never advertised the codec only ever receives the legacy payload.
-     * An unknown master still uses the master-node send so the first heartbeat is delivered once a
-     * master is elected.
+     * invocation to the captured address handles a master switch. For compact heartbeats the
+     * connection manager also checks the actual socket, since a replacement member can reuse that
+     * address between target initialization and serialization.
      */
     private InvocationFuture<Object> sendHeartbeatToMaster(
             WorkerHeartbeatOperation operation, Address master) {
         if (master == null) {
             return sendToMaster(operation);
+        }
+        if (operation.getClassId() == ResourceDataSerializerHook.FIXED_SLOT_HEARTBEAT_TYPE) {
+            ServerConnectionManager connections =
+                    nodeEngine.getNode().getServer().getConnectionManager(EndpointQualifier.MEMBER);
+            return nodeEngine
+                    .getOperationService()
+                    .createInvocationBuilder(SeaTunnelServer.SERVICE_NAME, operation, master)
+                    .setConnectionManager(operation.bindHeartbeatConnection(connections))
+                    .setAsync()
+                    .invoke();
         }
         return NodeEngineUtil.sendOperationToMemberNode(nodeEngine, operation, master);
     }

@@ -27,6 +27,12 @@ import org.apache.seatunnel.engine.server.serializable.ResourceDataSerializerHoo
 import com.hazelcast.cluster.Address;
 import com.hazelcast.cluster.Member;
 import com.hazelcast.internal.nio.BufferObjectDataInput;
+import com.hazelcast.internal.nio.ConnectionListener;
+import com.hazelcast.internal.nio.Packet;
+import com.hazelcast.internal.server.NetworkStats;
+import com.hazelcast.internal.server.Server;
+import com.hazelcast.internal.server.ServerConnection;
+import com.hazelcast.internal.server.ServerConnectionManager;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
@@ -35,6 +41,8 @@ import com.hazelcast.spi.impl.operationservice.TargetAware;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -114,6 +122,93 @@ public class WorkerHeartbeatOperation extends Operation
         if (compactFixedSlots && negotiatedMaster != null) {
             Member member = getNodeEngine().getClusterService().getMember(address);
             compactFixedSlots = member != null && negotiatedMaster.equals(member.getUuid());
+        }
+    }
+
+    /**
+     * Hazelcast 5.1 selects the socket after setTarget. Check that exact socket before
+     * OutboundOperationHandler serializes this attempt. A null connection means Hazelcast will
+     * transmit by address, so only the legacy type is safe on that path.
+     */
+    public ServerConnectionManager bindHeartbeatConnection(ServerConnectionManager delegate) {
+        return new HeartbeatConnections(delegate);
+    }
+
+    private final class HeartbeatConnections implements ServerConnectionManager {
+        private final ServerConnectionManager delegate;
+
+        private HeartbeatConnections(ServerConnectionManager delegate) {
+            this.delegate = delegate;
+        }
+
+        private ServerConnection checkRecipient(ServerConnection connection) {
+            if (connection == null
+                    || negotiatedMaster == null
+                    || !negotiatedMaster.equals(connection.getRemoteUuid())) {
+                compactFixedSlots = false;
+            }
+            return connection;
+        }
+
+        @Override
+        public ServerConnection getOrConnect(Address address, int streamId) {
+            return checkRecipient(delegate.getOrConnect(address, streamId));
+        }
+
+        @Override
+        public ServerConnection getOrConnect(Address address, boolean silent, int streamId) {
+            return checkRecipient(delegate.getOrConnect(address, silent, streamId));
+        }
+
+        @Override
+        public ServerConnection get(Address address, int streamId) {
+            return checkRecipient(delegate.get(address, streamId));
+        }
+
+        @Override
+        public Collection<ServerConnection> getConnections() {
+            return delegate.getConnections();
+        }
+
+        @Override
+        public List<ServerConnection> getAllConnections(Address address) {
+            return delegate.getAllConnections(address);
+        }
+
+        @Override
+        public boolean register(
+                Address primary,
+                Address target,
+                Collection<Address> aliases,
+                UUID uuid,
+                ServerConnection connection,
+                int plane) {
+            return delegate.register(primary, target, aliases, uuid, connection, plane);
+        }
+
+        @Override
+        public boolean transmit(Packet packet, Address target, int streamId) {
+            return delegate.transmit(packet, target, streamId);
+        }
+
+        @Override
+        public NetworkStats getNetworkStats() {
+            return delegate.getNetworkStats();
+        }
+
+        @Override
+        public Server getServer() {
+            return delegate.getServer();
+        }
+
+        @Override
+        public void addConnectionListener(ConnectionListener<ServerConnection> listener) {
+            delegate.addConnectionListener(listener);
+        }
+
+        @Override
+        public void accept(Packet packet) {
+            delegate.accept(packet);
         }
     }
 

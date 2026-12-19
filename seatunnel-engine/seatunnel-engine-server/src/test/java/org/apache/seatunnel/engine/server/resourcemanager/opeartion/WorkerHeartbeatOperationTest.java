@@ -34,6 +34,8 @@ import com.hazelcast.internal.nio.BufferObjectDataOutput;
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.internal.serialization.InternalSerializationService;
 import com.hazelcast.internal.serialization.impl.DefaultSerializationServiceBuilder;
+import com.hazelcast.internal.server.ServerConnection;
+import com.hazelcast.internal.server.ServerConnectionManager;
 import com.hazelcast.spi.impl.NodeEngine;
 
 import java.io.IOException;
@@ -42,6 +44,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -117,6 +120,51 @@ class WorkerHeartbeatOperationTest {
         assertEquals(ResourceDataSerializerHook.FIXED_SLOT_HEARTBEAT_TYPE, heartbeat.getClassId());
         heartbeat.setTarget(address);
         assertEquals(ResourceDataSerializerHook.WORKER_HEARTBEAT_TYPE, heartbeat.getClassId());
+    }
+
+    @Test
+    void serializesLegacyTypeWhenTheSelectedSocketChangesOrFallsBackToAddress() throws Exception {
+        Address master = new Address("127.0.0.1", 5801);
+        UUID advertised = UUID.randomUUID();
+        NodeEngine engine = Mockito.mock(NodeEngine.class, Mockito.RETURNS_DEEP_STUBS);
+        Mockito.when(engine.getClusterService().getMember(master).getUuid()).thenReturn(advertised);
+        ServerConnectionManager connections = Mockito.mock(ServerConnectionManager.class);
+        ServerConnection original = Mockito.mock(ServerConnection.class);
+        ServerConnection replacement = Mockito.mock(ServerConnection.class);
+        Mockito.when(original.getRemoteUuid()).thenReturn(advertised);
+        Mockito.when(replacement.getRemoteUuid()).thenReturn(UUID.randomUUID());
+        Mockito.when(connections.getOrConnect(master, 0))
+                .thenReturn(original)
+                .thenReturn(replacement)
+                .thenReturn(null);
+        ResourceProfile resource = new ResourceProfile();
+        WorkerProfile profile =
+                new WorkerProfile(
+                        new Address("127.0.0.1", 5802),
+                        resource,
+                        resource,
+                        false,
+                        new SlotProfile[0],
+                        new SlotProfile[0],
+                        Collections.emptyMap());
+
+        for (ServerConnection expected : new ServerConnection[] {original, replacement, null}) {
+            WorkerHeartbeatOperation heartbeat = new WorkerHeartbeatOperation(profile, advertised);
+            heartbeat.setNodeEngine(engine);
+            heartbeat.setTarget(master);
+            assertEquals(
+                    ResourceDataSerializerHook.FIXED_SLOT_HEARTBEAT_TYPE, heartbeat.getClassId());
+            assertSame(
+                    expected,
+                    heartbeat.bindHeartbeatConnection(connections).getOrConnect(master, 0));
+            WorkerHeartbeatOperation received =
+                    serialization.toObject(serialization.toData(heartbeat));
+            assertEquals(
+                    expected == original
+                            ? ResourceDataSerializerHook.FIXED_SLOT_HEARTBEAT_TYPE
+                            : ResourceDataSerializerHook.WORKER_HEARTBEAT_TYPE,
+                    received.getClassId());
+        }
     }
 
     @Test

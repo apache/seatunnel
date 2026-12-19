@@ -17,19 +17,26 @@
 
 package org.apache.seatunnel.engine.server.service.slot;
 
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.WorkerHeartbeatOperation;
+import org.apache.seatunnel.engine.server.serializable.ResourceDataSerializerHook;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
 import com.hazelcast.cluster.Address;
+import com.hazelcast.instance.EndpointQualifier;
+import com.hazelcast.internal.server.ServerConnectionManager;
 import com.hazelcast.spi.impl.NodeEngineImpl;
+import com.hazelcast.spi.impl.operationservice.InvocationBuilder;
 import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 
 import java.lang.reflect.Method;
+import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -82,6 +89,33 @@ class DefaultSlotServiceHeartbeatDestinationTest {
                                     nodeEngine, operation, captured));
             util.verify(() -> NodeEngineUtil.sendOperationToMasterNode(any(), any()), never());
         }
+    }
+
+    @Test
+    void bindsCompactHeartbeatToTheConnectionUsedByTheInvocation() throws Exception {
+        NodeEngineImpl engine = mock(NodeEngineImpl.class, Mockito.RETURNS_DEEP_STUBS);
+        Address master = address("127.0.0.1", 5801);
+        WorkerHeartbeatOperation heartbeat = new WorkerHeartbeatOperation(null, UUID.randomUUID());
+        ServerConnectionManager connections = mock(ServerConnectionManager.class);
+        when(engine.getNode().getServer().getConnectionManager(EndpointQualifier.MEMBER))
+                .thenReturn(connections);
+        InvocationBuilder builder = mock(InvocationBuilder.class, Mockito.RETURNS_SELF);
+        when(engine.getOperationService()
+                        .createInvocationBuilder(SeaTunnelServer.SERVICE_NAME, heartbeat, master))
+                .thenReturn(builder);
+
+        invokeSend(new DefaultSlotService(engine, null, null), heartbeat, master);
+
+        ArgumentCaptor<ServerConnectionManager> bound =
+                ArgumentCaptor.forClass(ServerConnectionManager.class);
+        Mockito.verify(builder).setConnectionManager(bound.capture());
+        Mockito.verify(builder).invoke();
+        Assertions.assertEquals(
+                ResourceDataSerializerHook.FIXED_SLOT_HEARTBEAT_TYPE, heartbeat.getClassId());
+        bound.getValue().getOrConnect(master, 0);
+        Mockito.verify(connections).getOrConnect(master, 0);
+        Assertions.assertEquals(
+                ResourceDataSerializerHook.WORKER_HEARTBEAT_TYPE, heartbeat.getClassId());
     }
 
     @Test

@@ -49,6 +49,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.TimeUnit;
 
 /** Verifies that a restored master keeps using active fixed slots owned by its job. */
 public class JobMasterMasterFailoverResourceTest
@@ -167,7 +168,15 @@ public class JobMasterMasterFailoverResourceTest
     @Test
     void testRestoreRejectsSlotReassignedWithinSameJob() throws Exception {
         long jobId = instance.getFlakeIdGenerator("master-failover-same-job-reassignment").newId();
-        ResourceManager resourceManager = server.getCoordinatorService().getResourceManager();
+        // The single node in this class's @BeforeAll becomes the master, but
+        // CoordinatorService finishes its own init asynchronously afterwards.
+        // getCoordinatorService() only retries for ~1.5s (SeaTunnelServer's own
+        // 3 x 500ms budget) before giving up with a retryable exception; on a
+        // loaded machine that window is not always enough. This test runs
+        // first often enough to have hit that race locally, so it waits out
+        // the same activation awaitCoordinatorService() already exists for.
+        ResourceManager resourceManager =
+                server.awaitCoordinatorService(TimeUnit.SECONDS.toMillis(30)).getResourceManager();
         Data jobImmutableInformationData = createJobImmutableInformationData(jobId);
         JobMaster original = newJobMaster(jobId, jobImmutableInformationData);
         original.init(System.currentTimeMillis(), false);
