@@ -58,6 +58,7 @@
         <module>connector-mailchimp-e2e</module>
         <module>connector-freshdesk-e2e</module>
         <module>connector-amplitude-e2e</module>
+        <module>connector-mixpanel-e2e</module>
         <module>connector-aha-e2e</module>
         <module>connector-http-e2e</module>
         <module>connector-http-solr-e2e</module>
