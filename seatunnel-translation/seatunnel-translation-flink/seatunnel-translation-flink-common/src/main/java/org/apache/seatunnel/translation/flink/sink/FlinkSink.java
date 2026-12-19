@@ -22,6 +22,7 @@ import org.apache.seatunnel.api.sink.DirtyRecordCollector;
 import org.apache.seatunnel.api.sink.NoOpDirtyRecordCollector;
 import org.apache.seatunnel.api.sink.SeaTunnelSink;
 import org.apache.seatunnel.api.sink.SupportSchemaEvolutionSink;
+import org.apache.seatunnel.api.sink.multitablesink.MultiTableSink;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.schema.SchemaChangeType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
@@ -142,17 +143,44 @@ public class FlinkSink<InputT, CommT, WriterStateT, GlobalCommT>
 
     @Override
     public Optional<Committer<CommitWrapper<CommT>>> createCommitter() throws IOException {
+        if (commitsInSinkSubtasks(sink)) {
+            return sink.createAggregatedCommitter().map(FlinkAggregatedCommitter::new);
+        }
         return sink.createCommitter().map(FlinkCommitter::new);
+    }
+
+    /** Whether the aggregated committer runs as the local committer, in every sink subtask. */
+    boolean commitsInSinkSubtasks() {
+        return commitsInSinkSubtasks(sink);
+    }
+
+    /**
+     * Kafka and Doris had a local committer up to 3.1.0, so they keep one. With a global committer
+     * their savepoints would not match on Flink 1.13 when the sink parallelism is above 1, because
+     * the operator ids change, and Flink 1.15 to 1.18 would drop the writer state.
+     */
+    private static boolean commitsInSinkSubtasks(SeaTunnelSink<?, ?, ?, ?> sink) {
+        if (sink instanceof MultiTableSink) {
+            return ((MultiTableSink) sink)
+                    .getSinks().values().stream().allMatch(FlinkSink::commitsInSinkSubtasks);
+        }
+        return "Kafka".equals(sink.getPluginName()) || "Doris".equals(sink.getPluginName());
     }
 
     @Override
     public Optional<GlobalCommitter<CommitWrapper<CommT>, GlobalCommT>> createGlobalCommitter()
             throws IOException {
+        if (commitsInSinkSubtasks(sink)) {
+            return Optional.empty();
+        }
         return sink.createAggregatedCommitter().map(FlinkGlobalCommitter::new);
     }
 
     Optional<GlobalCommitter<CommitWrapper<CommT>, GlobalCommT>> createRecoverableGlobalCommitter(
             RecoveredCommitTracker tracker) throws IOException {
+        if (commitsInSinkSubtasks(sink)) {
+            return Optional.empty();
+        }
         return sink.createAggregatedCommitter()
                 .map(committer -> new FlinkGlobalCommitter<>(committer, tracker));
     }
@@ -174,7 +202,7 @@ public class FlinkSink<InputT, CommT, WriterStateT, GlobalCommT>
     @Override
     public Optional<SimpleVersionedSerializer<GlobalCommT>> getGlobalCommittableSerializer() {
         try {
-            if (sink.createAggregatedCommitter().isPresent()) {
+            if (!commitsInSinkSubtasks(sink) && sink.createAggregatedCommitter().isPresent()) {
                 return sink.getAggregatedCommitInfoSerializer()
                         .map(FlinkSimpleVersionedSerializer::new);
             } else {
