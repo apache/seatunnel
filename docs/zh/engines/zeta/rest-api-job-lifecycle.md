@@ -150,9 +150,13 @@ curl http://<master>:8080/job-info/<jobId>
 | `jobName` | 作业名称 |
 | `jobStatus` | `RUNNING`、`FINISHED`、`FAILED`、`CANCELED` |
 | `envOptions` | 生效的 env 配置 |
-| `createTime` | 作业创建时间戳 |
+| `createTime` | 作业创建时间戳（服务端本地时间，不带时区偏移） |
+| `createTimeMillis` | 与 `createTime` 表示同一时刻，单位 epoch 毫秒，计算耗时请使用该字段 |
 | `jobDag` | DAG 拓扑结构 |
 | `metrics` | Source / Sink 吞吐量计数器 |
+
+如果终态响应没有结束时间，Engine UI 会保留最后一次收到的终态，每隔 5 秒重新查询一次，最多查询 3 次，以获取用于计算耗时的结束时间。
+请求暂时失败或返回旧状态也会计入查询次数。如果最终仍未获得结束时间，耗时栏保持空白。
 
 ### 3.2 查询所有运行中作业
 
