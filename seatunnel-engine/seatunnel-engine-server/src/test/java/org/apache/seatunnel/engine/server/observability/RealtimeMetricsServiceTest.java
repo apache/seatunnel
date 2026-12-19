@@ -24,6 +24,7 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Deque;
+import java.util.List;
 import java.util.Map;
 
 public class RealtimeMetricsServiceTest {
@@ -55,6 +56,30 @@ public class RealtimeMetricsServiceTest {
 
         invokeUpdate(store, baseMs + 5000L, newJobAggWithQueuePutBlockedNs(queueId, 3_500L));
         Assertions.assertEquals(2_500L, latestEdgeBucketLong(store, queueId, "emitBlockedNs"));
+    }
+
+    @Test
+    public void testFullQueueReportsCapacityAndFillRatioOfOne() throws Exception {
+        Object store = newJobStore(5000L, 3);
+        Object jobAgg = newJobAgg();
+        long queueId = 101L;
+        invokeAggAdd(getField(jobAgg, "queueSize", Object.class), queueId, 16L);
+        invokeAggAdd(getField(jobAgg, "queueCapacity", Object.class), queueId, 16L);
+        invokeUpdate(store, System.currentTimeMillis(), jobAgg);
+
+        Method toEdgesResponse = store.getClass().getDeclaredMethod("toEdgesResponse", long.class);
+        toEdgesResponse.setAccessible(true);
+        Map<?, ?> response = (Map<?, ?>) toEdgesResponse.invoke(store, 60_000L);
+        List<?> edges = (List<?>) response.get("edges");
+        Assertions.assertEquals(1, edges.size());
+        Map<?, ?> edge = (Map<?, ?>) edges.get(0);
+        Assertions.assertEquals(queueId, edge.get("queueId"));
+        List<?> points = (List<?>) edge.get("points");
+        Assertions.assertEquals(1, points.size());
+        Map<?, ?> point = (Map<?, ?>) points.get(0);
+        Assertions.assertEquals(16L, point.get("queueSize"));
+        Assertions.assertEquals(16L, point.get("queueCapacity"));
+        Assertions.assertEquals(1.0D, point.get("queueFillRatio"));
     }
 
     @Test
