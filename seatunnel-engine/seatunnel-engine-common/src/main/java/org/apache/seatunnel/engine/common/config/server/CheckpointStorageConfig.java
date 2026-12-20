@@ -22,8 +22,12 @@ import lombok.Data;
 import java.util.HashMap;
 import java.util.Map;
 
+import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.checkArgument;
+
 @Data
 public class CheckpointStorageConfig {
+
+    public static final int MINIMAL_MAX_RETAINED_CHECKPOINTS = 1;
 
     private String storage =
             ServerConfigOptions.MasterServerConfigOptions.CHECKPOINT_STORAGE_TYPE.defaultValue();
@@ -34,4 +38,13 @@ public class CheckpointStorageConfig {
 
     /** Storage plugin instance configuration */
     private Map<String, String> storagePluginConfig = new HashMap<>();
+
+    public void setMaxRetainedCheckpoints(int maxRetainedCheckpoints) {
+        checkArgument(
+                maxRetainedCheckpoints >= MINIMAL_MAX_RETAINED_CHECKPOINTS,
+                "The minimum max-retained checkpoints is 1, but was "
+                        + maxRetainedCheckpoints
+                        + ".");
+        this.maxRetainedCheckpoints = maxRetainedCheckpoints;
+    }
 }

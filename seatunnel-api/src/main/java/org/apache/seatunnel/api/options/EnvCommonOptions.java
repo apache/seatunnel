@@ -109,6 +109,14 @@ public class EnvCommonOptions {
                             "Whether to retain completed checkpoint data after this job is cancelled. "
                                     + "If configured, this job-level option overrides the cluster default.");
 
+    public static Option<Integer> CHECKPOINT_MAX_RETAINED =
+            Options.key("checkpoint.max-retained")
+                    .intType()
+                    .noDefaultValue()
+                    .withDescription(
+                            "The maximum number of retained checkpoints for this job. "
+                                    + "If configured, this job-level option overrides the cluster default.");
+
     public static Option<SaveModeExecuteLocation> SAVEMODE_EXECUTE_LOCATION =
             Options.key("savemode.execute.location")
                     .enumType(SaveModeExecuteLocation.class)

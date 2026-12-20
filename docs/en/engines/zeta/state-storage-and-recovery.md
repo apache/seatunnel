@@ -72,8 +72,10 @@ seatunnel:
 
 - Checkpoints are **not** automatically deleted by `history-job-expire-minutes`. They must be
   cleaned up manually or via the retention policy below.
-- Only the latest `checkpoint.storage.max-retained` checkpoints (default 20) are kept; older
-  checkpoint data is removed. Directories of jobs killed unexpectedly may remain on disk.
+- Only the latest `checkpoint.storage.max-retained` checkpoints (default 20, minimum 1) are kept;
+  older checkpoint data is removed. You can override this per job by setting
+  `checkpoint.max-retained` in the job `env`. Directories of jobs killed unexpectedly may remain on
+  disk.
 - By default, canceled jobs still clean up existing checkpoint data. If you want to retain the
   checkpoints generated during job execution for later recovery, set
   `checkpoint.retain-after-job-cancelled: true` in the job `env`, or set
