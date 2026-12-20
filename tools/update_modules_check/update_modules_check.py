@@ -139,9 +139,11 @@ CONNECTOR_IT_SHARDS = (
     _connector_fixed_shard("paimon", "connector-paimon-e2e", 180),
     _connector_fixed_shard("sensorsdata", "connector-sensorsdata-e2e", 180),
     _connector_all_shard(0, 150),
-    _connector_all_shard(1, 150),
-    _connector_all_shard(4, 150),
-    _connector_all_shard(5, 150),
+    # all-2, all-5 and all-6 hit their 150 minute timeout on dev (#14024,
+    # raised to 180 by #14029).
+    _connector_all_shard(1, 180),
+    _connector_all_shard(4, 180),
+    _connector_all_shard(5, 180),
     _connector_fixed_shard(
         "jdbc-part-1", "connector-jdbc-e2e-part-1", 150, trigger=False, all_zeta=True
     ),

@@ -421,6 +421,11 @@ class ConnectorItShardingTest(unittest.TestCase):
         self.assertEqual(62, len({(leg["name"], leg["java"]) for leg in full}))
         full_by_leg = {(leg["name"], leg["java"]): leg for leg in full}
         self.assertEqual(240, full_by_leg[("mysql-cdc", "11")]["timeout"])
+        # all-2, all-5 and all-6 hit 150 minutes on dev (#14024) and were
+        # raised to 180 by #14029.
+        for shard in ("all-2", "all-5", "all-6"):
+            with self.subTest(shard=shard):
+                self.assertEqual(180, full_by_leg[(shard, "11")]["timeout"])
         self.assertEqual("true", full_by_leg[("oracle-cdc", "17")].get("retry"))
         self.assertEqual("true", full_by_leg[("all-1", "11")].get("all_zeta"))
         self.assertEqual("true", full_by_leg[("jdbc-part-1", "11")].get("all_zeta"))
