@@ -27,7 +27,9 @@ import org.apache.seatunnel.shade.com.typesafe.config.impl.Parseable;
 
 import org.apache.seatunnel.api.configuration.ConfigAdapter;
 import org.apache.seatunnel.api.configuration.util.ConfigMapPathUtils;
+import org.apache.seatunnel.api.options.table.FieldOptions;
 import org.apache.seatunnel.api.sink.TablePlaceholder;
+import org.apache.seatunnel.common.Constants;
 import org.apache.seatunnel.common.utils.ConfigValueUtils;
 import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.common.utils.ParserException;
@@ -39,8 +41,12 @@ import lombok.extern.slf4j.Slf4j;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -61,6 +67,21 @@ public class ConfigBuilder {
     private static final String PLACEHOLDER_REGEX = "\\$\\{([^:{}]+)(?::[^}]*)?\\}";
     private static final String MASKED_VALUE = "******";
     private static final String CONFIG_PATH_SEPARATOR = ".";
+    // Map paths whose keys are user table column names rather than credentials.
+    private static final Set<String> COLUMN_MAP_PATHS =
+            Collections.unmodifiableSet(
+                    new HashSet<>(
+                            Arrays.asList(
+                                    FieldOptions.FIELDS.key(),
+                                    Constants.TRANSFORM + ".fields",
+                                    Constants.TRANSFORM + ".table_transform.fields",
+                                    Constants.TRANSFORM + ".field_mapper",
+                                    Constants.TRANSFORM + ".table_transform.field_mapper",
+                                    Constants.TRANSFORM + ".metadata_fields",
+                                    Constants.TRANSFORM + ".table_transform.metadata_fields",
+                                    Constants.TRANSFORM + ".vectorization_fields",
+                                    Constants.TRANSFORM
+                                            + ".table_transform.vectorization_fields")));
     // Treat common option separators as equivalent when matching config paths in logs.
     private static final Pattern CONFIG_OPTION_SEPARATOR_PATTERN = Pattern.compile("[._-]+");
 
@@ -170,10 +191,12 @@ public class ConfigBuilder {
                                 if (value instanceof Map<?, ?>) {
                                     m.put(
                                             key,
-                                            configDesensitization(
-                                                    (Map<String, Object>) value,
-                                                    normalizedSensitiveKeywords,
-                                                    configPath));
+                                            isColumnMapPath(configPath)
+                                                    ? copyWithoutMasking(value)
+                                                    : configDesensitization(
+                                                            (Map<String, Object>) value,
+                                                            normalizedSensitiveKeywords,
+                                                            configPath));
                                 } else if (value instanceof List<?>) {
                                     List<?> listValue = (List<?>) value;
                                     List<Object> newList =
@@ -197,6 +220,28 @@ public class ConfigBuilder {
                             }
                         },
                         LinkedHashMap::putAll);
+    }
+
+    private static boolean isColumnMapPath(String configPath) {
+        String lowerPath = configPath.toLowerCase(Locale.ROOT);
+        return COLUMN_MAP_PATHS.stream()
+                .anyMatch(
+                        path ->
+                                lowerPath.equals(path)
+                                        || lowerPath.endsWith(CONFIG_PATH_SEPARATOR + path));
+    }
+
+    private static Object copyWithoutMasking(Object value) {
+        if (value instanceof Map<?, ?>) {
+            Map<Object, Object> copy = new LinkedHashMap<>();
+            ((Map<?, ?>) value).forEach((k, v) -> copy.put(k, copyWithoutMasking(v)));
+            return copy;
+        }
+        if (value instanceof List<?>) {
+            return ((List<?>) value)
+                    .stream().map(ConfigBuilder::copyWithoutMasking).collect(Collectors.toList());
+        }
+        return value;
     }
 
     /**

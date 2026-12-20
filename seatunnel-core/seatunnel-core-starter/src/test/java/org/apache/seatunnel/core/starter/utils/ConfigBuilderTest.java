@@ -429,6 +429,184 @@ public class ConfigBuilderTest {
         Assertions.assertEquals("string", desensitizedFields.get("user-password"));
     }
 
+    @Test
+    public void testConfigDesensitizationPreservesExactSensitiveColumnNamesInSchemaFields() {
+        Map<String, Object> nestedRow = new LinkedHashMap<>();
+        nestedRow.put("password", "string");
+        nestedRow.put("secret_key", "string");
+
+        Map<String, Object> fields = new LinkedHashMap<>();
+        fields.put("password", "string");
+        fields.put("username", "string");
+        fields.put("token", "string");
+        fields.put("auth", "string");
+        fields.put("access_key", "string");
+        fields.put("secret_key", "string");
+        fields.put("client_secret", "string");
+        fields.put("user_access_key", "string");
+        fields.put("profile", nestedRow);
+
+        Map<String, Object> schema = new LinkedHashMap<>();
+        schema.put("fields", fields);
+
+        Map<String, Object> tableFields = new LinkedHashMap<>();
+        tableFields.put("password", "varchar");
+        tableFields.put("token", "varchar");
+        Map<String, Object> tableConfig = new LinkedHashMap<>();
+        tableConfig.put("schema", Collections.singletonMap("fields", tableFields));
+
+        Map<String, Object> source = new LinkedHashMap<>();
+        source.put("password", "real-source-password");
+        source.put("username", "real-source-user");
+        source.put("schema", schema);
+        source.put("tables_configs", Collections.singletonList(tableConfig));
+
+        Map<String, Object> config = new LinkedHashMap<>();
+        config.put("source", Collections.singletonList(source));
+
+        Map<String, Object> desensitized =
+                ConfigBuilder.configDesensitization(
+                        config, ConfigShadeUtils.getLogDesensitizationOptions(null));
+        Map<?, ?> desensitizedSource = (Map<?, ?>) ((List<?>) desensitized.get("source")).get(0);
+
+        Assertions.assertEquals("******", desensitizedSource.get("password"));
+        Assertions.assertEquals("******", desensitizedSource.get("username"));
+
+        Map<?, ?> desensitizedFields =
+                (Map<?, ?>) ((Map<?, ?>) desensitizedSource.get("schema")).get("fields");
+        for (String col :
+                Arrays.asList(
+                        "password",
+                        "username",
+                        "token",
+                        "auth",
+                        "access_key",
+                        "secret_key",
+                        "client_secret",
+                        "user_access_key")) {
+            Assertions.assertEquals("string", desensitizedFields.get(col));
+        }
+        Map<?, ?> desensitizedNestedRow = (Map<?, ?>) desensitizedFields.get("profile");
+        Assertions.assertEquals("string", desensitizedNestedRow.get("password"));
+        Assertions.assertEquals("string", desensitizedNestedRow.get("secret_key"));
+
+        Map<?, ?> desensitizedTableConfig =
+                (Map<?, ?>) ((List<?>) desensitizedSource.get("tables_configs")).get(0);
+        Map<?, ?> desensitizedTableFields =
+                (Map<?, ?>) ((Map<?, ?>) desensitizedTableConfig.get("schema")).get("fields");
+        Assertions.assertEquals("varchar", desensitizedTableFields.get("password"));
+        Assertions.assertEquals("varchar", desensitizedTableFields.get("token"));
+    }
+
+    @Test
+    public void testConfigDesensitizationPreservesColumnMappingsInTransforms() {
+        Config hoconConfig =
+                ConfigFactory.parseString(
+                        "source {\n"
+                                + "  Kafka {\n"
+                                + "    password = \"real-kafka-secret\"\n"
+                                + "    schema {\n"
+                                + "      fields {\n"
+                                + "        password = \"string\"\n"
+                                + "        username = \"string\"\n"
+                                + "      }\n"
+                                + "    }\n"
+                                + "  }\n"
+                                + "}\n"
+                                + "transform {\n"
+                                + "  FieldMapper {\n"
+                                + "    field_mapper {\n"
+                                + "      password = \"user_pwd\"\n"
+                                + "      username = \"user_name\"\n"
+                                + "      token = \"auth_token\"\n"
+                                + "    }\n"
+                                + "    table_transform = [\n"
+                                + "      {\n"
+                                + "        table_path = \"db.users\"\n"
+                                + "        field_mapper {\n"
+                                + "          secret_key = \"sk_col\"\n"
+                                + "        }\n"
+                                + "      }\n"
+                                + "    ]\n"
+                                + "  }\n"
+                                + "  Copy {\n"
+                                + "    fields {\n"
+                                + "      password = \"password_copy\"\n"
+                                + "      access_key = \"ak_copy\"\n"
+                                + "    }\n"
+                                + "  }\n"
+                                + "  Metadata {\n"
+                                + "    metadata_fields {\n"
+                                + "      token = \"EventTime\"\n"
+                                + "    }\n"
+                                + "  }\n"
+                                + "  Embedding {\n"
+                                + "    token = \"real-embedding-token\"\n"
+                                + "    vectorization_fields {\n"
+                                + "      password = \"password_vec\"\n"
+                                + "    }\n"
+                                + "  }\n"
+                                + "}\n");
+
+        Map<String, Object> desensitized =
+                ConfigBuilder.configDesensitization(
+                        hoconConfig.root().unwrapped(),
+                        ConfigShadeUtils.getLogDesensitizationOptions(hoconConfig));
+
+        Map<?, ?> kafka = findPluginByName((List<?>) desensitized.get("source"), "Kafka");
+        Assertions.assertEquals("******", kafka.get("password"));
+        Map<?, ?> kafkaFields = (Map<?, ?>) ((Map<?, ?>) kafka.get("schema")).get("fields");
+        Assertions.assertEquals("string", kafkaFields.get("password"));
+        Assertions.assertEquals("string", kafkaFields.get("username"));
+
+        List<?> transforms = (List<?>) desensitized.get("transform");
+        Map<?, ?> fieldMapperPlugin = findPluginByName(transforms, "FieldMapper");
+        Map<?, ?> fieldMapper = (Map<?, ?>) fieldMapperPlugin.get("field_mapper");
+        Assertions.assertEquals("user_pwd", fieldMapper.get("password"));
+        Assertions.assertEquals("user_name", fieldMapper.get("username"));
+        Assertions.assertEquals("auth_token", fieldMapper.get("token"));
+
+        Map<?, ?> tableTransform =
+                (Map<?, ?>) ((List<?>) fieldMapperPlugin.get("table_transform")).get(0);
+        Map<?, ?> tableFieldMapper = (Map<?, ?>) tableTransform.get("field_mapper");
+        Assertions.assertEquals("sk_col", tableFieldMapper.get("secret_key"));
+
+        Map<?, ?> copyFields = (Map<?, ?>) findPluginByName(transforms, "Copy").get("fields");
+        Assertions.assertEquals("password_copy", copyFields.get("password"));
+        Assertions.assertEquals("ak_copy", copyFields.get("access_key"));
+
+        Map<?, ?> metadataFields =
+                (Map<?, ?>) findPluginByName(transforms, "Metadata").get("metadata_fields");
+        Assertions.assertEquals("EventTime", metadataFields.get("token"));
+
+        Map<?, ?> embedding = findPluginByName(transforms, "Embedding");
+        Assertions.assertEquals("******", embedding.get("token"));
+        Map<?, ?> vecFields = (Map<?, ?>) embedding.get("vectorization_fields");
+        Assertions.assertEquals("password_vec", vecFields.get("password"));
+
+        // Ensure similarly named nested maps outside allowed paths are still masked.
+        Map<String, Object> nestedSecret = new LinkedHashMap<>();
+        nestedSecret.put("password", "must-stay-masked");
+        Map<String, Object> sourceWithNestedFieldMapper = new LinkedHashMap<>();
+        sourceWithNestedFieldMapper.put("field_mapper", nestedSecret);
+        Map<String, Object> guardedConfig = new LinkedHashMap<>();
+        guardedConfig.put("source", Collections.singletonList(sourceWithNestedFieldMapper));
+        Map<String, Object> guardedResult =
+                ConfigBuilder.configDesensitization(
+                        guardedConfig, ConfigShadeUtils.getLogDesensitizationOptions(null));
+        Map<?, ?> guardedSource = (Map<?, ?>) ((List<?>) guardedResult.get("source")).get(0);
+        Assertions.assertEquals(
+                "******", ((Map<?, ?>) guardedSource.get("field_mapper")).get("password"));
+    }
+
+    private static Map<?, ?> findPluginByName(List<?> plugins, String pluginName) {
+        return plugins.stream()
+                .map(Map.class::cast)
+                .filter(plugin -> pluginName.equals(plugin.get("plugin_name")))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("Plugin not found in config: " + pluginName));
+    }
+
     private static void assertWhitespacePaddedKeys(Config config) {
         Map<?, ?> fields =
                 config.getConfigList("source")
