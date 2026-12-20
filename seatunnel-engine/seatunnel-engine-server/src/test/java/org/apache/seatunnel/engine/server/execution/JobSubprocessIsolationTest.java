@@ -225,7 +225,15 @@ class JobSubprocessIsolationTest {
                                         Files.readString(trace).contains("Full thread dump")
                                                 && rows(101) > beforeDump);
                 assertEquals(a, job(101));
-                exhaustMemory(group);
+                // Keep rmdir busy beyond the old one-second retry window after a real OOM.
+                Path blocker = Files.createDirectory(group.resolve("busy"));
+                try {
+                    exhaustMemory(group);
+                    a.onExit().get(10, TimeUnit.SECONDS);
+                    TimeUnit.SECONDS.sleep(2);
+                } finally {
+                    Files.delete(blocker);
+                }
                 await().atMost(10, TimeUnit.SECONDS)
                         .until(
                                 () ->

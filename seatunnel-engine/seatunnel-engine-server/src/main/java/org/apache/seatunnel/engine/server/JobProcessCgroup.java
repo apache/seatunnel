@@ -130,7 +130,9 @@ final class JobProcessCgroup {
         } catch (IOException e) {
             log.warn("Cannot read memory events for {}", leaf, e);
         }
-        for (int attempt = 0; ; attempt++) {
+        // An OOM can leave the leaf busy after the job JVM exits while other tasks drain.
+        long start = System.nanoTime();
+        while (true) {
             try {
                 if (read(leaf, "cgroup.events").contains("populated 1")) {
                     Files.writeString(leaf.resolve("cgroup.kill"), "1", StandardOpenOption.WRITE);
@@ -138,7 +140,7 @@ final class JobProcessCgroup {
                 Files.delete(leaf);
                 return true;
             } catch (IOException e) {
-                if (attempt == 19) {
+                if (System.nanoTime() - start >= TimeUnit.SECONDS.toNanos(10)) {
                     log.error("Cannot remove job cgroup {}", leaf, e);
                     return false;
                 }

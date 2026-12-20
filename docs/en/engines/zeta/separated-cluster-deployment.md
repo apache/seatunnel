@@ -670,7 +670,8 @@ worker initialization. Missing kernel controls or denied placement fail deployme
 The launcher moves into a new `seatunnel-<jobId>-<uuid>` leaf before starting Java.
 Check the PID in `cgroup.procs`, throttling in `cpu.stat` and OOM kills in `memory.events`.
 An OOM kills the group (`memory.oom.group` = `1`). The worker logs OOM events, removes the
-leaf on exit and gives retries fresh limits. If cleanup fails, the worker retains the
+leaf on exit and gives retries fresh limits. The worker retries removal for up to 10 seconds
+while the group drains. If cleanup fails, the worker retains the
 reservation and blocks local redeployment. Drain the worker, check the logged leaf and
 its remaining processes, and restart it after cleanup. If the worker itself is killed, its service
 manager must reap the delegated subtree after all processes exit.
