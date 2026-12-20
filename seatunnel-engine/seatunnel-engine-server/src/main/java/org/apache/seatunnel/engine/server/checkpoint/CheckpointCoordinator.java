@@ -148,6 +148,8 @@ public class CheckpointCoordinator {
      */
     private final Set<TaskLocation> readyToCloseIdleTask;
 
+    private final Set<TaskLocation> closingIdleTask;
+
     /**
      * Tracks idle subtasks that have fully completed their close procedure.
      *
@@ -246,6 +248,7 @@ public class CheckpointCoordinator {
         this.checkpointIdCounter = checkpointIdCounter;
         this.readyToCloseStartingTask = new CopyOnWriteArraySet<>();
         this.readyToCloseIdleTask = new CopyOnWriteArraySet<>();
+        this.closingIdleTask = new CopyOnWriteArraySet<>();
         this.closedIdleTask = new CopyOnWriteArraySet<>();
 
         LOG.info(
@@ -765,9 +768,9 @@ public class CheckpointCoordinator {
                     .filter(task -> finishedGroups.contains(task.getTaskGroupLocation()))
                     .forEach(closedIdleTask::add);
             isAllTaskReady.set(true);
-            // Finished groups still receive CheckpointFinishedOperation here: the hosting worker
-            // resolves them through its finishedExecutionContexts fallback. If that worker is
-            // gone, the send fails and the error path restarts the pipeline as before.
+            // Finished idle reader groups have already exited and released their slots, so
+            // notifyCompleted skips them via closedIdleTask instead of sending RPCs to workers
+            // that may have left or restarted.
             if (!notifyCompleted(latestCompletedCheckpoint)) {
                 return;
             }
@@ -1307,6 +1310,7 @@ public class CheckpointCoordinator {
             pipelineTaskStatus.clear();
             readyToCloseStartingTask.clear();
             readyToCloseIdleTask.clear();
+            closingIdleTask.clear();
             closedIdleTask.clear();
             pendingCounter.set(0);
             schemaChanging.set(false);
@@ -1366,6 +1370,11 @@ public class CheckpointCoordinator {
                 location.getJobId(),
                 ackOperation.getBarrier().toString());
 
+        if (ackOperation.getBarrier().getCheckpointType().notFinalCheckpoint()
+                && ackOperation.getBarrier().prepareClose(location)) {
+            closingIdleTask.add(location);
+        }
+
         pendingCheckpoint.acknowledgeTask(
                 location,
                 ackOperation.getStates(),
@@ -1380,11 +1389,6 @@ public class CheckpointCoordinator {
                     pendingCheckpoint.getCheckpointId(),
                     pendingCheckpoint.getAcknowledgedSubtasks(),
                     pendingCheckpoint.getTotalSubtasks());
-        }
-
-        if (ackOperation.getBarrier().getCheckpointType().notFinalCheckpoint()
-                && ackOperation.getBarrier().prepareClose(location)) {
-            completedCloseIdleTask(location);
         }
     }
 
@@ -1486,6 +1490,11 @@ public class CheckpointCoordinator {
         if (pendingCheckpoint != null) {
             pendingCheckpoint.abortCheckpointTimeoutFutureWhenIsCompleted();
         }
+        // Mark idle tasks closed only after notifyCompleted delivers their final checkpoint
+        // notification so they can exit PREPARE_CLOSE, and before decrementing pendingCounter
+        // so the next checkpoint skips them.
+        closingIdleTask.forEach(this::completedCloseIdleTask);
+        closingIdleTask.clear();
         pendingCounter.decrementAndGet();
 
         if (isCompleted()) {
@@ -1507,6 +1516,7 @@ public class CheckpointCoordinator {
             completeSchemaChangeAfterCheckpoint(checkpoint);
         }
         return plan.getPipelineSubtasks().stream()
+                .filter(taskLocation -> !closedIdleTask.contains(taskLocation))
                 .map(
                         taskLocation ->
                                 new CheckpointFinishedOperation(
@@ -1518,6 +1528,7 @@ public class CheckpointCoordinator {
     public InvocationFuture<?>[] notifyCheckpointEnd(CompletedCheckpoint checkpoint) {
         if (checkpoint.getCheckpointType().isSchemaChangeCheckpoint()) {
             return plan.getPipelineSubtasks().stream()
+                    .filter(taskLocation -> !closedIdleTask.contains(taskLocation))
                     .map(
                             taskLocation ->
                                     new CheckpointEndOperation(
