@@ -79,7 +79,7 @@ Apache License 2.0，并以 Java 8 为目标版本。shaded GCS Hadoop 库已打
 | single_file_mode | boolean | 否 | `false` | 每个 Sink 并行任务输出一个文件，不支持开启 Checkpoint 或流模式。 |
 | create_empty_file_when_no_data | boolean | 否 | `false` | 没有输入数据时创建空文件。 |
 | row_delimiter | string | 条件必填 | `\n` | text、CSV 和 JSON 的行分隔符。 |
-| field_delimiter | string | 条件必填 | `\001` | text 的字段分隔符。 |
+| field_delimiter | string | 条件必填 | text 为 `\001`，csv 为 `,` | text 和 csv 的字段分隔符。 |
 | encoding | string | 条件必填 | `UTF-8` | text、CSV、JSON 和 XML 的编码。 |
 | enable_header_write | boolean | 条件必填 | `false` | 为 text 或 CSV 输出写入表头。 |
 | compress_codec | string | 否 | `none` | 所选格式支持的压缩编码。 |
