@@ -42,6 +42,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -78,7 +79,7 @@ public class HdfsStorage extends AbstractCheckpointStorage {
                 config.getOrDefault(STORAGE_TYPE_KEY, FileConfiguration.LOCAL.toString());
         config.remove(STORAGE_TYPE_KEY);
         AbstractConfiguration configuration =
-                FileConfiguration.valueOf(storageType.toUpperCase()).getConfiguration();
+                FileConfiguration.valueOf(storageType.toUpperCase(Locale.ROOT)).getConfiguration();
         return configuration.buildConfiguration(config);
     }
 

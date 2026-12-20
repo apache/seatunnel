@@ -1389,12 +1389,17 @@ public abstract class BaseService {
     private RestoreMode resolveRestoreMode(Map<String, String> requestParams) {
         String restoreModeValue = requestParams.get(RestConstant.RESTORE_MODE);
         if (StringUtils.isNotBlank(restoreModeValue)) {
-            return RestoreMode.valueOf(restoreModeValue.trim().toUpperCase(Locale.ROOT));
+            return parseRestoreMode(restoreModeValue);
         }
         if (Boolean.parseBoolean(requestParams.get(RestConstant.IS_START_WITH_SAVE_POINT))) {
             return RestoreMode.SAVEPOINT;
         }
         return RestoreMode.NONE;
+    }
+
+    /** Parses the {@code restoreMode} request parameter, ignoring the default locale. */
+    static RestoreMode parseRestoreMode(String restoreModeValue) {
+        return RestoreMode.valueOf(restoreModeValue.trim().toUpperCase(Locale.ROOT));
     }
 
     private void submitJob(
