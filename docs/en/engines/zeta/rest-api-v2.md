@@ -416,7 +416,9 @@ None.
 
 #### Parameters
 
-None.
+| Query parameter | Required | Default | Description |
+|-----------------|----------|---------|-------------|
+| `full`          | no       | `false` | When set to `true`, the endpoint returns the same full job list as `/running-jobs` (including DAG and metrics) instead of the lightweight summary. |
 
 #### Responses
 
@@ -433,6 +435,7 @@ None.
 
 **Notes:**
 - This is a cheap variant of `/running-jobs` used by the Web UI: it returns only `jobId`, `jobName`, `jobStatus` and `createTime` per job and skips DAG and metrics decoding.
+- Append `?full=true` to bypass the summary form and get the complete `/running-jobs` response.
 
 </details>
 
@@ -908,7 +911,12 @@ starting beyond the end of the result set also returns `400`, while a page start
       ],
       "pipelineEdges": {}
     },
-    "metrics": ""
+    "pluginJarsUrls": [
+    ],
+    "metrics": {
+      "SourceReceivedCount": "",
+      "SinkWriteCount": ""
+    }
   }
 ]
 ```
