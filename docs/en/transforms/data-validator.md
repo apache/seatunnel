@@ -68,6 +68,7 @@ The supported rule types:
 Notes on the rule parameters:
 
 - **min_value / max_value**: compared as `BigDecimal` when both sides are numeric, so the field type does not have to match the bound type; a value that cannot be parsed as a number is compared by its string representation.
+- Decimal bounds keep their precision with or without quotes. For example, both `max_value = 0.99999999999999999` and `max_value = "0.99999999999999999"` accept `0` and reject `1`.
 - **min_inclusive / max_inclusive**: default `true` (closed range). Set to `false` for an open bound.
 - **min_length / max_length / exact_length**: integers. String length is counted in Java UTF-16 code units; array length is the number of elements (the number of bytes for binary arrays); collection length is its size.
 - **case_sensitive**: default `true`.

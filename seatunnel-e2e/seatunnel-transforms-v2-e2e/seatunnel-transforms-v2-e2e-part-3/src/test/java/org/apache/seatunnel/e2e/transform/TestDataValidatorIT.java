@@ -66,6 +66,20 @@ public class TestDataValidatorIT extends TestSuiteBase {
     }
 
     @TestTemplate
+    public void testDataValidatorRangePrecision(TestContainer container)
+            throws IOException, InterruptedException {
+        Container.ExecResult result =
+                container.executeJob("/data_validator/data_validator_range_precision.conf");
+        Assertions.assertNotEquals(0, result.getExitCode());
+        String output = result.getStdout() + result.getStderr();
+        Assertions.assertTrue(output.contains("COMMON-38"), output);
+        Assertions.assertTrue(
+                output.contains("quoted_id: Value 1 exceeds maximum 0.99999999999999999"), output);
+        Assertions.assertTrue(
+                output.contains("numeric_id: Value 1 exceeds maximum 0.99999999999999999"), output);
+    }
+
+    @TestTemplate
     public void testDataValidatorWithRouteToTable(TestContainer container)
             throws IOException, InterruptedException {
         Container.ExecResult execResult =

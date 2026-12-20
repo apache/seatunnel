@@ -12,6 +12,7 @@ import org.apache.seatunnel.shade.com.typesafe.config.ConfigSyntax;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigValueFactory;
 
 import java.io.File;
+import java.math.BigDecimal;
 import java.net.MalformedURLException;
 import java.net.URL;
 import java.util.ArrayList;
@@ -531,7 +532,57 @@ final class ConfigParser {
                 }
             }
 
+            AbstractConfigValue ruleType = values.get("rule_type");
+            if (ruleType instanceof ConfigString
+                    && "RANGE".equalsIgnoreCase(ruleType.transformToString())
+                    && isValidatorFieldRule()) {
+                preserveDecimalBound(values, "min_value");
+                preserveDecimalBound(values, "max_value");
+            }
             return new SimpleConfigObject(objectOrigin, values);
+        }
+
+        private boolean isValidatorFieldRule() {
+            // A full job identifies the transform. A standalone rule starts at field_rules.
+            if (pathStack.isEmpty()) {
+                return false;
+            }
+            Path path = fullCurrentPath();
+            if ("transform".equals(path.first())
+                    && path.remainder() != null
+                    && "DataValidator".equalsIgnoreCase(path.remainder().first())) {
+                path = path.subPath(2);
+            }
+            if (path != null && "table_transform".equals(path.first())) {
+                path = path.remainder();
+            }
+            return path != null
+                    && "field_rules".equals(path.first())
+                    && ("field_rules".equals(path.last()) || "rules".equals(path.last()));
+        }
+
+        // Unwrapping or rendering drops the original text of a ConfigNumber. RANGE also
+        // accepts strings, so keep the literal only when the numeric value would change.
+        private static void preserveDecimalBound(
+                Map<String, AbstractConfigValue> values, String key) {
+            AbstractConfigValue bound = values.get(key);
+            if (!(bound instanceof ConfigNumber)) {
+                return;
+            }
+            String literal = bound.transformToString();
+            String rendered = bound.unwrapped().toString();
+            if (!literal.equals(rendered) && !sameNumber(literal, rendered)) {
+                values.put(key, new ConfigString.Quoted(bound.origin(), literal));
+            }
+        }
+
+        private static boolean sameNumber(String literal, String rendered) {
+            try {
+                return new BigDecimal(literal).compareTo(new BigDecimal(rendered)) == 0;
+            } catch (NumberFormatException e) {
+                // A decimal literal can overflow to infinity when parsed as a double.
+                return false;
+            }
         }
 
         private SimpleConfigList parseArray(ConfigNodeArray n) {

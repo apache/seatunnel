@@ -34,6 +34,33 @@ import java.util.List;
 public class ConfigTest {
 
     @Test
+    public void testRangeBoundsDoNotChangeOtherNumericOptions() {
+        Config job =
+                ConfigFactory.parseString(
+                        "transform { Other { field_rules = [{ rule_type = RANGE, max_value = 0.99999999999999999 }] }, "
+                                + "DataValidator { field_rules = [{ field_name = id, rules = [{ "
+                                + "min_value = 0, max_value = 0.99999999999999999, rule_type = range }] }] } }");
+        List<? extends Config> transforms = job.getConfigList("transform");
+        Config other = transforms.get(0).getConfigList("field_rules").get(0);
+        Assertions.assertEquals(1, other.getAnyRef("max_value"));
+        Config rule =
+                transforms.get(1).getConfigList("field_rules").get(0).getConfigList("rules").get(0);
+        Assertions.assertEquals(0, rule.getAnyRef("min_value"));
+        Assertions.assertEquals("0.99999999999999999", rule.root().unwrapped().get("max_value"));
+    }
+
+    @Test
+    public void testExactRangeNumbersKeepTheirTypes() {
+        Config rule =
+                ConfigFactory.parseString(
+                                "field_rules = [{ rule_type = RANGE, min_value = 1.20, max_value = 2147483648 }]")
+                        .getConfigList("field_rules")
+                        .get(0);
+        Assertions.assertEquals(1.2d, rule.getAnyRef("min_value"));
+        Assertions.assertEquals(2147483648L, rule.getAnyRef("max_value"));
+    }
+
+    @Test
     public void testConfigKeyOrder() throws URISyntaxException {
         String expected =
                 "{\"env\":{\"job.mode\":\"BATCH\"},\"source\":[{\"row.num\":100,\"schema\":{\"fields\":{\"name\":\"string\",\"age\":\"int\"}},\"plugin_name\":\"FakeSource\"}],\"sink\":[{\"plugin_name\":\"Console\"}]}";
