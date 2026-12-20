@@ -296,8 +296,9 @@ public interface JdbcDialect extends Serializable {
 
     default ResultSetMetaData getResultSetMetaData(Connection conn, String query)
             throws SQLException {
-        PreparedStatement ps = conn.prepareStatement(query);
-        return ps.getMetaData();
+        try (PreparedStatement ps = conn.prepareStatement(query)) {
+            return ps.getMetaData();
+        }
     }
 
     default String extractTableName(TablePath tablePath) {
@@ -938,18 +939,17 @@ public interface JdbcDialect extends Serializable {
         }
         String sortedQuery =
                 baseQuery + unionQuery + ")  ndi_tmp_chars ORDER BY " + getCollateSql(collate);
-        log.info("sortedCollationQuery is " + sortedQuery);
-        PreparedStatement preparedStatement;
-        try {
-            preparedStatement = connection.prepareStatement(sortedQuery);
+        log.debug("sortedCollationQuery is " + sortedQuery);
+        try (PreparedStatement preparedStatement = connection.prepareStatement(sortedQuery)) {
             for (int i = 32; i <= 126; i++) {
                 log.debug("setString " + (i - 32) + " => " + (char) i);
                 preparedStatement.setString(i - 32 + 1, String.valueOf((char) i));
             }
 
-            ResultSet resultSet = preparedStatement.executeQuery();
-            while (resultSet.next()) {
-                sb.append(resultSet.getString("char_val"));
+            try (ResultSet resultSet = preparedStatement.executeQuery()) {
+                while (resultSet.next()) {
+                    sb.append(resultSet.getString("char_val"));
+                }
             }
             return sb.toString();
         } catch (SQLException e) {

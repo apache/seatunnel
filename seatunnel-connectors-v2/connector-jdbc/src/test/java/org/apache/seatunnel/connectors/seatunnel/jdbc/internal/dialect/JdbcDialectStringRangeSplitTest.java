@@ -23,9 +23,21 @@ import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.converter.JdbcRow
 
 import org.junit.jupiter.api.Test;
 
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
+import java.sql.SQLException;
 import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /** Verifies adding reader-session validation does not break existing external range dialects. */
 public class JdbcDialectStringRangeSplitTest {
@@ -36,6 +48,80 @@ public class JdbcDialectStringRangeSplitTest {
         JdbcDialect dialect = new ExternalRangeDialect();
 
         assertTrue(dialect.validateStringRangeSplitSession(null).isSafe());
+    }
+
+    @Test
+    public void testDefaultGetResultSetMetaDataClosesStatement() throws Exception {
+        JdbcDialect dialect = new ExternalRangeDialect();
+        Connection connection = mock(Connection.class);
+        PreparedStatement statement = mock(PreparedStatement.class);
+        ResultSetMetaData metadata = mock(ResultSetMetaData.class);
+        when(connection.prepareStatement("SELECT 1")).thenReturn(statement);
+        when(statement.getMetaData()).thenReturn(metadata);
+
+        ResultSetMetaData actual = dialect.getResultSetMetaData(connection, "SELECT 1");
+
+        assertSame(metadata, actual);
+        verify(statement).close();
+    }
+
+    @Test
+    public void testDefaultGetResultSetMetaDataClosesStatementOnFailure() throws Exception {
+        JdbcDialect dialect = new ExternalRangeDialect();
+        Connection connection = mock(Connection.class);
+        PreparedStatement statement = mock(PreparedStatement.class);
+        when(connection.prepareStatement("SELECT 1")).thenReturn(statement);
+        when(statement.getMetaData()).thenThrow(new SQLException("metadata failed"));
+
+        assertThrows(
+                SQLException.class, () -> dialect.getResultSetMetaData(connection, "SELECT 1"));
+        verify(statement).close();
+    }
+
+    @Test
+    public void testDefaultGetCollationSequenceClosesStatementAndResultSet() throws Exception {
+        JdbcDialect dialect = new ExternalRangeDialect();
+        Connection connection = mock(Connection.class);
+        PreparedStatement statement = mock(PreparedStatement.class);
+        ResultSet resultSet = mock(ResultSet.class);
+        when(connection.prepareStatement(anyString())).thenReturn(statement);
+        when(statement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true, true, false);
+        when(resultSet.getString("char_val")).thenReturn("a", "b");
+
+        assertEquals("ab", dialect.getCollationSequence(connection, ""));
+
+        verify(resultSet).close();
+        verify(statement).close();
+    }
+
+    @Test
+    public void testDefaultGetCollationSequenceClosesResourcesWhenReadFails() throws Exception {
+        JdbcDialect dialect = new ExternalRangeDialect();
+        Connection connection = mock(Connection.class);
+        PreparedStatement statement = mock(PreparedStatement.class);
+        ResultSet resultSet = mock(ResultSet.class);
+        when(connection.prepareStatement(anyString())).thenReturn(statement);
+        when(statement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenThrow(new SQLException("read failed"));
+
+        assertThrows(RuntimeException.class, () -> dialect.getCollationSequence(connection, ""));
+
+        verify(resultSet).close();
+        verify(statement).close();
+    }
+
+    @Test
+    public void testDefaultGetCollationSequenceClosesStatementWhenExecuteFails() throws Exception {
+        JdbcDialect dialect = new ExternalRangeDialect();
+        Connection connection = mock(Connection.class);
+        PreparedStatement statement = mock(PreparedStatement.class);
+        when(connection.prepareStatement(anyString())).thenReturn(statement);
+        when(statement.executeQuery()).thenThrow(new SQLException("execute failed"));
+
+        assertThrows(RuntimeException.class, () -> dialect.getCollationSequence(connection, ""));
+
+        verify(statement).close();
     }
 
     private static final class ExternalRangeDialect implements JdbcDialect {
