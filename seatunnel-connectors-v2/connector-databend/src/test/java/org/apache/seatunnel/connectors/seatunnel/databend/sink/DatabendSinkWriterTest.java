@@ -593,6 +593,40 @@ public class DatabendSinkWriterTest {
     }
 
     /**
+     * queryTableSchema executes USE on a temporary Statement; it must be closed after use, both on
+     * the normal path and when execute fails, otherwise every schema lookup leaks a statement.
+     */
+    @Test
+    public void testQueryTableSchemaClosesUseStatement() throws Exception {
+        DatabendSinkWriter sinkWriter = mock(DatabendSinkWriter.class);
+        Connection connection = mock(Connection.class);
+        Statement useStatement = mock(Statement.class);
+        PreparedStatement describeStatement = mock(PreparedStatement.class);
+        ResultSet resultSet = mock(ResultSet.class);
+        when(connection.createStatement()).thenReturn(useStatement);
+        when(connection.prepareStatement("DESCRIBE test_db.target_table"))
+                .thenReturn(describeStatement);
+        when(describeStatement.executeQuery()).thenReturn(resultSet);
+        setPrivateField(sinkWriter, "connection", connection);
+
+        Method queryTableSchema =
+                DatabendSinkWriter.class.getDeclaredMethod(
+                        "queryTableSchema", String.class, String.class);
+        queryTableSchema.setAccessible(true);
+        queryTableSchema.invoke(sinkWriter, "test_db", "target_table");
+
+        verify(useStatement).execute("USE test_db");
+        verify(useStatement).close();
+
+        Statement failingStatement = mock(Statement.class);
+        when(connection.createStatement()).thenReturn(failingStatement);
+        when(failingStatement.execute("USE test_db")).thenThrow(new SQLException("USE failed"));
+        queryTableSchema.invoke(sinkWriter, "test_db", "target_table");
+
+        verify(failingStatement).close();
+    }
+
+    /**
      * A real writer in traditional mode, with its insert statement prepared on {@code connection}.
      */
     private static DatabendSinkWriter traditionalWriter(
