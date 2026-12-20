@@ -28,6 +28,7 @@ import lombok.NonNull;
 
 import java.io.IOException;
 import java.util.LinkedHashMap;
+import java.util.Map;
 
 public class ExcelWriteStrategy extends AbstractWriteStrategy<ExcelGenerator> {
     private final LinkedHashMap<String, ExcelGenerator> beingWrittenWriter;
@@ -47,20 +48,98 @@ public class ExcelWriteStrategy extends AbstractWriteStrategy<ExcelGenerator> {
 
     @Override
     public synchronized void finishAndCloseFile() {
-        this.beingWrittenWriter.forEach(
-                (k, v) -> {
-                    try {
-                        hadoopFileSystemProxy.createFile(k);
-                        try (FSDataOutputStream fileOutputStream =
-                                hadoopFileSystemProxy.getOutputStream(k)) {
-                            v.flushAndCloseExcel(fileOutputStream);
-                        }
-                    } catch (IOException e) {
-                        throw CommonError.fileOperationFailed("ExcelFile", "write", k, e);
+        Throwable failure = null;
+        try {
+            for (Map.Entry<String, ExcelGenerator> entry : this.beingWrittenWriter.entrySet()) {
+                String filePath = entry.getKey();
+                ExcelGenerator generator = entry.getValue();
+                try {
+                    hadoopFileSystemProxy.createFile(filePath);
+                    try (FSDataOutputStream fileOutputStream =
+                            hadoopFileSystemProxy.getOutputStream(filePath)) {
+                        generator.flushAndCloseExcel(fileOutputStream);
                     }
-                    needMoveFiles.put(k, getTargetLocation(k));
-                });
-        beingWrittenWriter.clear();
+                    needMoveFiles.put(filePath, getTargetLocation(filePath));
+                } catch (IOException e) {
+                    RuntimeException wrapped =
+                            CommonError.fileOperationFailed("ExcelFile", "write", filePath, e);
+                    failure = wrapped;
+                    throw wrapped;
+                } catch (RuntimeException | Error e) {
+                    failure = e;
+                    throw e;
+                }
+            }
+        } finally {
+            closeAllOpenGenerators(failure);
+        }
+    }
+
+    @Override
+    public synchronized void abortPrepare(String transactionId) {
+        Throwable failure = null;
+        try {
+            super.abortPrepare(transactionId);
+        } catch (RuntimeException | Error e) {
+            failure = e;
+            throw e;
+        } finally {
+            closeAllOpenGenerators(failure);
+        }
+    }
+
+    @Override
+    public synchronized void close() throws IOException {
+        Throwable failure = null;
+        try {
+            closeAllOpenGenerators(null);
+        } catch (RuntimeException | Error e) {
+            failure = e;
+            throw e;
+        } finally {
+            try {
+                super.close();
+            } catch (IOException | RuntimeException | Error closeException) {
+                if (failure != null) {
+                    failure.addSuppressed(closeException);
+                } else {
+                    throw closeException;
+                }
+            }
+        }
+    }
+
+    private void closeAllOpenGenerators(Throwable primaryFailure) {
+        Throwable closeFailure = null;
+        try {
+            for (ExcelGenerator generator : this.beingWrittenWriter.values()) {
+                if (generator == null) {
+                    continue;
+                }
+                try {
+                    generator.close();
+                } catch (IOException | RuntimeException | Error e) {
+                    if (primaryFailure != null) {
+                        primaryFailure.addSuppressed(e);
+                    } else if (closeFailure == null) {
+                        closeFailure = e;
+                    } else {
+                        closeFailure.addSuppressed(e);
+                    }
+                }
+            }
+        } finally {
+            this.beingWrittenWriter.clear();
+        }
+        if (primaryFailure == null && closeFailure != null) {
+            if (closeFailure instanceof RuntimeException) {
+                throw (RuntimeException) closeFailure;
+            }
+            if (closeFailure instanceof Error) {
+                throw (Error) closeFailure;
+            }
+            throw CommonError.fileOperationFailed("ExcelFile", "close", "", closeFailure);
+        }
     }
 
     @Override
