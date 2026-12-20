@@ -47,6 +47,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -124,7 +125,7 @@ public class IMapFileStorage implements IMapStorage {
                 String.valueOf(
                         configuration.getOrDefault(
                                 STORAGE_TYPE_KEY, FileConfiguration.HDFS.toString()));
-        this.fileConfiguration = FileConfiguration.valueOf(storageType.toUpperCase());
+        this.fileConfiguration = FileConfiguration.valueOf(storageType.toUpperCase(Locale.ROOT));
         // build configuration
         AbstractConfiguration fileConfiguration = this.fileConfiguration.getConfiguration();
         Map<String, String> stringMap =
@@ -163,7 +164,7 @@ public class IMapFileStorage implements IMapStorage {
         this.walDisruptor =
                 new WALDisruptor(
                         fs,
-                        FileConfiguration.valueOf(storageType.toUpperCase()),
+                        FileConfiguration.valueOf(storageType.toUpperCase(Locale.ROOT)),
                         businessRootPath + region + DEFAULT_IMAP_FILE_PATH_SPLIT,
                         serializer);
     }
