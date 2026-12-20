@@ -206,6 +206,7 @@ const sidebars = {
                     },
                     "items": [
                         "getting-started/recipes/mysql-cdc-to-doris",
+                        "getting-started/recipes/mysql-cdc-to-starrocks",
                         "getting-started/recipes/mysql-cdc-to-kafka",
                         "getting-started/recipes/mysql-cdc-to-elasticsearch",
                         "getting-started/recipes/jdbc-to-s3",
@@ -216,6 +217,7 @@ const sidebars = {
                         "getting-started/recipes/http-to-jdbc",
                         "getting-started/recipes/jdbc-to-jdbc",
                         "getting-started/recipes/file-to-starrocks",
+                        "getting-started/recipes/local-file-cleanse-and-encrypt",
                         "getting-started/recipes/multi-table-cdc"
                     ]
                 },
@@ -296,6 +298,7 @@ const sidebars = {
                         "getting-started/submit-job-to-remote-zeta-cluster",
                         "engines/zeta/checkpoint-storage",
                         "engines/zeta/state-storage-and-recovery",
+                        "engines/zeta/upgrade",
                         "engines/zeta/timer-flush",
                         "engines/zeta/engine-jar-storage-mode",
                         "engines/zeta/tcp",
