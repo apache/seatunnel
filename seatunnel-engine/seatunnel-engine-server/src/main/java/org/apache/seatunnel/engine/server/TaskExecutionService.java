@@ -281,6 +281,8 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             SeaTunnelEngineContext engineContext,
             EventService eventService,
             SeaTunnelConfig config) {
+        JobProcessCgroup limits =
+                config == null ? null : JobProcessCgroup.from(config.getEngineConfig());
         // Preserve the historical configuration source when the worker uses threads.
         seaTunnelConfig =
                 config == null || config.getEngineConfig().getJobProcessLimit() == 0
@@ -318,7 +320,8 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                                 this,
                                 config.getEngineConfig(),
                                 engineContext.getStateStores(),
-                                executorService);
+                                executorService,
+                                limits);
 
         int timerPoolSize = seaTunnelConfig.getEngineConfig().getTimerFlushPoolSize();
         timerFlushWorker =

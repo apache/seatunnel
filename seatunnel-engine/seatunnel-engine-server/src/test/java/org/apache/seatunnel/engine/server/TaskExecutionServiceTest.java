@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server;
 import org.apache.seatunnel.shade.com.google.common.collect.Lists;
 
 import org.apache.seatunnel.common.utils.ReflectionUtils;
+import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.classloader.DefaultClassLoaderService;
@@ -46,6 +47,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
@@ -61,6 +63,7 @@ import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -99,6 +102,28 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
     long taskRunTime = 2000;
     long jobId = 10001;
     int pipeLineId = 100001;
+
+    @Test
+    void rejectsIncompleteLimitsAndOrdinaryDirectories(@TempDir Path directory) {
+        EngineConfig config = new EngineConfig();
+        Assertions.assertNull(JobProcessCgroup.from(config));
+        config.setJobProcessCpuMillis(500);
+        assertThrows(IllegalArgumentException.class, () -> JobProcessCgroup.from(config));
+        config.setJobProcessCgroupRoot(directory.toString());
+        config.setJobProcessMemoryMb(768);
+        assertThrows(IllegalArgumentException.class, () -> JobProcessCgroup.from(config));
+        config.setJobProcessLimit(2);
+        config.setJobProcessCpuMillis(9);
+        assertThrows(IllegalArgumentException.class, () -> JobProcessCgroup.from(config));
+        config.setJobProcessCpuMillis(500);
+        config.setJobProcessMemoryMb(config.getJobProcessHeapMb());
+        assertThrows(IllegalArgumentException.class, () -> JobProcessCgroup.from(config));
+        config.setJobProcessMemoryMb(768);
+        assertTrue(
+                assertThrows(IllegalArgumentException.class, () -> JobProcessCgroup.from(config))
+                        .getMessage()
+                        .contains(directory.toString()));
+    }
 
     @Test
     void jobProcessFrameStopsBeforeExceedingItsRemainingByteBudget() {

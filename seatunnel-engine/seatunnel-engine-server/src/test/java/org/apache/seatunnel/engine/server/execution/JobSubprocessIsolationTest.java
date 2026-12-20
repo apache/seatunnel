@@ -31,6 +31,7 @@ import org.apache.seatunnel.engine.server.checkpoint.CompletedCheckpoint;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
 
 import lombok.extern.slf4j.Slf4j;
@@ -56,6 +57,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class JobSubprocessIsolationTest {
     @Test
     void isolatesJobsAndExitsOnWorkerLoss(@TempDir Path output) throws Exception {
+        runWorker(output, "");
+    }
+
+    /** Opt in only on a Linux worker with a dedicated delegated test subtree. */
+    @Test
+    @EnabledIfEnvironmentVariable(named = "SEATUNNEL_TEST_CGROUP_ROOT", matches = ".+")
+    void isolatesMemoryFailure(@TempDir Path output) throws Exception {
+        runWorker(output, System.getenv("SEATUNNEL_TEST_CGROUP_ROOT"));
+    }
+
+    private void runWorker(Path output, String cgroupRoot) throws Exception {
         Path trace = output.resolve("worker.log");
         Process worker =
                 new ProcessBuilder(
@@ -67,7 +79,8 @@ class JobSubprocessIsolationTest {
                                         "surefire.real.class.path",
                                         System.getProperty("java.class.path")),
                                 JobSubprocessIsolationTest.class.getName(),
-                                output.toString())
+                                output.toString(),
+                                cgroupRoot)
                         .redirectErrorStream(true)
                         .redirectOutput(trace.toFile())
                         .start();
@@ -80,11 +93,18 @@ class JobSubprocessIsolationTest {
             jobs = worker.children().collect(Collectors.toList());
             assertEquals(1, jobs.size());
             log.info("Worker {} verified {}", worker.pid(), Files.readString(proof));
+            Path orphan =
+                    cgroupRoot.isEmpty() ? null : Worker.jobCgroup(cgroupRoot, 102, jobs.get(0));
             long start = System.nanoTime();
             worker.destroyForcibly();
             assertTrue(worker.waitFor(5, TimeUnit.SECONDS));
             jobs.get(0).onExit().get(5, TimeUnit.SECONDS);
             assertTrue(System.nanoTime() - start < TimeUnit.SECONDS.toNanos(5));
+            if (orphan != null) {
+                // SIGKILL prevents the worker from running its cleanup hook.
+                assertTrue(Files.readString(orphan.resolve("cgroup.procs")).isBlank());
+                Files.delete(orphan);
+            }
         } catch (Throwable error) {
             List<String> lines = Files.readAllLines(trace);
             log.error(
@@ -103,7 +123,7 @@ class JobSubprocessIsolationTest {
 
     /** Start a single Hazelcast member and let its normal scheduler deploy both jobs. */
     public static void main(String[] args) throws Exception {
-        Worker worker = new Worker(Path.of(args[0]));
+        Worker worker = new Worker(Path.of(args[0]), args[1]);
         worker.before();
         try {
             worker.verifyRecovery();
@@ -117,7 +137,10 @@ class JobSubprocessIsolationTest {
         private final Path output;
         private final Path trace;
 
-        Worker(Path output) {
+        private final String cgroupRoot;
+
+        Worker(Path output, String cgroupRoot) {
+            this.cgroupRoot = cgroupRoot;
             this.output = output;
             trace = output.resolve("worker.log");
         }
@@ -134,6 +157,12 @@ class JobSubprocessIsolationTest {
             checkpoint.setStorage(storage);
             config.getEngineConfig().setCheckpointConfig(checkpoint);
             config.getEngineConfig().setJobProcessLimit(2);
+            if (!cgroupRoot.isEmpty()) {
+                config.getEngineConfig().setJobProcessCgroupRoot(cgroupRoot);
+                config.getEngineConfig().setJobProcessHeapMb(256);
+                config.getEngineConfig().setJobProcessMemoryMb(640);
+                config.getEngineConfig().setJobProcessCpuMillis(500);
+            }
             config.getEngineConfig().setJobMetricsBackupInterval(1);
             return config;
         }
@@ -178,7 +207,23 @@ class JobSubprocessIsolationTest {
             assertFalse(rejected.isSuccess());
             assertTrue(rejected.getThrowableMsg().contains("job-process-limit"));
             long originalCount = sourceCount(102);
-            assertTrue(a.destroyForcibly());
+            if (cgroupRoot.isEmpty()) {
+                assertTrue(a.destroyForcibly());
+            } else {
+                Path group = jobCgroup(cgroupRoot, 101, a);
+                assertNotEquals(group, jobCgroup(cgroupRoot, 102, b));
+                exhaustMemory(group);
+                await().atMost(10, TimeUnit.SECONDS)
+                        .until(
+                                () ->
+                                        !Files.exists(group)
+                                                && Files.readString(trace)
+                                                        .lines()
+                                                        .anyMatch(
+                                                                line ->
+                                                                        line.matches(
+                                                                                "oom_kill [1-9][0-9]*")));
+            }
             a.onExit().get(10, TimeUnit.SECONDS);
             int before = rows(102);
             CompletedCheckpoint checkpoint = checkpoints().get(0);
@@ -206,8 +251,13 @@ class JobSubprocessIsolationTest {
             assertEquals(
                     expected,
                     firstSplit(text.substring(text.lastIndexOf("launched job 101 JVM "))));
+            ProcessHandle last = cgroupRoot.isEmpty() ? replacement : killWithHelper(replacement);
+            Path restoredGroup = cgroupRoot.isEmpty() ? null : jobCgroup(cgroupRoot, 101, last);
             server.getCoordinatorService().cancelJob(101L);
-            replacement.onExit().get(20, TimeUnit.SECONDS);
+            if (restoredGroup != null) {
+                await().atMost(10, TimeUnit.SECONDS).until(() -> !Files.exists(restoredGroup));
+            }
+            last.onExit().get(20, TimeUnit.SECONDS);
             await().atMost(15, TimeUnit.SECONDS)
                     .until(
                             () ->
@@ -219,6 +269,7 @@ class JobSubprocessIsolationTest {
                             + a.pid()
                             + " -> "
                             + replacement.pid()
+                            + (last == replacement ? "" : " -> " + last.pid())
                             + ", checkpoint "
                             + checkpoint.getCheckpointId()
                             + ", first restored split "
@@ -230,6 +281,94 @@ class JobSubprocessIsolationTest {
                             + " to "
                             + rows(102)
                             + " rows, A canceled");
+        }
+
+        /** Leave a helper in the leaf when only the JVM dies. A retry must get a fresh leaf. */
+        private ProcessHandle killWithHelper(ProcessHandle previous) throws Exception {
+            Path group = jobCgroup(cgroupRoot, 101, previous);
+            Process helper =
+                    new ProcessBuilder(
+                                    "/bin/sh",
+                                    "-ec",
+                                    "echo $$ > \"$1/cgroup.procs\" || exit 125; exec sleep 90",
+                                    "helper",
+                                    group.toString())
+                            .start();
+            try {
+                await().atMost(5, TimeUnit.SECONDS)
+                        .until(
+                                () ->
+                                        Files.readString(group.resolve("cgroup.procs"))
+                                                .lines()
+                                                .anyMatch(Long.toString(helper.pid())::equals));
+                assertTrue(previous.destroyForcibly());
+                previous.onExit().get(10, TimeUnit.SECONDS);
+                await().atMost(30, TimeUnit.SECONDS)
+                        .until(
+                                () ->
+                                        Files.readString(trace)
+                                                        .lines()
+                                                        .filter(
+                                                                line ->
+                                                                        line.contains(
+                                                                                "launched job 101 JVM "))
+                                                        .count()
+                                                == 3);
+                assertFalse(Files.exists(group));
+                assertTrue(helper.waitFor(5, TimeUnit.SECONDS));
+                assertEquals(137, helper.exitValue());
+                await().atMost(30, TimeUnit.SECONDS).until(this::restoredOutput);
+                return job(101);
+            } finally {
+                helper.destroyForcibly();
+            }
+        }
+
+        /**
+         * Check the live process membership before applying pressure in the isolated test subtree.
+         */
+        private static Path jobCgroup(String cgroupRoot, long jobId, ProcessHandle handle)
+                throws IOException {
+            try (var entries =
+                    Files.newDirectoryStream(Path.of(cgroupRoot), "seatunnel-" + jobId + "-*")) {
+                for (Path group : entries) {
+                    if (Files.readString(group.resolve("cgroup.procs"))
+                            .trim()
+                            .equals(Long.toString(handle.pid()))) {
+                        assertEquals(
+                                "50000 100000", Files.readString(group.resolve("cpu.max")).trim());
+                        assertEquals(
+                                "671088640", Files.readString(group.resolve("memory.max")).trim());
+                        assertEquals(
+                                "0", Files.readString(group.resolve("memory.swap.max")).trim());
+                        assertEquals(
+                                "1", Files.readString(group.resolve("memory.oom.group")).trim());
+                        return group;
+                    }
+                }
+            }
+            throw new AssertionError("No job cgroup for PID " + handle.pid());
+        }
+
+        /** A bounded heap pre-touch in A's leaf must kill the entire group, including A. */
+        private void exhaustMemory(Path group) throws Exception {
+            Process pressure =
+                    new ProcessBuilder(
+                                    "/bin/sh",
+                                    "-ec",
+                                    "echo $$ > \"$1/cgroup.procs\" || exit 125; exec \"$2\" -Xms640m -Xmx640m -XX:+AlwaysPreTouch -version",
+                                    "pressure",
+                                    group.toString(),
+                                    Path.of(System.getProperty("java.home"), "bin", "java")
+                                            .toString())
+                            .redirectError(ProcessBuilder.Redirect.INHERIT)
+                            .start();
+            try {
+                assertTrue(pressure.waitFor(30, TimeUnit.SECONDS));
+                assertEquals(137, pressure.exitValue());
+            } finally {
+                pressure.destroyForcibly();
+            }
         }
 
         private long sourceCount(long jobId) {

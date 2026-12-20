@@ -86,6 +86,12 @@ public class EngineConfig {
     // Zero keeps the worker on the existing thread-only execution path.
     private int jobProcessLimit =
             ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_LIMIT.defaultValue();
+    private String jobProcessCgroupRoot =
+            ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_CGROUP_ROOT.defaultValue();
+    private int jobProcessCpuMillis =
+            ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_CPU_MILLIS.defaultValue();
+    private int jobProcessMemoryMb =
+            ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_MEMORY_MB.defaultValue();
     private int jobProcessHeapMb =
             ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_HEAP_MB.defaultValue();
 

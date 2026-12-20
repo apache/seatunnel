@@ -58,6 +58,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 
@@ -84,13 +85,16 @@ final class JobProcessManager implements AutoCloseable {
     private final EngineStateStores stores;
     private final EngineConfig config;
     private final Executor executor;
+    private final JobProcessCgroup limits;
     private boolean stopped;
 
     JobProcessManager(
             TaskExecutionService owner,
             EngineConfig config,
             EngineStateStores stores,
-            Executor executor) {
+            Executor executor,
+            JobProcessCgroup limits) {
+        this.limits = limits;
         this.owner = owner;
         this.node = owner.getNodeEngine();
         this.stores = stores;
@@ -142,7 +146,7 @@ final class JobProcessManager implements AutoCloseable {
             result = TaskDeployState.failed(e);
         }
         if (!result.isSuccess()) {
-            release(child, location);
+            release(child, location, null);
         }
         deployment.result.complete(result);
         return result;
@@ -212,24 +216,24 @@ final class JobProcessManager implements AutoCloseable {
     }
 
     /** A callback from an old process must never release a replacement's groups. */
-    private boolean release(Child child, TaskGroupLocation group) {
+    private void release(Child child, TaskGroupLocation group, TaskExecutionState terminal) {
         boolean last;
         synchronized (this) {
             if (children.get(child.jobId) != child || child.groups.remove(group) == null) {
-                return false;
+                return;
             }
             last = child.groups.isEmpty();
-        }
-        if (last) {
-            // Keep the reservation until the process can no longer write or consume capacity.
-            child.stop();
-            synchronized (this) {
-                if (!child.process.isAlive()) {
-                    children.remove(child.jobId, child);
-                }
+            if (last) {
+                // A bounded stop may time out or be interrupted. The exit callback owns the
+                // reservation and final notification even when stop returns before OS exit.
+                child.finalState = terminal;
             }
         }
-        return true;
+        if (last) {
+            child.stop();
+        } else if (terminal != null) {
+            owner.notifyTaskStatusToMaster(group, terminal);
+        }
     }
 
     /** Only report failures after the OS has confirmed the old process can no longer write. */
@@ -242,6 +246,10 @@ final class JobProcessManager implements AutoCloseable {
             lost = new ArrayList<>(child.groups.keySet());
         }
         child.channel.close();
+        if (child.finalState != null) {
+            owner.notifyTaskStatusToMaster(
+                    child.finalState.getTaskGroupLocation(), child.finalState);
+        }
         if (lost.isEmpty()) {
             return;
         }
@@ -318,7 +326,9 @@ final class JobProcessManager implements AutoCloseable {
         private volatile Map<TaskLocation, SeaTunnelMetricsContext> metrics = Map.of();
         private volatile Map<TaskLocation, String> taskNames = Map.of();
         private final Map<TaskGroupLocation, Deployment> groups = new HashMap<>();
+        private TaskExecutionState finalState;
         private final Process process;
+        private final CompletionStage<Boolean> terminated;
         private final JobProcessChannel channel;
 
         Child(long jobId) throws IOException {
@@ -349,7 +359,20 @@ final class JobProcessManager implements AutoCloseable {
                     builder.command().add(1, "-D" + key + "=" + System.getProperty(key));
                 }
             }
-            process = builder.redirectError(ProcessBuilder.Redirect.INHERIT).start();
+            builder.redirectError(ProcessBuilder.Redirect.INHERIT);
+            Path leaf = limits == null ? null : limits.prepare(jobId, builder);
+            try {
+                process = builder.start();
+            } catch (IOException | RuntimeException e) {
+                if (leaf != null) {
+                    JobProcessCgroup.remove(leaf);
+                }
+                throw e;
+            }
+            // Both normal release and crash recovery must wait for connector descendants to exit.
+            terminated =
+                    process.onExit()
+                            .thenApply(ignored -> leaf == null || JobProcessCgroup.remove(leaf));
             try {
                 JobProcessMain.writeSettings(config, process.getOutputStream());
             } catch (IOException error) {
@@ -374,7 +397,20 @@ final class JobProcessManager implements AutoCloseable {
         }
 
         void start() {
-            process.onExit().thenRunAsync(() -> exited(this), executor);
+            terminated.whenCompleteAsync(
+                    (clean, error) -> {
+                        if (Boolean.TRUE.equals(clean)) {
+                            exited(this);
+                        } else {
+                            channel.close();
+                            log.error(
+                                    "Cannot confirm cleanup for job {} PID {}. Retaining worker capacity and blocking redeployment until operator intervention",
+                                    jobId,
+                                    process.pid(),
+                                    error);
+                        }
+                    },
+                    executor);
             channel.start(this::handle);
             log.info(
                     "Worker {} launched job {} JVM {}",
@@ -394,6 +430,10 @@ final class JobProcessManager implements AutoCloseable {
                 Thread.currentThread().interrupt();
             } finally {
                 channel.close();
+            }
+            if (!process.isAlive()) {
+                // During worker shutdown the executor may be stopped as soon as close returns.
+                terminated.toCompletableFuture().join();
             }
         }
 
@@ -432,8 +472,8 @@ final class JobProcessManager implements AutoCloseable {
                     }
                     deployed.result.thenAcceptAsync(
                             result -> {
-                                if (result.isSuccess() && release(this, group)) {
-                                    owner.notifyTaskStatusToMaster(group, state);
+                                if (result.isSuccess()) {
+                                    release(this, group, state);
                                 }
                             },
                             executor);

@@ -123,6 +123,119 @@ public class JobCheckpointIsolationIT {
         verifyIsolation(2);
     }
 
+    /** No resubmission. Only the second worker can own the restored writer. */
+    @Test
+    public void testWorkerLossRestoresJobProcess() throws Exception {
+        prepareProbeDirectory();
+        String cluster = "WorkerLoss-" + UUID.randomUUID();
+        SeaTunnelConfig config = getSeaTunnelConfig(cluster);
+        HazelcastInstanceImpl master = SeaTunnelServerStarter.createMasterHazelcastInstance(config);
+        HazelcastInstanceImpl original = null;
+        HazelcastInstanceImpl replacement = null;
+        SeaTunnelClient client = null;
+        ClientJobProxy job = null;
+        try {
+            original = startProcessWorker(cluster);
+            awaitClusterSize(master, 2);
+            Common.setDeployMode(DeployMode.CLUSTER);
+            ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+            clientConfig.setClusterName(TestUtils.getClusterName(cluster));
+            client = new SeaTunnelClient(clientConfig);
+            job = submit(client, "checkpoint-isolation/worker_loss.conf", "worker-loss", config);
+            awaitJobStatus(job, JobStatus.RUNNING);
+            awaitEventCount(NEIGHBOUR_PROBE, CheckpointIsolationProbeLog.SNAPSHOT, 3);
+
+            replacement = startProcessWorker(cluster);
+            awaitClusterSize(master, 3);
+            awaitTwoWorkers(master);
+            SeaTunnelServer server =
+                    master.node.nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
+            original.getLifecycleService().terminate();
+            // The old worker can no longer acknowledge a new barrier. Capture the durable
+            // checkpoint before the replacement has time to emit its first snapshot.
+            long checkpointId =
+                    server.getCheckpointService()
+                            .getLatestCheckpoint(Long.toString(job.getJobId()))
+                            .get(0)
+                            .getCheckpointId();
+            awaitClusterSize(master, 2);
+            awaitEventCount(NEIGHBOUR_PROBE, CheckpointIsolationProbeLog.RESTORED, 1);
+            awaitJobStatus(job, JobStatus.RUNNING);
+            Awaitility.await()
+                    .atMost(JOB_STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .until(() -> snapshotsAfterLast(NEIGHBOUR_PROBE) >= 2);
+
+            List<Event> observed = events(NEIGHBOUR_PROBE);
+            Assertions.assertEquals(1, count(observed, CheckpointIsolationProbeLog.RESTORE));
+            Event checkpoint =
+                    observed.stream()
+                            .filter(
+                                    event ->
+                                            event.is(CheckpointIsolationProbeLog.SNAPSHOT)
+                                                    && event.getCheckpointId() == checkpointId)
+                            .findFirst()
+                            .orElseThrow();
+            Event restored =
+                    observed.stream()
+                            .filter(event -> event.is(CheckpointIsolationProbeLog.RESTORE))
+                            .findFirst()
+                            .orElseThrow();
+            int rows = probeRows(checkpoint);
+            Assertions.assertTrue(rows > 0, checkpoint.getDetail());
+            Assertions.assertEquals(rows, probeRows(restored));
+            Assertions.assertTrue(
+                    observed.stream()
+                            .filter(
+                                    event ->
+                                            event.is(CheckpointIsolationProbeLog.SNAPSHOT)
+                                                    && event.getTimestamp()
+                                                            > restored.getTimestamp()
+                                                    && event.getCheckpointId() > checkpointId)
+                            .anyMatch(event -> probeRows(event) > rows),
+                    observed.toString());
+            job.cancelJob();
+            awaitJobStatus(job, JobStatus.CANCELED);
+        } finally {
+            cancelQuietly(job);
+            if (client != null) {
+                client.close();
+            }
+            if (original != null && original.getLifecycleService().isRunning()) {
+                original.shutdown();
+            }
+            if (replacement != null) {
+                replacement.shutdown();
+            }
+            master.shutdown();
+        }
+    }
+
+    private static int probeRows(Event event) {
+        Matcher rows = Pattern.compile(" rows=([0-9]+)$").matcher(event.getDetail());
+        Assertions.assertTrue(rows.find(), event.getDetail());
+        return Integer.parseInt(rows.group(1));
+    }
+
+    private static HazelcastInstanceImpl startProcessWorker(String cluster) {
+        SeaTunnelConfig worker = getSeaTunnelConfig(cluster);
+        worker.getEngineConfig().setJobProcessLimit(1);
+        return SeaTunnelServerStarter.createWorkerHazelcastInstance(worker);
+    }
+
+    private static void awaitTwoWorkers(HazelcastInstanceImpl node) {
+        // Membership precedes the slot-service heartbeat. Wait for both slot pools.
+        SeaTunnelServer master = node.node.nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
+        Awaitility.await()
+                .atMost(60, TimeUnit.SECONDS)
+                .until(
+                        () ->
+                                master.getCoordinatorService()
+                                                .getResourceManager()
+                                                .getRegisterWorker()
+                                                .size()
+                                        == 2);
+    }
+
     private void verifyIsolation(int processLimit) throws Exception {
         prepareProbeDirectory();
 
@@ -152,18 +265,7 @@ public class JobCheckpointIsolationIT {
             awaitClusterSize(masterNode, processLimit > 0 ? 3 : 2);
 
             if (processLimit > 0) {
-                // Membership precedes the slot-service heartbeat. Wait for both slot pools.
-                SeaTunnelServer master =
-                        masterNode.node.nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
-                Awaitility.await()
-                        .atMost(60, TimeUnit.SECONDS)
-                        .until(
-                                () ->
-                                        master.getCoordinatorService()
-                                                        .getResourceManager()
-                                                        .getRegisterWorker()
-                                                        .size()
-                                                == 2);
+                awaitTwoWorkers(masterNode);
             }
             Common.setDeployMode(DeployMode.CLUSTER);
             ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
