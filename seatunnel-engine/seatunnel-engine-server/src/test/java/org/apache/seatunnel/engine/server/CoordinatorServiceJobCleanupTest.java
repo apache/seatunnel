@@ -613,13 +613,23 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
         Assertions.assertFalse(
                 coordinatorService.getPendingJobQueue().contains(jobId),
                 "a restored CANCELING job must not re-enter the ordinary pending admission queue");
+        // Cancellation is submitted asynchronously and may finish (removing the JobMaster from
+        // the running map) before these assertions run. Only inspect the transient object when it
+        // is still present; the stable completed state is covered by the await below.
         JobMaster restored = coordinatorService.getJobMaster(jobId);
-        Assertions.assertNotNull(
-                restored, "the restored cancellation must remain owned by the coordinator");
-        Assertions.assertNotEquals(
-                JobStatus.PENDING,
-                restored.getJobStatus(),
-                "the persisted cancellation must not be overwritten with PENDING");
+        if (restored != null) {
+            Assertions.assertNotEquals(
+                    JobStatus.PENDING,
+                    restored.getJobStatus(),
+                    "the persisted cancellation must not be overwritten with PENDING");
+        }
+        JobStatus restoredState = (JobStatus) runningJobStateIMap.get(jobId);
+        if (restoredState != null) {
+            Assertions.assertNotEquals(
+                    JobStatus.PENDING,
+                    restoredState,
+                    "the persisted cancellation must not be overwritten with PENDING");
+        }
 
         await().atMost(30, TimeUnit.SECONDS)
                 .untilAsserted(
