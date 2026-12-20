@@ -25,9 +25,11 @@ import java.util.Collections;
 
 class AcceptedJoinVersionsTest {
 
+    private static final long MAX_WAIT_MILLIS = 20_000;
+
     @Test
     void testAcceptedMembersAreSeenByTheNextJoinCheck() {
-        AcceptedJoinVersions accepted = new AcceptedJoinVersions();
+        AcceptedJoinVersions accepted = new AcceptedJoinVersions(MAX_WAIT_MILLIS);
         accepted.add("a", "3.2.0", 1_000);
         accepted.add("b", "3.3.0", 2_000);
 
@@ -37,7 +39,7 @@ class AcceptedJoinVersionsTest {
 
     @Test
     void testAMemberThatAsksAgainIsNotComparedWithItself() {
-        AcceptedJoinVersions accepted = new AcceptedJoinVersions();
+        AcceptedJoinVersions accepted = new AcceptedJoinVersions(MAX_WAIT_MILLIS);
         accepted.add("a", "3.2.0", 1_000);
         accepted.add("a", "3.2.0", 1_500);
 
@@ -46,13 +48,35 @@ class AcceptedJoinVersionsTest {
 
     @Test
     void testAcceptedMembersAreForgottenAfterTheRetention() {
-        AcceptedJoinVersions accepted = new AcceptedJoinVersions();
+        AcceptedJoinVersions accepted = new AcceptedJoinVersions(MAX_WAIT_MILLIS);
         accepted.add("a", "3.2.0", 1_000);
 
-        long justInside = 1_000 + AcceptedJoinVersions.RETENTION_MILLIS;
+        long justInside = 1_000 + accepted.getRetentionMillis();
         Assertions.assertEquals(
                 Collections.singletonList("3.2.0"), accepted.versionsOfOthers("b", justInside));
         Assertions.assertEquals(
                 Collections.emptyList(), accepted.versionsOfOthers("b", justInside + 1));
+    }
+
+    @Test
+    void testRetentionFollowsTheTimeHazelcastCollectsMembers() {
+        Assertions.assertEquals(
+                5_000 + AcceptedJoinVersions.MEMBER_LIST_UPDATE_MARGIN_MILLIS,
+                new AcceptedJoinVersions(5_000).getRetentionMillis());
+        Assertions.assertEquals(
+                120_000 + AcceptedJoinVersions.MEMBER_LIST_UPDATE_MARGIN_MILLIS,
+                new AcceptedJoinVersions(120_000).getRetentionMillis());
+    }
+
+    @Test
+    void testAMemberInTheMemberListIsForgotten() {
+        AcceptedJoinVersions accepted = new AcceptedJoinVersions(MAX_WAIT_MILLIS);
+        accepted.add("a", "3.2.0", 1_000);
+        accepted.add("b", "3.3.0", 1_000);
+
+        accepted.removeAll(Arrays.asList("a", "unknown"));
+
+        Assertions.assertEquals(
+                Collections.singletonList("3.3.0"), accepted.versionsOfOthers("c", 2_000));
     }
 }

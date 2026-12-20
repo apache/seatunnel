@@ -76,6 +76,12 @@ class MemberVersionCheckTest {
         IllegalStateException tooLong =
                 assertRefused("3.2.0", members("3.2.0"), longVersion.toString());
         Assertions.assertTrue(tooLong.getMessage().length() < 400, tooLong.getMessage());
+
+        // A member that was let in can report such a version as well.
+        IllegalStateException fromMember =
+                assertRefused("3.2.0", members("3.2.\u001b[2J" + longVersion, "3.2.0"), "3.4.0");
+        Assertions.assertFalse(fromMember.getMessage().contains("\u001b"));
+        Assertions.assertTrue(fromMember.getMessage().length() < 400, fromMember.getMessage());
     }
 
     @Test

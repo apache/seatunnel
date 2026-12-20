@@ -104,8 +104,16 @@ public final class MemberVersionCheck {
                         + " cannot join this cluster. The master is on "
                         + localVersion
                         + " and the members report "
-                        + memberVersions
+                        + printable(memberVersions)
                         + ". A cluster can only mix one minor version with the next one.");
+    }
+
+    private static List<String> printable(Collection<String> versions) {
+        List<String> printable = new ArrayList<>();
+        for (String version : versions) {
+            printable.add(printable(version));
+        }
+        return printable;
     }
 
     private static String printable(String version) {

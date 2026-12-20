@@ -24,6 +24,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory
 import org.apache.seatunnel.engine.server.rest.RestHttpGetCommandProcessor;
 import org.apache.seatunnel.engine.server.rest.RestHttpPostCommandProcessor;
 
+import com.hazelcast.cluster.Address;
 import com.hazelcast.cluster.ClusterState;
 import com.hazelcast.cluster.Member;
 import com.hazelcast.instance.impl.DefaultNodeExtension;
@@ -32,8 +33,10 @@ import com.hazelcast.internal.ascii.TextCommandService;
 import com.hazelcast.internal.ascii.TextCommandServiceImpl;
 import com.hazelcast.internal.cluster.impl.JoinMessage;
 import com.hazelcast.internal.cluster.impl.JoinRequest;
+import com.hazelcast.spi.properties.ClusterProperty;
 import io.prometheus.client.Collector.MetricFamilySamples;
 import io.prometheus.client.CollectorRegistry;
+import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NonNull;
 
@@ -56,7 +59,11 @@ public class NodeExtension extends DefaultNodeExtension {
      */
     private final String memberVersion;
 
-    private final AcceptedJoinVersions acceptedJoinVersions = new AcceptedJoinVersions();
+    private final AcceptedJoinVersions acceptedJoinVersions;
+
+    /** Why the last member was refused. The refused member itself only fails to start. */
+    @Getter(AccessLevel.PACKAGE)
+    private volatile String lastJoinRefusal;
 
     /**
      * Creates the Engine extension of one Hazelcast node.
@@ -81,6 +88,10 @@ public class NodeExtension extends DefaultNodeExtension {
                         .getHazelcastConfig()
                         .getMemberAttributeConfig()
                         .getAttribute(MemberVersionCheck.VERSION_ATTRIBUTE);
+        acceptedJoinVersions =
+                new AcceptedJoinVersions(
+                        node.getProperties()
+                                .getMillis(ClusterProperty.MAX_WAIT_SECONDS_BEFORE_JOIN));
     }
 
     /** Returns process-wide metrics followed by metrics for this node. */
@@ -119,12 +130,32 @@ public class NodeExtension extends DefaultNodeExtension {
                         : joiningAttributes.get(MemberVersionCheck.VERSION_ATTRIBUTE);
         long now = System.currentTimeMillis();
         List<String> memberVersions = new ArrayList<>();
+        List<Address> memberAddresses = new ArrayList<>();
         for (Member member : node.getClusterService().getMembers()) {
             memberVersions.add(member.getAttribute(MemberVersionCheck.VERSION_ATTRIBUTE));
+            memberAddresses.add(member.getAddress());
         }
+        // The member list speaks for its members, also after one of them has left.
+        acceptedJoinVersions.removeAll(memberAddresses);
         memberVersions.addAll(acceptedJoinVersions.versionsOfOthers(joinMessage.getAddress(), now));
-        MemberVersionCheck.validateJoin(memberVersion, memberVersions, joiningVersion);
+        try {
+            MemberVersionCheck.validateJoin(memberVersion, memberVersions, joiningVersion);
+        } catch (IllegalStateException e) {
+            lastJoinRefusal = e.getMessage();
+            throw e;
+        }
         acceptedJoinVersions.add(joinMessage.getAddress(), joiningVersion, now);
+    }
+
+    /** A member that is in the member list is no longer waiting to be added. */
+    @Override
+    public void onMemberListChange() {
+        super.onMemberListChange();
+        List<Address> memberAddresses = new ArrayList<>();
+        for (Member member : node.getClusterService().getMembers()) {
+            memberAddresses.add(member.getAddress());
+        }
+        acceptedJoinVersions.removeAll(memberAddresses);
     }
 
     @Override
