@@ -25,6 +25,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -67,7 +68,7 @@ public final class SchemaChangeEventType {
                     "Schema change event type name must not be null. Valid names are: "
                             + validNames());
         }
-        String normalized = canonicalName.trim().toLowerCase();
+        String normalized = canonicalName.trim().toLowerCase(Locale.ROOT);
         EventType eventType = CANONICAL_NAME_TO_EVENT_TYPE.get(normalized);
         if (eventType == null) {
             throw new IllegalArgumentException(
