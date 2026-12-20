@@ -27,19 +27,24 @@ import org.apache.seatunnel.connectors.cdc.base.config.SourceConfig;
 import org.apache.seatunnel.connectors.cdc.base.option.SourceOptions;
 import org.apache.seatunnel.connectors.cdc.base.option.StartupMode;
 import org.apache.seatunnel.connectors.cdc.base.option.StopMode;
-import org.apache.seatunnel.connectors.cdc.base.source.offset.Offset;
 import org.apache.seatunnel.connectors.cdc.base.source.reader.IncrementalSourceRecordEmitter;
 import org.apache.seatunnel.connectors.cdc.base.source.split.SourceRecords;
 import org.apache.seatunnel.connectors.cdc.base.source.split.state.SourceSplitStateBase;
 import org.apache.seatunnel.connectors.cdc.base.source.split.wartermark.WatermarkEvent;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.config.MySqlIncrementalSourceOptions;
+import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.source.offset.BinlogOffset;
 import org.apache.seatunnel.connectors.seatunnel.common.source.reader.RecordEmitter;
 
 import org.apache.kafka.connect.source.SourceRecord;
 
-import java.util.List;
+import lombok.extern.slf4j.Slf4j;
 
-/** Keeps the binlog replay boundary stable across retries of the same serialized source. */
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/** Replays snapshot changes from plan creation or an explicit position shared across plans. */
+@Slf4j
 final class MySqlSnapshotReplaySource<T> extends MySqlIncrementalSource<T> {
     private static final long serialVersionUID = 1L;
 
@@ -50,16 +55,69 @@ final class MySqlSnapshotReplaySource<T> extends MySqlIncrementalSource<T> {
                     .withDescription(
                             "Replay changes from source initialization after an initial snapshot, including retries. Requires an idempotent sink that handles deletes.");
 
-    private final Offset replayStart;
+    static final Option<String> REPLAY_START_OFFSET =
+            Options.key("snapshot.replay-start-offset")
+                    .stringType()
+                    .noDefaultValue()
+                    .withDescription(
+                            "Binlog file:position captured before the first snapshot. Reuse it when rebuilding the source with snapshot.replay-from-start enabled.");
+
+    private final BinlogOffset replayStart;
 
     MySqlSnapshotReplaySource(ReadonlyConfig options, List<CatalogTable> tables) {
         super(options, tables);
         // Readers can be rebuilt before any checkpoint exists. Capture this once on the source.
-        replayStart = offsetFactory.latest();
+        replayStart = replayStart(options, (BinlogOffset) offsetFactory.latest());
+        log.info(
+                "MySQL CDC snapshot replay boundary: {}={}:{}",
+                REPLAY_START_OFFSET.key(),
+                replayStart.getFilename(),
+                replayStart.getPosition());
+    }
+
+    /**
+     * A fresh submission has no reader state from which to recover earlier non-transactional
+     * writes.
+     */
+    static BinlogOffset replayStart(ReadonlyConfig options, BinlogOffset current) {
+        String value = options.get(REPLAY_START_OFFSET);
+        if (value == null) {
+            return current;
+        }
+        // Reject a future file now. It could appear during the snapshot and silently skip deletes.
+        String latestFile = current.getFilename();
+        int suffix = latestFile.lastIndexOf('.') + 1;
+        String prefix = latestFile.substring(0, suffix);
+        Matcher match = Pattern.compile(Pattern.quote(prefix) + "([0-9]+):([0-9]+)").matcher(value);
+        if (suffix == 0 || !match.matches()) {
+            throw new IllegalArgumentException(
+                    REPLAY_START_OFFSET.key()
+                            + " requires a binlog file:position from the current log sequence");
+        }
+        try {
+            long fileNumber = Long.parseLong(match.group(1));
+            long latestNumber = Long.parseLong(latestFile.substring(suffix));
+            long position = Long.parseLong(match.group(2));
+            if (position < 4
+                    || fileNumber > latestNumber
+                    || (fileNumber == latestNumber && position > current.getPosition())) {
+                throw new IllegalArgumentException(
+                        REPLAY_START_OFFSET.key()
+                                + " must identify an existing binlog position at or after byte 4");
+            }
+            return new BinlogOffset(prefix + match.group(1), position);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(
+                    REPLAY_START_OFFSET.key() + " file number or position is out of range", e);
+        }
     }
 
     static boolean enabled(ReadonlyConfig config) {
         if (!config.get(REPLAY_FROM_START)) {
+            if (config.getOptional(REPLAY_START_OFFSET).isPresent()) {
+                throw new IllegalArgumentException(
+                        REPLAY_START_OFFSET.key() + " requires snapshot.replay-from-start=true");
+            }
             return false;
         }
         if (config.get(MySqlIncrementalSourceOptions.STARTUP_MODE) != StartupMode.INITIAL

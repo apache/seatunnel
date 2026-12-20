@@ -76,6 +76,51 @@ public class MySqlIncrementalSourceStartupConfigTest {
     }
 
     @Test
+    public void testReplayStartAcrossSourceRebuilds() {
+        String key = MySqlSnapshotReplaySource.REPLAY_START_OFFSET.key();
+        BinlogOffset current = new BinlogOffset("mysql-bin.000002", 1220);
+        Assertions.assertSame(current, MySqlSnapshotReplaySource.replayStart(config(), current));
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () -> MySqlSnapshotReplaySource.enabled(config(key, "mysql-bin.000002:157")));
+        Map<String, Object> options = requiredOptions();
+        options.put(MySqlSnapshotReplaySource.REPLAY_FROM_START.key(), true);
+        options.put(key, "mysql-bin.000002:157");
+        ReadonlyConfig pinned = ReadonlyConfig.fromMap(options);
+        ConfigValidator.validateUnknownKeys(
+                pinned, new MySqlIncrementalSourceFactory().optionRule(), "MySQL-CDC");
+        Assertions.assertTrue(MySqlSnapshotReplaySource.enabled(pinned));
+        for (BinlogOffset latest :
+                Arrays.asList(current, new BinlogOffset("mysql-bin.000003", 4))) {
+            BinlogOffset start = MySqlSnapshotReplaySource.replayStart(pinned, latest);
+            Assertions.assertEquals("mysql-bin.000002", start.getFilename());
+            Assertions.assertEquals(157L, start.getPosition());
+        }
+        // MySQL continues numbering beyond six digits.
+        Assertions.assertEquals(
+                "mysql-bin.999999",
+                MySqlSnapshotReplaySource.replayStart(
+                                config(key, "mysql-bin.999999:4"),
+                                new BinlogOffset("mysql-bin.1000000", 4))
+                        .getFilename());
+        for (String value :
+                Arrays.asList(
+                        "",
+                        ":4",
+                        "mysql-bin.000002",
+                        "mysql-bin.000002:3",
+                        "mysql-bin.000002:1221",
+                        "mysql-bin.000003:4",
+                        "other-bin.000001:157",
+                        "mysql-bin.000002:4:5",
+                        "mysql-bin.000002:9223372036854775808")) {
+            Assertions.assertThrows(
+                    IllegalArgumentException.class,
+                    () -> MySqlSnapshotReplaySource.replayStart(config(key, value), current));
+        }
+    }
+
+    @Test
     public void testOptionRuleAcceptsGtidSpecificStartup() {
         Map<String, Object> options = requiredOptions();
         options.put(SourceOptions.STARTUP_MODE_KEY, "specific");

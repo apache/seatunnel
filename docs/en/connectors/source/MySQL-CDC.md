@@ -219,6 +219,7 @@ When an initial consistent snapshot is made for large databases, your establishe
 | split.allow-sampling                      | Boolean  | No       | true    | Whether to allow sampling-based sharding strategy. When set to false, the system will fall back to unevenly-sized chunk splitting (iterative query approach) regardless of the shard count. The default value is true. |
 | enable_concurrent_read                    | Boolean  | No       | true    | Whether to enable concurrent read with split during the snapshot phase. When set to false, the source skips split analysis and reads the table as a single split, which is useful for tables without indexes. The default value is true. |
 | snapshot.replay-from-start                | Boolean  | No       | false   | Keep one binlog start position for the initial snapshot and automatic retries of the same source plan. |
+| snapshot.replay-start-offset              | String   | No       | -       | Binlog file and position to reuse across submissions, for example `mysql-bin.000005:157`. Requires `snapshot.replay-from-start = true`. |
 | exactly_once                              | Boolean  | No       | false   | Enable exactly once semantics. When `startup.mode` is `initial` or `snapshot-only`, it additionally enables bounded low-to-high-watermark binlog backfill during the snapshot phase.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | format                                    | Enum     | No       | DEFAULT | Optional output format for MySQL CDC, valid enumerations are `DEFAULT`、`COMPATIBLE_DEBEZIUM_JSON`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | schema-changes.enabled                    | Boolean  | No       | false   | Schema evolution is disabled by default. Currently supported change types: `add column`, `drop column`, `rename column`, `modify column` (type change), plus table comment and column comment changes. Only the column-level types are selectable in `schema-changes.include`/`exclude`.                                                                                                                                                                                                                                                                                                                                 |
@@ -253,9 +254,20 @@ Use `snapshot.replay-from-start = true` with an idempotent sink that applies pri
 
 A non-transactional sink can commit a row before the first checkpoint. If that row is deleted at the source before a retry reads the table again, the new snapshot omits the key. By default each snapshot split takes a fresh low watermark, so the new binlog reader can miss that delete.
 
-With this option, the source captures a binlog position when the job plan is built. All snapshot splits in that plan use it as the replay boundary. Changes can be applied more than once, including on the first successful attempt. Keep the binlog available from plan creation through snapshot completion and retries. Avoid DDL during that interval. Incremental recovery still uses the checkpointed offset.
+By default, enabling replay captures the current binlog position once per source plan. A new submission or a restore that rebuilds the source during the snapshot can capture a later position and miss earlier deletes.
 
-This option does not provide exactly-once delivery. Do not use it for append-only or non-idempotent sinks. A new submission or a restore that rebuilds the source can capture a new position. Reconcile any pre-existing target discrepancies separately.
+To cover these restarts, record the current file and position **before the first snapshot** using `SHOW MASTER STATUS` (MySQL 8.0) or `SHOW BINARY LOG STATUS` (8.4). Set both options on the initial submission and keep the same values on every retry, resubmission and Savepoint restore. Replace the example with your own position.
+
+```hocon
+snapshot.replay-from-start = true
+snapshot.replay-start-offset = "mysql-bin.000005:157"
+```
+
+The connector still takes a full snapshot. It replays changes from the specified position after the snapshot. Once the job has entered the incremental phase, recovery uses the saved incremental offset. A submission without state cannot infer an earlier job's position. The source logs its selected replay boundary at initialization.
+
+Use a valid event boundary on the same binlog history. Keep all required files until replay completes, including across retries. Avoid DDL, log resets and failover to a different binlog history. File positions do not support GTID-based failover. A missing log or an invalid position can cause the job to fail. A position chosen too late can leave stale rows.
+
+Changes can be applied more than once, even on the first attempt. This option does not provide exactly-once delivery. Do not use it for append-only or non-idempotent sinks. Reconcile discrepancies that predate the replay position separately.
 
 ## Task Example
 

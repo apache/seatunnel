@@ -257,6 +257,52 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
     @DisabledOnContainer(
             value = {},
             type = {EngineType.SPARK, EngineType.FLINK},
+            disabledReason = "Requires the Zeta streaming job lifecycle.")
+    public void testDeleteBeforeSnapshotResubmission(TestContainer container) throws Exception {
+        clearTable(MYSQL_DATABASE, SOURCE_TABLE_1);
+        clearTable(MYSQL_DATABASE, SINK_TABLE);
+        insertSourceTableRows(MYSQL_DATABASE, SOURCE_TABLE_1, 1, 3);
+        // Simulate the first row committed by a previous non-XA attempt.
+        executeSql("INSERT INTO " + MYSQL_DATABASE + "." + SINK_TABLE + " (id) VALUES (1)");
+        String status =
+                MYSQL_CONTAINER.getDockerImageName().endsWith(":" + MySqlVersion.V8_4.getVersion())
+                        ? "SHOW BINARY LOG STATUS"
+                        : "SHOW MASTER STATUS";
+        List<Object> offset = query(status).get(0);
+        executeSql("DELETE FROM " + MYSQL_DATABASE + "." + SOURCE_TABLE_1 + " WHERE id = 1");
+        String jobId = String.valueOf(JobIdGenerator.newJobId());
+        CompletableFuture<Container.ExecResult> job =
+                CompletableFuture.supplyAsync(
+                        () -> {
+                            try {
+                                return container.executeJob(
+                                        "/mysqlcdc_snapshot_resubmit.conf",
+                                        jobId,
+                                        "replay_start=" + offset.get(0) + ":" + offset.get(1));
+                            } catch (Exception ex) {
+                                throw new RuntimeException(ex);
+                            }
+                        });
+        try {
+            // The new snapshot writes id 2. Only replay of the earlier DELETE removes id 1.
+            await().atMost(2, TimeUnit.MINUTES)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertIterableEquals(
+                                            query(
+                                                    getSourceQuerySQL(
+                                                            MYSQL_DATABASE, SOURCE_TABLE_1)),
+                                            query(getSinkQuerySQL(MYSQL_DATABASE, SINK_TABLE))));
+        } finally {
+            container.cancelJob(jobId);
+        }
+        Assertions.assertEquals(0, job.get(60, TimeUnit.SECONDS).getExitCode());
+    }
+
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.SPARK, EngineType.FLINK},
             disabledReason =
                     "This case verifies Zeta automatic checkpoint recovery after a sink failure.")
     public void testMysqlCdcContinuesAfterSinkFailure(TestContainer container) throws Exception {
