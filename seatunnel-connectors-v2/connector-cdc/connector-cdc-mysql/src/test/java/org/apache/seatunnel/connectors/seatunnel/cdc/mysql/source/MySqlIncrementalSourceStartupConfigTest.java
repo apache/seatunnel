@@ -21,6 +21,7 @@ import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.configuration.util.ConfigValidator;
 import org.apache.seatunnel.connectors.cdc.base.config.StartupConfig;
 import org.apache.seatunnel.connectors.cdc.base.option.SourceOptions;
+import org.apache.seatunnel.connectors.cdc.base.option.StartupMode;
 import org.apache.seatunnel.connectors.cdc.base.source.offset.Offset;
 import org.apache.seatunnel.connectors.cdc.base.source.offset.OffsetFactory;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.config.MySqlIncrementalSourceOptions;
@@ -33,6 +34,7 @@ import io.debezium.config.Configuration;
 import io.debezium.connector.mysql.MySqlConnectorConfig;
 import io.debezium.connector.mysql.MySqlOffsetContext;
 
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
@@ -40,6 +42,38 @@ import java.util.Map;
 public class MySqlIncrementalSourceStartupConfigTest {
 
     private static final String GTID_SET = "3E11FA47-71CA-11E1-9E33-C80AA9429562:1-10";
+
+    @Test
+    public void testSnapshotReplayRequiresInitialAtLeastOnceStreaming() {
+        String key = MySqlSnapshotReplaySource.REPLAY_FROM_START.key();
+        Assertions.assertFalse(config().get(MySqlSnapshotReplaySource.REPLAY_FROM_START));
+        Map<String, Object> options = requiredOptions();
+        options.put(key, true);
+        ReadonlyConfig initial = ReadonlyConfig.fromMap(options);
+        Assertions.assertTrue(MySqlSnapshotReplaySource.enabled(initial));
+        MySqlIncrementalSourceFactory factory = new MySqlIncrementalSourceFactory();
+        ConfigValidator.of(initial).validate(factory.optionRule());
+        ConfigValidator.validateUnknownKeys(initial, factory.optionRule(), "MySQL-CDC");
+        Assertions.assertFalse(MySqlSnapshotReplaySource.enabled(config()));
+        Assertions.assertFalse(MySqlSnapshotReplaySource.enabled(config(key, false)));
+        Assertions.assertEquals(
+                StartupMode.INITIAL,
+                MySqlIncrementalSource.createStartupConfig(initial).getStartupMode());
+
+        for (ReadonlyConfig invalid :
+                Arrays.asList(
+                        config(key, true, "startup.mode", "latest"),
+                        config(key, true, "startup.mode", "snapshot-only"),
+                        config(key, true, "stop.mode", "latest"),
+                        config(key, true, "exactly_once", true),
+                        config(key, true, "schema-changes.enabled", true))) {
+            IllegalArgumentException error =
+                    Assertions.assertThrows(
+                            IllegalArgumentException.class,
+                            () -> MySqlSnapshotReplaySource.enabled(invalid));
+            Assertions.assertTrue(error.getMessage().contains(key));
+        }
+    }
 
     @Test
     public void testOptionRuleAcceptsGtidSpecificStartup() {

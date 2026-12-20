@@ -58,7 +58,7 @@ public class MySqlIncrementalSourceFactory extends BaseChangeStreamTableSourceFa
 
     @Override
     public OptionRule optionRule() {
-        return getOptionRuleBuilder().build();
+        return getOptionRuleBuilder().optional(MySqlSnapshotReplaySource.REPLAY_FROM_START).build();
     }
 
     /**
@@ -182,9 +182,13 @@ public class MySqlIncrementalSourceFactory extends BaseChangeStreamTableSourceFa
                     TableSourceFactoryContext context, List<CatalogTable> restoreTables) {
         return () -> {
             ReadonlyConfig config = context.getOptions();
-            return (SeaTunnelSource<T, SplitT, StateT>)
-                    new MySqlIncrementalSource<>(
-                            config, buildCatalogTables(context, config, restoreTables));
+            boolean replay = MySqlSnapshotReplaySource.enabled(config);
+            List<CatalogTable> tables = buildCatalogTables(context, config, restoreTables);
+            MySqlIncrementalSource<T> source =
+                    replay
+                            ? new MySqlSnapshotReplaySource<>(config, tables)
+                            : new MySqlIncrementalSource<>(config, tables);
+            return (SeaTunnelSource<T, SplitT, StateT>) source;
         };
     }
 

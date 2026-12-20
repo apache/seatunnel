@@ -217,6 +217,7 @@ show variables where variable_name in ('log_bin', 'binlog_format', 'binlog_row_i
 | inverse-sampling.rate                     | Integer  | 否    | 1000    | 采样分片策略中使用的采样率的倒数. 例如, 如果该值设置为 1000, 则表示在采样过程中应用了 1/1000 的采样率. 此选项在控制采样的粒度方面提供了灵活性, 从而影响最终的分片数量. 在处理非常大的数据集时非常有用, 因为此时更倾向于使用较低的采样率. 默认值为 1000.                                                                                                |
 | split.allow-sampling                      | Boolean  | 否    | true    | 是否允许基于采样的分片策略。当设置为 false 时，无论预估分片数是否超过阈值，系统都将回退到非均匀分片方式（迭代查询方式）。默认值为 true。 |
 | enable_concurrent_read                    | Boolean  | 否    | true    | 是否在快照阶段启用基于分片的并发读取。当设置为 false 时，source 会跳过分片分析，并以单个 split 读取整张表，适合没有索引的表。默认值为 true。 |
+| snapshot.replay-from-start                | Boolean  | 否    | false   | 初始快照和同一作业计划内的自动重试共用一个 binlog 重放起点。 |
 | exactly_once                              | Boolean  | 否    | false   | 启用精确一次语义。当 `startup.mode` 为 `initial` 或 `snapshot-only` 时，还会在快照阶段额外启用有界的 low-to-high-watermark binlog 回填。                                                                                                                                                                             |
 | format                                    | Enum     | 否    | DEFAULT | MySQL CDC 的可选输出格式, 有效的枚举值为 `DEFAULT`、`COMPATIBLE_DEBEZIUM_JSON`.                                                                                                                                                                             |
 | schema-changes.enabled                    | Boolean  | 否    | false   | 模式演进默认是禁用的. 当前支持的变更类型：`add column`、`drop column`、`rename column`、`modify column`（类型变更），以及表注释和列注释变更。`schema-changes.include`/`exclude` 中只能选择列级别的变更类型。                                                                                                                                                            |
@@ -244,6 +245,16 @@ int_type_narrowing = false
 | MySQL      | SeaTunnel |
 |------------|-----------|
 | TINYINT(1) | TINYINT   |
+
+### 快照重试期间重放变更
+
+对于支持按主键幂等写入并能处理删除事件的目标端，可配置 `snapshot.replay-from-start = true`。该选项要求 `startup.mode = "initial"`、`stop.mode = "never"`、`exactly_once = false` 和 `schema-changes.enabled = false`。
+
+非事务目标端可能在首个 Checkpoint 完成前已提交部分数据。如果重试重新读取表之前源端删除了某行，新快照中就没有该主键。默认情况下，各快照分片重新获取低水位，随后读取的 binlog 可能跳过这条删除事件。
+
+开启后，连接器在构建作业计划时记录 binlog 位点。同一计划中的所有快照分片共用该重放起点。即使首次运行成功，某些变更也可能重复写入。请确保 binlog 保留时间覆盖计划构建、快照及重试全过程，期间避免执行 DDL。进入增量阶段后，恢复仍使用 Checkpoint 中保存的位点。
+
+该选项不保证精确一次投递，不适用于仅追加或非幂等目标端。重新提交作业或恢复时重建 Source 可能产生新起点。目标端已有的历史差异需要单独对账处理。
 
 ## 任务示例
 
