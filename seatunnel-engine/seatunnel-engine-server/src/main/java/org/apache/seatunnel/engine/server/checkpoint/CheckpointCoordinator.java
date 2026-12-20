@@ -171,6 +171,13 @@ public class CheckpointCoordinator {
     private final AtomicInteger pendingCounter = new AtomicInteger(0);
 
     /**
+     * Consecutive periodic checkpoint failures since the last completed checkpoint or coordinator
+     * reset. When {@code tolerable-failed-checkpoints} is positive, a failure within the limit
+     * aborts only the failed checkpoint attempt instead of failing the job.
+     */
+    private final AtomicInteger consecutiveFailedCounter = new AtomicInteger(0);
+
+    /**
      * Indicates whether a schema change operation (e.g., DDL event) is currently in progress.
      *
      * <p>When set to {@code true}, normal periodic checkpoint triggering is temporarily suspended
@@ -356,6 +363,112 @@ public class CheckpointCoordinator {
                                     CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR);
                             return null;
                         });
+    }
+
+    /**
+     * Handles a failure of a checkpoint attempt. Only periodic general checkpoints ({@link
+     * CheckpointType#CHECKPOINT_TYPE}) can be tolerated: when the consecutive failure count does
+     * not exceed {@code tolerable-failed-checkpoints}, only the failed pending checkpoint is
+     * aborted so the next scheduled checkpoint can run. Final, savepoint, and schema-change
+     * checkpoints always fail immediately.
+     */
+    @VisibleForTesting
+    boolean handleTolerableCheckpointError(
+            CheckpointType checkpointType,
+            Long checkpointId,
+            String message,
+            Throwable e,
+            CheckpointCloseReason reason) {
+        if (tryTolerateCheckpointFailure(checkpointType, checkpointId, message, e, reason)) {
+            return true;
+        }
+        handleCoordinatorError(message, e, reason);
+        return false;
+    }
+
+    private boolean tryTolerateCheckpointFailure(
+            CheckpointType checkpointType,
+            Long checkpointId,
+            String message,
+            Throwable e,
+            CheckpointCloseReason reason) {
+        if (checkpointCoordinatorFuture.isDone()) {
+            return true;
+        }
+        synchronized (lock) {
+            if (checkpointCoordinatorFuture.isDone()) {
+                return true;
+            }
+            if (checkpointId != null) {
+                PendingCheckpoint pending = pendingCheckpoints.get(checkpointId);
+                if (pending == null
+                        || (reason == CheckpointCloseReason.CHECKPOINT_EXPIRED
+                                && pending.isFullyAcknowledged())) {
+                    // Already completed or aborted by another path; ignore stale callback.
+                    return true;
+                }
+            }
+            int tolerableFailures = coordinatorConfig.getTolerableFailedCheckpoints();
+            if (tolerableFailures <= 0
+                    || checkpointType == null
+                    || !checkpointType.isGeneralCheckpoint()) {
+                return false;
+            }
+            int failedCount = consecutiveFailedCounter.incrementAndGet();
+            if (failedCount > tolerableFailures) {
+                LOG.error(
+                        "Checkpoint failures exceeded the tolerable limit ({}/{}), failing the job {}.",
+                        failedCount,
+                        tolerableFailures,
+                        jobId,
+                        e);
+                return false;
+            }
+            LOG.warn(
+                    "Tolerated checkpoint failure ({}/{} consecutive failures) for job {}, pipeline {}: {}. "
+                            + "The failed checkpoint is aborted and the next checkpoint will be triggered.",
+                    failedCount,
+                    tolerableFailures,
+                    jobId,
+                    pipelineId,
+                    message,
+                    e);
+            abortToleratedPendingCheckpointLocked(checkpointId, reason, e);
+            return true;
+        }
+    }
+
+    private void abortToleratedPendingCheckpointLocked(
+            Long checkpointId, CheckpointCloseReason reason, Throwable cause) {
+        if (checkpointId != null) {
+            PendingCheckpoint pending = pendingCheckpoints.remove(checkpointId);
+            if (pending != null) {
+                abortSingleToleratedCheckpoint(pending, reason, cause);
+            }
+        } else {
+            for (PendingCheckpoint pending : pendingCheckpoints.values()) {
+                abortSingleToleratedCheckpoint(pending, reason, cause);
+            }
+            pendingCheckpoints.clear();
+        }
+        pendingCounter.set(pendingCheckpoints.size());
+    }
+
+    private void abortSingleToleratedCheckpoint(
+            PendingCheckpoint pendingCheckpoint, CheckpointCloseReason reason, Throwable cause) {
+        if (checkpointMonitorService != null
+                && reason != CheckpointCloseReason.CHECKPOINT_COORDINATOR_RESET) {
+            checkpointMonitorService.onCheckpointFailed(
+                    jobId,
+                    plan.getPipelineId(),
+                    pendingCheckpoint.getCheckpointId(),
+                    pendingCheckpoint.getCheckpointType(),
+                    reason,
+                    cause,
+                    pendingCheckpoint.getCheckpointTimestamp());
+        }
+        pendingCheckpoint.abortCheckpointTolerated(reason);
+        pendingCheckpoint.abortCheckpointTimeoutFutureWhenIsCompleted();
     }
 
     @VisibleForTesting
@@ -567,13 +680,22 @@ public class CheckpointCoordinator {
                             tryTriggerPendingCheckpoint(checkpointType);
                         } catch (Throwable e) {
                             // A thrown trigger would otherwise drop the scheduled checkpoint chain
-                            // silently; fail the coordinator so the job can handle the error.
-                            handleCoordinatorError(
-                                    String.format(
-                                            "Failed to trigger %s for job id: %s, pipeline id: %s",
-                                            checkpointType, jobId, pipelineId),
-                                    e,
-                                    CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR);
+                            // silently; fail the coordinator so the job can handle the error. When
+                            // the failure is tolerated, explicitly re-schedule the next periodic
+                            // trigger because tryTriggerPendingCheckpoint threw before scheduling.
+                            boolean tolerated =
+                                    handleTolerableCheckpointError(
+                                            checkpointType,
+                                            null,
+                                            String.format(
+                                                    "Failed to trigger %s for job id: %s, pipeline id: %s",
+                                                    checkpointType, jobId, pipelineId),
+                                            e,
+                                            CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR);
+                            if (tolerated && !checkpointCoordinatorFuture.isDone()) {
+                                scheduleTriggerPendingCheckpoint(
+                                        checkpointType, coordinatorConfig.getCheckpointInterval());
+                            }
                         }
                     },
                     delayMills,
@@ -1022,7 +1144,9 @@ public class CheckpointCoordinator {
                     completableFuture.whenCompleteAsync(
                             (completedCheckpoint, error) -> {
                                 if (error != null) {
-                                    handleCoordinatorError(
+                                    handleTolerableCheckpointError(
+                                            pendingCheckpoint.getCheckpointType(),
+                                            pendingCheckpoint.getCheckpointId(),
                                             "trigger checkpoint failed",
                                             error,
                                             CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR);
@@ -1066,7 +1190,9 @@ public class CheckpointCoordinator {
                                 CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR);
                         return;
                     } catch (Exception e) {
-                        handleCoordinatorError(
+                        handleTolerableCheckpointError(
+                                pendingCheckpoint.getCheckpointType(),
+                                pendingCheckpoint.getCheckpointId(),
                                 "triggering checkpoint barrier failed",
                                 e,
                                 CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR);
@@ -1096,10 +1222,13 @@ public class CheckpointCoordinator {
                                                     LOG.info(
                                                             "timeout checkpoint: {}",
                                                             pendingCheckpoint.getInfo());
-                                                    handleCoordinatorError(
+                                                    handleTolerableCheckpointError(
+                                                            pendingCheckpoint.getCheckpointType(),
+                                                            pendingCheckpoint.getCheckpointId(),
+                                                            "checkpoint expired before completing",
+                                                            null,
                                                             CheckpointCloseReason
-                                                                    .CHECKPOINT_EXPIRED,
-                                                            null);
+                                                                    .CHECKPOINT_EXPIRED);
                                                 }
                                             },
                                             checkpointTimeout,
@@ -1132,7 +1261,9 @@ public class CheckpointCoordinator {
                                         // (in HA mode) and may block for a while.
                                         return checkpointIdCounter.getAndIncrement();
                                     } catch (Throwable e) {
-                                        handleCoordinatorError(
+                                        handleTolerableCheckpointError(
+                                                checkpointType,
+                                                null,
                                                 "get checkpoint id failed",
                                                 e,
                                                 CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR);
@@ -1310,6 +1441,9 @@ public class CheckpointCoordinator {
             closedIdleTask.clear();
             pendingCounter.set(0);
             schemaChanging.set(false);
+            if (closedReason == CheckpointCloseReason.CHECKPOINT_COORDINATOR_RESET) {
+                consecutiveFailedCounter.set(0);
+            }
             // Only remove the persisted ready-to-close state when the coordinator truly ends
             // (completed/failed/cancelled). During pipeline restore or master failover, RESET
             // preserves the IMap entry so restoreCoordinator() can recover from it.
@@ -1487,6 +1621,13 @@ public class CheckpointCoordinator {
             pendingCheckpoint.abortCheckpointTimeoutFutureWhenIsCompleted();
         }
         pendingCounter.decrementAndGet();
+        int previousFailedCount = consecutiveFailedCounter.getAndSet(0);
+        if (previousFailedCount > 0) {
+            LOG.info(
+                    "Reset consecutive checkpoint failure counter ({} -> 0) because checkpoint {} completed.",
+                    previousFailedCount,
+                    checkpointId);
+        }
 
         if (isCompleted()) {
             cleanPendingCheckpoint(CheckpointCloseReason.CHECKPOINT_COORDINATOR_COMPLETED);
@@ -1706,5 +1847,12 @@ public class CheckpointCoordinator {
     @VisibleForTesting
     public Map<Long, SeaTunnelTaskState> getPipelineTaskStatus() {
         return pipelineTaskStatus;
+    }
+
+    /**
+     * @return the number of consecutive checkpoint failures since the last completed checkpoint.
+     */
+    public int getConsecutiveFailedCounter() {
+        return consecutiveFailedCounter.get();
     }
 }
