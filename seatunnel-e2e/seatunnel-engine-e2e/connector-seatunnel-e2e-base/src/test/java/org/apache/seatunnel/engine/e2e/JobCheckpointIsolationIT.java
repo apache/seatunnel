@@ -259,6 +259,12 @@ public class JobCheckpointIsolationIT {
                 SeaTunnelConfig other = getSeaTunnelConfig(testClusterName);
                 other.getEngineConfig().getSlotServiceConfig().setSlotNum(3);
                 other.getEngineConfig().setJobProcessLimit(processLimit);
+                // Exercise nested local callbacks with the same small pool as a two-CPU worker.
+                workerConfig
+                        .getHazelcastConfig()
+                        .setProperty("hazelcast.operation.generic.thread.count", "2");
+                other.getHazelcastConfig()
+                        .setProperty("hazelcast.operation.generic.thread.count", "2");
                 secondWorker = SeaTunnelServerStarter.createWorkerHazelcastInstance(other);
             }
             workerNode = SeaTunnelServerStarter.createWorkerHazelcastInstance(workerConfig);

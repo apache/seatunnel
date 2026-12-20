@@ -633,6 +633,13 @@ for pending payloads and a 60-second request timeout. Exceeding the byte budget 
 closes the channel and stops that job process. Validate your plugins, state sizes and restore behavior before rollout.
 To revert, drain workers, remove the three cgroup settings, set `job-process-limit` to `0` and restart.
 
+For MySQL CDC into JDBC, check the sink's transaction mode before testing recovery.
+If a failure interrupts the initial snapshot, a non-XA sink may already have committed
+rows. A new snapshot omits keys deleted in the meantime, so primary-key upserts alone
+can leave stale rows. Reconcile the target before resuming. For transactional recovery,
+test the [JDBC XA settings](../../connectors/sink/Jdbc.md) with your database and driver,
+including a failure before the first completed checkpoint.
+
 #### Optional Linux cgroup v2 limits
 
 Use a dedicated, writable subtree for each worker. An administrator must enable `cpu` and
@@ -640,7 +647,7 @@ Use a dedicated, writable subtree for each worker. An administrator must enable 
 The worker needs permission to create and remove child cgroups, set the limits below, use
 `cgroup.kill` and move processes between leaves, including write access to `cgroup.procs`
 at their common ancestor. The engine does not mount filesystems or enable controllers.
-A read-only container mount is insufficient. The launcher requires `/bin/sh`.
+A read-only container mount is insufficient. The launcher requires `/bin/sh` and access to `/proc/self/fd/3` for the response pipe. Native JVM output goes to the worker’s standard error so thread dumps cannot corrupt job messages.
 
 ```yaml
 seatunnel:

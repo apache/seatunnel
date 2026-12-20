@@ -85,15 +85,14 @@ final class JobProcessMain implements TaskGateway, CounterStateStore<String> {
         return settings;
     }
 
-    private JobProcessMain(long jobId, InternalSerializationService serializer) throws IOException {
+    private JobProcessMain(
+            long jobId, InternalSerializationService serializer, OutputStream replies)
+            throws IOException {
         this.jobId = jobId;
         // Parent loss is a fencing event. Do not leave connector threads writing after EOF.
         channel =
                 new JobProcessChannel(
-                        serializer,
-                        System.in,
-                        new FileOutputStream(FileDescriptor.out),
-                        failure -> Runtime.getRuntime().halt(1));
+                        serializer, System.in, replies, failure -> Runtime.getRuntime().halt(1));
         SeaTunnelConfig config = readSettings(new DataInputStream(System.in));
         System.setIn(InputStream.nullInputStream());
         tasks = new TaskExecutionService(this, config, serializer);
@@ -116,7 +115,13 @@ final class JobProcessMain implements TaskGateway, CounterStateStore<String> {
         System.setOut(System.err);
         InternalSerializationService serializer =
                 (InternalSerializationService) new DefaultSerializationServiceBuilder().build();
-        JobProcessMain runtime = new JobProcessMain(Long.parseLong(args[0]), serializer);
+        // The Linux cgroup launcher keeps native JVM diagnostics (including SIGQUIT dumps)
+        // off the binary response pipe. System.setOut alone only redirects Java output.
+        OutputStream replies =
+                args.length == 2 && "--ipc-fd3".equals(args[1])
+                        ? new FileOutputStream("/proc/self/fd/3")
+                        : new FileOutputStream(FileDescriptor.out);
+        JobProcessMain runtime = new JobProcessMain(Long.parseLong(args[0]), serializer, replies);
         runtime.channel.start(runtime::handle);
         runtime.tasks.start();
         new CountDownLatch(1).await();

@@ -458,6 +458,13 @@ final class JobProcessManager implements AutoCloseable {
                         throw new IOException("Invalid task destination for job " + jobId);
                     }
                     Address member = data.readObject();
+                    // A split request can synchronously assign a split whose reader sends an
+                    // event back to the enumerator. Re-entering Hazelcast for each local hop
+                    // would pin one generic operation thread per nested call.
+                    if (node.getThisAddress().equals(member)) {
+                        return channel.request("invoke", op, node.getThisAddress())
+                                .get(55, TimeUnit.SECONDS);
+                    }
                     return NodeEngineUtil.sendOperationToMemberNode(node, op, member)
                             .get(55, TimeUnit.SECONDS);
                 case "status":

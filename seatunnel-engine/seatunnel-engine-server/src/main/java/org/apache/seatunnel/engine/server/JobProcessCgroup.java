@@ -93,7 +93,7 @@ final class JobProcessCgroup {
                             List.of(
                                     "/bin/sh",
                                     "-ec",
-                                    "echo $$ > \"$1/cgroup.procs\" || exit 125; shift; exec \"$@\"",
+                                    "echo $$ > \"$1/cgroup.procs\" || exit 125; shift; exec \"$@\" --ipc-fd3 3>&1 1>&2",
                                     "seatunnel-job",
                                     leaf.toString()));
             log.info(

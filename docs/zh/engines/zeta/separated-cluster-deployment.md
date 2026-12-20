@@ -616,9 +616,11 @@ seatunnel:
 
 此模式仅供测试。本地控制通道每个方向的待处理消息总量上限为 64 MiB，请求超时为 60 秒。超出字节上限或请求超时会关闭通道并终止对应作业的子进程。上线前需验证实际插件、状态大小和恢复行为。回退时先排空 Worker 上的作业，删除三项 cgroup 配置，将 `job-process-limit` 设为 `0`，再重启 Worker。
 
+使用 MySQL CDC 写入 JDBC 时，请先确认目标端的事务模式。初始快照中断时，非 XA 写入可能已经提交部分数据。重新读取快照时，源表中已删除的主键不会再出现，仅靠主键更新可能在目标端留下多余记录。恢复前请先对账。如需事务恢复，请结合实际数据库和驱动验证 [JDBC XA 配置](../../connectors/sink/Jdbc.md)，并覆盖首个 Checkpoint 完成前发生故障的场景。
+
 #### 可选的 Linux cgroup v2 硬限制
 
-管理员需要为每台 Worker 委派独立可写的子树，在其 `cgroup.subtree_control` 中启用 `cpu` 和 `memory`，并将父 JVM 放在单独的叶子组。Worker 需要有权限创建、删除子组，写入下述限额，使用 `cgroup.kill`，以及在组间迁移进程。迁移还需要对共同祖先的 `cgroup.procs` 有写权限。引擎不会挂载文件系统或启用控制器。容器内只有只读挂载时无法使用此功能。启动器需要 `/bin/sh`。
+管理员需要为每台 Worker 委派独立可写的子树，在其 `cgroup.subtree_control` 中启用 `cpu` 和 `memory`，并将父 JVM 放在单独的叶子组。Worker 需要有权限创建、删除子组，写入下述限额，使用 `cgroup.kill`，以及在组间迁移进程。迁移还需要对共同祖先的 `cgroup.procs` 有写权限。引擎不会挂载文件系统或启用控制器。容器内只有只读挂载时无法使用此功能。启动器需要 `/bin/sh`，并通过 `/proc/self/fd/3` 访问响应管道。JVM 原生输出写入 Worker 的标准错误流，避免线程转储破坏作业消息。
 
 ```yaml
 seatunnel:

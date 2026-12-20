@@ -156,6 +156,9 @@ class JobSubprocessIsolationTest {
             CheckpointConfig checkpoint = new CheckpointConfig();
             checkpoint.setStorage(storage);
             config.getEngineConfig().setCheckpointConfig(checkpoint);
+            // A synchronous split request and assignment must not require two Hazelcast threads.
+            config.getHazelcastConfig()
+                    .setProperty("hazelcast.operation.generic.thread.count", "1");
             config.getEngineConfig().setJobProcessLimit(2);
             if (!cgroupRoot.isEmpty()) {
                 config.getEngineConfig().setJobProcessCgroupRoot(cgroupRoot);
@@ -212,6 +215,16 @@ class JobSubprocessIsolationTest {
             } else {
                 Path group = jobCgroup(cgroupRoot, 101, a);
                 assertNotEquals(group, jobCgroup(cgroupRoot, 102, b));
+                long beforeDump = rows(101);
+                Process dump =
+                        new ProcessBuilder("/bin/kill", "-QUIT", Long.toString(a.pid())).start();
+                assertEquals(0, dump.waitFor());
+                await().atMost(20, TimeUnit.SECONDS)
+                        .until(
+                                () ->
+                                        Files.readString(trace).contains("Full thread dump")
+                                                && rows(101) > beforeDump);
+                assertEquals(a, job(101));
                 exhaustMemory(group);
                 await().atMost(10, TimeUnit.SECONDS)
                         .until(
