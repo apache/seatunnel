@@ -622,6 +622,191 @@ public class RowConverterTest {
         Assertions.assertEquals("world", nestedResult.getString(1).toString());
     }
 
+    @Test
+    public void seaTunnelToPaimonAlignsReorderedColumnsByFieldName() {
+        SeaTunnelRowType sourceType =
+                new SeaTunnelRowType(
+                        new String[] {
+                            "id", "ori_bank_req_date", "amount", "created_at", "tags", "attrs", "dt"
+                        },
+                        new SeaTunnelDataType<?>[] {
+                            BasicType.LONG_TYPE,
+                            BasicType.STRING_TYPE,
+                            new DecimalType(10, 2),
+                            LocalTimeType.LOCAL_DATE_TIME_TYPE,
+                            ArrayType.STRING_ARRAY_TYPE,
+                            new MapType<>(BasicType.STRING_TYPE, BasicType.INT_TYPE),
+                            BasicType.STRING_TYPE
+                        });
+        RowType sinkRowType =
+                RowType.of(
+                        new DataType[] {
+                            DataTypes.BIGINT(),
+                            DataTypes.STRING(),
+                            DataTypes.DECIMAL(10, 2),
+                            DataTypes.TIMESTAMP(6),
+                            DataTypes.STRING(),
+                            DataTypes.MAP(DataTypes.STRING(), DataTypes.INT()),
+                            DataTypes.ARRAY(DataTypes.STRING())
+                        },
+                        new String[] {
+                            "id", "dt", "amount", "created_at", "ori_bank_req_date", "attrs", "tags"
+                        });
+
+        LocalDateTime createdAt = LocalDateTime.of(2026, 5, 25, 10, 14, 31, 123_456_000);
+        SeaTunnelRow sourceRow =
+                new SeaTunnelRow(
+                        new Object[] {
+                            1L,
+                            null,
+                            new BigDecimal("123.45"),
+                            createdAt,
+                            new String[] {"vip", "cn"},
+                            Collections.singletonMap("k", 7),
+                            "2026-05-25"
+                        });
+        sourceRow.setRowKind(org.apache.seatunnel.api.table.type.RowKind.UPDATE_AFTER);
+        sourceRow.setTableId("db.tbl");
+
+        InternalRow actual =
+                RowConverter.reconvert(sourceRow, sourceType, tableSchema(sinkRowType));
+
+        Assertions.assertEquals(org.apache.paimon.types.RowKind.UPDATE_AFTER, actual.getRowKind());
+        Assertions.assertEquals(1L, actual.getLong(0));
+        Assertions.assertEquals("2026-05-25", actual.getString(1).toString());
+        Assertions.assertEquals(
+                new BigDecimal("123.45"), actual.getDecimal(2, 10, 2).toBigDecimal());
+        Assertions.assertEquals(createdAt, actual.getTimestamp(3, 6).toLocalDateTime());
+        Assertions.assertTrue(actual.isNullAt(4));
+        Assertions.assertEquals("k", actual.getMap(5).keyArray().getString(0).toString());
+        Assertions.assertEquals(7, actual.getMap(5).valueArray().getInt(0));
+        Assertions.assertEquals("vip", actual.getArray(6).getString(0).toString());
+        Assertions.assertEquals("cn", actual.getArray(6).getString(1).toString());
+    }
+
+    @Test
+    public void seaTunnelToPaimonAlignsReorderedNestedRowFieldsByFieldName() {
+        SeaTunnelRowType sourceBuyerType =
+                new SeaTunnelRowType(
+                        new String[] {"name", "id"},
+                        new SeaTunnelDataType<?>[] {BasicType.STRING_TYPE, BasicType.LONG_TYPE});
+        SeaTunnelRowType sourceType =
+                new SeaTunnelRowType(
+                        new String[] {"buyer", "order_id"},
+                        new SeaTunnelDataType<?>[] {sourceBuyerType, BasicType.LONG_TYPE});
+        RowType sinkBuyerType =
+                RowType.of(
+                        new DataType[] {DataTypes.BIGINT(), DataTypes.STRING()},
+                        new String[] {"id", "name"});
+        RowType sinkRowType =
+                RowType.of(
+                        new DataType[] {DataTypes.BIGINT(), sinkBuyerType},
+                        new String[] {"order_id", "buyer"});
+
+        SeaTunnelRow sourceRow =
+                new SeaTunnelRow(
+                        new Object[] {new SeaTunnelRow(new Object[] {"Alice", 1001L}), 1L});
+
+        InternalRow actual =
+                RowConverter.reconvert(sourceRow, sourceType, tableSchema(sinkRowType));
+
+        Assertions.assertEquals(1L, actual.getLong(0));
+        InternalRow buyer = actual.getRow(1, 2);
+        Assertions.assertEquals(1001L, buyer.getLong(0));
+        Assertions.assertEquals("Alice", buyer.getString(1).toString());
+    }
+
+    @Test
+    public void seaTunnelToPaimonRejectsTypeMismatchOnReorderedColumnWithCommon30() {
+        SeaTunnelRowType sourceType =
+                new SeaTunnelRowType(
+                        new String[] {"id", "amt", "dt"},
+                        new SeaTunnelDataType<?>[] {
+                            BasicType.LONG_TYPE, BasicType.STRING_TYPE, BasicType.STRING_TYPE
+                        });
+        RowType sinkRowType =
+                RowType.of(
+                        new DataType[] {DataTypes.BIGINT(), DataTypes.STRING(), DataTypes.BIGINT()},
+                        new String[] {"id", "dt", "amt"});
+        SeaTunnelRow sourceRow = new SeaTunnelRow(new Object[] {1L, "100", "2026-05-25"});
+
+        SeaTunnelRuntimeException actual =
+                Assertions.assertThrows(
+                        SeaTunnelRuntimeException.class,
+                        () ->
+                                RowConverter.reconvert(
+                                        sourceRow, sourceType, tableSchema(sinkRowType)));
+
+        Assertions.assertEquals(
+                CommonError.writeRowErrorWithSchemaIncompatibleSchema(
+                                "Paimon",
+                                "amt" + StringUtils.SPACE + "STRING",
+                                new DataField(2, "amt", DataTypes.STRING()).asSQLString(),
+                                sinkRowType.getFields().get(2).asSQLString())
+                        .getMessage(),
+                actual.getMessage());
+    }
+
+    @Test
+    public void seaTunnelToPaimonRejectsMissingSinkFieldEvenWhenValuesAreNull() {
+        SeaTunnelRowType sourceType =
+                new SeaTunnelRowType(
+                        new String[] {"id", "col_a"},
+                        new SeaTunnelDataType<?>[] {BasicType.LONG_TYPE, BasicType.STRING_TYPE});
+        RowType sinkRowType =
+                RowType.of(
+                        new DataType[] {DataTypes.BIGINT(), DataTypes.STRING()},
+                        new String[] {"id", "col_b"});
+        SeaTunnelRow sourceRow = new SeaTunnelRow(new Object[] {1L, null});
+
+        SeaTunnelRuntimeException actual =
+                Assertions.assertThrows(
+                        SeaTunnelRuntimeException.class,
+                        () ->
+                                RowConverter.reconvert(
+                                        sourceRow, sourceType, tableSchema(sinkRowType)));
+
+        Assertions.assertEquals(
+                CommonError.writeRowErrorWithSchemaIncompatibleSchema(
+                                "Paimon",
+                                "col_a" + StringUtils.SPACE + "STRING",
+                                new DataField(1, "col_a", DataTypes.STRING()).asSQLString(),
+                                sinkRowType.getFields().get(1).asSQLString())
+                        .getMessage(),
+                actual.getMessage());
+    }
+
+    @Test
+    public void seaTunnelToPaimonReportsUnmatchedFieldsWhenReorderedSchemaHasMissingField() {
+        SeaTunnelRowType sourceType =
+                new SeaTunnelRowType(
+                        new String[] {"col_a", "id", "dt"},
+                        new SeaTunnelDataType<?>[] {
+                            BasicType.STRING_TYPE, BasicType.LONG_TYPE, BasicType.STRING_TYPE
+                        });
+        RowType sinkRowType =
+                RowType.of(
+                        new DataType[] {DataTypes.STRING(), DataTypes.BIGINT(), DataTypes.STRING()},
+                        new String[] {"dt", "id", "col_b"});
+        SeaTunnelRow sourceRow = new SeaTunnelRow(new Object[] {"v", 1L, "2026-05-25"});
+
+        SeaTunnelRuntimeException actual =
+                Assertions.assertThrows(
+                        SeaTunnelRuntimeException.class,
+                        () ->
+                                RowConverter.reconvert(
+                                        sourceRow, sourceType, tableSchema(sinkRowType)));
+
+        Assertions.assertEquals(
+                CommonError.writeRowErrorWithSchemaIncompatibleSchema(
+                                "Paimon",
+                                "col_a" + StringUtils.SPACE + "STRING",
+                                new DataField(0, "col_a", DataTypes.STRING()).asSQLString(),
+                                sinkRowType.getFields().get(2).asSQLString())
+                        .getMessage(),
+                actual.getMessage());
+    }
+
     private static SeaTunnelRowType nestedRowType(SeaTunnelDataType<?> buyerNameType) {
         SeaTunnelRowType buyerType =
                 new SeaTunnelRowType(

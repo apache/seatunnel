@@ -411,17 +411,21 @@ public class RowConverter {
                     seaTunnelRow.getTableId());
         }
         binaryRow.setRowKind(rowKind);
+        // Align upstream fields to sink fields by name when their column orders differ.
+        int[] sourceFieldIndices = resolveSourceFieldIndices(seaTunnelRowType, sinkFields);
         SeaTunnelDataType<?>[] fieldTypes = seaTunnelRowType.getFieldTypes();
         for (int i = 0; i < fieldTypes.length; i++) {
-            Object fieldValue = seaTunnelRow.getField(i);
+            // null means positions already match (fast path without per-row index array allocation)
+            int sourceIndex = sourceFieldIndices == null ? i : sourceFieldIndices[i];
+            Object fieldValue = seaTunnelRow.getField(sourceIndex);
             // judge the field is or not equals null
             if (fieldValue == null) {
                 binaryWriter.setNullAt(i);
                 continue;
             }
-            checkCanWriteWithSchema(i, seaTunnelRowType, sinkFields, fieldValue);
-            String fieldName = seaTunnelRowType.getFieldName(i);
-            switch (fieldTypes[i].getSqlType()) {
+            checkCanWriteWithSchema(sourceIndex, i, seaTunnelRowType, sinkFields, fieldValue);
+            String fieldName = seaTunnelRowType.getFieldName(sourceIndex);
+            switch (fieldTypes[sourceIndex].getSqlType()) {
                 case TINYINT:
                     binaryWriter.writeByte(i, (Byte) fieldValue);
                     break;
@@ -447,7 +451,7 @@ public class RowConverter {
                     binaryWriter.writeDecimal(
                             i,
                             Decimal.fromBigDecimal(
-                                    (BigDecimal) seaTunnelRow.getField(i),
+                                    (BigDecimal) seaTunnelRow.getField(sourceIndex),
                                     decimalType.getPrecision(),
                                     decimalType.getScale()),
                             decimalType.getPrecision());
@@ -490,7 +494,8 @@ public class RowConverter {
                             .setValue(binaryWriter, i, DateTimeUtils.toInternal(time));
                     break;
                 case MAP:
-                    MapType<?, ?> mapType = (MapType<?, ?>) seaTunnelRowType.getFieldType(i);
+                    MapType<?, ?> mapType =
+                            (MapType<?, ?>) seaTunnelRowType.getFieldType(sourceIndex);
                     SeaTunnelDataType<?> keyType = mapType.getKeyType();
                     SeaTunnelDataType<?> valueType = mapType.getValueType();
                     DataType paimonKeyType = RowTypeConverter.reconvert(fieldName, keyType);
@@ -506,7 +511,8 @@ public class RowConverter {
                             new InternalMapSerializer(paimonKeyType, paimonValueType));
                     break;
                 case ARRAY:
-                    ArrayType<?, ?> arrayType = (ArrayType<?, ?>) seaTunnelRowType.getFieldType(i);
+                    ArrayType<?, ?> arrayType =
+                            (ArrayType<?, ?>) seaTunnelRowType.getFieldType(sourceIndex);
                     BinaryArray paimonArray =
                             reconvert(fieldName, fieldValue, arrayType.getElementType());
                     binaryWriter.writeArray(
@@ -517,7 +523,7 @@ public class RowConverter {
                                             fieldName, arrayType.getElementType())));
                     break;
                 case ROW:
-                    SeaTunnelDataType<?> rowType = seaTunnelRowType.getFieldType(i);
+                    SeaTunnelDataType<?> rowType = seaTunnelRowType.getFieldType(sourceIndex);
                     Object row = fieldValue;
                     RowType paimonRowType =
                             (RowType) SchemaUtil.getDataField(sinkFields, fieldName).type();
@@ -531,11 +537,63 @@ public class RowConverter {
                 default:
                     throw CommonError.unsupportedDataType(
                             PaimonBaseOptions.CONNECTOR_IDENTITY,
-                            seaTunnelRowType.getFieldType(i).getSqlType().toString(),
+                            seaTunnelRowType.getFieldType(sourceIndex).getSqlType().toString(),
                             fieldName);
             }
         }
         return binaryRow;
+    }
+
+    /**
+     * Resolve each sink field's index in {@code rowType} by field name, or return {@code null} when
+     * field positions already match. When any sink field does not exist in {@code rowType}, fail
+     * with {@code COMMON-30} reporting the unmatched source and sink fields.
+     */
+    private static int[] resolveSourceFieldIndices(
+            SeaTunnelRowType rowType, List<DataField> sinkFields) {
+        int totalFields = sinkFields.size();
+        boolean aligned = true;
+        for (int i = 0; i < totalFields; i++) {
+            if (!StringUtils.equals(sinkFields.get(i).name(), rowType.getFieldName(i))) {
+                aligned = false;
+                break;
+            }
+        }
+        if (aligned) {
+            return null;
+        }
+        Map<String, Integer> sourceNameToIndex = new HashMap<>(totalFields * 2);
+        for (int i = 0; i < totalFields; i++) {
+            sourceNameToIndex.putIfAbsent(rowType.getFieldName(i), i);
+        }
+        int[] sourceIndices = new int[totalFields];
+        for (int i = 0; i < totalFields; i++) {
+            Integer idx = sourceNameToIndex.get(sinkFields.get(i).name());
+            if (idx == null) {
+                for (DataField sinkField : sinkFields) {
+                    sourceNameToIndex.remove(sinkField.name());
+                }
+                int unmatchedSourceIdx =
+                        sourceNameToIndex.getOrDefault(
+                                rowType.getFieldName(i),
+                                sourceNameToIndex.values().stream()
+                                        .min(Integer::compareTo)
+                                        .orElse(i));
+                String sourceFieldName = rowType.getFieldName(unmatchedSourceIdx);
+                SeaTunnelDataType<?> sourceFieldType = rowType.getFieldType(unmatchedSourceIdx);
+                DataType exceptDataType =
+                        RowTypeConverter.reconvert(sourceFieldName, sourceFieldType);
+                DataField exceptDataField =
+                        new DataField(unmatchedSourceIdx, sourceFieldName, exceptDataType);
+                throw CommonError.writeRowErrorWithSchemaIncompatibleSchema(
+                        PaimonBaseOptions.CONNECTOR_IDENTITY,
+                        sourceFieldName + StringUtils.SPACE + sourceFieldType.getSqlType(),
+                        exceptDataField.asSQLString(),
+                        sinkFields.get(i).asSQLString());
+            }
+            sourceIndices[i] = idx;
+        }
+        return sourceIndices;
     }
 
     private static TableSchema extractNestedSchema(DataType nestedType) {
@@ -551,13 +609,16 @@ public class RowConverter {
     }
 
     private static void checkCanWriteWithSchema(
-            int i, SeaTunnelRowType seaTunnelRowType, List<DataField> fields, Object fieldValue) {
-        String sourceFieldName = seaTunnelRowType.getFieldName(i);
-        SeaTunnelDataType<?> sourceFieldType = seaTunnelRowType.getFieldType(i);
-        DataField sinkDataField = fields.get(i);
-        DataType exceptDataType =
-                RowTypeConverter.reconvert(sourceFieldName, seaTunnelRowType.getFieldType(i));
-        DataField exceptDataField = new DataField(i, sourceFieldName, exceptDataType);
+            int sourceIndex,
+            int sinkIndex,
+            SeaTunnelRowType seaTunnelRowType,
+            List<DataField> fields,
+            Object fieldValue) {
+        String sourceFieldName = seaTunnelRowType.getFieldName(sourceIndex);
+        SeaTunnelDataType<?> sourceFieldType = seaTunnelRowType.getFieldType(sourceIndex);
+        DataField sinkDataField = fields.get(sinkIndex);
+        DataType exceptDataType = RowTypeConverter.reconvert(sourceFieldName, sourceFieldType);
+        DataField exceptDataField = new DataField(sinkIndex, sourceFieldName, exceptDataType);
         DataType sinkDataType = sinkDataField.type();
         if (!exceptDataType.getTypeRoot().equals(sinkDataType.getTypeRoot())
                 || !StringUtils.equals(sourceFieldName, sinkDataField.name())) {
