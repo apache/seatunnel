@@ -406,11 +406,12 @@ public class SeaTunnelSourceCollector<T> implements Collector<T> {
         this.emptyThisPollNext = true;
     }
 
+    /**
+     * Dispatches a source record under the checkpoint lock to keep delivery ordered with barriers.
+     */
     public void sendRecordToNext(Record<?> record) throws IOException {
         synchronized (checkpointLock) {
-            for (OneInputFlowLifeCycle<Record<?>> output : outputs) {
-                output.received(record);
-            }
+            SeaTunnelTransformCollector.sendToOutputs(record, outputs);
         }
     }
 

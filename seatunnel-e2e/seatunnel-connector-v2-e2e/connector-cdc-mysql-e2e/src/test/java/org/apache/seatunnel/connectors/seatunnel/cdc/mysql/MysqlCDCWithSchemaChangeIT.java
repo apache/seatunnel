@@ -146,6 +146,8 @@ public class MysqlCDCWithSchemaChangeIT extends TestSuiteBase implements TestRes
     private static final String COPY_SINK_TABLE = "copy_schema_sink";
     private static final String FILTER_COPY_SOURCE_TABLE = "filter_copy_schema_source";
     private static final String FILTER_COPY_SINK_TABLE = "filter_copy_schema_sink";
+    private static final String FAN_OUT_COPY_SOURCE_TABLE = "fan_out_copy_schema_source";
+    private static final String FAN_OUT_COPY_SINK_TABLE = "fan_out_copy_schema_sink";
 
     /** Stable projection used after add-column evolution to compare source and sink rows. */
     private static final String STABLE_QUERY =
@@ -607,6 +609,83 @@ public class MysqlCDCWithSchemaChangeIT extends TestSuiteBase implements TestRes
                     Arrays.asList(
                             Arrays.asList(1, "Before", "varchar(64)"),
                             Arrays.asList(2, "Alice", "varchar(64)")));
+        } catch (Exception | AssertionError failure) {
+            testFailure = failure;
+            throw failure;
+        } finally {
+            try {
+                try {
+                    container.cancelJob(jobId);
+                } finally {
+                    execution.get(60, TimeUnit.SECONDS);
+                }
+            } catch (Exception | AssertionError cleanupFailure) {
+                if (testFailure != null) {
+                    testFailure.addSuppressed(cleanupFailure);
+                } else {
+                    throw cleanupFailure;
+                }
+            }
+        }
+    }
+
+    /**
+     * Verifies that Copy writes the full row and copies {@code name} after MySQL CDC adds a column
+     * before it, while the sibling Filter branch projects that new column out of its schema.
+     */
+    @TestTemplate
+    public void testCopyWithSiblingFilterAfterFirstColumnAdded(TestContainer container)
+            throws Exception {
+        String sourceTable = "shop." + FAN_OUT_COPY_SOURCE_TABLE;
+        String sinkTable = "shop." + FAN_OUT_COPY_SINK_TABLE;
+        try (Connection connection = getJdbcConnection();
+                Statement statement = connection.createStatement()) {
+            statement.execute("DROP TABLE IF EXISTS " + sourceTable);
+            statement.execute("DROP TABLE IF EXISTS " + sinkTable);
+            statement.execute(
+                    "CREATE TABLE "
+                            + sourceTable
+                            + " (name VARCHAR(64), city VARCHAR(32), id INT PRIMARY KEY)");
+            statement.execute(
+                    "CREATE TABLE "
+                            + sinkTable
+                            + " (name VARCHAR(64), city VARCHAR(32), id INT PRIMARY KEY, name_copy VARCHAR(64))");
+            statement.execute("INSERT INTO " + sourceTable + " VALUES ('Before', 'London', 1)");
+        }
+
+        String jobId = String.valueOf(JobIdGenerator.newJobId());
+        String config = "/mysqlcdc_to_mysql_with_filter_copy_fan_out.conf";
+        CompletableFuture<?> execution =
+                CompletableFuture.runAsync(
+                        () -> {
+                            try {
+                                Assertions.assertEquals(
+                                        0, container.executeJob(config, jobId).getExitCode());
+                            } catch (Exception e) {
+                                throw new RuntimeException(e);
+                            }
+                        });
+        Throwable testFailure = null;
+        try {
+            assertCopyRows(
+                    execution,
+                    "SELECT name_copy FROM " + sinkTable + " WHERE id = 1",
+                    Collections.singletonList(Collections.singletonList("Before")));
+            // Run the DDL after the snapshot so the job receives it as a schema change event.
+            waitForCopyIncrementalRead(container, execution, FAN_OUT_COPY_SOURCE_TABLE);
+            try (Connection connection = getJdbcConnection();
+                    Statement statement = connection.createStatement()) {
+                statement.execute(
+                        "ALTER TABLE " + sourceTable + " ADD COLUMN country VARCHAR(32) FIRST");
+                statement.execute(
+                        "INSERT INTO "
+                                + sourceTable
+                                + " (country, name, city, id) VALUES ('FR', 'Alice', 'Paris', 2)");
+            }
+            assertCopyRows(
+                    execution,
+                    "SELECT country, name, city, name_copy FROM " + sinkTable + " WHERE id = 2",
+                    Collections.singletonList(Arrays.asList("FR", "Alice", "Paris", "Alice")));
         } catch (Exception | AssertionError failure) {
             testFailure = failure;
             throw failure;
