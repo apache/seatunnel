@@ -148,9 +148,18 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
         if (checkpointState != null) {
             for (IncrementalSplit split : checkpointState.getRemainingSplits()) {
                 IncrementalSplit retainedSplit = pruneSplitTables(split, Collections.emptySet());
-                if (retainedSplit != null) {
-                    remainingSplits.add(retainedSplit);
+                if (retainedSplit == null) {
+                    continue;
                 }
+                // Queued splits bypass addSplits and go straight to a reader after restore.
+                List<CompletedSnapshotSplitInfo> infos =
+                        retainedSplit.getCompletedSnapshotSplitInfos();
+                if (infos != null) {
+                    for (CompletedSnapshotSplitInfo info : infos) {
+                        validateRestoredWatermark(retainedSplit.splitId(), info);
+                    }
+                }
+                remainingSplits.add(retainedSplit);
             }
             if (checkpointState.isAssignedTablesCheckpointed()) {
                 checkpointState.getAssignedTables().stream()
@@ -262,17 +271,7 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
                                 if (!context.getCapturedTables().contains(info.getTableId())) {
                                     continue;
                                 }
-                                if (info.getWatermark() == null
-                                        || info.getWatermark().getHighWatermark() == null) {
-                                    throw incompleteCheckpointState(
-                                            "Cannot restore incremental split '%s': completed snapshot split '%s' for table '%s' %s.",
-                                            incrementalSplit.splitId(),
-                                            info.getSplitId(),
-                                            info.getTableId(),
-                                            info.getWatermark() == null
-                                                    ? "is missing its watermark"
-                                                    : "has null high watermark");
-                                }
+                                validateRestoredWatermark(incrementalSplit.splitId(), info);
                                 context.getSplitCompletedOffsets()
                                         .put(info.getSplitId(), info.getWatermark());
                                 context.getAssignedSnapshotSplit()
@@ -667,6 +666,19 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
                             e);
                 }
             }
+        }
+    }
+
+    private static void validateRestoredWatermark(
+            String incrementalSplitId, CompletedSnapshotSplitInfo info) {
+        SnapshotSplitWatermark watermark = info.getWatermark();
+        if (watermark == null || watermark.getHighWatermark() == null) {
+            throw incompleteCheckpointState(
+                    "Cannot restore incremental split '%s': completed snapshot split '%s' for table '%s' %s.",
+                    incrementalSplitId,
+                    info.getSplitId(),
+                    info.getTableId(),
+                    watermark == null ? "is missing its watermark" : "has null high watermark");
         }
     }
 

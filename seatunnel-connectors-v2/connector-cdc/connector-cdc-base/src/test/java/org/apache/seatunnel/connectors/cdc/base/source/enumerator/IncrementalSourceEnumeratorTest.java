@@ -955,6 +955,7 @@ public class IncrementalSourceEnumeratorTest {
                 enumSerializer.deserialize(enumSerializer.serialize(completedState));
         SourceSplitBase restoredSplit =
                 splitSerializer.deserialize(splitSerializer.serialize(malformedIncrementalSplit));
+        assertIncompleteQueuedSplitRejected(source, malformedIncrementalSplit);
 
         MultiSubtaskEnumeratorContext context = new MultiSubtaskEnumeratorContext(1);
         SourceSplitEnumerator<SourceSplitBase, PendingSplitsState> enumerator =
@@ -1160,6 +1161,7 @@ public class IncrementalSourceEnumeratorTest {
                 enumSerializer.deserialize(enumSerializer.serialize(completedState));
         SourceSplitBase restoredBrokenSplit =
                 splitSerializer.deserialize(splitSerializer.serialize(brokenIncrementalSplit));
+        assertIncompleteQueuedSplitRejected(source, brokenIncrementalSplit);
 
         MultiSubtaskEnumeratorContext brokenContext = new MultiSubtaskEnumeratorContext(1);
         SourceSplitEnumerator<SourceSplitBase, PendingSplitsState> brokenEnumerator =
@@ -1236,6 +1238,33 @@ public class IncrementalSourceEnumeratorTest {
         } finally {
             validEnumerator.close();
         }
+    }
+
+    // A generated split that was still waiting for a reader is restored from the enumerator
+    // checkpoint directly. It never passes through addSplitsBack.
+    private static void assertIncompleteQueuedSplitRejected(
+            IncrementalSource<SeaTunnelRow, SourceConfig> source, IncrementalSplit split)
+            throws Exception {
+        IncrementalPhaseState checkpoint =
+                new IncrementalPhaseState(
+                        split.getStartupOffset(),
+                        split.getStopOffset(),
+                        true,
+                        Collections.singletonList(split),
+                        Collections.singleton(TABLE_ID),
+                        1);
+        Serializer<PendingSplitsState> serializer = source.getEnumeratorStateSerializer();
+        PendingSplitsState restored = serializer.deserialize(serializer.serialize(checkpoint));
+        MultiSubtaskEnumeratorContext context = new MultiSubtaskEnumeratorContext(1);
+        IllegalStateException ex =
+                Assertions.assertThrows(
+                        IllegalStateException.class,
+                        () -> source.restoreEnumerator(context, restored));
+        Assertions.assertTrue(
+                ex.getMessage().contains("table '" + TABLE_ID + "'"), ex.getMessage());
+        Assertions.assertTrue(
+                ex.getMessage().contains(InMemoryCdcRestoreTestFixture.SPLIT_1_ID),
+                ex.getMessage());
     }
 
     @Test
