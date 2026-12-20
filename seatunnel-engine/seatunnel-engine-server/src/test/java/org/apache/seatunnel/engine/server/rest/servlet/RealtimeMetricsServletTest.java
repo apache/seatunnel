@@ -1,0 +1,267 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.seatunnel.engine.server.rest.servlet;
+
+import org.apache.seatunnel.engine.server.NodeExtension;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.observability.GetRealtimeMetricsOperation;
+import org.apache.seatunnel.engine.server.observability.RealtimeMetricsService;
+import org.apache.seatunnel.engine.server.serializable.ResourceDataSerializerHook;
+
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+
+import com.hazelcast.cluster.Address;
+import com.hazelcast.instance.impl.Node;
+import com.hazelcast.internal.serialization.Data;
+import com.hazelcast.internal.serialization.InternalSerializationService;
+import com.hazelcast.internal.serialization.impl.DefaultSerializationServiceBuilder;
+import com.hazelcast.spi.impl.NodeEngineImpl;
+import com.hazelcast.spi.impl.operationservice.InvocationBuilder;
+import com.hazelcast.spi.impl.operationservice.Operation;
+import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
+import com.hazelcast.spi.impl.operationservice.impl.OperationServiceImpl;
+
+import javax.servlet.http.HttpServletRequest;
+import javax.servlet.http.HttpServletResponse;
+
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+class RealtimeMetricsServletTest {
+
+    @Test
+    void shouldForwardNonMasterRequestsToMaster() throws Exception {
+        Address masterAddress = new Address("127.0.0.1", 5801);
+        NodeEngineImpl nodeEngine = mockNodeEngine(false, null, masterAddress);
+        OperationServiceImpl operationService = mock(OperationServiceImpl.class);
+        InvocationBuilder invocationBuilder = mock(InvocationBuilder.class);
+        @SuppressWarnings("unchecked")
+        InvocationFuture<Object> future = mock(InvocationFuture.class);
+
+        when(nodeEngine.getOperationService()).thenReturn(operationService);
+        when(operationService.createInvocationBuilder(
+                        eq(SeaTunnelServer.SERVICE_NAME), any(Operation.class), eq(masterAddress)))
+                .thenReturn(invocationBuilder);
+        when(invocationBuilder.setAsync()).thenReturn(invocationBuilder);
+        when(invocationBuilder.invoke()).thenReturn(future);
+
+        Map<String, Object> expectedEdges = new HashMap<>();
+        expectedEdges.put("bucketMs", 5000L);
+        expectedEdges.put("edges", Collections.emptyList());
+        when(future.join()).thenReturn(expectedEdges);
+
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        when(request.getPathInfo()).thenReturn("/jobs/42/edges");
+        when(request.getParameter("windowMs")).thenReturn("60000");
+
+        HttpServletResponse response = mock(HttpServletResponse.class);
+        StringWriter output = new StringWriter();
+        when(response.getWriter()).thenReturn(new PrintWriter(output));
+
+        new RealtimeMetricsServlet(nodeEngine).doGet(request, response);
+
+        ArgumentCaptor<Operation> opCaptor = ArgumentCaptor.forClass(Operation.class);
+        verify(operationService)
+                .createInvocationBuilder(
+                        eq(SeaTunnelServer.SERVICE_NAME), opCaptor.capture(), eq(masterAddress));
+        GetRealtimeMetricsOperation sent =
+                assertInstanceOf(GetRealtimeMetricsOperation.class, opCaptor.getValue());
+        assertEquals(RealtimeMetricsService.ENDPOINT_EDGES, sent.getEndpoint());
+        assertEquals(42L, sent.getJobId());
+        assertEquals(60000L, sent.getWindowMs());
+        assertTrue(output.toString().contains("\"bucketMs\":5000"));
+        verify(response, never()).sendError(eq(HttpServletResponse.SC_NOT_FOUND), any());
+    }
+
+    @Test
+    void shouldReturn503WhenNonMasterHasNoMasterAddress() throws Exception {
+        NodeEngineImpl nodeEngine = mockNodeEngine(false, null, null);
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        when(request.getPathInfo()).thenReturn("/jobs");
+        HttpServletResponse response = mock(HttpServletResponse.class);
+
+        new RealtimeMetricsServlet(nodeEngine).doGet(request, response);
+
+        verify(response).sendError(HttpServletResponse.SC_SERVICE_UNAVAILABLE, "No master node");
+    }
+
+    @Test
+    void shouldReturn503WhenMasterDisablesRealtimeMetricsOnBothMasterAndNonMaster()
+            throws Exception {
+        // Master local path
+        NodeEngineImpl masterEngine = mockNodeEngine(true, null, new Address("127.0.0.1", 5801));
+        HttpServletRequest masterRequest = mock(HttpServletRequest.class);
+        when(masterRequest.getPathInfo()).thenReturn("/jobs");
+        HttpServletResponse masterResponse = mock(HttpServletResponse.class);
+
+        new RealtimeMetricsServlet(masterEngine).doGet(masterRequest, masterResponse);
+        verify(masterResponse)
+                .sendError(HttpServletResponse.SC_SERVICE_UNAVAILABLE, "Realtime metrics disabled");
+
+        // Non-master forwarded path returning null from disabled master
+        Address masterAddress = new Address("127.0.0.1", 5801);
+        NodeEngineImpl workerEngine = mockNodeEngine(false, null, masterAddress);
+        OperationServiceImpl operationService = mock(OperationServiceImpl.class);
+        InvocationBuilder invocationBuilder = mock(InvocationBuilder.class);
+        @SuppressWarnings("unchecked")
+        InvocationFuture<Object> future = mock(InvocationFuture.class);
+        when(workerEngine.getOperationService()).thenReturn(operationService);
+        when(operationService.createInvocationBuilder(
+                        eq(SeaTunnelServer.SERVICE_NAME), any(Operation.class), eq(masterAddress)))
+                .thenReturn(invocationBuilder);
+        when(invocationBuilder.setAsync()).thenReturn(invocationBuilder);
+        when(invocationBuilder.invoke()).thenReturn(future);
+        when(future.join()).thenReturn(null);
+
+        HttpServletRequest workerRequest = mock(HttpServletRequest.class);
+        when(workerRequest.getPathInfo()).thenReturn("/jobs");
+        HttpServletResponse workerResponse = mock(HttpServletResponse.class);
+
+        new RealtimeMetricsServlet(workerEngine).doGet(workerRequest, workerResponse);
+        verify(workerResponse)
+                .sendError(HttpServletResponse.SC_SERVICE_UNAVAILABLE, "Realtime metrics disabled");
+    }
+
+    @Test
+    void shouldValidatePathBeforeForwardingOnNonMaster() throws Exception {
+        NodeEngineImpl workerEngine = mockNodeEngine(false, null, new Address("127.0.0.1", 5801));
+        OperationServiceImpl operationService = mock(OperationServiceImpl.class);
+        when(workerEngine.getOperationService()).thenReturn(operationService);
+
+        HttpServletRequest badJobIdReq = mock(HttpServletRequest.class);
+        when(badJobIdReq.getPathInfo()).thenReturn("/jobs/not-a-number/edges");
+        HttpServletResponse badJobIdResp = mock(HttpServletResponse.class);
+        new RealtimeMetricsServlet(workerEngine).doGet(badJobIdReq, badJobIdResp);
+        verify(badJobIdResp).sendError(HttpServletResponse.SC_BAD_REQUEST, "Invalid jobId");
+
+        HttpServletRequest shortBadJobIdReq = mock(HttpServletRequest.class);
+        when(shortBadJobIdReq.getPathInfo()).thenReturn("/jobs/not-a-number");
+        HttpServletResponse shortBadJobIdResp = mock(HttpServletResponse.class);
+        new RealtimeMetricsServlet(workerEngine).doGet(shortBadJobIdReq, shortBadJobIdResp);
+        verify(shortBadJobIdResp).sendError(HttpServletResponse.SC_BAD_REQUEST, "Invalid jobId");
+
+        HttpServletRequest unknownReq = mock(HttpServletRequest.class);
+        when(unknownReq.getPathInfo()).thenReturn("/jobs/42/unknown");
+        HttpServletResponse unknownResp = mock(HttpServletResponse.class);
+        new RealtimeMetricsServlet(workerEngine).doGet(unknownReq, unknownResp);
+        verify(unknownResp).sendError(HttpServletResponse.SC_NOT_FOUND, "Unsupported endpoint");
+
+        verify(operationService, never()).createInvocationBuilder(any(), any(), any());
+    }
+
+    @Test
+    void shouldServeLocallyOnMasterWithWindowClamping() throws Exception {
+        RealtimeMetricsService service = mock(RealtimeMetricsService.class);
+        long maxWindowMs = TimeUnit.MINUTES.toMillis(10);
+        when(service.getJobVertices(99L, maxWindowMs))
+                .thenReturn(Collections.singletonMap("enabled", true));
+        NodeEngineImpl masterEngine = mockNodeEngine(true, service, new Address("127.0.0.1", 5801));
+
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        when(request.getPathInfo()).thenReturn("/jobs/99/vertices");
+        when(request.getParameter("windowMs")).thenReturn(String.valueOf(maxWindowMs * 2));
+
+        HttpServletResponse response = mock(HttpServletResponse.class);
+        StringWriter output = new StringWriter();
+        when(response.getWriter()).thenReturn(new PrintWriter(output));
+
+        new RealtimeMetricsServlet(masterEngine).doGet(request, response);
+
+        verify(service).getJobVertices(99L, maxWindowMs);
+        assertEquals("{\"enabled\":true}", output.toString());
+    }
+
+    @Test
+    void shouldExecuteAndSerializeGetRealtimeMetricsOperation() throws Exception {
+        RealtimeMetricsService service = mock(RealtimeMetricsService.class);
+        when(service.listJobs())
+                .thenReturn(Collections.singletonList(Collections.singletonMap("jobId", 123L)));
+        when(service.getCollectorStatus())
+                .thenReturn(Collections.singletonMap("pollIntervalMs", 5000L));
+
+        SeaTunnelServer enabledServer = mock(SeaTunnelServer.class);
+        when(enabledServer.getRealtimeMetricsService()).thenReturn(service);
+
+        Map<String, Object> jobsResult =
+                GetRealtimeMetricsOperation.executeOnMaster(
+                        enabledServer, RealtimeMetricsService.ENDPOINT_JOBS, -1L, -1L);
+        assertTrue(jobsResult.containsKey("jobs"));
+        assertTrue(jobsResult.containsKey("collector"));
+
+        SeaTunnelServer disabledServer = mock(SeaTunnelServer.class);
+        when(disabledServer.getRealtimeMetricsService()).thenReturn(null);
+        assertNull(
+                GetRealtimeMetricsOperation.executeOnMaster(
+                        disabledServer, RealtimeMetricsService.ENDPOINT_JOBS, -1L, -1L));
+
+        // Round-trip via Hazelcast IdentifiedDataSerializable SPI discovery
+        InternalSerializationService serializationService =
+                new DefaultSerializationServiceBuilder().build();
+        GetRealtimeMetricsOperation original =
+                new GetRealtimeMetricsOperation(
+                        RealtimeMetricsService.ENDPOINT_VERTICES, 777L, 120000L);
+        Data serialized = serializationService.toData(original);
+        GetRealtimeMetricsOperation deserialized = serializationService.toObject(serialized);
+
+        assertEquals(ResourceDataSerializerHook.FACTORY_ID, deserialized.getFactoryId());
+        assertEquals(
+                ResourceDataSerializerHook.GET_REALTIME_METRICS_TYPE, deserialized.getClassId());
+        assertEquals(RealtimeMetricsService.ENDPOINT_VERTICES, deserialized.getEndpoint());
+        assertEquals(777L, deserialized.getJobId());
+        assertEquals(120000L, deserialized.getWindowMs());
+
+        Data serializedResponse = serializationService.toData(jobsResult);
+        Map<String, Object> deserializedResponse =
+                serializationService.toObject(serializedResponse);
+        assertEquals(jobsResult, deserializedResponse);
+    }
+
+    private static NodeEngineImpl mockNodeEngine(
+            boolean isMaster,
+            RealtimeMetricsService realtimeMetricsService,
+            Address masterAddress) {
+        NodeEngineImpl nodeEngine = mock(NodeEngineImpl.class);
+        Node node = mock(Node.class);
+        NodeExtension nodeExtension = mock(NodeExtension.class);
+        SeaTunnelServer seaTunnelServer = mock(SeaTunnelServer.class);
+
+        when(nodeEngine.getNode()).thenReturn(node);
+        when(nodeEngine.getMasterAddress()).thenReturn(masterAddress);
+        when(node.getNodeExtension()).thenReturn(nodeExtension);
+        when(nodeExtension.getSeaTunnelServer()).thenReturn(seaTunnelServer);
+        when(seaTunnelServer.isMasterNode()).thenReturn(isMaster);
+        when(seaTunnelServer.getRealtimeMetricsService()).thenReturn(realtimeMetricsService);
+        return nodeEngine;
+    }
+}

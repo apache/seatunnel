@@ -18,8 +18,11 @@
 package org.apache.seatunnel.engine.server.rest.servlet;
 
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.observability.GetRealtimeMetricsOperation;
 import org.apache.seatunnel.engine.server.observability.RealtimeMetricsService;
+import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
+import com.hazelcast.cluster.Address;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import javax.servlet.ServletException;
@@ -27,16 +30,14 @@ import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
 import java.io.IOException;
-import java.util.HashMap;
-import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 /**
  * REST entry point for active-master realtime observability snapshots.
  *
- * <p>The servlet only serves requests on the current master. It validates the realtime metrics
- * path, delegates aggregation reads to {@link RealtimeMetricsService}, and keeps the HTTP contract
- * small: job summaries, vertex busy windows, edge backpressure windows, and collector status.
+ * <p>Validates the realtime metrics path, serves requests locally on the current master, and
+ * forwards requests landing on a worker or standby node to the active master via {@link
+ * GetRealtimeMetricsOperation}.
  */
 public class RealtimeMetricsServlet extends BaseServlet {
 
@@ -47,28 +48,58 @@ public class RealtimeMetricsServlet extends BaseServlet {
         super(nodeEngine);
     }
 
-    /** Handles realtime metrics read endpoints under {@code /metrics/realtime}. */
+    /**
+     * Handles realtime metrics read endpoints under {@code /metrics/realtime}.
+     *
+     * <p>Serves locally on the current master; on any other node the read is forwarded to the
+     * master via {@link GetRealtimeMetricsOperation}, since realtime windows only exist in the
+     * master's memory.
+     */
     @Override
     protected void doGet(HttpServletRequest req, HttpServletResponse resp)
             throws ServletException, IOException {
-        SeaTunnelServer server = getSeaTunnelServer(true);
-        if (server == null) {
-            resp.sendError(HttpServletResponse.SC_NOT_FOUND, "Not a master node");
-            return;
-        }
-        RealtimeMetricsService service = server.getRealtimeMetricsService();
-        if (service == null) {
-            resp.sendError(HttpServletResponse.SC_SERVICE_UNAVAILABLE, "Realtime metrics disabled");
+        GetRealtimeMetricsOperation forwardOperation = resolveForwardOperation(req, resp);
+        if (forwardOperation == null) {
             return;
         }
 
+        Object response;
+        SeaTunnelServer server = getSeaTunnelServer(true);
+        if (server == null) {
+            Address masterAddress = nodeEngine.getMasterAddress();
+            if (masterAddress == null) {
+                resp.sendError(HttpServletResponse.SC_SERVICE_UNAVAILABLE, "No master node");
+                return;
+            }
+            response =
+                    NodeEngineUtil.sendOperationToMemberNode(
+                                    nodeEngine, forwardOperation, masterAddress)
+                            .join();
+        } else {
+            response =
+                    GetRealtimeMetricsOperation.executeOnMaster(
+                            server,
+                            forwardOperation.getEndpoint(),
+                            forwardOperation.getJobId(),
+                            forwardOperation.getWindowMs());
+        }
+
+        if (response == null) {
+            resp.sendError(HttpServletResponse.SC_SERVICE_UNAVAILABLE, "Realtime metrics disabled");
+            return;
+        }
+        writeJson(resp, response);
+    }
+
+    /**
+     * Parses the request into a master-read operation; writes an error response and returns null
+     * when the path is invalid or unsupported.
+     */
+    private GetRealtimeMetricsOperation resolveForwardOperation(
+            HttpServletRequest req, HttpServletResponse resp) throws IOException {
         String path = req.getPathInfo();
         if (path == null || path.isEmpty() || "/".equals(path) || "/jobs".equals(path)) {
-            Map<String, Object> out = new HashMap<>();
-            out.put("jobs", service.listJobs());
-            out.put("collector", service.getCollectorStatus());
-            writeJson(resp, out);
-            return;
+            return new GetRealtimeMetricsOperation(RealtimeMetricsService.ENDPOINT_JOBS, -1L, -1L);
         }
 
         String[] parts = path.split("/");
@@ -79,24 +110,25 @@ public class RealtimeMetricsServlet extends BaseServlet {
                 jobId = Long.parseLong(parts[2]);
             } catch (Exception e) {
                 resp.sendError(HttpServletResponse.SC_BAD_REQUEST, "Invalid jobId");
-                return;
+                return null;
             }
 
-            if (parts.length == 4 && "edges".equals(parts[3])) {
-                long windowMs =
-                        clampWindowMs(parseLong(req.getParameter("windowMs"), DEFAULT_WINDOW_MS));
-                writeJson(resp, service.getJobEdges(jobId, windowMs));
-                return;
+            if (parts.length == 4 && RealtimeMetricsService.ENDPOINT_EDGES.equals(parts[3])) {
+                return new GetRealtimeMetricsOperation(
+                        RealtimeMetricsService.ENDPOINT_EDGES,
+                        jobId,
+                        clampWindowMs(parseLong(req.getParameter("windowMs"), DEFAULT_WINDOW_MS)));
             }
-            if (parts.length == 4 && "vertices".equals(parts[3])) {
-                long windowMs =
-                        clampWindowMs(parseLong(req.getParameter("windowMs"), DEFAULT_WINDOW_MS));
-                writeJson(resp, service.getJobVertices(jobId, windowMs));
-                return;
+            if (parts.length == 4 && RealtimeMetricsService.ENDPOINT_VERTICES.equals(parts[3])) {
+                return new GetRealtimeMetricsOperation(
+                        RealtimeMetricsService.ENDPOINT_VERTICES,
+                        jobId,
+                        clampWindowMs(parseLong(req.getParameter("windowMs"), DEFAULT_WINDOW_MS)));
             }
         }
 
         resp.sendError(HttpServletResponse.SC_NOT_FOUND, "Unsupported endpoint");
+        return null;
     }
 
     private static long parseLong(String value, long defaultValue) {
