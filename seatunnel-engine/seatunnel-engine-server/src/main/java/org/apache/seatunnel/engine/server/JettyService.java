@@ -35,6 +35,8 @@ import org.apache.seatunnel.engine.server.rest.servlet.AllNodeLogServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.CheckpointHistoryServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.CheckpointOverviewServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.CurrentNodeLogServlet;
+import org.apache.seatunnel.engine.server.rest.servlet.ElectionHistoryServlet;
+import org.apache.seatunnel.engine.server.rest.servlet.ElectionOverviewServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.EncryptConfigServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.FinishedJobsServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.HttpServiceStatusServlet;
@@ -73,6 +75,8 @@ import java.util.EnumSet;
 
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_CHECKPOINT_HISTORY;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_CHECKPOINT_OVERVIEW;
+import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_CLUSTER_ELECTION;
+import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_CLUSTER_ELECTION_HISTORY;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_ENCRYPT_CONFIG;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_FINISHED_JOBS;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_GET_ALL_LOG_NAME;
@@ -261,6 +265,10 @@ public class JettyService {
         ServletHolder httpServiceStatusHolder =
                 new ServletHolder(
                         new HttpServiceStatusServlet(nodeEngine, seaTunnelConfig, server));
+        ServletHolder electionOverviewHolder =
+                new ServletHolder(new ElectionOverviewServlet(nodeEngine));
+        ServletHolder electionHistoryHolder =
+                new ServletHolder(new ElectionHistoryServlet(nodeEngine));
 
         context.addServlet(overviewHolder, convertUrlToPath(REST_URL_OVERVIEW));
         context.addServlet(runningJobsHolder, convertUrlToPath(REST_URL_RUNNING_JOBS));
@@ -305,6 +313,9 @@ public class JettyService {
                 checkpointOverviewHolder, convertUrlToPath(REST_URL_CHECKPOINT_OVERVIEW));
         context.addServlet(checkpointHistoryHolder, convertUrlToPath(REST_URL_CHECKPOINT_HISTORY));
         context.addServlet(httpServiceStatusHolder, convertUrlToPath(REST_URL_HTTP_SERVICE_STATUS));
+        context.addServlet(electionOverviewHolder, convertUrlToPath(REST_URL_CLUSTER_ELECTION));
+        context.addServlet(
+                electionHistoryHolder, convertUrlToPath(REST_URL_CLUSTER_ELECTION_HISTORY));
 
         server.setHandler(context);
 
