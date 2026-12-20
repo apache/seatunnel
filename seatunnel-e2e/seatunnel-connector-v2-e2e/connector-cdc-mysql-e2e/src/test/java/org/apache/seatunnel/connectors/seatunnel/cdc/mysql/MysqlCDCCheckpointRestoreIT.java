@@ -93,6 +93,8 @@ public class MysqlCDCCheckpointRestoreIT extends TestSuiteBase implements TestRe
     private static final String SOURCE_TABLE = "mysql_cdc_e2e_source_table_no_primary_key";
     private static final String SINK_TABLE = "mysql_cdc_e2e_sink_table_checkpoint_restore";
     private static final String CONF_FILE = "/mysqlcdc_to_mysql_with_checkpoint_restore.conf";
+    private static final String TRANSACTION_METADATA_CONF_FILE =
+            "/mysqlcdc_to_mysql_with_transaction_metadata_restore.conf";
 
     private static final String SOURCE_SQL_TEMPLATE =
             "select id, cast(f_binary as char) as f_binary, cast(f_blob as char) as f_blob, cast(f_long_varbinary as char) as f_long_varbinary,"
@@ -233,6 +235,24 @@ public class MysqlCDCCheckpointRestoreIT extends TestSuiteBase implements TestRe
     @TestTemplate
     public void testMysqlCdcSavepointRestoreDuringIncrementalStreaming(TestContainer container)
             throws Exception {
+        verifySavepointRestoreDuringIncrementalStreaming(container, CONF_FILE);
+    }
+
+    /**
+     * Verifies that a savepoint taken after a streamed transaction can be restored when Debezium
+     * stores transaction metadata in the offset.
+     *
+     * @param container engine test container used to run and restore the job
+     * @throws Exception when savepoint or restore fails
+     */
+    @TestTemplate
+    public void testMysqlCdcSavepointRestoreWithTransactionMetadata(TestContainer container)
+            throws Exception {
+        verifySavepointRestoreDuringIncrementalStreaming(container, TRANSACTION_METADATA_CONF_FILE);
+    }
+
+    private void verifySavepointRestoreDuringIncrementalStreaming(
+            TestContainer container, String confFile) throws Exception {
         clearTable(MYSQL_DATABASE, SOURCE_TABLE);
         insertCheckpointRestoreRows(MYSQL_DATABASE, SOURCE_TABLE, 1, 2, 3);
         createAppendOnlySinkTable(MYSQL_DATABASE, SOURCE_TABLE, SINK_TABLE);
@@ -242,7 +262,7 @@ public class MysqlCDCCheckpointRestoreIT extends TestSuiteBase implements TestRe
                 CompletableFuture.supplyAsync(
                         () -> {
                             try {
-                                return container.executeJob(CONF_FILE, String.valueOf(jobId));
+                                return container.executeJob(confFile, String.valueOf(jobId));
                             } catch (Exception e) {
                                 throw new RuntimeException(e);
                             }
@@ -262,7 +282,7 @@ public class MysqlCDCCheckpointRestoreIT extends TestSuiteBase implements TestRe
                 CompletableFuture.supplyAsync(
                         () -> {
                             try {
-                                return container.restoreJob(CONF_FILE, String.valueOf(jobId));
+                                return container.restoreJob(confFile, String.valueOf(jobId));
                             } catch (Exception e) {
                                 throw new RuntimeException(e);
                             }

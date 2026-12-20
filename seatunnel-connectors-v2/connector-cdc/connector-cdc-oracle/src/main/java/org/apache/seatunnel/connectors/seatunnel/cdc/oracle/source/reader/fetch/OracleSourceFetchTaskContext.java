@@ -250,7 +250,7 @@ public class OracleSourceFetchTaskContext extends JdbcSourceFetchTaskContext {
                         : oracleSplit.asIncrementalSplit().getStartupOffset();
 
         OracleOffsetContext oracleOffsetContext =
-                (OracleOffsetContext) loader.load(offset.getOffset());
+                (OracleOffsetContext) loader.load(offset.toDebeziumOffset());
 
         return oracleOffsetContext;
     }

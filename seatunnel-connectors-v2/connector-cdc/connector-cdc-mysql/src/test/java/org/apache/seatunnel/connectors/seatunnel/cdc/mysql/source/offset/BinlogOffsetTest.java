@@ -20,6 +20,14 @@ package org.apache.seatunnel.connectors.seatunnel.cdc.mysql.source.offset;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import io.debezium.config.Configuration;
+import io.debezium.connector.mysql.MySqlConnectorConfig;
+import io.debezium.connector.mysql.MySqlOffsetContext;
+import io.debezium.pipeline.txmetadata.TransactionContext;
+
+import java.util.HashMap;
+import java.util.Map;
+
 public class BinlogOffsetTest {
 
     private static final String GTID_SET_A = "036d85a9-64e5-11e6-9b48-42010af0000c:1-100";
@@ -120,5 +128,52 @@ public class BinlogOffsetTest {
                 "the unbounded sentinel must report itself as never-stop");
         BinlogOffset regular = new BinlogOffset("mysql-bin.000001", 4L, 1L, 5L, 0L, GTID_SET_A, 1);
         Assertions.assertFalse(regular.isNeverStop());
+    }
+
+    @Test
+    public void testSavedOffsetWithTransactionMetadataIsLoadedByDebezium() {
+        Map<String, String> saved = savedOffset();
+        saved.put("transaction_id", "file=mysql-bin.000003,pos=6698");
+        saved.put("transaction_data_collection_order_st.orders", "3");
+        saved.put("transaction_data_collection_order_st.users", "2");
+        BinlogOffset offset = new BinlogOffset(saved);
+
+        MySqlOffsetContext context = load(offset);
+
+        TransactionContext transaction = context.getTransactionContext();
+        Assertions.assertEquals("file=mysql-bin.000003,pos=6698", transaction.getTransactionId());
+        Assertions.assertEquals(5L, transaction.getTotalEventCount());
+        Assertions.assertEquals(3L, transaction.getPerTableEventCount().get("st.orders"));
+        Assertions.assertEquals(2L, transaction.getPerTableEventCount().get("st.users"));
+        Assertions.assertEquals("mysql-bin.000003", context.getSource().binlogFilename());
+        Assertions.assertEquals(
+                "3",
+                offset.getOffset().get("transaction_data_collection_order_st.orders"),
+                "the saved offset must stay unchanged");
+    }
+
+    @Test
+    public void testSavedOffsetWithoutTransactionIsLoadedByDebezium() {
+        Map<String, String> saved = savedOffset();
+        Assertions.assertEquals(saved, new BinlogOffset(saved).toDebeziumOffset());
+
+        saved.put("transaction_id", null);
+        TransactionContext transaction = load(new BinlogOffset(saved)).getTransactionContext();
+
+        Assertions.assertFalse(transaction.isTransactionInProgress());
+        Assertions.assertEquals(0L, transaction.getTotalEventCount());
+    }
+
+    private static Map<String, String> savedOffset() {
+        return new HashMap<>(
+                new BinlogOffset("mysql-bin.000003", 6698L, 6L, 1L, 1797775412L, null, 1)
+                        .getOffset());
+    }
+
+    private static MySqlOffsetContext load(BinlogOffset offset) {
+        MySqlConnectorConfig config =
+                new MySqlConnectorConfig(
+                        Configuration.create().with("database.server.name", "mysql").build());
+        return new MySqlOffsetContext.Loader(config).load(offset.toDebeziumOffset());
     }
 }
