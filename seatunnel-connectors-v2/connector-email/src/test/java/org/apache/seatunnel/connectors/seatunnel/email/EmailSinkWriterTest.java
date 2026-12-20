@@ -22,14 +22,35 @@ import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
+import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.connectors.seatunnel.email.config.EmailSinkConfig;
+import org.apache.seatunnel.connectors.seatunnel.email.exception.EmailConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.email.sink.EmailSinkWriter;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import javax.mail.Session;
+
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
+import java.lang.reflect.Method;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Properties;
+import java.util.concurrent.atomic.AtomicReference;
 
 public class EmailSinkWriterTest {
 
@@ -94,5 +115,300 @@ public class EmailSinkWriterTest {
 
         Assertions.assertEquals("|", sinkConfig.getEmailFieldDelimiter());
         Assertions.assertEquals("test.csv", sinkConfig.getEmailAttachmentName());
+    }
+
+    @Test
+    void testWritersUseIndependentMailSessions() throws Exception {
+        EmailSinkWriter writerA =
+                new EmailSinkWriter(
+                        rowType(),
+                        sinkConfig(baseConfig("a.csv", "127.0.0.1", 2525, true, "smtp", ",")));
+        EmailSinkWriter writerB =
+                new EmailSinkWriter(
+                        rowType(),
+                        sinkConfig(baseConfig("b.csv", "127.0.0.2", 2526, false, "smtp", ",")));
+
+        Properties propertiesA = new Properties();
+        propertiesA.setProperty("mail.host", "127.0.0.1");
+        propertiesA.setProperty("mail.smtp.port", "2525");
+        propertiesA.setProperty("mail.smtp.auth", "true");
+
+        Properties propertiesB = new Properties();
+        propertiesB.setProperty("mail.host", "127.0.0.2");
+        propertiesB.setProperty("mail.smtp.port", "2526");
+        propertiesB.setProperty("mail.smtp.auth", "false");
+
+        Session sessionA = invokeCreateSession(writerA, propertiesA);
+        Session sessionB = invokeCreateSession(writerB, propertiesB);
+
+        Assertions.assertNotSame(sessionA, sessionB);
+        Assertions.assertEquals("127.0.0.1", sessionA.getProperty("mail.host"));
+        Assertions.assertEquals("127.0.0.2", sessionB.getProperty("mail.host"));
+        Assertions.assertEquals("2525", sessionA.getProperty("mail.smtp.port"));
+        Assertions.assertEquals("2526", sessionB.getProperty("mail.smtp.port"));
+        Assertions.assertEquals("true", sessionA.getProperty("mail.smtp.ssl.enable"));
+        Assertions.assertNull(sessionB.getProperty("mail.smtp.ssl.enable"));
+        Assertions.assertNotNull(sessionA.getProperty("mail.smtp.auth"));
+        Assertions.assertNotNull(sessionB.getProperty("mail.smtp.auth"));
+
+        // Creating writer sessions must not initialize or pollute the JVM-wide default session.
+        Assertions.assertNull(
+                Session.getDefaultInstance(new Properties()).getProperty("mail.host"));
+    }
+
+    @Test
+    void testCreateFileWritesUtf8FormattedRows(@TempDir Path tempDir) throws Exception {
+        Path attachment = tempDir.resolve("report.csv");
+        EmailSinkWriter writer =
+                new EmailSinkWriter(
+                        rowType(),
+                        sinkConfig(
+                                baseConfig(
+                                        attachment.toString(),
+                                        "127.0.0.1",
+                                        2525,
+                                        true,
+                                        "smtp",
+                                        "|")));
+
+        writer.write(new SeaTunnelRow(new Object[] {"value1", null, "value3"}));
+        writer.write(new SeaTunnelRow(new Object[] {"1", "2", "3"}));
+        writer.write(new SeaTunnelRow(new Object[] {"caf\u00e9", "\u00fcber", "z"}));
+
+        writer.createFile();
+
+        List<String> lines = Files.readAllLines(attachment, StandardCharsets.UTF_8);
+        Assertions.assertEquals(
+                Arrays.asList("value1||value3", "1|2|3", "caf\u00e9|\u00fcber|z"), lines);
+    }
+
+    @Test
+    void testLargeWritesAreFlushedIncrementally(@TempDir Path tempDir) throws Exception {
+        Path attachment = tempDir.resolve("large.csv");
+        EmailSinkWriter writer =
+                new EmailSinkWriter(
+                        rowType(),
+                        sinkConfig(
+                                baseConfig(
+                                        attachment.toString(),
+                                        "127.0.0.1",
+                                        2525,
+                                        false,
+                                        "smtp",
+                                        ",")));
+
+        int rows = 3000;
+        String padding = "-padding-padding-padding-padding-padding";
+        for (int i = 0; i < rows; i++) {
+            writer.write(new SeaTunnelRow(new Object[] {"row-" + i, "value-" + i + padding}));
+        }
+
+        // The bounded buffer must have flushed to disk before close().
+        Assertions.assertTrue(Files.exists(attachment));
+        Assertions.assertTrue(Files.size(attachment) > 0);
+
+        writer.createFile();
+
+        List<String> lines = Files.readAllLines(attachment, StandardCharsets.UTF_8);
+        Assertions.assertEquals(rows, lines.size());
+        Assertions.assertEquals("row-0,value-0" + padding, lines.get(0));
+        Assertions.assertEquals(
+                "row-" + (rows - 1) + ",value-" + (rows - 1) + padding, lines.get(rows - 1));
+    }
+
+    @Test
+    void testCreateFileFailsCleanlyWhenAttachmentTargetIsDirectory(@TempDir Path tempDir)
+            throws Exception {
+        Path directory = Files.createDirectory(tempDir.resolve("attachment-dir"));
+        EmailSinkWriter writer =
+                new EmailSinkWriter(
+                        rowType(),
+                        sinkConfig(
+                                baseConfig(
+                                        directory.toString(),
+                                        "127.0.0.1",
+                                        2525,
+                                        false,
+                                        "smtp",
+                                        ",")));
+
+        writer.write(new SeaTunnelRow(new Object[] {"value1", "value2", "value3"}));
+
+        Assertions.assertThrows(SeaTunnelRuntimeException.class, writer::createFile);
+        Assertions.assertTrue(Files.isDirectory(directory));
+    }
+
+    @Test
+    void testCloseDeletesAttachmentWhenSendFails(@TempDir Path tempDir) throws Exception {
+        Path attachment = tempDir.resolve("failed-send.csv");
+        int unusedPort;
+        try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            unusedPort = socket.getLocalPort();
+        }
+        EmailSinkWriter writer =
+                new EmailSinkWriter(
+                        rowType(),
+                        sinkConfig(
+                                baseConfig(
+                                        attachment.toString(),
+                                        "127.0.0.1",
+                                        unusedPort,
+                                        false,
+                                        "smtp",
+                                        ",")));
+
+        writer.write(new SeaTunnelRow(new Object[] {"value1", "value2", "value3"}));
+
+        Assertions.assertThrows(EmailConnectorException.class, writer::close);
+        Assertions.assertFalse(Files.exists(attachment));
+    }
+
+    @Test
+    void testCloseDeletesAttachmentAfterSuccessfulSend(@TempDir Path tempDir) throws Exception {
+        Path attachment = tempDir.resolve("sent.csv");
+        try (FakeSmtpServer server = new FakeSmtpServer()) {
+            EmailSinkWriter writer =
+                    new EmailSinkWriter(
+                            rowType(),
+                            sinkConfig(
+                                    baseConfig(
+                                            attachment.toString(),
+                                            "127.0.0.1",
+                                            server.port(),
+                                            false,
+                                            "smtp",
+                                            ",")));
+
+            writer.write(new SeaTunnelRow(new Object[] {"value1", "value2", "value3"}));
+
+            Assertions.assertDoesNotThrow(writer::close);
+            server.await();
+            Assertions.assertTrue(server.receivedData().contains("Subject: Test"));
+            Assertions.assertFalse(Files.exists(attachment));
+        }
+    }
+
+    private static EmailSinkConfig sinkConfig(Map<String, Object> configMap) {
+        return new EmailSinkConfig(ReadonlyConfig.fromMap(configMap));
+    }
+
+    private static Map<String, Object> baseConfig(
+            String attachmentName,
+            String host,
+            int port,
+            boolean smtpAuth,
+            String transportProtocol,
+            String delimiter) {
+        Map<String, Object> configMap = new HashMap<>();
+        configMap.put("email_from_address", "test@example.com");
+        configMap.put("email_to_address", "receiver@example.com");
+        configMap.put("email_authorization_code", "code");
+        configMap.put("email_message_headline", "Test");
+        configMap.put("email_message_content", "Test content");
+        configMap.put("email_host", host);
+        configMap.put("email_transport_protocol", transportProtocol);
+        configMap.put("email_smtp_auth", smtpAuth);
+        configMap.put("email_smtp_port", port);
+        configMap.put("email_attachment_name", attachmentName);
+        configMap.put("email_field_delimiter", delimiter);
+        return configMap;
+    }
+
+    private static SeaTunnelRowType rowType() {
+        String[] fieldNames = {"field1", "field2", "field3"};
+        SeaTunnelDataType<?>[] fieldTypes = {
+            BasicType.STRING_TYPE, BasicType.STRING_TYPE, BasicType.STRING_TYPE
+        };
+        return new SeaTunnelRowType(fieldNames, fieldTypes);
+    }
+
+    private static Session invokeCreateSession(EmailSinkWriter writer, Properties properties)
+            throws Exception {
+        Method method = EmailSinkWriter.class.getDeclaredMethod("createSession", Properties.class);
+        method.setAccessible(true);
+        return (Session) method.invoke(writer, properties);
+    }
+
+    private static final class FakeSmtpServer implements AutoCloseable {
+        private final ServerSocket serverSocket;
+        private final Thread worker;
+        private final AtomicReference<Throwable> failure = new AtomicReference<>();
+        private final StringBuilder receivedData = new StringBuilder();
+
+        private FakeSmtpServer() throws IOException {
+            this.serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+            this.worker = new Thread(this::serve, "fake-smtp-server");
+            this.worker.setDaemon(true);
+            this.worker.start();
+        }
+
+        private int port() {
+            return serverSocket.getLocalPort();
+        }
+
+        private String receivedData() {
+            return receivedData.toString();
+        }
+
+        private void serve() {
+            try (Socket socket = serverSocket.accept();
+                    BufferedReader reader =
+                            new BufferedReader(
+                                    new InputStreamReader(
+                                            socket.getInputStream(), StandardCharsets.US_ASCII));
+                    BufferedWriter writer =
+                            new BufferedWriter(
+                                    new OutputStreamWriter(
+                                            socket.getOutputStream(), StandardCharsets.US_ASCII))) {
+                socket.setSoTimeout(15000);
+                writeLine(writer, "220 localhost ESMTP");
+                boolean inData = false;
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (inData) {
+                        if (".".equals(line)) {
+                            inData = false;
+                            receivedData.append("\r\n");
+                            writeLine(writer, "250 OK");
+                        } else {
+                            receivedData.append(line).append('\n');
+                        }
+                    } else if (line.startsWith("EHLO") || line.startsWith("HELO")) {
+                        writeLine(writer, "250 localhost");
+                    } else if (line.startsWith("MAIL FROM") || line.startsWith("RCPT TO")) {
+                        writeLine(writer, "250 OK");
+                    } else if (line.startsWith("DATA")) {
+                        inData = true;
+                        writeLine(writer, "354 End data with <CR><LF>.<CR><LF>");
+                    } else if (line.startsWith("QUIT")) {
+                        writeLine(writer, "221 Bye");
+                        break;
+                    } else {
+                        writeLine(writer, "250 OK");
+                    }
+                }
+            } catch (Throwable t) {
+                failure.set(t);
+            }
+        }
+
+        private void await() throws Exception {
+            worker.join(15000);
+            Assertions.assertFalse(worker.isAlive(), "Fake SMTP server did not stop in time");
+            if (failure.get() != null) {
+                Assertions.fail("Fake SMTP server failed", failure.get());
+            }
+        }
+
+        private static void writeLine(BufferedWriter writer, String line) throws IOException {
+            writer.write(line);
+            writer.write("\r\n");
+            writer.flush();
+        }
+
+        @Override
+        public void close() throws IOException {
+            serverSocket.close();
+        }
     }
 }

@@ -45,24 +45,37 @@ import javax.mail.internet.MimeBodyPart;
 import javax.mail.internet.MimeMessage;
 import javax.mail.internet.MimeMultipart;
 
-import java.io.File;
-import java.io.FileWriter;
+import java.io.BufferedWriter;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
 import java.util.Properties;
 
 @Slf4j
 public class EmailSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void>
         implements SupportMultiTableSinkWriter<Void> {
 
+    /**
+     * Maximum number of buffered characters before the attachment buffer is flushed to disk. This
+     * keeps memory usage bounded for long-running or high-volume jobs while avoiding per-row file
+     * writes.
+     */
+    private static final int BUFFER_FLUSH_THRESHOLD = 64 * 1024;
+
     private final SeaTunnelRowType seaTunnelRowType;
     private final EmailSinkConfig config;
-    private StringBuffer stringBuffer;
+    private final StringBuilder stringBuffer;
+    private boolean attachmentFileCreated;
     private boolean hasData;
 
     public EmailSinkWriter(SeaTunnelRowType seaTunnelRowType, EmailSinkConfig pluginConfig) {
         this.seaTunnelRowType = seaTunnelRowType;
         this.config = pluginConfig;
-        this.stringBuffer = new StringBuffer();
+        this.stringBuffer = new StringBuilder();
+        this.attachmentFileCreated = false;
         this.hasData = false;
     }
 
@@ -84,6 +97,9 @@ public class EmailSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void>
         }
         stringBuffer.append("\n");
         hasData = true;
+        if (stringBuffer.length() >= BUFFER_FLUSH_THRESHOLD) {
+            flushBuffer(false, "write");
+        }
     }
 
     @Override
@@ -94,96 +110,150 @@ public class EmailSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void>
             return;
         }
 
-        createFile();
-        Properties properties = new Properties();
-        properties.setProperty("mail.host", config.getEmailHost());
-        properties.setProperty("mail.transport.protocol", config.getEmailTransportProtocol());
-        properties.setProperty("mail.smtp.auth", config.getEmailSmtpAuth().toString());
-        properties.setProperty("mail.smtp.port", config.getEmailSmtpPort().toString());
-
+        String attachmentName = config.getEmailAttachmentName();
         try {
-            MailSSLSocketFactory sf = new MailSSLSocketFactory();
-            sf.setTrustAllHosts(true);
-            properties.put("mail.smtp.ssl.socketFactory", sf);
-            Session session;
-            if (config.getEmailSmtpAuth()) {
-                properties.put("mail.smtp.ssl.enable", "true");
-                session =
-                        Session.getDefaultInstance(
-                                properties,
-                                new Authenticator() {
-                                    @Override
-                                    protected PasswordAuthentication getPasswordAuthentication() {
-                                        return new PasswordAuthentication(
-                                                config.getEmailFromAddress(),
-                                                config.getEmailAuthorizationCode());
-                                    }
-                                });
-            } else {
-                session = Session.getDefaultInstance(properties);
+            createFile();
+            try {
+                Properties properties = new Properties();
+                properties.setProperty("mail.host", config.getEmailHost());
+                properties.setProperty(
+                        "mail.transport.protocol", config.getEmailTransportProtocol());
+                properties.setProperty("mail.smtp.auth", config.getEmailSmtpAuth().toString());
+                properties.setProperty("mail.smtp.port", config.getEmailSmtpPort().toString());
+
+                MailSSLSocketFactory sf = new MailSSLSocketFactory();
+                sf.setTrustAllHosts(true);
+                properties.put("mail.smtp.ssl.socketFactory", sf);
+                Session session = createSession(properties);
+                // Create the default MimeMessage object
+                MimeMessage message = new MimeMessage(session);
+
+                // Set the email address
+                message.setFrom(new InternetAddress(config.getEmailFromAddress()));
+
+                // Set the recipient email address
+                String[] emailAddresses = config.getEmailToAddress().split(",");
+                Address[] addresses = new Address[emailAddresses.length];
+                for (int i = 0; i < emailAddresses.length; i++) {
+                    addresses[i] = new InternetAddress(emailAddresses[i]);
+                }
+                if (addresses.length > 0) {
+                    message.setRecipients(Message.RecipientType.TO, addresses);
+                }
+
+                // Setting the Email subject
+                message.setSubject(config.getEmailMessageHeadline());
+
+                // Create Message
+                BodyPart messageBodyPart = new MimeBodyPart();
+
+                // Set Message content
+                messageBodyPart.setText(config.getEmailMessageContent());
+
+                // Create multiple messages
+                Multipart multipart = new MimeMultipart();
+                // Set up the text message section
+                multipart.addBodyPart(messageBodyPart);
+                // accessory
+                messageBodyPart = new MimeBodyPart();
+                String filename = config.getEmailAttachmentName();
+                DataSource source = new FileDataSource(filename);
+                messageBodyPart.setDataHandler(new DataHandler(source));
+                messageBodyPart.setFileName(filename);
+                multipart.addBodyPart(messageBodyPart);
+                message.setContent(multipart);
+
+                //   send a message
+                Transport.send(message);
+                log.info("Sent message successfully....");
+            } catch (Exception e) {
+                throw new EmailConnectorException(
+                        EmailConnectorErrorCode.SEND_EMAIL_FAILED, "Send email failed", e);
             }
-            // Create the default MimeMessage object
-            MimeMessage message = new MimeMessage(session);
-
-            // Set the email address
-            message.setFrom(new InternetAddress(config.getEmailFromAddress()));
-
-            // Set the recipient email address
-            String[] emailAddresses = config.getEmailToAddress().split(",");
-            Address[] addresses = new Address[emailAddresses.length];
-            for (int i = 0; i < emailAddresses.length; i++) {
-                addresses[i] = new InternetAddress(emailAddresses[i]);
-            }
-            if (addresses.length > 0) {
-                message.setRecipients(Message.RecipientType.TO, addresses);
-            }
-
-            // Setting the Email subject
-            message.setSubject(config.getEmailMessageHeadline());
-
-            // Create Message
-            BodyPart messageBodyPart = new MimeBodyPart();
-
-            // Set Message content
-            messageBodyPart.setText(config.getEmailMessageContent());
-
-            // Create multiple messages
-            Multipart multipart = new MimeMultipart();
-            // Set up the text message section
-            multipart.addBodyPart(messageBodyPart);
-            // accessory
-            messageBodyPart = new MimeBodyPart();
-            String filename = config.getEmailAttachmentName();
-            DataSource source = new FileDataSource(filename);
-            messageBodyPart.setDataHandler(new DataHandler(source));
-            messageBodyPart.setFileName(filename);
-            multipart.addBodyPart(messageBodyPart);
-            message.setContent(multipart);
-
-            //   send a message
-            Transport.send(message);
-            log.info("Sent message successfully....");
-        } catch (Exception e) {
-            throw new EmailConnectorException(
-                    EmailConnectorErrorCode.SEND_EMAIL_FAILED, "Send email failed", e);
+        } finally {
+            cleanupAttachmentFile(attachmentName);
         }
     }
 
+    /**
+     * Creates an independent JavaMail {@link Session} for this writer. {@link
+     * Session#getInstance(Properties)} is used instead of {@link
+     * Session#getDefaultInstance(Properties)} so multiple writers in the same JVM do not share SMTP
+     * host, port or authentication configuration.
+     *
+     * @param properties JavaMail properties for this writer
+     * @return an independent mail session
+     */
+    private Session createSession(Properties properties) {
+        if (config.getEmailSmtpAuth()) {
+            properties.put("mail.smtp.ssl.enable", "true");
+            return Session.getInstance(
+                    properties,
+                    new Authenticator() {
+                        @Override
+                        protected PasswordAuthentication getPasswordAuthentication() {
+                            return new PasswordAuthentication(
+                                    config.getEmailFromAddress(),
+                                    config.getEmailAuthorizationCode());
+                        }
+                    });
+        }
+        return Session.getInstance(properties);
+    }
+
+    /**
+     * Flushes buffered attachment content to disk and finalizes the attachment file. Any reader of
+     * the attachment can see the complete content after this method returns.
+     */
     public void createFile() {
+        flushBuffer(true, "create");
+        log.info("Create File successfully....");
+    }
+
+    private void flushBuffer(boolean createEmptyFile, String operation) {
+        boolean nothingToFlush = stringBuffer.length() == 0;
+        if (nothingToFlush && !createEmptyFile) {
+            return;
+        }
         String fileName = config.getEmailAttachmentName();
-        try {
-            String data = stringBuffer.toString();
-            File file = new File(fileName);
-            // if file doesn't exist, then create it
-            if (!file.exists()) {
-                file.createNewFile();
+        Path path = Paths.get(fileName);
+        boolean append = attachmentFileCreated;
+        if (nothingToFlush && append) {
+            return;
+        }
+        try (BufferedWriter bufferedWriter = openAttachmentWriter(path, append)) {
+            if (!nothingToFlush) {
+                bufferedWriter.write(stringBuffer.toString());
+                stringBuffer.setLength(0);
             }
-            FileWriter fileWriter = new FileWriter(file.getName());
-            fileWriter.write(data);
-            fileWriter.close();
-            log.info("Create File successfully....");
+            attachmentFileCreated = true;
         } catch (IOException e) {
-            throw CommonError.fileOperationFailed("Email", "create", fileName, e);
+            throw CommonError.fileOperationFailed("Email", operation, fileName, e);
+        }
+    }
+
+    private BufferedWriter openAttachmentWriter(Path path, boolean append) throws IOException {
+        if (append) {
+            return Files.newBufferedWriter(
+                    path,
+                    StandardCharsets.UTF_8,
+                    StandardOpenOption.CREATE,
+                    StandardOpenOption.APPEND,
+                    StandardOpenOption.WRITE);
+        }
+        return Files.newBufferedWriter(
+                path,
+                StandardCharsets.UTF_8,
+                StandardOpenOption.CREATE,
+                StandardOpenOption.TRUNCATE_EXISTING,
+                StandardOpenOption.WRITE);
+    }
+
+    private void cleanupAttachmentFile(String fileName) {
+        try {
+            Files.deleteIfExists(Paths.get(fileName));
+        } catch (IOException e) {
+            log.warn("Failed to delete email attachment temporary file {}", fileName, e);
         }
     }
 }
