@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.e2e;
 
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
+import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
@@ -55,6 +56,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
@@ -187,6 +189,12 @@ public class FixedSlotStaleHeartbeatAdmissionIT {
             awaitCachedPoolFree(finalNode, workerAddress);
             awaitJobMasterReleased(finalNode, holderJobId);
 
+            // Stop the periodic worker heartbeat for the controlled interval. Its next tick could
+            // otherwise replace the replayed snapshot with a fresh profile between injection and
+            // the admission pre-check, so the test would no longer exercise the delayed-heartbeat
+            // path deterministically.
+            stopWorkerHeartbeat(finalNode);
+
             // (3) Replay the heartbeat produced before the release. This is the production entry
             // point used by worker heartbeats and slot-operation responses; the worker's own state
             // below proves that the stale view is not the truth.
@@ -212,6 +220,10 @@ public class FixedSlotStaleHeartbeatAdmissionIT {
             // Reapply immediately before submission so no unrelated periodic heartbeat can erase
             // the deliberately delayed snapshot before pre-check reads it.
             resourceManager.heartbeat(staleProfile);
+            assertPoolOwnedBy(
+                    resourceManager.getRegisterWorker().get(workerAddress),
+                    holderJobId,
+                    "the stale master snapshot immediately before admission");
             nextJob =
                     callWithinDeadline(
                             clientCalls,
@@ -469,6 +481,27 @@ public class FixedSlotStaleHeartbeatAdmissionIT {
                 server.getSlotService() instanceof DefaultSlotService,
                 "The test needs the default fixed-slot service");
         return ((DefaultSlotService) server.getSlotService()).getWorkerProfile();
+    }
+
+    /**
+     * Stops the worker's periodic heartbeat and waits until the scheduler has terminated, so the
+     * deliberately replayed stale snapshot is the cached view the admission pre-check observes.
+     */
+    private static void stopWorkerHeartbeat(HazelcastInstanceImpl node)
+            throws InterruptedException {
+        DefaultSlotService slotService =
+                (DefaultSlotService) seaTunnelServer(node).getSlotService();
+        ScheduledExecutorService heartbeatScheduler =
+                (ScheduledExecutorService)
+                        ReflectionUtils.getField(slotService, "scheduledExecutorService")
+                                .orElseThrow(
+                                        () ->
+                                                new AssertionError(
+                                                        "DefaultSlotService must expose its heartbeat scheduler"));
+        slotService.close();
+        Assertions.assertTrue(
+                heartbeatScheduler.awaitTermination(10, TimeUnit.SECONDS),
+                "the worker heartbeat scheduler must stop before the stale snapshot is replayed");
     }
 
     private static SeaTunnelServer seaTunnelServer(HazelcastInstanceImpl node) {
