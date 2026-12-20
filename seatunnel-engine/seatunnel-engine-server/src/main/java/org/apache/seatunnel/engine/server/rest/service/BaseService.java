@@ -85,6 +85,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -1378,12 +1379,17 @@ public abstract class BaseService {
     private RestoreMode resolveRestoreMode(Map<String, String> requestParams) {
         String restoreModeValue = requestParams.get(RestConstant.RESTORE_MODE);
         if (StringUtils.isNotBlank(restoreModeValue)) {
-            return RestoreMode.valueOf(restoreModeValue.toUpperCase());
+            return parseRestoreMode(restoreModeValue);
         }
         if (Boolean.parseBoolean(requestParams.get(RestConstant.IS_START_WITH_SAVE_POINT))) {
             return RestoreMode.SAVEPOINT;
         }
         return RestoreMode.NONE;
+    }
+
+    /** Parses the {@code restoreMode} request parameter, ignoring the default locale. */
+    static RestoreMode parseRestoreMode(String restoreModeValue) {
+        return RestoreMode.valueOf(restoreModeValue.toUpperCase(Locale.ROOT));
     }
 
     private void submitJob(

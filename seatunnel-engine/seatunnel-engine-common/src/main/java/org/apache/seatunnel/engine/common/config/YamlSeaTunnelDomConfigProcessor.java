@@ -110,7 +110,7 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                     .key()
                     .equals(name)) {
                 slotServiceConfig.setAllocateStrategy(
-                        AllocateStrategy.valueOf(getTextContent(node).toUpperCase()));
+                        AllocateStrategy.valueOf(getTextContent(node).toUpperCase(Locale.ROOT)));
             } else {
                 LOGGER.warning("Unrecognized element: " + name);
             }
@@ -476,7 +476,7 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
             } else if (ServerConfigOptions.MasterServerConfigOptions.CONNECTOR_JAR_STORAGE_MODE
                     .key()
                     .equals(name)) {
-                String mode = getTextContent(node).toUpperCase();
+                String mode = getTextContent(node).toUpperCase(Locale.ROOT);
                 if (StringUtils.isNotBlank(mode)
                         && !Arrays.asList("SHARED", "ISOLATED").contains(mode)) {
                     throw new IllegalArgumentException(
