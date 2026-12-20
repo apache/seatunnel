@@ -40,7 +40,7 @@ public class ServerConfigOptions {
                     .stringType()
                     .noDefaultValue()
                     .withDescription(
-                            "Directory with the connector jars of the previous SeaTunnel version. A jar that a running job was submitted with and that is no longer at its recorded path is taken from this directory by file name");
+                            "Directory with the connector jars of the previous SeaTunnel version. Only missing jars recorded directly under the connectors directory are looked up here by file name.");
 
     public static final Option<Boolean> STAIN_TRACE_ENABLED =
             Options.key("stain-trace-enabled")

@@ -42,6 +42,27 @@ class PreviousVersionConnectorDirTest {
     @TempDir Path previousDir;
 
     @Test
+    void testSameNameDependencyDoesNotLoadAnotherJobsConnector() throws IOException {
+        String name = "connector-fake-3.1.0.jar";
+        jar(previousDir.resolve(name), "connector");
+        Path dependency = Files.createDirectories(connectorDir.resolve("lib")).resolve(name);
+        jar(dependency, "dependency");
+        List<URL> other = Collections.singletonList(dependency.toUri().toURL());
+        List<URL> connector = Collections.singletonList(connectorDir.resolve(name).toUri().toURL());
+        DefaultClassLoaderService service =
+                new DefaultClassLoaderService(
+                        true, null, new ConnectorJarLocator(connectorDir, previousDir.toString()));
+        try {
+            Assertions.assertEquals("connector", read(service.getClassLoader(1L, connector)));
+            Files.delete(dependency);
+            // With no node, missing jars are left on the classpath instead of failing deployment.
+            Assertions.assertNull(service.getClassLoader(2L, other).getResource(RESOURCE));
+        } finally {
+            service.close();
+        }
+    }
+
+    @Test
     void testJobLoadsItsJarFromThePreviousVersionDir() throws IOException {
         // the upgrade replaced connector-fake-3.1.0.jar by connector-fake-3.2.0.jar
         List<URL> recorded =
@@ -52,7 +73,7 @@ class PreviousVersionConnectorDirTest {
 
         DefaultClassLoaderService service =
                 new DefaultClassLoaderService(
-                        false, null, new ConnectorJarLocator(previousDir.toString()));
+                        false, null, new ConnectorJarLocator(connectorDir, previousDir.toString()));
         try {
             ClassLoader classLoader = service.getClassLoader(1L, recorded);
 
@@ -79,7 +100,7 @@ class PreviousVersionConnectorDirTest {
 
         DefaultClassLoaderService service =
                 new DefaultClassLoaderService(
-                        true, null, new ConnectorJarLocator(previousDir.toString()));
+                        true, null, new ConnectorJarLocator(connectorDir, previousDir.toString()));
         try {
             ClassLoader oldLoader = service.getClassLoader(1L, oldJob);
             ClassLoader newLoader =
@@ -101,7 +122,7 @@ class PreviousVersionConnectorDirTest {
 
         DefaultClassLoaderService service =
                 new DefaultClassLoaderService(
-                        false, null, new ConnectorJarLocator(previousDir.toString()));
+                        false, null, new ConnectorJarLocator(connectorDir, previousDir.toString()));
         try {
             ClassLoader classLoader =
                     service.getClassLoader(

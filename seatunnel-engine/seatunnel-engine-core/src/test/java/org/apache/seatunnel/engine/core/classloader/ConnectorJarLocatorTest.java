@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.core.classloader;
 
+import org.apache.seatunnel.common.config.Common;
+
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -42,7 +44,7 @@ class ConnectorJarLocatorTest {
 
         Assertions.assertEquals(
                 Optional.of(recorded),
-                new ConnectorJarLocator(previousDir.toString()).locate(recorded));
+                new ConnectorJarLocator(recordedDir, previousDir.toString()).locate(recorded));
     }
 
     @Test
@@ -52,7 +54,22 @@ class ConnectorJarLocatorTest {
 
         Assertions.assertEquals(
                 Optional.of(previous),
-                new ConnectorJarLocator(previousDir.toString()).locate(recorded));
+                new ConnectorJarLocator(recordedDir, previousDir.toString()).locate(recorded));
+    }
+
+    @Test
+    void testFallbackIsLimitedToTheNodeConnectorDirectory() throws IOException {
+        String name = previousDir.getFileName() + ".jar";
+        URL previous = jarIn(previousDir, name);
+        ConnectorJarLocator locator = new ConnectorJarLocator(previousDir.toString());
+        URL connector = Common.connectorDir().resolve(name).toUri().toURL();
+        URL other = recordedDir.resolve("connectors").resolve(name).toUri().toURL();
+
+        Assertions.assertEquals(Optional.of(previous), locator.locate(connector));
+        Assertions.assertEquals(
+                Collections.singletonList(other), locator.missing(Arrays.asList(other, connector)));
+        Assertions.assertFalse(
+                locator.locate(new URL("file://other-host" + connector.getPath())).isPresent());
     }
 
     @Test
@@ -60,7 +77,7 @@ class ConnectorJarLocatorTest {
         URL recorded = recordedDir.resolve("connector-fake-3.1.0.jar").toUri().toURL();
         jarIn(previousDir, "connector-fake-3.0.0.jar");
 
-        ConnectorJarLocator locator = new ConnectorJarLocator(previousDir.toString());
+        ConnectorJarLocator locator = new ConnectorJarLocator(recordedDir, previousDir.toString());
         Assertions.assertFalse(locator.locate(recorded).isPresent());
         Assertions.assertEquals(
                 Collections.singletonList(recorded),
@@ -81,7 +98,7 @@ class ConnectorJarLocatorTest {
         jarIn(previousDir, "connector-fake-3.1.0.jar");
 
         Assertions.assertFalse(
-                new ConnectorJarLocator(previousDir.toString())
+                new ConnectorJarLocator(recordedDir, previousDir.toString())
                         .locate(new URL("http://127.0.0.1:1/connector-fake-3.1.0.jar"))
                         .isPresent());
     }
@@ -92,7 +109,9 @@ class ConnectorJarLocatorTest {
         Files.createDirectory(previousDir.resolve("connector-fake-3.1.0.jar"));
 
         Assertions.assertFalse(
-                new ConnectorJarLocator(previousDir.toString()).locate(recorded).isPresent());
+                new ConnectorJarLocator(recordedDir, previousDir.toString())
+                        .locate(recorded)
+                        .isPresent());
     }
 
     @Test
@@ -104,7 +123,7 @@ class ConnectorJarLocatorTest {
 
         Assertions.assertEquals(
                 Collections.singletonList(nowhere),
-                new ConnectorJarLocator(previousDir.toString())
+                new ConnectorJarLocator(recordedDir, previousDir.toString())
                         .missing(Arrays.asList(present, inPrevious, nowhere)));
     }
 

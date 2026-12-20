@@ -44,6 +44,24 @@ class RunningJobJarCheckTest {
     @TempDir Path previousDir;
 
     @Test
+    void testSameNameJarOutsideTheConnectorDirectoryRemainsMissing() throws IOException {
+        String name = "connector-fake-3.1.0.jar";
+        Files.createFile(previousDir.resolve(name));
+        URL connector = connectorDir.resolve(name).toUri().toURL();
+        URL dependency = connectorDir.resolve("lib").resolve(name).toUri().toURL();
+        JsonArray missing =
+                RunningJobJarCheck.missingJars(
+                        Arrays.asList(
+                                job(1L, "connector", Collections.singletonList(connector)),
+                                job(2L, "dependency", Collections.singletonList(dependency))),
+                        new ConnectorJarLocator(connectorDir, previousDir.toString()));
+        Assertions.assertEquals(1, missing.size());
+        Assertions.assertEquals("2", missing.get(0).asObject().get("jobId").asString());
+        Assertions.assertEquals(
+                dependency.toString(), missing.get(0).asObject().get("jar").asString());
+    }
+
+    @Test
     void testListsTheJarsOfRunningJobsThatAreInNeitherPlace() throws IOException {
         URL present =
                 Files.createFile(connectorDir.resolve("connector-console-3.1.0.jar"))
@@ -58,7 +76,7 @@ class RunningJobJarCheckTest {
                         Arrays.asList(
                                 job(1L, "complete", Arrays.asList(present, inPrevious)),
                                 job(2L, "incomplete", Arrays.asList(present, nowhere))),
-                        new ConnectorJarLocator(previousDir.toString()));
+                        new ConnectorJarLocator(connectorDir, previousDir.toString()));
 
         Assertions.assertEquals(1, missing.size());
         JsonObject entry = missing.get(0).asObject();
@@ -79,7 +97,7 @@ class RunningJobJarCheckTest {
         Assertions.assertEquals(
                 0,
                 RunningJobJarCheck.missingJars(
-                                jobs, new ConnectorJarLocator(previousDir.toString()))
+                                jobs, new ConnectorJarLocator(connectorDir, previousDir.toString()))
                         .size());
     }
 

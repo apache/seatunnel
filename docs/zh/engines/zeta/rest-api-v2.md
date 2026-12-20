@@ -1013,8 +1013,8 @@ seatunnel:
 
 #### 说明
 
-- 每个被询问的集群节点对应一个条目。`missingJars` 列出正在运行的作业中，该节点既不能在作业记录的路径下找到、也不能在其 `previous-version-connector-dir` 中找到的 jar。该作业的任务部署到该节点时会因 `NOT-FOUND-JAR` 失败。
-- 带有 `error`（`timeout`、`dispatch-failure`、`execution-failure` 或 `interrupted`）的条目没有 `missingJars`：该节点没有应答，因此无法得知其 jar 的情况。不支持该检查的旧版本节点会返回 `execution-failure`。
+- 每个被询问的集群节点对应一个条目。`missingJars` 列出正在运行的作业中，该节点未找到的 jar。只有原本直接位于 `$SEATUNNEL_HOME/connectors` 下的 jar 才会在 `previous-version-connector-dir` 中查找。此检查仅确认文件是否存在，不比较 jar 内容。依赖缺失 jar 的任务在该节点上会因 `NOT-FOUND-JAR` 失败。
+- 带有 `error`（`timeout`、`dispatch-failure`、`execution-failure` 或 `interrupted`）的条目没有 `missingJars`：该节点的 jar 状态未知。若收集结果时发生中断，尚未收集结果的请求均标记为 `interrupted`。不支持该检查的旧版本节点会返回 `execution-failure`。
 - 对于 jar 保存在连接器 jar 存储中的作业，检查的是每个节点上的存储文件而不是记录的路径，此时 `jar` 为存储路径。这类作业不使用上一版本连接器目录。
 - 每次调用都会读取每个节点的文件系统。各节点并行询问，总共最多等待 10 秒。
 

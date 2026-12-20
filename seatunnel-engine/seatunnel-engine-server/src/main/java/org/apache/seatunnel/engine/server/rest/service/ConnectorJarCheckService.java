@@ -86,6 +86,11 @@ public class ConnectorJarCheckService extends BaseService {
                 member.add(ERROR, "dispatch-failure");
                 continue;
             }
+            if (Thread.currentThread().isInterrupted()) {
+                future.cancel(false);
+                member.add(ERROR, "interrupted");
+                continue;
+            }
             long remainingNanos = Math.max(1L, deadlineNanos - System.nanoTime());
             try {
                 String answer = (String) future.get(remainingNanos, TimeUnit.NANOSECONDS);
@@ -101,7 +106,6 @@ public class ConnectorJarCheckService extends BaseService {
                 future.cancel(false);
                 Thread.currentThread().interrupt();
                 member.add(ERROR, "interrupted");
-                break;
             } catch (ExecutionException | RuntimeException e) {
                 // also a member of a release that does not know this check
                 log.error("Failed to get the connector jar check of {}", address, e);

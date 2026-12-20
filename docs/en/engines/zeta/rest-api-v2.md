@@ -1032,8 +1032,8 @@ None.
 
 #### Notes
 
-- There is one entry per cluster node that was asked. `missingJars` lists the jars of running jobs that the node finds neither at the path the job recorded nor in its `previous-version-connector-dir`. A task of that job fails with `NOT-FOUND-JAR` when it is deployed to that node.
-- An entry with `error` (`timeout`, `dispatch-failure`, `execution-failure` or `interrupted`) has no `missingJars`: the node did not answer, so nothing is known about its jars. A node on a release that does not have this check answers with `execution-failure`.
+- There is one entry per cluster node that was asked. `missingJars` lists the jars of running jobs that the node cannot find. Only jars recorded directly under `$SEATUNNEL_HOME/connectors` can fall back to `previous-version-connector-dir`. The check verifies file presence only. It does not compare jar contents. A task that requires a missing jar fails with `NOT-FOUND-JAR` on that node.
+- An entry with `error` (`timeout`, `dispatch-failure`, `execution-failure` or `interrupted`) has no `missingJars`: the jar status is unknown. If collection is interrupted, each outstanding request is marked `interrupted`. A node on a release that does not have this check answers with `execution-failure`.
 - For a job whose jars are kept in the connector jar storage, the stored files are checked on each node instead of the recorded paths, and `jar` is the storage path. The previous-version directory is not used for them.
 - The check reads the file system of every node on each call. Nodes are asked in parallel and awaited for 10 seconds in total.
 

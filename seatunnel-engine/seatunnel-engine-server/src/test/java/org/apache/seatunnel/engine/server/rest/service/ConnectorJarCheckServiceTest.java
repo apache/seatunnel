@@ -38,11 +38,42 @@ import java.net.URL;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 class ConnectorJarCheckServiceTest
         extends AbstractSeaTunnelServerTest<ConnectorJarCheckServiceTest> {
 
     private static final long JOB_ID = 823_001L;
+
+    @Test
+    void testInterruptionReportsEveryRemainingMember() throws Exception {
+        Map<Address, InternalCompletableFuture<Object>> futures = new LinkedHashMap<>();
+        InternalCompletableFuture<Object> first =
+                new InternalCompletableFuture<Object>() {
+                    @Override
+                    public Object get(long timeout, TimeUnit unit) throws InterruptedException {
+                        throw new InterruptedException();
+                    }
+                };
+        InternalCompletableFuture<Object> second = new InternalCompletableFuture<>();
+        futures.put(new Address("127.0.0.1", 5801), first);
+        futures.put(new Address("127.0.0.1", 5802), second);
+        futures.put(new Address("127.0.0.1", 5803), null);
+        ConnectorJarCheckService service =
+                new ConnectorJarCheckService((NodeEngineImpl) nodeEngine);
+        try {
+            JsonArray members = service.collect(futures, 10);
+            Assertions.assertTrue(Thread.currentThread().isInterrupted());
+            Assertions.assertEquals(3, members.size());
+            assertError(members.get(0).asObject(), 5801, "interrupted");
+            assertError(members.get(1).asObject(), 5802, "interrupted");
+            assertError(members.get(2).asObject(), 5803, "dispatch-failure");
+            Assertions.assertTrue(first.isCancelled());
+            Assertions.assertTrue(second.isCancelled());
+        } finally {
+            Thread.interrupted();
+        }
+    }
 
     @Test
     void testAMemberReportsTheMissingJarOfARunningJob() throws Exception {

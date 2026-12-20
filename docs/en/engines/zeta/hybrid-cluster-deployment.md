@@ -240,7 +240,7 @@ Changing the partition count after a job has started may result in metric key mi
 
 A job records the paths of the connector jars it was submitted with and loads its tasks from those jars for its whole run. When a node is upgraded while the job is running, the jars at those paths are replaced by the jars of the new version, which have other file names, and every task of the job that is deployed to that node fails with `NOT-FOUND-JAR`.
 
-`previous-version-connector-dir` names a directory on the node that holds the connector jars of the previous version. A jar that is not at its recorded path is taken from this directory by file name. A jar that is still at its recorded path is used from there.
+`previous-version-connector-dir` names a directory on the node that holds the connector jars of the previous version. SeaTunnel uses the recorded path first. Only a missing jar recorded directly under `$SEATUNNEL_HOME/connectors` can be loaded by file name from this directory. If the installation path changes, mount the previous connector directory at its recorded path on the upgraded node. A jar from another directory, including a plugin dependency with the same name, must remain at its recorded path.
 
 - Default: not set
 - Use an absolute path. The directory is read directly, without subdirectories: copy the jar files from the `connectors` directory of the previous version into it before the node is upgraded.
