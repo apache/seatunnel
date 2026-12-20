@@ -1115,6 +1115,21 @@ public class JobMaster {
                     releaseSlotsQuietly(slots);
                     return false;
                 }
+                // A cancellation can land between the pre-creation terminal check and this
+                // publication (the cancel path does not hold the plan allocation lock), so the
+                // terminal state is re-checked under the same fence as the epoch: a stopped job
+                // or pipeline never takes ownership here. A cancel landing during publication
+                // finds the published futures afterwards and releases the undeployed grants
+                // through releasePipelineResource.
+                if (isJobOrPipelineEnding(subPlan)) {
+                    LOGGER.info(
+                            String.format(
+                                    "Discarding the granted slots of pipeline %s, the job or"
+                                            + " pipeline stopped while the grant was in flight",
+                                    subPlan.getPipelineFullName()));
+                    releaseSlotsQuietly(slots);
+                    return false;
+                }
                 Map<TaskGroupLocation, CompletableFuture<SlotProfile>> futures =
                         physicalPlan.getPreApplyResourceFutures();
                 for (int i = 0; i < needApplyLocations.size(); i++) {
@@ -1749,13 +1764,41 @@ public class JobMaster {
         try {
             Map<TaskGroupLocation, SlotProfile> taskGroupLocationSlotProfileMap =
                     ownedSlotProfilesIMap.get(subPlan.getPipelineLocation());
-            if (taskGroupLocationSlotProfileMap == null) {
-                return;
-            }
             List<SlotProfile> alreadyReleased = new ArrayList<>();
             if (releasedSlotWhenTaskGroupFinished.containsKey(subPlan.getPipelineId())) {
                 alreadyReleased.addAll(
                         releasedSlotWhenTaskGroupFinished.get(subPlan.getPipelineId()));
+            }
+            // Grants that completed but were never deployed live only in the pre-applied futures
+            // map: the owned-slot map has no entry for them, so a pipeline canceled before its
+            // first deployment would leak every pre-applied slot. Release them together with the
+            // owned ones; a grant still in flight (pending future) is covered by the terminal
+            // re-check inside the publication fence.
+            Map<TaskGroupLocation, CompletableFuture<SlotProfile>> futures =
+                    physicalPlan.getPreApplyResourceFutures();
+            Set<SlotProfile> ownedProfiles =
+                    taskGroupLocationSlotProfileMap == null
+                            ? Collections.emptySet()
+                            : new HashSet<>(taskGroupLocationSlotProfileMap.values());
+            List<SlotProfile> undeployedGrants = new ArrayList<>();
+            Stream.concat(
+                            subPlan.getCoordinatorVertexList().stream(),
+                            subPlan.getPhysicalVertexList().stream())
+                    .map(PhysicalVertex::getTaskGroupLocation)
+                    .map(futures::get)
+                    .filter(future -> future != null && !future.isCompletedExceptionally())
+                    .forEach(
+                            future -> {
+                                SlotProfile profile = future.getNow(null);
+                                if (profile != null
+                                        && !ownedProfiles.contains(profile)
+                                        && !alreadyReleased.contains(profile)
+                                        && !undeployedGrants.contains(profile)) {
+                                    undeployedGrants.add(profile);
+                                }
+                            });
+            if (taskGroupLocationSlotProfileMap == null && undeployedGrants.isEmpty()) {
+                return;
             }
 
             RetryUtils.retryWithException(
@@ -1764,12 +1807,16 @@ public class JobMaster {
                                 String.format(
                                         "release the pipeline %s resource",
                                         subPlan.getPipelineFullName()));
+                        List<SlotProfile> releaseProfiles = new ArrayList<>();
+                        if (taskGroupLocationSlotProfileMap != null) {
+                            taskGroupLocationSlotProfileMap.values().stream()
+                                    .filter(p -> !alreadyReleased.contains(p))
+                                    .forEach(releaseProfiles::add);
+                        }
+                        releaseProfiles.addAll(undeployedGrants);
                         resourceManager
                                 .releaseResources(
-                                        jobImmutableInformation.getJobId(),
-                                        taskGroupLocationSlotProfileMap.values().stream()
-                                                .filter(p -> !alreadyReleased.contains(p))
-                                                .collect(Collectors.toList()))
+                                        jobImmutableInformation.getJobId(), releaseProfiles)
                                 .join();
                         ownedSlotProfilesIMap.remove(subPlan.getPipelineLocation());
                         releasedSlotWhenTaskGroupFinished.remove(subPlan.getPipelineId());
@@ -1778,8 +1825,6 @@ public class JobMaster {
                         // (the FAILED/CANCELED branch of the pipeline state process) must see no
                         // coverage here, otherwise it would redeploy onto the released profiles
                         // and fail with WrongTargetSlotException on every restore attempt.
-                        Map<TaskGroupLocation, CompletableFuture<SlotProfile>> futures =
-                                physicalPlan.getPreApplyResourceFutures();
                         Stream.concat(
                                         subPlan.getCoordinatorVertexList().stream(),
                                         subPlan.getPhysicalVertexList().stream())

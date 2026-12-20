@@ -42,6 +42,7 @@ import org.apache.seatunnel.engine.server.service.slot.SlotService;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.internal.serialization.Data;
@@ -498,6 +499,153 @@ public class JobMasterFixedSlotMatcherTest
             releasePublication.countDown();
             executor.shutdownNow();
         }
+    }
+
+    /**
+     * The cancel path does not hold the plan allocation lock, so a cancellation landing between the
+     * pre-creation terminal check and the publication must be caught by the fence itself: the job
+     * state is re-checked under the matcher monitor, and the grant is released instead of giving a
+     * CANCELED job three owned worker slots.
+     */
+    @Test
+    void cancelInsideThePublicationWindowReleasesTheGrant() throws Exception {
+        long jobId = instance.getFlakeIdGenerator("fixed-slot-cancel-fence").newId();
+        SlotProfile grantedSlot =
+                new SlotProfile(
+                        new Address("127.0.0.1", 5701),
+                        1,
+                        new ResourceProfile(),
+                        "cancel-fence-sequence");
+        grantedSlot.assign(jobId, "cancel-fence-sequence");
+        ResourceManager mockedResourceManager = mock(ResourceManager.class);
+        when(mockedResourceManager.applyResources(eq(jobId), anyList(), any()))
+                .thenReturn(
+                        CompletableFuture.completedFuture(Collections.singletonList(grantedSlot)));
+        AtomicReference<List<SlotProfile>> released = new AtomicReference<>();
+        when(mockedResourceManager.releaseResources(eq(jobId), anyList()))
+                .thenAnswer(
+                        invocation -> {
+                            released.set(invocation.getArgument(1));
+                            return CompletableFuture.completedFuture(null);
+                        });
+
+        JobMaster jobMaster =
+                newJobMaster(
+                        jobId,
+                        mockedResourceManager,
+                        "stream_fake_to_inmemory_with_sleep.conf",
+                        loadSeaTunnelConfig().getEngineConfig());
+        jobMaster.init(System.currentTimeMillis(), false);
+        SubPlan subPlan = jobMaster.getPhysicalPlan().getPipelineList().get(0);
+
+        CountDownLatch inPublicationWindow = new CountDownLatch(1);
+        CountDownLatch releasePublication = new CountDownLatch(1);
+        jobMaster.beforePublicationHook =
+                () -> {
+                    inPublicationWindow.countDown();
+                    try {
+                        releasePublication.await(30, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                };
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<Boolean> attempt =
+                    executor.submit(() -> jobMaster.tryAllocateWaitingPipeline(subPlan));
+            Assertions.assertTrue(
+                    inPublicationWindow.await(30, TimeUnit.SECONDS),
+                    "the attempt must reach the publication window");
+
+            // Cancel the pending job exactly inside the window, after the pre-creation terminal
+            // check has already passed.
+            jobMaster.getPhysicalPlan().updateJobState(JobStatus.CANCELED);
+            releasePublication.countDown();
+
+            Assertions.assertFalse(
+                    attempt.get(30, TimeUnit.SECONDS),
+                    "a grant fenced out by a cancellation must not be published");
+            Assertions.assertEquals(
+                    Collections.singletonList(grantedSlot),
+                    released.get(),
+                    "the fenced grant must be handed back to the workers");
+            Assertions.assertTrue(
+                    jobMaster.getPhysicalPlan().getPreApplyResourceFutures().isEmpty(),
+                    "a fenced grant must never be published for a canceled job");
+        } finally {
+            releasePublication.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    /**
+     * A grant completed but never deployed lives only in the pre-applied futures map, so the
+     * terminal release must not rely on the owned-slot map: canceling a pending pipeline after
+     * publication still hands the slots back.
+     */
+    @Test
+    void releasePipelineResourceReleasesUndeployedGrants() throws Exception {
+        long jobId = instance.getFlakeIdGenerator("fixed-slot-cancel-release").newId();
+        // Enough granted profiles for every task group of the fixture pipeline, in the same
+        // order the publication loop consumes them.
+        List<SlotProfile> grantedSlots = grantedSlots(jobId, 8);
+        ResourceManager mockedResourceManager = mock(ResourceManager.class);
+        when(mockedResourceManager.applyResources(eq(jobId), anyList(), any()))
+                .thenReturn(CompletableFuture.completedFuture(grantedSlots));
+        when(mockedResourceManager.releaseResources(eq(jobId), anyList()))
+                .thenReturn(CompletableFuture.completedFuture(null));
+
+        JobMaster jobMaster =
+                newJobMaster(
+                        jobId,
+                        mockedResourceManager,
+                        "stream_fake_to_inmemory_with_sleep.conf",
+                        loadSeaTunnelConfig().getEngineConfig());
+        jobMaster.init(System.currentTimeMillis(), false);
+        SubPlan subPlan = jobMaster.getPhysicalPlan().getPipelineList().get(0);
+
+        try {
+            Assertions.assertTrue(
+                    jobMaster.tryAllocateWaitingPipeline(subPlan),
+                    "the grant must be published in the absence of a cancellation");
+            jobMaster.getPhysicalPlan().updateJobState(JobStatus.CANCELED);
+
+            // The owned-slot map has no entry for this pipeline (nothing deployed), which used
+            // to early-return and leave the granted slots assigned to the worker. The released
+            // profiles are exactly the published prefix of the granted list.
+            jobMaster.releasePipelineResource(subPlan);
+            ArgumentCaptor<List<SlotProfile>> releasedCaptor =
+                    ArgumentCaptor.forClass((Class) List.class);
+            verify(mockedResourceManager, timeout(10_000))
+                    .releaseResources(eq(jobId), releasedCaptor.capture());
+            List<SlotProfile> released = releasedCaptor.getValue();
+            Assertions.assertFalse(released.isEmpty(), "the undeployed grants must be released");
+            Assertions.assertEquals(
+                    grantedSlots.subList(0, released.size()),
+                    released,
+                    "the released profiles must be the published grant prefix");
+            Assertions.assertTrue(
+                    jobMaster.getPhysicalPlan().getPreApplyResourceFutures().isEmpty(),
+                    "the released grants must be invalidated");
+        } finally {
+            releasePreAppliedSlots(mockedResourceManager, jobMaster, jobId);
+        }
+    }
+
+    private static List<SlotProfile> grantedSlots(long jobId, int count) throws Exception {
+        List<SlotProfile> grantedSlots = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            SlotProfile grantedSlot =
+                    new SlotProfile(
+                            new Address("127.0.0.1", 5701),
+                            i,
+                            new ResourceProfile(),
+                            "cancel-release-sequence-" + i);
+            grantedSlot.assign(jobId, "cancel-release-sequence-" + i);
+            grantedSlots.add(grantedSlot);
+        }
+        return grantedSlots;
     }
 
     /**
