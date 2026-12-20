@@ -315,7 +315,7 @@ If the `dialect` option is not set and no dialect matches the url, SeaTunnel use
 | IRIS      | Presto       | Highgo   |
 | DSQL      |              |          |
 | YashanDB  | CockroachDB  |          |
-| DuckDB    |              |          |
+| DuckDB    | Sybase       |          |
 | GoldenDB  | Generic      |          |
 ### database [string]
 
