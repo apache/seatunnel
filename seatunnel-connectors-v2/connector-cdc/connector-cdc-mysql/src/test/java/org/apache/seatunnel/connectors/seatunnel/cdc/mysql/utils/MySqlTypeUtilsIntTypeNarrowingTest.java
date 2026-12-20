@@ -27,6 +27,7 @@ import io.debezium.connector.mysql.MySqlConnectorConfig;
 import io.debezium.relational.Column;
 
 import java.util.Arrays;
+import java.util.Locale;
 
 /**
  * Verifies that the documented {@code int_type_narrowing} option is honored on the MySQL-CDC path.
@@ -112,5 +113,28 @@ public class MySqlTypeUtilsIntTypeNarrowingTest {
         // A SET stores the sum of its members plus the separating commas, not the longest member
         // (23). Reading the SET/ENUM decision off the raw name used to pick the ENUM answer.
         Assertions.assertEquals(37L, converted.getColumnLength());
+    }
+
+    @Test
+    public void testConvertIsIndependentOfDefaultLocale() {
+        Locale defaultLocale = Locale.getDefault();
+        try {
+            // In a Turkish or Azerbaijani locale a lower-case "i" is upper-cased to a dotted "I",
+            // so a locale dependent conversion would not match the INT type any more.
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+            Column column =
+                    Column.editor()
+                            .name("c_int")
+                            .type("int", "int")
+                            .jdbcType(java.sql.Types.INTEGER)
+                            .length(11)
+                            .optional(true)
+                            .create();
+            Assertions.assertEquals(
+                    BasicType.INT_TYPE,
+                    MySqlTypeUtils.convertToSeaTunnelColumn(column, config(true)).getDataType());
+        } finally {
+            Locale.setDefault(defaultLocale);
+        }
     }
 }
