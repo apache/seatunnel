@@ -58,7 +58,6 @@ import org.apache.paimon.table.FileStoreTable;
 import org.apache.paimon.table.Table;
 import org.apache.paimon.table.sink.CommitMessage;
 import org.apache.paimon.table.sink.StreamTableWrite;
-import org.apache.paimon.table.sink.TableCommitImpl;
 import org.apache.paimon.table.sink.TableWrite;
 import org.apache.paimon.utils.BranchManager;
 
@@ -69,11 +68,9 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 import static org.apache.paimon.disk.IOManagerImpl.splitPaths;
 
@@ -90,8 +87,6 @@ public class PaimonSinkWriter
     private final IOManagerImpl ioManager;
 
     private TableWrite tableWrite;
-
-    private final List<CommitMessage> committables = new ArrayList<>();
 
     private SeaTunnelRowType seaTunnelRowType;
 
@@ -206,26 +201,14 @@ public class PaimonSinkWriter
                 paimonSinkConfig,
                 paimonHadoopConfiguration,
                 paimonBucketAssignerFactory);
-        if (Objects.isNull(states) || states.isEmpty()) {
-            return;
-        }
-        try (TableCommitImpl tableCommit = paimonTable.newCommit(states.get(0).getCommitUser())) {
-            Map<Long, List<CommitMessage>> commitMessagesMap =
-                    states.stream()
-                            .collect(
-                                    Collectors.toMap(
-                                            PaimonSinkState::getCheckpointId,
-                                            PaimonSinkState::getCommitTables));
-            // batch mode without checkpoint has no state to commit
-            if (commitMessagesMap.isEmpty()) {
-                return;
-            }
-            // streaming mode or batch mode with checkpoint need to recommit by stream api
-            log.info("Trying to recommit states {}", commitMessagesMap);
-            tableCommit.filterAndCommit(commitMessagesMap);
-        } catch (Exception e) {
-            throw new PaimonConnectorException(
-                    PaimonConnectorErrorCode.TABLE_WRITE_COMMIT_FAILED, e);
+        if (Objects.nonNull(states) && !states.isEmpty()) {
+            // Recommit on restore is handled solely by PaimonAggregatedCommitter#restoreCommit.
+            // Committing per subtask with a shared commitUser/checkpointId causes Paimon's
+            // filterCommitted to drop other subtasks' files or conflict concurrently.
+            log.debug(
+                    "Restored PaimonSinkWriter subtask {} with {} state entries; deferring recommit to PaimonAggregatedCommitter.",
+                    context.getIndexOfSubtask(),
+                    states.size());
         }
     }
 
@@ -323,7 +306,6 @@ public class PaimonSinkWriter
         try {
             List<CommitMessage> fileCommittables =
                     ((StreamTableWrite) tableWrite).prepareCommit(waitCompaction(), checkpointId);
-            committables.addAll(fileCommittables);
             if (!bucketAssigners.isEmpty()) {
                 List<PaimonBucketAssigner> assigners = new ArrayList<>(bucketAssigners);
                 bucketAssigners.clear();
@@ -341,8 +323,7 @@ public class PaimonSinkWriter
     @Override
     public List<PaimonSinkState> snapshotState(long checkpointId) throws IOException {
         PaimonSinkState paimonSinkState =
-                new PaimonSinkState(new ArrayList<>(committables), commitUser, checkpointId);
-        committables.clear();
+                new PaimonSinkState(Collections.emptyList(), commitUser, checkpointId);
         return Collections.singletonList(paimonSinkState);
     }
 
@@ -354,7 +335,6 @@ public class PaimonSinkWriter
         try {
             tableWriteClose(this.tableWrite);
         } finally {
-            committables.clear();
             paimonBucketAssignerFactory.clear(paimonTablePath, taskIndex);
             if (Objects.nonNull(paimonCatalog)) {
                 paimonCatalog.close();
