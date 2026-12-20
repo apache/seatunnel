@@ -17,7 +17,7 @@ SQL 转换使用内存中的 SQL 引擎，我们可以通过 SQL 函数和 SQL �
 | query             | string | yes  | -   |
 | engine            | string | no   | ZETA |
 | table_match_regex | string | no   | `.*` |
-| table_transform   | array  | no   | -   |
+| table_transform   | array  | no   | `[]`   |
 | rule_match_mode   | string | no   | `FIRST_MATCH` |
 
 ### table_match_regex [string]

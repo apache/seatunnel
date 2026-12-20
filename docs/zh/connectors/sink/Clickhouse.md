@@ -78,7 +78,7 @@ Clickhouse source 和 ClickhouseFile sink 的行为不变。
 
 Sink 对这些字段使用显式 UTC 转换，包括更新和删除条件。包含这些字段的插入使用驱动的 SQL 批处理路径，而不是二进制输入路径。不包含这些字段的插入保持原有路径不变。
 
-运行作业前请先创建目标表。此映射不支持为 `TIMESTAMP_TZ` 自动建表，也不支持数组或 Map 中的带时区时间戳。
+Sink 自动建表时，标量 `TIMESTAMP_TZ` 字段映射为 `DateTime64(scale, 'UTC')`。源列的 scale 必须在 0 到 9 之间。源列未指定 scale 时，Sink 使用 9。可存储的时间范围取决于所选的 `DateTime64` 精度。此映射仅适用于标量字段。
 
 ## Sink 选项
 
@@ -91,7 +91,7 @@ Sink 对这些字段使用显式 UTC 转换，包括更新和删除条件。包�
 | password                              | String  | 是   | -     | `ClickHouse` 用户密码。 |
 | clickhouse.config                     | Map     | 否   | -     | 除了上述必填参数外，还可以指定 `clickhouse-jdbc` 支持的其他[参数](https://github.com/ClickHouse/clickhouse-jdbc/tree/master/clickhouse-client#configuration)。 |
 | bulk_size                             | int     | 否   | 20000 | 每次通过 [Clickhouse-jdbc](https://github.com/ClickHouse/clickhouse-jdbc) 写入的行数。 |
-| split_mode                            | Boolean | 否   | false | 仅当目标 ClickHouse 表使用 `Distributed` 引擎且 `internal_replication` 为 `true` 时生效。SeaTunnel 会拆分分布式表写入，并直接写入各个分片。 |
+| split_mode                            | Boolean | 否   | false | 仅当目标 ClickHouse 表使用 `Distributed` 引擎时生效。SeaTunnel 会拆分分布式表写入，并直接写入每个分片中 `replica_num = 1` 的分片本地表。连接器不会校验表结构：当某个分片有多个副本且需要保持一致时，分片本地表必须是复制表（例如 `ReplicatedMergeTree`），直写的数据才能同步到该分片的其它副本。`internal_replication` 只控制 `Distributed` 引擎自身的写入转发，在 `split_mode` 下不生效，也不会让直写分片本地表的数据被复制；若某个分片有多个副本但分片本地表不是复制表，请不要开启 `split_mode`；只有一个副本的分片不需要复制。 |
 | sharding_key                          | String  | 否   | -     | `split_mode=true` 时用于分片算法的字段。不配置时会随机选择目标分片。 |
 | primary_key                           | String  | 否   | -     | 用于处理 INSERT/UPDATE/DELETE 变更数据的主键列。多列用英文逗号分隔，例如 `id,name`。 |
 | support_upsert                        | Boolean | 否   | false | 是否按 `primary_key` 查询后再写入，从而实现类似 upsert 的写入效果。 |
@@ -161,7 +161,7 @@ CREATE TABLE IF NOT EXISTS  `${database}`.`${table}` (
 可以使用以下占位符：
 
 - database：用于获取上游schema中的数据库。
-- table_name：用于获取上游schema中的表名。
+- table：用于获取上游schema中的表名。（`table_name` 是已废弃的别名，目前仍可使用。）
 - rowtype_fields：用于获取上游schema中的所有字段，自动映射到 Clickhouse 的字段描述。
 - rowtype_primary_key：用于获取上游模式中的主键（可能是列表）。
 - rowtype_unique_key：用于获取上游模式中的唯一键（可能是列表）。

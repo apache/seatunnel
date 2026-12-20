@@ -5,16 +5,39 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
-### SQL transform: DECIMAL rounding, precision validation and exponent bounds
+### Paimon source: stable split identifiers
 
-- **Behavior change: DECIMAL/STRING rounding and precision validation for all CAST source types**
-  - **Affected component**: the `Sql` transform with `engine = ZETA` or `INTERNAL`
-  - **Description**: A DECIMAL or STRING source was rounded to the target scale with `CEILING`, so every dropped digit rounded a positive value up and a negative value towards zero: casting a DECIMAL or STRING column holding `1.21` to `DECIMAL(10,1)` gave `1.3`, and one holding `-1.25` gave `-1.2`. A FLOAT or DOUBLE source already rounded half away from zero and gave `1.2` and `-1.3`, so the same value produced a different DECIMAL depending on its source type. A numeric SQL literal such as `CAST(1.21 AS DECIMAL(10,1))` is a DOUBLE source, so it already gave `1.2`; a quoted literal such as `CAST('1.21' AS DECIMAL(10,1))` is a STRING source. Every source type now rounds half away from zero. A FLOAT or DOUBLE source is still converted from its exact binary value first, so near a rounding boundary it can give a different result from the same digits as STRING or DECIMAL, and from `CAST` in a database: a STRING or DECIMAL column holding `1.15` gives `1.2` at scale 1, while a DOUBLE column holding `1.15`, or the numeric literal `CAST(1.15 AS DECIMAL(10,1))`, gives `1.1` because its exact value is `1.149999999999999911...`. The same rounding applies when `COALESCE` or `IFNULL` converts its result to the inferred DECIMAL type of its first argument: when `dec2_col` is `DECIMAL(20,2)` and NULL, `COALESCE(dec2_col, dec4_col)` on `1.2345` gave `1.24` and now gives `1.23`. `CASE` uses the same conversion, but its result type takes the largest scale of its branches, so it drops digits only when a branch value has more decimal places than the inferred result type, such as a DOUBLE branch or a function result like `MOD(a, b)` whose value keeps more decimal places than its inferred type; those values are now also rounded half away from zero: when `a` is `DECIMAL(3,2)` holding `1.21` and `b` is `DECIMAL(2,1)` holding `2.0`, `CASE WHEN 1=1 THEN MOD(a, b) ELSE b END` gave `1.3` and now gives `1.2`.
-  - **Impact**: Jobs that cast a DECIMAL or STRING column to a smaller scale, explicitly with `CAST` or implicitly through `COALESCE` or `IFNULL`, can produce different values: positive values whose dropped digits are below one half are now rounded down, and negative values whose dropped digits are one half or more are now rounded away from zero. Conversions that do not drop digits remain unchanged only when the value fits the target precision; for example, `CAST(10 AS DECIMAL(2,1))` drops no digits but fails because `10.0` needs three digits.
-  - **Migration Guide**: Review scale-reducing DECIMAL/STRING conversions, including implicit conversions in `CASE`, `COALESCE` and `IFNULL`. Also review every explicit DECIMAL CAST, including integral, FLOAT and DOUBLE inputs: values outside the target precision now fail even if no digits are dropped. Widen the declared target to retain the value, or use `TRY_CAST` to return NULL for a failed conversion. Reconcile previously written rounded values.
-  - **Range validation**: After rounding, the value must fit precision `p`. For example, `CAST('-9.95' AS DECIMAL(2,1))` fails because `-10.0` needs three digits; `TRY_CAST` returns `NULL`, while `CAST('-9.94' AS DECIMAL(2,1))` returns `-9.9`. Implicit DECIMAL conversions in `CASE`, `COALESCE` and `IFNULL` retain their existing behavior: they round to the inferred scale without enforcing its precision, because inference can understate arithmetic carries or wider fallback values. Explicit CAST expressions within their arguments still validate the declared target. For example, `IFNULL(a + b, 0)` with two `DECIMAL(5,2)` values of `999.99` returns `1999.98`, and `COALESCE(rate, 100)` with a NULL `DECIMAL(3,2)` rate returns `100.00`. Output type inference is unchanged; a downstream sink can still reject a value wider than that schema. Use an explicit sufficiently wide CAST when the sink requires matching precision. Use a wider target precision when the rounded value must be retained.
+Paimon source now uses its generated split ID instead of the underlying Paimon split string
+for reader assignment. This fixes missing and duplicate split assignments when Spark readers
+independently enumerate the same fixed snapshot in different JVMs. Configuration options and
+serialized split fields are unchanged, but split IDs and hashed reader ownership change.
+Do not mix old and new connector artifacts within one job. Finish bounded jobs before upgrading;
+validate checkpoint/savepoint recovery and rescaling separately before upgrading stateful jobs.
+This change still requires independently enumerated plans to have a consistent split order.
 
-  - **Resource bound**: To bound exponent expansion, DECIMAL conversion rejects a nonzero value requiring a scale adjustment of more than 10,000 digits, including implicit conversions in `CASE`, `COALESCE` and `IFNULL`. This is a resource bound, not the declared precision limit. Zero and values small enough to round directly to zero do not require expansion. For example, a DECIMAL value `1E+500000000` fails before materialization. Normalize such exponents upstream; an outer `TRY_CAST` cannot catch an error while evaluating its argument.
+
+### HTTP Source pagination with empty and multiline responses
+
+- Successful empty responses, including HTTP 200 with no body and HTTP 204, now update pagination even when `enable_multi_lines = false`. Previously, an empty body skipped the pagination state update and could keep the request loop running. An empty response now ends `PageNumber` pagination with an unknown total (`pageing.total_page_size = 0`) and ends `Cursor` pagination because it has no next cursor. A positive `pageing.total_page_size` still makes `PageNumber` continue through empty intermediate pages to the configured final page.
+- With `enable_multi_lines = true`, pagination now advances once per complete response. Unknown-total `PageNumber` pagination compares `pageing.batch_size` with the number of rows emitted from the whole response after field extraction, so a full page continues and a short or empty page stops. Cursor pagination uses the last nonblank line's cursor and stops when it is missing, empty or equal to the request cursor. Previously, updating progress per line could stop pagination prematurely. Non-multiline, non-empty responses retain the existing JSON-size calculation.
+- For APIs that return empty intermediate pages, configure a known positive `pageing.total_page_size` in `PageNumber` mode. For unknown-total or cursor pagination, adjust the API to return a non-empty page while more data is available, including a usable next cursor for `Cursor` mode. For multiline responses, set `pageing.batch_size` to the expected number of emitted rows per full response, including rows expanded by field extraction, and ensure the final nonblank line carries the next cursor when using `Cursor` mode.
+
+### IoTDBv2 sink applies the default batch size
+
+When `batch_size` is omitted, each IoTDBv2 writer now flushes every 1,024 records in both the tree and table models.
+If your job relies on flushing only before checkpoint commit and on close, set `batch_size = 0` explicitly.
+
+### IoTDB sources reject invalid root-level time partitions
+
+For single-table reads, the `IoTDB` and `IoTDBv2` sources now throw `IotdbConnectorException` when enumerating splits if `lower_bound > upper_bound` or `num_partitions <= 0`. Previously, reversed bounds or a negative partition count could produce no splits, and a zero count caused an `ArithmeticException`.
+
+When `lower_bound` equals `upper_bound`, both sources now create one partition to read that timestamp. Previously, they produced no splits and returned no rows.
+
+Before upgrading, set `num_partitions` to a positive integer and ensure `lower_bound <= upper_bound`.
+
+### Recover rows skipped by old IoTDB time partitions
+
+After upgrading, the `IoTDB` and `IoTDBv2` sources use the corrected time bounds when planning new splits. Resuming from an existing checkpoint or savepoint reuses the queries stored for previously planned splits, including their original bounds. To recover rows skipped by an old plan, start a fresh read of the affected time interval and reconcile the results with the data already in the sink.
 
 ### File connectors: ORC ZSTD output requires compatible readers
 
@@ -119,6 +142,13 @@ for connector requirements and the restrictions on shared physical destinations.
   - **Impact**: A dataset created by this version has an `int64` column where an earlier version created `int32`. A dataset that already exists keeps its column types, because the sink writes to the schema it finds, so its `int32` column still wraps large values.
   - **Migration Guide**: No configuration change is needed. If a consumer expects `int32` for these columns, update it to read `int64`. To store large values in a dataset created by an earlier version, recreate the dataset and write the rows again from the source.
 
+### Databend: BINARY and VARBINARY columns are read and written as bytes
+
+- **Behavior change: a Databend `BINARY` or `VARBINARY` column is `BYTES` in the job, and the sink writes a `BYTES` value as its bytes**
+  - **Description**: `DatabendCatalog` mapped `BINARY` and `VARBINARY` columns to `TINYINT`, while the source passed on the hex text that databend-jdbc 0.3.7 returns for them, such as `00FF10`. The column is now `BYTES`, and the source decodes that text into the bytes. The sink bound a `BYTES` value with `setObject`, which the driver sends as the raw bytes and a `BINARY` column then parses as hex: the insert failed with `Illegal hex string` unless the bytes happened to be an even number of hex digits, and then they were stored as other bytes (the four bytes of the text `CAFE` became the two bytes `CA FE`). The sink now writes the hex text of the value.
+  - **Impact**: A job that reads a Databend `BINARY` or `VARBINARY` column now emits `byte[]` values instead of hex strings in a `TINYINT` field. A sink table that SeaTunnel creates from such a source through `schema_save_mode` gets a bytes column, such as `VARBINARY` in Databend, instead of a `TINYINT` column. The sink writes an empty byte array as `NULL`, because the driver's batch insert loads an empty value as `NULL`. CDC mode is not changed. When the server setting `binary_output_format` is not `hex`, a job that reads such a column now stops with an error before reading any row. Outside CDC mode, a sink job that writes `BYTES` values with a `binary_format` other than `hex` in its `url` now stops when it starts.
+  - **Migration Guide**: No configuration change is needed while the server setting `binary_output_format` is `hex`, the default. If the job stops because it is another value, add `session_settings=binary_output_format=hex` to the `url`. If a sink job stops because of `binary_format`, remove it from the `url` or set it to `hex`. If a downstream step expected the hex text, convert the bytes explicitly. A sink table that an earlier run already created with a `TINYINT` column keeps that type. Rows that an earlier version wrote from bytes that were hex digits hold other bytes; write them again from the source.
+
 ### Databend source: a DECIMAL column is read as DECIMAL instead of STRING
 
 - **Behavior change: a Databend `DECIMAL(p, s)` column reaches the job as `DECIMAL(p, s)`**
@@ -149,6 +179,14 @@ for connector requirements and the restrictions on shared physical destinations.
   - **Description**: Without `partition_column`, the JDBC source takes the split key from the primary key and then the unique indexes. Range and hash split conditions never match NULL (CockroachDB hash splits excepted), and a unique index can hold NULL values, so when a nullable key column was chosen and the table was split by it, the rows with NULL in it were read by no split and the job finished without an error. The automatic selection now skips nullable primary key and unique key columns, as the CDC sources do, and logs a WARN naming each skipped column.
   - **Impact**: A table that was split on a nullable primary key or unique key column is now split on the next NOT NULL key column, or read as one split if it has none, so all its rows are read, with less parallelism if it falls back to one split. Tables split on a NOT NULL primary key or unique key column, `query` sources without `partition_column`, and jobs that set `partition_column` are not affected. A job restored from a checkpoint keeps the splits it had already planned; the change applies to the tables it splits after the restore.
   - **Migration Guide**: No configuration change is needed. To read such a table in parallel again, declare the key column `NOT NULL`, or set `partition_column` to a column without NULL values. If a downstream table was loaded by an affected job, reload it to get the rows that were skipped.
+
+### JDBC source: String hash chunks are capped at the explicit plugin parallelism
+
+- **Behavior change: a hash chunk plan of a String split key is capped at the source `parallelism` by default**
+  - **Affected component**: `seatunnel-connectors-v2/connector-jdbc` source, for a String split key whose dynamic split plan uses hash chunks.
+  - **Description**: The dynamic splitter planned hash chunks from the approximate row count and `split.size` alone, so a large table with a String split key could plan dozens of chunks. A hash chunk predicate wraps the split column in a hash function, which no index can serve, so every chunk scans the whole table and the total scan cost grows linearly with the chunk count. The new `split.hash-shard-parallelism-cap` option defaults to `true` and caps the chunk count at the `parallelism` that the source plugin sets explicitly. The chunks keep residues `0..N-1` of the same modulus, so they remain a partition of the same rows and every reader still gets work.
+  - **Impact**: A job that sets `parallelism` on the JDBC source and splits a String column by hash now plans at most `parallelism` chunks instead of the previous count, so each chunk reads more rows and the number of full-table scans is bounded by the reader count. Options, rows and the checkpoint split layout are unchanged. A source without plugin-level `parallelism` keeps the previous chunk count, because the effective reader count may then come from the `env` block, which the connector cannot observe.
+  - **Migration Guide**: No configuration change is needed. Set `split.hash-shard-parallelism-cap = false` to keep the previous chunk count, or index a numeric column and use it as `partition_column` so the chunks are index-served instead of hash chunks. A job restored from a checkpoint keeps the splits that were already planned and only caps the tables it splits after the restore.
 
 ### JDBC Sink: fail safely after losing uncommitted work
 
@@ -212,6 +250,23 @@ Remove any manual offset used to compensate for this defect. Existing stored val
   - **Impact**: A nullable MAP column now yields `null` for a row that holds no map, where it previously yielded an empty map. A row that holds a genuinely empty map still yields an empty map, so absent and empty are no longer the same value. A nullable ROW column is now read instead of failing the whole split.
   - **Migration Guide**: Consumers that treated the previous empty map as "no value" need no change. A consumer that assumed every row carries a non-null map must handle `null` for that column.
 
+### Zeta SQL: FORMATDATETIME uses a fixed English locale
+
+- **Behavior change: the output of `FORMATDATETIME` no longer follows the worker's default locale**
+  - **Description**: `FORMATDATETIME` built its formatter with `DateTimeFormatter.ofPattern(format)`, which captures the JVM default locale. Any pattern letter that renders text rather than digits (`MMM`, `MMMM`, `LLLL`, `EEE`, `EEEE`, `ccc`, `a`, `G`, `QQQ`, `QQQQ`) was therefore translated into the language of whichever worker ran the transform, so the same job wrote `23 Oct 2026` on one worker and `23 Eki 2026` on another. `DAYNAME` and `MONTHNAME` were never affected, because they pin English, so the two disagreed on the same row. It now uses the same `Locale.ENGLISH` formatter as `FROM_UNIXTIME`, which the entry "FROM_UNIXTIME and UNIX_TIMESTAMP text patterns use English locale" below describes.
+  - **Impact on text**: On a worker whose default locale is English, text output is unchanged. On a worker with a non-English default locale, these names change from the local language to English, and are now stable across workers and environments.
+  - **Impact on the localised week fields**: the formatter locale also selects the week rules, through `WeekFields.of(locale)`, so the week based year `Y`, the week of year `w`, the week of month `W` and the numeric day of week `e` and `c` now follow the English rules on every worker: the week starts on Sunday, and one day is enough to make the first week. These patterns produce digits, so a numeric result is not by itself evidence that a pattern was unaffected. An English language regional default is not interchangeable either, because `en-GB` starts the week on Monday and requires 4 days. The same week rules apply to `FROM_UNIXTIME`, which uses the same formatter. Measured for `2021-01-01`, a Friday:
+
+    | pattern | was, `en-US` | was, `en-GB` | was, `de-DE` | was, `tr-TR` | was, `ja-JP` | now, every worker |
+    | --- | --- | --- | --- | --- | --- | --- |
+    | `YYYY` | `2021` | `2020` | `2020` | `2021` | `2021` | `2021` |
+    | `ww` | `01` | `53` | `53` | `01` | `01` | `01` |
+    | `W` | `1` | `0` | `0` | `1` | `1` | `1` |
+    | `e` | `6` | `5` | `5` | `5` | `6` | `6` |
+
+  - **Unaffected**: patterns built only from fields that are not locale dependent keep their previous output on every worker, including `y`, `M`, `d`, `H`, `m`, `s`, `S` and the day of year `D`, so an ordinary pattern such as `yyyy-MM-dd HH:mm:ss` is unchanged. Every pattern in `ZetaDateTimeFormat` is made only of such fields and is unchanged.
+  - **Migration Guide**: No configuration change is needed. If a downstream consumer relied on localised month or weekday text from a non-English worker, translate it downstream, since that text was never reproducible across workers. If a job keyed rows on `Y`, `w`, `W`, `e` or `c` and has to keep the ISO week numbering it got from a Monday based worker, compute that week upstream of the transform and pass it in as its own column, because `FORMATDATETIME` and `FROM_UNIXTIME` no longer take the week rules from the worker.
+
 ### ORC sink: a decimal that does not fit the target column now fails instead of being written as NULL
 
 - **Behavior change: an out-of-range `DECIMAL` fails the write rather than silently becoming `NULL`**
@@ -263,6 +318,13 @@ Remove any manual offset used to compensate for this defect. Existing stored val
   - **Description**: When the Zeta engine restores a pipeline after a worker failover (or retries it after a failure), the new attempt's runtime counters (`SourceReceivedCount`, `SinkWriteCount`, queue metrics) now start from zero. Previously the replacement attempt continued from the failed attempt's values, because task locations are stable across retries and the new attempt's counters were seeded from the shared metrics store, so finished-job metrics could include work already done and canceled by earlier attempts.
   - **Impact**: For batch jobs this removes over-counted finished-job metrics. For streaming jobs resumed after a failover, reported totals now restart at the new attempt's values instead of continuing the pre-failure totals; external dashboards or alerts that aggregate these counters must not read the reset as data loss. The reset is best effort: a worker report already in flight during the restore can still carry a stale value for at most a millisecond-scale window.
   - **Migration Guide**: No action is required for correctness. If you need lifetime totals that survive failovers, accumulate them outside the running job, for example from the stored metrics of finished jobs in the job history.
+
+### Zeta: slot allocation strategy state is scoped per job
+
+- **Behavior change: the deprecated `getWorkerAssignedSlots()` / `setWorkerAssignedSlots()` accessors of `SlotRatioStrategy` and `SystemLoadStrategy` no longer expose the engine's live allocation counters**
+  - **Description**: The engine used to keep a single shared slot-counter map per strategy and replace it every time a job started applying for resources, so one job's allocation round discarded the in-flight counters of every other job. Each strategy now keeps one counter map per job, keyed by job ID, and a reset drops only the counters of the supplied job. The deprecated accessors are still present for binary compatibility, but they describe the legacy unscoped bookkeeping only: the getter returns the exact map installed through the setter (the first direct `selectWorker(List)` call installs an empty map, before that the getter returns `null`), and the unscoped `selectWorker(List)` entry point still reads and updates that map. Engine allocations are recorded in the per-job maps, not in it. The setter keeps installing the caller's map reference rather than a copy, so updates through that reference keep driving the unscoped path.
+  - **Impact**: Extensions or diagnostics that read `getWorkerAssignedSlots()` to observe the master's live slot placement no longer see it: the value contains only what the caller installed, or what direct `selectWorker(List)` calls recorded. It cannot replace or inspect a running job's state. A pipeline restore still resets the whole job's counters, including the provisional counters of the job's other pipelines; that whole-job contract is intentional and unchanged.
+  - **Migration Guide**: No source or configuration change is required for existing jobs, and `SlotAllocationStrategy` implementations keep working because the job-aware methods are defaults. Code that needs job-aware placement must call `selectWorker(List, long jobId)` with the job ID and `resetJobState(long)` (or `ResourceManager.resetSlotAllocationState(long)`) to drop a job's counters. No per-job inspection API is supplied; do not use the deprecated accessors to observe engine placement. No wire-format or checkpoint-format migration is required.
 
 ### JSON format: `ARRAY` and `MAP` columns reject values of the wrong container type
 
@@ -407,6 +469,17 @@ The Markdown file source now declares `child_ids` as `ARRAY<STRING>` and emits a
 
 The Zeta SQL ARRAY function now declares TINYINT elements as `ARRAY<TINYINT>`, matching the Byte values it emits. The previous `ARRAY<STRING>` declaration could fail in schema-dependent row consumers. Update downstream declarations that assumed STRING elements; cast the SQL values to STRING explicitly when that schema is required. Restart affected jobs with the corrected schema rather than restoring state that relies on the old declaration.
 
+### SQL transform: DECIMAL rounding, precision validation and exponent bounds
+
+- **Behavior change: DECIMAL/STRING rounding and precision validation for all CAST source types**
+  - **Affected component**: the `Sql` transform with `engine = ZETA` or `INTERNAL`
+  - **Description**: A DECIMAL or STRING source was rounded to the target scale with `CEILING`, so every dropped digit rounded a positive value up and a negative value towards zero: casting a DECIMAL or STRING column holding `1.21` to `DECIMAL(10,1)` gave `1.3`, and one holding `-1.25` gave `-1.2`. A FLOAT or DOUBLE source already rounded half away from zero and gave `1.2` and `-1.3`, so the same value produced a different DECIMAL depending on its source type. A numeric SQL literal such as `CAST(1.21 AS DECIMAL(10,1))` is a DOUBLE source, so it already gave `1.2`; a quoted literal such as `CAST('1.21' AS DECIMAL(10,1))` is a STRING source. Every source type now rounds half away from zero. A FLOAT or DOUBLE source is still converted from its exact binary value first, so near a rounding boundary it can give a different result from the same digits as STRING or DECIMAL, and from `CAST` in a database: a STRING or DECIMAL column holding `1.15` gives `1.2` at scale 1, while a DOUBLE column holding `1.15`, or the numeric literal `CAST(1.15 AS DECIMAL(10,1))`, gives `1.1` because its exact value is `1.149999999999999911...`. The same rounding applies when `COALESCE` or `IFNULL` converts its result to the inferred DECIMAL type of its first argument: when `dec2_col` is `DECIMAL(20,2)` and NULL, `COALESCE(dec2_col, dec4_col)` on `1.2345` gave `1.24` and now gives `1.23`. `CASE` uses the same conversion, but its result type takes the largest scale of its branches, so it drops digits only when a branch value has more decimal places than the inferred result type, such as a DOUBLE branch or a function result like `MOD(a, b)` whose value keeps more decimal places than its inferred type; those values are now also rounded half away from zero: when `a` is `DECIMAL(3,2)` holding `1.21` and `b` is `DECIMAL(2,1)` holding `2.0`, `CASE WHEN 1=1 THEN MOD(a, b) ELSE b END` gave `1.3` and now gives `1.2`.
+  - **Impact**: Jobs that cast a DECIMAL or STRING column to a smaller scale, explicitly with `CAST` or implicitly through `COALESCE` or `IFNULL`, can produce different values: positive values whose dropped digits are below one half are now rounded down, and negative values whose dropped digits are one half or more are now rounded away from zero. Conversions that do not drop digits remain unchanged only when the value fits the target precision; for example, `CAST(10 AS DECIMAL(2,1))` drops no digits but fails because `10.0` needs three digits.
+  - **Migration Guide**: Review scale-reducing DECIMAL/STRING conversions, including implicit conversions in `CASE`, `COALESCE` and `IFNULL`. Also review every explicit DECIMAL CAST, including integral, FLOAT and DOUBLE inputs: values outside the target precision now fail even if no digits are dropped. Widen the declared target to retain the value, or use `TRY_CAST` to return NULL for a failed conversion. Reconcile previously written rounded values.
+  - **Range validation**: After rounding, the value must fit precision `p`. For example, `CAST('-9.95' AS DECIMAL(2,1))` fails because `-10.0` needs three digits; `TRY_CAST` returns `NULL`, while `CAST('-9.94' AS DECIMAL(2,1))` returns `-9.9`. Implicit DECIMAL conversions in `CASE`, `COALESCE` and `IFNULL` retain their existing behavior: they round to the inferred scale without enforcing its precision, because inference can understate arithmetic carries or wider fallback values. Explicit CAST expressions within their arguments still validate the declared target. For example, `IFNULL(a + b, 0)` with two `DECIMAL(5,2)` values of `999.99` returns `1999.98`, and `COALESCE(rate, 100)` with a NULL `DECIMAL(3,2)` rate returns `100.00`. Output type inference is unchanged; a downstream sink can still reject a value wider than that schema. Use an explicit sufficiently wide CAST when the sink requires matching precision. Use a wider target precision when the rounded value must be retained.
+
+  - **Resource bound**: To bound exponent expansion, DECIMAL conversion rejects a nonzero value requiring a scale adjustment of more than 10,000 digits, including implicit conversions in `CASE`, `COALESCE` and `IFNULL`. This is a resource bound, not the declared precision limit. Zero and values small enough to round directly to zero do not require expansion. For example, a DECIMAL value `1E+500000000` fails before materialization. Normalize such exponents upstream; an outer `TRY_CAST` cannot catch an error while evaluating its argument.
+
 ### Zeta SQL Transform: CAST to INT rejects out-of-range numeric values
 
 - **Behavior change: `CAST` to `INT` from a numeric source now fails instead of silently wrapping**
@@ -483,6 +556,22 @@ The Zeta SQL ARRAY function now declares TINYINT elements as `ARRAY<TINYINT>`, m
     That works for an integral source only: a `DECIMAL` or `DOUBLE` has no cast to `BIGINT`, so
     put it first instead, as in `COALESCE(decimal_col, bigint_col)`. Reordering is not a drop-in
     change though: it also changes which argument wins when both are non-null.
+
+### DuckDB timestamp source values
+
+DuckDB `TIMESTAMP_S`, `TIMESTAMP_MS` and `TIMESTAMP_NS` source values now map to SeaTunnel `TIMESTAMP` instead of falling back to `STRING`. All four DuckDB timestamp types report their native fractional-second precision (`TIMESTAMP` 6, `TIMESTAMP_S` 0, `TIMESTAMP_MS` 3, `TIMESTAMP_NS` 9). MySQL automatic DDL uses this precision up to its 6-digit limit, so a `TIMESTAMP_NS` source column becomes `DATETIME(6)` and cannot retain all 9 source digits. Review downstream schemas and remove any time-zone compensation previously applied to these values.
+
+When the DuckDB sink creates a table, SeaTunnel `TIMESTAMP` columns with scales 0, 3, 6 and 9 become `TIMESTAMP_S`, `TIMESTAMP_MS`, `TIMESTAMP` and `TIMESTAMP_NS`, respectively. Intermediate positive scales use the next wider native precision; an unspecified scale retains the default `TIMESTAMP` mapping. An explicit scale 0 means whole seconds: automatic DDL now creates `TIMESTAMP_S` where it previously created a microsecond `TIMESTAMP`. Existing target tables are not migrated; check the declared source scale and target type before relying on fractional seconds.
+
+The writer binds local `TIMESTAMP` values as timestamp text, preserving the wall clock of `LocalDateTime` and every fractional digit the target column supports. This avoids the tested DuckDB JDBC driver (1.3.1.0) shifting DST-gap values and Gregorian-cutover dates through its typed timestamp binding, or dropping sub-microsecond digits. SQL `NULL` remains `NULL`; other data types retain their existing JDBC binding.
+
+A standard DuckDB `TIMESTAMP` source now reports scale 6. Generated DDL can therefore explicitly declare fractional precision, such as MySQL `DATETIME(6)`, PostgreSQL `timestamp(6)`, SQL Server `DATETIME2(6)` and Oracle `TIMESTAMP(6)`, where it previously relied on the target default. For scale 0, the current MySQL, PostgreSQL, SQL Server and Oracle converters omit the precision; this is their mapping policy, not a restriction of those databases. Existing target tables are not resized automatically; review generated DDL and existing column definitions during upgrade.
+
+Standard `TIMESTAMP` values are read as `LocalDateTime`, avoiding JVM time-zone and Gregorian-cutover normalization. With SeaTunnel's tested DuckDB JDBC version (1.3.1.0), the three aliases reconcile UTC-calendar and plain timestamp reads across DST boundaries, preferring the UTC value only when it falls in a spring-forward gap in the JVM default zone. Earlier alias values before 1970-01-01 retain the previous timestamp-getter behavior: a pre-epoch wall clock inside a spring-forward gap of the JVM default zone is still moved forward by the transition and pre-cutover dates still come back shifted. Reconciling those pre-epoch values is deferred and is not covered by the writer change above, which affects writes only. This applies to `table_path`, `table_list` and `query` reads. Errors reading a standard `TIMESTAMP` are reported instead of silently switching to a lossy fallback.
+
+Historical alias dates, pre-1970 fractional-second values and `infinity` remain subject to driver limitations. The typed path does not make these edge cases lossless. In the tested driver, `getString` renders a `java.sql.Timestamp`, so reading text and parsing it does not recover the original value.
+
+If you project a timestamp as a string in the source query and keep it a `STRING` downstream, validate that conversion on your DuckDB version first. With the tested engine v1.3.1, `CAST(TIMESTAMP_NS AS VARCHAR)` can emit NUL bytes in place of leading fractional zeros; for example, `2024-06-15 12:34:56.000000001` produces six NUL bytes before `001`. Do not assume this cast is lossless.
 
 ### DuckDB BIT and ENUM automatic DDL
 
@@ -826,6 +915,16 @@ or state format migration is required.
     of the exact text.
 
 ### Dependency Upgrades
+
+### HTTP binary chunk size validation
+
+For `Http` sources with `format = binary`, `binary_chunk_size` must be between
+`1` and `2147483647` bytes. Previously, nonpositive or overflowing values could
+be accepted and fail during reading or silently emit no data. They now fail
+initialization. Replace such values with a positive size that fits the worker
+heap, or remove the option to use the unchanged 10 MiB default. This does not
+change text/JSON sources or the buffered binary collector API.
+
 
 ## 3.0.0
 
