@@ -17,7 +17,7 @@ SQL transform use memory SQL engine, we can via SQL functions and ability of SQL
 | query             | string | yes      | -             |
 | engine            | string | no       | ZETA          |
 | table_match_regex | string | no       | `.*`          |
-| table_transform   | array  | no       | -             |
+| table_transform   | array  | no       | `[]`          |
 | rule_match_mode   | string | no       | `FIRST_MATCH` |
 
 ### table_match_regex [string]

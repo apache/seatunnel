@@ -75,8 +75,8 @@ import ChangeLog from '../changelog/connector-file-cos.md';
 | sheet_name                 | string  | 否  | -                           | 读取的工作簿表名，仅适用于 excel。 |
 | excel_engine               | string  | 否  | POI                         | Excel 读取引擎，支持 `POI`（默认）和 `EasyExcel`。 |
 | poi_excel_max_file_size    | long    | 否  | 52428800                    | POI 引擎允许读取的最大 Excel 文件大小（字节），默认 50 MB。 |
-| xml_row_tag                | string  | 否  | -                           | XML 文件中数据行的标签名称，仅适用于 xml。 |
-| xml_use_attr_format        | boolean | 否  | -                           | 是否使用标签属性格式处理 XML 数据，仅适用于 xml。 |
+| xml_row_tag | string | 条件必填 | - | XML 文件中数据行的标签名称，仅适用于 xml。读取 `xml` 文件时必填。 |
+| xml_use_attr_format | boolean | 条件必填 | - | 是否使用标签属性格式处理 XML 数据，仅适用于 xml。读取 `xml` 文件时必填。 |
 | csv_use_header_line        | boolean | 否  | false                       | 是否使用标题行解析 CSV 文件，需符合 RFC 4180。 |
 | file_filter_pattern        | string  | 否  | -                           | 用于过滤文件的正则表达式，可按文件名或路径过滤。 |
 | filename_extension         | string  | 否  | -                           | 使用指定的文件扩展名筛选文件，例如 `csv`、`.txt`、`json` 或 `.xml`。 |
@@ -377,13 +377,13 @@ POI 引擎允许读取的最大 Excel 文件大小，单位为字节。默认值
 
 ### xml_row_tag [string]
 
-仅当file_format为xml时才需要配置。
+仅当file_format为xml时才需要配置。读取 `xml` 文件时必填。
 
 指定XML文件中数据行的标记名称。
 
 ### xml_use_attr_format [boolean]
 
-仅当file_format为xml时才需要配置。
+仅当file_format为xml时才需要配置。读取 `xml` 文件时必填。
 指定是否使用标记属性格式处理数据。
 
 :::caution
@@ -466,10 +466,10 @@ abc.*
 
 | archive_compress_codec | file_format        | archive_compress_suffix |
 |------------------------|--------------------|-------------------------|
-| ZIP                    | txt,json,excel,xml | .zip                    |
-| TAR                    | txt,json,excel,xml | .tar                    |
-| TAR_GZ                 | txt,json,excel,xml | .tar.gz                 |
-| GZ                     | txt,json,excel,xml | .gz                     |
+| ZIP                    | txt,json,csv,excel,xml | .zip                    |
+| TAR                    | txt,json,csv,excel,xml | .tar                    |
+| TAR_GZ                 | txt,json,csv,excel,xml | .tar.gz                 |
+| GZ                     | txt,json,csv,excel,xml | .gz                     |
 | NONE                   | all                | .*                      |
 
 注意：gz压缩的excel文件需要压缩原始文件或指定文件后缀，如e2e.xls->e2e_test.xls.gz

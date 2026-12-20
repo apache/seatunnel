@@ -209,6 +209,11 @@ def _redact_conversation_history(history: list[dict]) -> list[dict]:
 # ─── Session Manager ───
 
 
+class SessionLoadError(Exception):
+    """A session file exists but could not be read -- distinct from the file
+    simply not existing, so callers can tell a damaged save from a bad id."""
+
+
 class SessionManager:
     """Manages conversation sessions -- save, load, list, resume."""
 
@@ -261,12 +266,24 @@ class SessionManager:
         _atomic_write(path, data)
 
     def load_session(self, session_id: str) -> tuple[list[dict], str | None]:
-        """Load a session. Returns (conversation_history, last_config)."""
+        """Load a session. Returns (conversation_history, last_config).
+
+        Raises:
+            FileNotFoundError: no session file has this id.
+            SessionLoadError: the file exists but a kill mid-save or disk
+                error left it unreadable. Distinct from FileNotFoundError so
+                `/resume` can tell the user their session was damaged instead
+                of letting a bare JSONDecodeError escape uncaught.
+        """
         path = self.sessions_dir / f"{session_id}.json"
         if not path.exists():
             raise FileNotFoundError(f"Session not found: {session_id}")
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
+            logger.warning("Session %s could not be read: %s", session_id, e)
+            raise SessionLoadError(f"Session {session_id} is damaged: {e}") from e
         self.current_session_id = session_id
         return data.get("conversation_history", []), data.get("last_config")
 
