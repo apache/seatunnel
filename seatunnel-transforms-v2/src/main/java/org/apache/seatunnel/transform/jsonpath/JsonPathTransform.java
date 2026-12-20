@@ -36,12 +36,16 @@ import org.apache.seatunnel.transform.common.MultipleFieldOutputTransform;
 import org.apache.seatunnel.transform.exception.ErrorDataTransformException;
 import org.apache.seatunnel.transform.exception.TransformCommonError;
 
+import com.jayway.jsonpath.Configuration;
 import com.jayway.jsonpath.JsonPath;
 import com.jayway.jsonpath.JsonPathException;
+import com.jayway.jsonpath.ParseContext;
+import com.jayway.jsonpath.ReadContext;
 import lombok.extern.slf4j.Slf4j;
 
 import java.time.DateTimeException;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -59,6 +63,8 @@ public class JsonPathTransform extends MultipleFieldOutputTransform {
     private static final Pattern SAFE_FIELD_IDENTIFIER =
             Pattern.compile("[A-Za-z_][A-Za-z0-9_]{0,63}");
     private static final Map<String, JsonPath> JSON_PATH_CACHE = new ConcurrentHashMap<>();
+    private static final ParseContext PARSE_CONTEXT =
+            JsonPath.using(Configuration.defaultConfiguration());
     private final JsonPathTransformConfig config;
     private final SeaTunnelRowType seaTunnelRowType;
 
@@ -66,6 +72,8 @@ public class JsonPathTransform extends MultipleFieldOutputTransform {
     private Column[] outputColumns;
 
     private int[] srcFieldIndexArr;
+    private int[] srcFieldSlotArr;
+    private int distinctSrcFieldCount;
 
     public JsonPathTransform(JsonPathTransformConfig config, CatalogTable catalogTable) {
         super(catalogTable, config.getErrorHandleWay());
@@ -106,6 +114,8 @@ public class JsonPathTransform extends MultipleFieldOutputTransform {
         List<ColumnConfig> columnConfigs = this.config.getColumnConfigs();
         Set<String> fieldNameSet = new HashSet<>(Arrays.asList(seaTunnelRowType.getFieldNames()));
         this.srcFieldIndexArr = new int[columnConfigs.size()];
+        this.srcFieldSlotArr = new int[columnConfigs.size()];
+        Map<Integer, Integer> srcFieldSlots = new HashMap<>();
 
         for (int i = 0; i < columnConfigs.size(); i++) {
             ColumnConfig columnConfig = columnConfigs.get(i);
@@ -113,8 +123,12 @@ public class JsonPathTransform extends MultipleFieldOutputTransform {
             if (!fieldNameSet.contains(srcField)) {
                 throw TransformCommonError.cannotFindInputFieldError(getPluginName(), srcField);
             }
-            this.srcFieldIndexArr[i] = seaTunnelRowType.indexOf(srcField);
+            int fieldIndex = seaTunnelRowType.indexOf(srcField);
+            this.srcFieldIndexArr[i] = fieldIndex;
+            this.srcFieldSlotArr[i] =
+                    srcFieldSlots.computeIfAbsent(fieldIndex, k -> srcFieldSlots.size());
         }
+        this.distinctSrcFieldCount = srcFieldSlots.size();
     }
 
     @Override
@@ -122,6 +136,10 @@ public class JsonPathTransform extends MultipleFieldOutputTransform {
         List<ColumnConfig> configs = this.config.getColumnConfigs();
         int size = configs.size();
         Object[] fieldValues = new Object[size];
+        ReadContext[] readContexts =
+                distinctSrcFieldCount < size ? new ReadContext[distinctSrcFieldCount] : null;
+        JsonPathException[] parseErrors =
+                distinctSrcFieldCount < size ? new JsonPathException[distinctSrcFieldCount] : null;
         for (int i = 0; i < size; i++) {
             int pos = this.srcFieldIndexArr[i];
             ColumnConfig fieldConfig = configs.get(i);
@@ -131,7 +149,9 @@ public class JsonPathTransform extends MultipleFieldOutputTransform {
                             inputRow.getField(pos),
                             i,
                             fieldConfig,
-                            converters[i]);
+                            converters[i],
+                            readContexts,
+                            parseErrors);
         }
         return fieldValues;
     }
@@ -141,41 +161,62 @@ public class JsonPathTransform extends MultipleFieldOutputTransform {
             Object value,
             int columnIndex,
             ColumnConfig columnConfig,
-            JsonToRowConverters.JsonToObjectConverter converter) {
+            JsonToRowConverters.JsonToObjectConverter converter,
+            ReadContext[] readContexts,
+            JsonPathException[] parseErrors) {
         if (value == null) {
             return null;
         }
+        JsonPath jsonPath;
         try {
-            JSON_PATH_CACHE.computeIfAbsent(columnConfig.getPath(), JsonPath::compile);
+            jsonPath = JSON_PATH_CACHE.computeIfAbsent(columnConfig.getPath(), JsonPath::compile);
         } catch (JsonPathException e) {
             // Invalid configuration is task-failing, regardless of the data error policy.
             throw new JsonPathException(pathFailureMessage(columnIndex, columnConfig, e));
         }
-        String jsonString = "";
         JsonNode jsonNode;
         try {
-            switch (inputDataType.getSqlType()) {
-                case STRING:
-                    jsonString = value.toString();
-                    break;
-                case BYTES:
-                    jsonString = new String((byte[]) value);
-                    break;
-                case ARRAY:
-                case MAP:
-                    jsonString = JsonUtils.toJsonString(value);
-                    break;
-                case ROW:
-                    SeaTunnelRow row = (SeaTunnelRow) value;
-                    jsonString = JsonUtils.toJsonString(row.getFields());
-                    break;
-                default:
-                    throw CommonError.unsupportedDataType(
-                            getPluginName(),
-                            inputDataType.getSqlType().toString(),
-                            columnConfig.getSrcField());
+            int slot = this.srcFieldSlotArr[columnIndex];
+            if (parseErrors != null && parseErrors[slot] != null) {
+                throw parseErrors[slot];
             }
-            Object result = JSON_PATH_CACHE.get(columnConfig.getPath()).read(jsonString);
+            ReadContext readContext = readContexts != null ? readContexts[slot] : null;
+            if (readContext == null) {
+                String jsonString = "";
+                switch (inputDataType.getSqlType()) {
+                    case STRING:
+                        jsonString = value.toString();
+                        break;
+                    case BYTES:
+                        jsonString = new String((byte[]) value);
+                        break;
+                    case ARRAY:
+                    case MAP:
+                        jsonString = JsonUtils.toJsonString(value);
+                        break;
+                    case ROW:
+                        SeaTunnelRow row = (SeaTunnelRow) value;
+                        jsonString = JsonUtils.toJsonString(row.getFields());
+                        break;
+                    default:
+                        throw CommonError.unsupportedDataType(
+                                getPluginName(),
+                                inputDataType.getSqlType().toString(),
+                                columnConfig.getSrcField());
+                }
+                try {
+                    readContext = PARSE_CONTEXT.parse(jsonString);
+                } catch (JsonPathException e) {
+                    if (parseErrors != null) {
+                        parseErrors[slot] = e;
+                    }
+                    throw e;
+                }
+                if (readContexts != null) {
+                    readContexts[slot] = readContext;
+                }
+            }
+            Object result = readContext.read(jsonPath);
             jsonNode = JsonUtils.toJsonNode(result);
         } catch (JsonPathException e) {
             return handleError(columnIndex, columnConfig, JSON_PATH_COMPILE_ERROR, e);

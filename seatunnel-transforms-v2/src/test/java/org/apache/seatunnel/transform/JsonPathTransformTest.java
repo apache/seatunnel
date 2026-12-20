@@ -40,12 +40,19 @@ import org.apache.seatunnel.transform.jsonpath.JsonPathTransformConfig;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import com.jayway.jsonpath.JsonPathException;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public class JsonPathTransformTest {
 
@@ -826,5 +833,264 @@ public class JsonPathTransformTest {
         Assertions.assertEquals(
                 LocalDate.of(2024, 2, 29),
                 outputRow.getField(outputTable.getSeaTunnelRowType().indexOf("birth_date")));
+    }
+
+    @Test
+    public void testReuseReadContextParsesSharedSrcFieldOncePerRow() {
+        Map<String, Object> configMap = new HashMap<>();
+        configMap.put(
+                JsonPathTransformConfig.COLUMNS.key(),
+                Arrays.asList(
+                        ImmutableMap.of(
+                                JsonPathTransformConfig.SRC_FIELD.key(), "data",
+                                JsonPathTransformConfig.PATH.key(), "$.a",
+                                JsonPathTransformConfig.DEST_FIELD.key(), "a",
+                                JsonPathTransformConfig.DEST_TYPE.key(), "int",
+                                TransformCommonOptions.COLUMN_ERROR_HANDLE_WAY_OPTION.key(),
+                                        "SKIP"),
+                        ImmutableMap.of(
+                                JsonPathTransformConfig.SRC_FIELD.key(), "data",
+                                JsonPathTransformConfig.PATH.key(), "$.b",
+                                JsonPathTransformConfig.DEST_FIELD.key(), "b",
+                                JsonPathTransformConfig.DEST_TYPE.key(), "string",
+                                TransformCommonOptions.COLUMN_ERROR_HANDLE_WAY_OPTION.key(),
+                                        "SKIP"),
+                        ImmutableMap.of(
+                                JsonPathTransformConfig.SRC_FIELD.key(), "data",
+                                JsonPathTransformConfig.PATH.key(), "$.c",
+                                JsonPathTransformConfig.DEST_FIELD.key(), "c",
+                                JsonPathTransformConfig.DEST_TYPE.key(), "boolean",
+                                TransformCommonOptions.COLUMN_ERROR_HANDLE_WAY_OPTION.key(),
+                                        "FAIL")));
+        CatalogTable table =
+                CatalogTableUtil.getCatalogTable(
+                        "test",
+                        new SeaTunnelRowType(
+                                new String[] {"data"},
+                                new SeaTunnelDataType[] {BasicType.STRING_TYPE}));
+        JsonPathTransform transform =
+                new JsonPathTransform(
+                        JsonPathTransformConfig.of(ReadonlyConfig.fromMap(configMap), table),
+                        table);
+        CatalogTable outputTable = transform.getProducedCatalogTable();
+
+        AtomicInteger row1Reads = new AtomicInteger();
+        SeaTunnelRow out1 =
+                transform.map(
+                        new SeaTunnelRow(
+                                new Object[] {
+                                    countingJson("{\"a\":1,\"b\":\"hello\",\"c\":true}", row1Reads)
+                                }));
+        Assertions.assertEquals(1, row1Reads.get());
+        Assertions.assertEquals(1, out1.getField(outputTable.getSeaTunnelRowType().indexOf("a")));
+        Assertions.assertEquals(
+                "hello", out1.getField(outputTable.getSeaTunnelRowType().indexOf("b")));
+        Assertions.assertEquals(
+                true, out1.getField(outputTable.getSeaTunnelRowType().indexOf("c")));
+
+        AtomicInteger row2Reads = new AtomicInteger();
+        SeaTunnelRow out2 =
+                transform.map(
+                        new SeaTunnelRow(
+                                new Object[] {
+                                    countingJson("{\"a\":2,\"b\":\"world\",\"c\":false}", row2Reads)
+                                }));
+        Assertions.assertEquals(1, row2Reads.get());
+        Assertions.assertEquals(2, out2.getField(outputTable.getSeaTunnelRowType().indexOf("a")));
+        Assertions.assertEquals(
+                "world", out2.getField(outputTable.getSeaTunnelRowType().indexOf("b")));
+        Assertions.assertEquals(
+                false, out2.getField(outputTable.getSeaTunnelRowType().indexOf("c")));
+
+        AtomicInteger brokenRowReads = new AtomicInteger();
+        ErrorDataTransformException failure =
+                Assertions.assertThrows(
+                        ErrorDataTransformException.class,
+                        () ->
+                                transform.map(
+                                        new SeaTunnelRow(
+                                                new Object[] {
+                                                    countingJson("{broken", brokenRowReads)
+                                                })));
+        Assertions.assertEquals(1, brokenRowReads.get());
+        Assertions.assertTrue(failure.getMessage().contains("column_index=2"));
+        Assertions.assertTrue(failure.getMessage().contains("dest_field=c"));
+    }
+
+    @Test
+    public void testMultipleSharedSrcFieldsPreserveColumnOrderAndReusePerField() {
+        Map<String, Object> configMap = new HashMap<>();
+        configMap.put(
+                JsonPathTransformConfig.COLUMNS.key(),
+                Arrays.asList(
+                        ImmutableMap.of(
+                                JsonPathTransformConfig.SRC_FIELD.key(), "data1",
+                                JsonPathTransformConfig.PATH.key(), "$.x",
+                                JsonPathTransformConfig.DEST_FIELD.key(), "x",
+                                JsonPathTransformConfig.DEST_TYPE.key(), "int",
+                                TransformCommonOptions.COLUMN_ERROR_HANDLE_WAY_OPTION.key(),
+                                        "SKIP"),
+                        ImmutableMap.of(
+                                JsonPathTransformConfig.SRC_FIELD.key(), "data2",
+                                JsonPathTransformConfig.PATH.key(), "$.y",
+                                JsonPathTransformConfig.DEST_FIELD.key(), "y",
+                                JsonPathTransformConfig.DEST_TYPE.key(), "string",
+                                TransformCommonOptions.COLUMN_ERROR_HANDLE_WAY_OPTION.key(),
+                                        "FAIL"),
+                        ImmutableMap.of(
+                                JsonPathTransformConfig.SRC_FIELD.key(), "data1",
+                                JsonPathTransformConfig.PATH.key(), "$.x2",
+                                JsonPathTransformConfig.DEST_FIELD.key(), "x2",
+                                JsonPathTransformConfig.DEST_TYPE.key(), "int",
+                                TransformCommonOptions.COLUMN_ERROR_HANDLE_WAY_OPTION.key(),
+                                        "FAIL"),
+                        ImmutableMap.of(
+                                JsonPathTransformConfig.SRC_FIELD.key(), "data2",
+                                JsonPathTransformConfig.PATH.key(), "$.y2",
+                                JsonPathTransformConfig.DEST_FIELD.key(), "y2",
+                                JsonPathTransformConfig.DEST_TYPE.key(), "string",
+                                TransformCommonOptions.COLUMN_ERROR_HANDLE_WAY_OPTION.key(),
+                                        "SKIP")));
+        CatalogTable table =
+                CatalogTableUtil.getCatalogTable(
+                        "test",
+                        new SeaTunnelRowType(
+                                new String[] {"data1", "data2"},
+                                new SeaTunnelDataType[] {
+                                    BasicType.STRING_TYPE, BasicType.STRING_TYPE
+                                }));
+        JsonPathTransform transform =
+                new JsonPathTransform(
+                        JsonPathTransformConfig.of(ReadonlyConfig.fromMap(configMap), table),
+                        table);
+        CatalogTable outputTable = transform.getProducedCatalogTable();
+
+        AtomicInteger reads1 = new AtomicInteger();
+        AtomicInteger reads2 = new AtomicInteger();
+        SeaTunnelRow out =
+                transform.map(
+                        new SeaTunnelRow(
+                                new Object[] {
+                                    countingJson("{\"x\":10,\"x2\":20}", reads1),
+                                    countingJson("{\"y\":\"a\",\"y2\":\"b\"}", reads2)
+                                }));
+        Assertions.assertEquals(1, reads1.get());
+        Assertions.assertEquals(1, reads2.get());
+        Assertions.assertEquals(10, out.getField(outputTable.getSeaTunnelRowType().indexOf("x")));
+        Assertions.assertEquals("a", out.getField(outputTable.getSeaTunnelRowType().indexOf("y")));
+        Assertions.assertEquals(20, out.getField(outputTable.getSeaTunnelRowType().indexOf("x2")));
+        Assertions.assertEquals("b", out.getField(outputTable.getSeaTunnelRowType().indexOf("y2")));
+
+        ErrorDataTransformException failure =
+                Assertions.assertThrows(
+                        ErrorDataTransformException.class,
+                        () ->
+                                transform.map(
+                                        new SeaTunnelRow(new Object[] {"{broken1", "{broken2"})));
+        Assertions.assertTrue(failure.getMessage().contains("column_index=1"));
+        Assertions.assertTrue(failure.getMessage().contains("src_field=data2"));
+    }
+
+    @Test
+    public void testJsonPathTransformIsSerializable() throws Exception {
+        Map<String, Object> configMap = new HashMap<>();
+        configMap.put(
+                JsonPathTransformConfig.COLUMNS.key(),
+                Arrays.asList(
+                        ImmutableMap.of(
+                                JsonPathTransformConfig.SRC_FIELD.key(), "data",
+                                JsonPathTransformConfig.PATH.key(), "$.name",
+                                JsonPathTransformConfig.DEST_FIELD.key(), "user_name",
+                                JsonPathTransformConfig.DEST_TYPE.key(), "string"),
+                        ImmutableMap.of(
+                                JsonPathTransformConfig.SRC_FIELD.key(), "data",
+                                JsonPathTransformConfig.PATH.key(), "$.age",
+                                JsonPathTransformConfig.DEST_FIELD.key(), "user_age",
+                                JsonPathTransformConfig.DEST_TYPE.key(), "int")));
+        CatalogTable table =
+                CatalogTableUtil.getCatalogTable(
+                        "test",
+                        new SeaTunnelRowType(
+                                new String[] {"data"},
+                                new SeaTunnelDataType[] {BasicType.STRING_TYPE}));
+        JsonPathTransform original =
+                new JsonPathTransform(
+                        JsonPathTransformConfig.of(ReadonlyConfig.fromMap(configMap), table),
+                        table);
+        original.getProducedCatalogTable();
+
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        try (ObjectOutputStream oos = new ObjectOutputStream(baos)) {
+            oos.writeObject(original);
+        }
+        JsonPathTransform deserialized;
+        try (ObjectInputStream ois =
+                new ObjectInputStream(new ByteArrayInputStream(baos.toByteArray()))) {
+            deserialized = (JsonPathTransform) ois.readObject();
+        }
+        CatalogTable outputTable = deserialized.getProducedCatalogTable();
+
+        AtomicInteger reads = new AtomicInteger();
+        SeaTunnelRow out =
+                deserialized.map(
+                        new SeaTunnelRow(
+                                new Object[] {
+                                    countingJson("{\"name\":\"Alice\",\"age\":28}", reads)
+                                }));
+        Assertions.assertEquals(1, reads.get());
+        Assertions.assertEquals(
+                "Alice", out.getField(outputTable.getSeaTunnelRowType().indexOf("user_name")));
+        Assertions.assertEquals(
+                28, out.getField(outputTable.getSeaTunnelRowType().indexOf("user_age")));
+    }
+
+    @Test
+    public void testInvalidPathStillFailsAfterSharedSrcFieldParseError() {
+        Map<String, Object> configMap = new HashMap<>();
+        configMap.put(
+                JsonPathTransformConfig.COLUMNS.key(),
+                Arrays.asList(
+                        ImmutableMap.of(
+                                JsonPathTransformConfig.SRC_FIELD.key(), "data",
+                                JsonPathTransformConfig.PATH.key(), "$.a",
+                                JsonPathTransformConfig.DEST_FIELD.key(), "a",
+                                JsonPathTransformConfig.DEST_TYPE.key(), "int",
+                                TransformCommonOptions.COLUMN_ERROR_HANDLE_WAY_OPTION.key(),
+                                        "SKIP"),
+                        ImmutableMap.of(
+                                JsonPathTransformConfig.SRC_FIELD.key(), "data",
+                                JsonPathTransformConfig.PATH.key(), "$['unclosed",
+                                JsonPathTransformConfig.DEST_FIELD.key(), "b",
+                                JsonPathTransformConfig.DEST_TYPE.key(), "string",
+                                TransformCommonOptions.COLUMN_ERROR_HANDLE_WAY_OPTION.key(),
+                                        "SKIP")));
+        CatalogTable table =
+                CatalogTableUtil.getCatalogTable(
+                        "test",
+                        new SeaTunnelRowType(
+                                new String[] {"data"},
+                                new SeaTunnelDataType[] {BasicType.STRING_TYPE}));
+        JsonPathTransform transform =
+                new JsonPathTransform(
+                        JsonPathTransformConfig.of(ReadonlyConfig.fromMap(configMap), table),
+                        table);
+        transform.getProducedCatalogTable();
+
+        JsonPathException failure =
+                Assertions.assertThrows(
+                        JsonPathException.class,
+                        () -> transform.map(new SeaTunnelRow(new Object[] {"{broken"})));
+        Assertions.assertTrue(failure.getMessage().contains("column_index=1"));
+        Assertions.assertTrue(failure.getMessage().contains("dest_field=b"));
+    }
+
+    private static Object countingJson(String payload, AtomicInteger readCounter) {
+        return new Object() {
+            @Override
+            public String toString() {
+                readCounter.incrementAndGet();
+                return payload;
+            }
+        };
     }
 }
