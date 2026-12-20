@@ -17,16 +17,49 @@
 
 package org.apache.seatunnel.api.env;
 
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.configuration.util.ConfigValidator;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
+import org.apache.seatunnel.api.options.EnvCommonOptions;
 import org.apache.seatunnel.api.options.EnvOptionRule;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Optional;
 
 public class EnvOptionRuleTest {
     @Test
     public void testGetEnvOptionRules() throws Exception {
         OptionRule envOptionRules = new EnvOptionRule().optionRule();
         Assertions.assertNotNull(envOptionRules);
+        Assertions.assertTrue(
+                envOptionRules
+                        .getOptionalOptions()
+                        .contains(EnvCommonOptions.CHECKPOINT_MAX_RETAINED));
+    }
+
+    @Test
+    public void testCheckpointMaxRetainedRuleAndParsing() {
+        OptionRule envOptionRules = new EnvOptionRule().optionRule();
+
+        Map<String, Object> valid = new HashMap<>();
+        valid.put(EnvCommonOptions.JOB_MODE.key(), "STREAMING");
+        valid.put(EnvCommonOptions.CHECKPOINT_MAX_RETAINED.key(), 5);
+        ReadonlyConfig validConfig = ReadonlyConfig.fromMap(valid);
+        Assertions.assertDoesNotThrow(
+                () -> ConfigValidator.validateUnknownKeys(validConfig, envOptionRules, "env"));
+        Assertions.assertEquals(
+                Optional.of(5), validConfig.getOptional(EnvCommonOptions.CHECKPOINT_MAX_RETAINED));
+
+        Map<String, Object> invalid = new HashMap<>();
+        invalid.put(EnvCommonOptions.CHECKPOINT_MAX_RETAINED.key(), "not-a-number");
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                        ReadonlyConfig.fromMap(invalid)
+                                .getOptional(EnvCommonOptions.CHECKPOINT_MAX_RETAINED));
     }
 }

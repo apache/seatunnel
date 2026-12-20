@@ -496,7 +496,63 @@ public class JobMaster {
                             jobEnv.get(EnvCommonOptions.CHECKPOINT_RETAIN_AFTER_JOB_CANCELLED.key())
                                     .toString()));
         }
+        resolveJobMaxRetainedCheckpoints(jobEnv)
+                .ifPresent(jobCheckpointStorageConfig::setMaxRetainedCheckpoints);
         return jobCheckpointConfig;
+    }
+
+    private Optional<Integer> resolveJobMaxRetainedCheckpoints(Map<String, Object> jobEnv) {
+        Object rawValue = getJobEnvValue(jobEnv, EnvCommonOptions.CHECKPOINT_MAX_RETAINED.key());
+        if (rawValue == null) {
+            return Optional.empty();
+        }
+        if (rawValue instanceof Integer || rawValue instanceof Short || rawValue instanceof Byte) {
+            return Optional.of(((Number) rawValue).intValue());
+        }
+        if (rawValue instanceof Long) {
+            long value = (Long) rawValue;
+            if (value < Integer.MIN_VALUE || value > Integer.MAX_VALUE) {
+                throw new IllegalArgumentException(
+                        "Invalid '"
+                                + EnvCommonOptions.CHECKPOINT_MAX_RETAINED.key()
+                                + "' value: "
+                                + value
+                                + " (overflows integer range).");
+            }
+            return Optional.of((int) value);
+        }
+        if (rawValue instanceof String) {
+            return Optional.of(Integer.parseInt(((String) rawValue).trim()));
+        }
+        throw new IllegalArgumentException(
+                "Invalid '"
+                        + EnvCommonOptions.CHECKPOINT_MAX_RETAINED.key()
+                        + "' value: "
+                        + rawValue
+                        + " (expected an integer >= 1).");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Object getJobEnvValue(Map<String, Object> jobEnv, String key) {
+        if (jobEnv == null) {
+            return null;
+        }
+        if (jobEnv.containsKey(key)) {
+            return jobEnv.get(key);
+        }
+        String[] segments = key.split("\\.");
+        Map<String, Object> current = jobEnv;
+        for (int i = 0; i < segments.length; i++) {
+            Object value = current.get(segments[i]);
+            if (i == segments.length - 1) {
+                return value;
+            }
+            if (!(value instanceof Map)) {
+                return null;
+            }
+            current = (Map<String, Object>) value;
+        }
+        return null;
     }
 
     public void initStateFuture() {
