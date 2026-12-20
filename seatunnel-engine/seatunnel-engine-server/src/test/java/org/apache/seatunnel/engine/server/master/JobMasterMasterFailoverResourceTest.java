@@ -1102,16 +1102,7 @@ public class JobMasterMasterFailoverResourceTest
             // The retained ownership only names the confirmed pipeline. Wait for a heartbeat that
             // reports the whole fixed capacity, so the retry can also reuse the allocations of the
             // pipeline whose ownership write failed.
-            long deadline = System.currentTimeMillis() + 20000L;
-            while (resourceManager.getRegisterWorker().values().stream()
-                            .mapToInt(worker -> worker.getAssignedSlots().length)
-                            .sum()
-                    < SLOT_NUM) {
-                if (System.currentTimeMillis() > deadline) {
-                    Assertions.fail("the Worker must report every retained fixed slot as assigned");
-                }
-                Thread.sleep(100L);
-            }
+            awaitFixedPoolReported(resourceManager);
             Assertions.assertNull(
                     realOwnershipMap.get(failedPipeline),
                     "the unpersisted pipeline ownership must be reverted");
@@ -1510,6 +1501,32 @@ public class JobMasterMasterFailoverResourceTest
                     Assertions.fail("a Worker must report these slots as assigned: " + profiles);
                 }
                 Assertions.fail("a terminal job must release every slot it held: " + profiles);
+            }
+            Thread.sleep(100L);
+        }
+    }
+
+    /**
+     * Waits for the heartbeat that reports the whole fixed capacity. A monotonic deadline keeps the
+     * wait stable if the wall clock is adjusted.
+     */
+    private void awaitFixedPoolReported(ResourceManager resourceManager)
+            throws InterruptedException {
+        long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        while (true) {
+            int assigned =
+                    resourceManager.getRegisterWorker().values().stream()
+                            .mapToInt(worker -> worker.getAssignedSlots().length)
+                            .sum();
+            if (assigned >= SLOT_NUM) {
+                return;
+            }
+            if (System.nanoTime() > deadlineNanos) {
+                Assertions.fail(
+                        "the Worker must report every retained fixed slot as assigned, but reported "
+                                + assigned
+                                + " of "
+                                + SLOT_NUM);
             }
             Thread.sleep(100L);
         }
