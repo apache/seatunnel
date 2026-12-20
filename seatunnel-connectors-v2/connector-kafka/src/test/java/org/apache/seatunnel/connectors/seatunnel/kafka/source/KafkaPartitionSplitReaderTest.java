@@ -32,6 +32,7 @@ import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.clients.consumer.OffsetCommitCallback;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.InterruptException;
 import org.apache.kafka.common.errors.TimeoutException;
 import org.apache.kafka.common.errors.WakeupException;
 
@@ -54,6 +55,7 @@ import java.util.Properties;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 /**
  * Tests the Kafka source reader consumer property mapping.
@@ -203,13 +205,29 @@ public class KafkaPartitionSplitReaderTest {
         KafkaConsumer<byte[], byte[]> first = Mockito.mock(KafkaConsumer.class);
         KafkaConsumer<byte[], byte[]> second = Mockito.mock(KafkaConsumer.class);
         CountDownLatch releaseFirst = new CountDownLatch(1);
+        AtomicReference<Thread> secondFetcher = new AtomicReference<>();
+        List<String> events = Collections.synchronizedList(new ArrayList<>());
         Mockito.doAnswer(
                         ignored -> {
                             releaseFirst.await();
+                            events.add("first closed");
                             return null;
                         })
                 .when(first)
                 .close();
+        Mockito.when(second.assignment())
+                .thenAnswer(
+                        ignored -> {
+                            secondFetcher.set(Thread.currentThread());
+                            return Collections.emptySet();
+                        });
+        Mockito.doAnswer(
+                        invocation -> {
+                            events.add("second committed " + invocation.getArgument(0));
+                            return null;
+                        })
+                .when(second)
+                .commitSync(Mockito.anyMap(), Mockito.any());
         Iterator<KafkaPartitionSplitReader> readers =
                 Arrays.asList(createReader(first), createReader(second)).iterator();
         KafkaSourceFetcherManager manager =
@@ -218,28 +236,90 @@ public class KafkaPartitionSplitReaderTest {
             manager.commitOffsets(offsets(50L), (ignored, e) -> {});
             Mockito.verify(first, Mockito.timeout(10_000))
                     .commitSync(Mockito.eq(offsets(50L)), Mockito.any());
-            Assertions.assertTimeoutPreemptively(
-                    Duration.ofSeconds(10),
-                    () -> {
-                        while (!manager.maybeShutdownFinishedFetchers()) {
-                            Thread.sleep(10);
-                        }
-                    });
+            waitUntil(manager::maybeShutdownFinishedFetchers);
 
             manager.commitOffsets(offsets(100L), (ignored, e) -> {});
-            Mockito.verify(second, Mockito.after(300).never())
-                    .commitSync(Mockito.anyMap(), Mockito.any());
+            // The second fetcher either waits for the first one or has wrongly committed.
+            waitUntil(
+                    () ->
+                            !events.isEmpty()
+                                    || (secondFetcher.get() != null
+                                            && secondFetcher.get().getState()
+                                                    == Thread.State.TIMED_WAITING));
+            Assertions.assertEquals(Collections.emptyList(), events);
+
+            releaseFirst.countDown();
+            // The second fetcher is still running, so it is used again.
+            manager.commitOffsets(offsets(150L), (ignored, e) -> {});
+            Mockito.verify(second, Mockito.timeout(10_000))
+                    .commitSync(Mockito.eq(offsets(150L)), Mockito.any());
+            Assertions.assertEquals(
+                    Arrays.asList(
+                            "first closed",
+                            "second committed " + offsets(100L),
+                            "second committed " + offsets(150L)),
+                    events);
         } finally {
             releaseFirst.countDown();
+            manager.close(10_000);
         }
-        Mockito.verify(second, Mockito.timeout(10_000))
-                .commitSync(Mockito.eq(offsets(100L)), Mockito.any());
+    }
 
-        // The second fetcher is still running, so it is used again.
-        manager.commitOffsets(offsets(150L), (ignored, e) -> {});
-        Mockito.verify(second, Mockito.timeout(10_000))
-                .commitSync(Mockito.eq(offsets(150L)), Mockito.any());
-        manager.close(10_000);
+    /** The reader in between has nothing to commit, so it closes before the first one. */
+    @Test
+    void shouldNotCommitWhileAnyEarlierReaderIsOpen() throws Exception {
+        KafkaConsumer<byte[], byte[]> consumer = Mockito.mock(KafkaConsumer.class);
+        KafkaPartitionSplitReader first = createReader(Mockito.mock(KafkaConsumer.class));
+        KafkaPartitionSplitReader idle = createReader(Mockito.mock(KafkaConsumer.class));
+        KafkaPartitionSplitReader last = createReader(consumer, Duration.ofMillis(50));
+        idle.commitAfter(first);
+        last.commitAfter(idle);
+        List<Exception> results = new ArrayList<>();
+        OffsetCommitCallback callback = (ignored, e) -> results.add(e);
+
+        idle.close();
+        last.addPendingCommit(offsets(100L), callback);
+        last.sendPendingCommits();
+        Assertions.assertEquals(1, results.size());
+        Assertions.assertInstanceOf(TimeoutException.class, results.get(0));
+
+        // A timeout does not end the wait for the first reader.
+        Mockito.when(consumer.assignment()).thenReturn(Collections.singleton(PARTITION));
+        last.addPendingCommit(offsets(150L), callback);
+        last.sendPendingCommits();
+        Assertions.assertEquals(2, results.size());
+        Assertions.assertInstanceOf(TimeoutException.class, results.get(1));
+        Mockito.verify(consumer, Mockito.never()).commitSync(Mockito.anyMap(), Mockito.any());
+        Mockito.verify(consumer, Mockito.never()).commitAsync(Mockito.anyMap(), Mockito.any());
+
+        first.close();
+        last.addPendingCommit(offsets(200L), callback);
+        last.close();
+        Mockito.verify(consumer).commitSync(Mockito.eq(offsets(200L)), Mockito.any());
+        Assertions.assertNull(results.get(2));
+    }
+
+    @Test
+    void shouldNotCommitWhenTheWaitForAnEarlierReaderIsInterrupted() throws Exception {
+        KafkaConsumer<byte[], byte[]> consumer = Mockito.mock(KafkaConsumer.class);
+        KafkaPartitionSplitReader first = createReader(Mockito.mock(KafkaConsumer.class));
+        KafkaPartitionSplitReader last = createReader(consumer);
+        last.commitAfter(first);
+        List<Exception> results = new ArrayList<>();
+
+        last.addPendingCommit(offsets(100L), (ignored, e) -> results.add(e));
+        Thread.currentThread().interrupt();
+        try {
+            last.sendPendingCommits();
+        } finally {
+            Assertions.assertTrue(Thread.interrupted());
+        }
+
+        Assertions.assertEquals(1, results.size());
+        Assertions.assertInstanceOf(InterruptException.class, results.get(0));
+        Mockito.verify(consumer, Mockito.never()).commitSync(Mockito.anyMap(), Mockito.any());
+        first.close();
+        last.close();
     }
 
     @Test
@@ -350,12 +430,28 @@ public class KafkaPartitionSplitReaderTest {
                 Mockito.mock(SourceReader.Context.class));
     }
 
+    private static void waitUntil(BooleanSupplier condition) {
+        Assertions.assertTimeoutPreemptively(
+                Duration.ofSeconds(10),
+                () -> {
+                    while (!condition.getAsBoolean()) {
+                        Thread.sleep(10);
+                    }
+                });
+    }
+
     private KafkaPartitionSplitReader createReader(KafkaConsumer<byte[], byte[]> consumer)
             throws Exception {
+        return createReader(consumer, Duration.ofSeconds(30));
+    }
+
+    private KafkaPartitionSplitReader createReader(
+            KafkaConsumer<byte[], byte[]> consumer, Duration commitTimeout) throws Exception {
         KafkaPartitionSplitReader reader =
                 new KafkaPartitionSplitReader(
                         new KafkaSourceConfig(createConfig(true)),
-                        Mockito.mock(SourceReader.Context.class));
+                        Mockito.mock(SourceReader.Context.class),
+                        commitTimeout);
         setConsumer(reader, consumer);
         return reader;
     }

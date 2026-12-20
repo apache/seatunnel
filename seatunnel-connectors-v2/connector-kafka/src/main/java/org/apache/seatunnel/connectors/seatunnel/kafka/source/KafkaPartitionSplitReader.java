@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.connectors.seatunnel.kafka.source;
 
+import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
 import org.apache.seatunnel.shade.com.google.common.base.Preconditions;
 
 import org.apache.seatunnel.api.source.SourceReader;
@@ -35,6 +36,8 @@ import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.clients.consumer.OffsetCommitCallback;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.InterruptException;
+import org.apache.kafka.common.errors.TimeoutException;
 import org.apache.kafka.common.errors.WakeupException;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 
@@ -56,8 +59,9 @@ import java.util.Properties;
 import java.util.Queue;
 import java.util.Set;
 import java.util.StringJoiner;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -87,13 +91,25 @@ public class KafkaPartitionSplitReader
     /** Offset commits that were requested but not sent yet. */
     private final Queue<PendingCommit> pendingCommits = new ConcurrentLinkedQueue<>();
 
-    private final CountDownLatch closed = new CountDownLatch(1);
+    private final Duration commitTimeout;
+
+    private final CompletableFuture<Void> closed = new CompletableFuture<>();
 
     /** Commits of this reader wait for it, so an older offset cannot arrive after a newer one. */
-    @Nullable private volatile CountDownLatch previousReaderClosed;
+    private volatile CompletableFuture<Void> earlierReadersClosed =
+            CompletableFuture.completedFuture(null);
 
     public KafkaPartitionSplitReader(
             KafkaSourceConfig kafkaSourceConfig, SourceReader.Context context) {
+        this(kafkaSourceConfig, context, COMMIT_TIMEOUT);
+    }
+
+    @VisibleForTesting
+    KafkaPartitionSplitReader(
+            KafkaSourceConfig kafkaSourceConfig,
+            SourceReader.Context context,
+            Duration commitTimeout) {
+        this.commitTimeout = commitTimeout;
         this.kafkaSourceConfig = kafkaSourceConfig;
         this.consumer = initConsumer(kafkaSourceConfig, context.getIndexOfSubtask());
         this.stoppingOffsets = new HashMap<>();
@@ -320,14 +336,18 @@ public class KafkaPartitionSplitReader
             try {
                 KafkaClientUtils.runWithConnectorClassLoader(consumer::close);
             } finally {
-                closed.countDown();
+                closed.complete(null);
             }
         }
     }
 
-    /** Makes the commits of this reader wait until the previous reader is closed. */
+    /**
+     * Makes the commits of this reader wait until the previous reader and all readers before it are
+     * closed. The previous reader can close first when it had nothing to commit.
+     */
     public void commitAfter(KafkaPartitionSplitReader previousReader) {
-        previousReaderClosed = previousReader.closed;
+        earlierReadersClosed =
+                CompletableFuture.allOf(previousReader.earlierReadersClosed, previousReader.closed);
     }
 
     /** Registers an offset commit. It is sent by {@link #sendPendingCommits()} or on close. */
@@ -347,11 +367,13 @@ public class KafkaPartitionSplitReader
         if (pendingCommits.isEmpty()) {
             return;
         }
-        long deadline = System.nanoTime() + COMMIT_TIMEOUT.toNanos();
-        awaitPreviousReaderClosed();
+        long deadline = System.nanoTime() + commitTimeout.toNanos();
+        KafkaException orderError = awaitEarlierReadersClosed();
         PendingCommit commit;
         while ((commit = pendingCommits.poll()) != null) {
-            if (waitForBroker) {
+            if (orderError != null) {
+                commit.callback.onComplete(commit.offsets, orderError);
+            } else if (waitForBroker) {
                 commitAndWait(commit, deadline);
             } else {
                 consumer.commitAsync(commit.offsets, commit.callback);
@@ -375,19 +397,21 @@ public class KafkaPartitionSplitReader
         commit.callback.onComplete(commit.offsets, error);
     }
 
-    private void awaitPreviousReaderClosed() {
-        CountDownLatch previous = previousReaderClosed;
-        if (previous == null) {
-            return;
-        }
+    /**
+     * Returns the reason why a commit is not safe yet, or null. The offsets of a failed commit are
+     * part of the next checkpoint again.
+     */
+    @Nullable private KafkaException awaitEarlierReadersClosed() {
         try {
-            if (!previous.await(COMMIT_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)) {
-                LOG.warn("The previous Kafka reader did not close within {}", COMMIT_TIMEOUT);
-            }
+            earlierReadersClosed.get(commitTimeout.toMillis(), TimeUnit.MILLISECONDS);
+            return null;
         } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+            // Sets the interrupt flag again.
+            return new InterruptException(e);
+        } catch (java.util.concurrent.TimeoutException | ExecutionException e) {
+            return new TimeoutException(
+                    "An earlier Kafka reader did not close within " + commitTimeout, e);
         }
-        previousReaderClosed = null;
     }
 
     /**
