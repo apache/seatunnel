@@ -96,6 +96,7 @@ import ChangeLog from '../changelog/connector-file-obs.md';
 | merge_update_event               | boolean | 否    | false                                      | 仅当file_format_type为canal_json、debezium_json、maxwell_json 时使用。设置为 `true` 时，会将 `UPDATE_AFTER` 与 `UPDATE_BEFORE` 合并为 `UPDATE` 事件数据。     |
 | schema_evolution_enabled         | boolean | 否    | false                                      | 开启 Schema 演变支持，适用于 CDC 管道。为 true 时，来自上游的 ADD/DROP/RENAME/MODIFY 列事件无需重启作业即可应用到 Sink。不支持 binary 格式。 |
 | encoding                         | string  | 否    | "UTF-8"                                    | 仅当 `file_format_type` 为 `json`、`text`、`csv`、`xml` 时使用。要写入文件的字符集，通过 `Charset.forName(encoding)` 解析。 |
+| bytes_encoding                   | enum    | 否    | UTF8                                       | 仅在 `file_format_type` 为 `text` 或 `csv` 时使用。BYTES 值的表示方式：`UTF8`（纯文本，非有效 UTF-8 的字节会丢失）或 `BASE64`（所有值都可以还原）。写入和读取必须使用相同的值，并且不要使用 Base64 字符（字母、数字、`+`、`/`、`=`）作为字段分隔符。两种模式下空值都会读取为 null。 |
 | filename_extension               | string  | 否    | -                                          | 输出文件名后缀。设置后会追加到生成的文件名（缺少前导点时自动补上），例如 `csv`、`.txt`、`json` 或 `.xml`；未设置时使用格式默认后缀。 |
 | xml_root_tag                     | string  | 否    | RECORDS                                    | 适用于 `file_format_type` 为 `xml` 的写入。                                        |
 | xml_row_tag                      | string  | 否    | RECORD                                     | 适用于 `file_format_type` 为 `xml` 的写入。                                        |

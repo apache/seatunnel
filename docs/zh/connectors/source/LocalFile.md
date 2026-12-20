@@ -81,6 +81,7 @@ import ChangeLog from '../changelog/connector-file-local.md';
 | compress_codec             | string  | 否    | none                |
 | archive_compress_codec     | string  | 否    | none                |
 | encoding                   | string  | 否    | UTF-8               |
+| bytes_encoding             | enum    | 否    | UTF8                |
 | null_format                | string  | 否    | -                   |
 | binary_chunk_size          | int     | 否    | 1024                |
 | binary_complete_file_mode  | boolean | 否    | false               |
@@ -482,6 +483,10 @@ abc.*
 
 仅在 file_format_type 为 json,text,csv,xml 时使用。
 要读取的文件的编码。此参数将由 `Charset.forName(encoding)` 解析。
+
+### bytes_encoding [enum]
+
+仅在 `file_format_type` 为 `text` 或 `csv` 时使用。BYTES 值的表示方式：`UTF8`（纯文本，非有效 UTF-8 的字节会丢失）或 `BASE64`（所有值都可以还原）。写入和读取必须使用相同的值，并且不要使用 Base64 字符（字母、数字、`+`、`/`、`=`）作为字段分隔符。两种模式下空值都会读取为 null。
 
 ### null_format [string]
 

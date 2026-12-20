@@ -41,6 +41,7 @@ public class KafkaSinkFactory implements TableSinkFactory, SupportSinkDryRunVali
                 .required(KafkaSinkOptions.TOPIC, KafkaSinkOptions.BOOTSTRAP_SERVERS)
                 .optional(
                         KafkaSinkOptions.FORMAT,
+                        KafkaSinkOptions.BYTES_ENCODING,
                         KafkaSinkOptions.KAFKA_CONFIG,
                         KafkaSinkOptions.ASSIGN_PARTITIONS,
                         KafkaSinkOptions.TRANSACTION_PREFIX,

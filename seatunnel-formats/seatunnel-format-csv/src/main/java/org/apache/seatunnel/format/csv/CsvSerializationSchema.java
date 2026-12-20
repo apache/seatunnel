@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.format.csv;
 
+import org.apache.seatunnel.api.serialization.BytesEncoding;
 import org.apache.seatunnel.api.serialization.SerializationSchema;
 import org.apache.seatunnel.api.table.type.ArrayType;
 import org.apache.seatunnel.api.table.type.MapType;
@@ -72,6 +73,8 @@ public class CsvSerializationSchema implements SerializationSchema {
      */
     private final ZoneId wallClockTimestampTzZoneId;
 
+    private final BytesEncoding bytesEncoding;
+
     private CsvSerializationSchema(
             @NonNull SeaTunnelRowType seaTunnelRowType,
             String[] separators,
@@ -82,7 +85,8 @@ public class CsvSerializationSchema implements SerializationSchema {
             String nullValue,
             CsvStringQuoteMode quoteMode,
             boolean wallClockTimestampTz,
-            ZoneId wallClockTimestampTzZoneId) {
+            ZoneId wallClockTimestampTzZoneId,
+            BytesEncoding bytesEncoding) {
         this.seaTunnelRowType = seaTunnelRowType;
         this.separators = separators;
         this.dateFormatter = dateFormatter;
@@ -96,6 +100,7 @@ public class CsvSerializationSchema implements SerializationSchema {
                 wallClockTimestampTzZoneId == null
                         ? ZoneId.systemDefault()
                         : wallClockTimestampTzZoneId;
+        this.bytesEncoding = bytesEncoding;
     }
 
     public static Builder builder() {
@@ -114,6 +119,7 @@ public class CsvSerializationSchema implements SerializationSchema {
         private CsvStringQuoteMode quoteMode = CsvStringQuoteMode.MINIMAL;
         private boolean wallClockTimestampTz = false;
         private ZoneId wallClockTimestampTzZoneId = null;
+        private BytesEncoding bytesEncoding = BytesEncoding.UTF8;
 
         private Builder() {}
 
@@ -181,6 +187,12 @@ public class CsvSerializationSchema implements SerializationSchema {
             return this;
         }
 
+        /** Sets how BYTES values are represented. The other side must use the same encoding. */
+        public Builder bytesEncoding(BytesEncoding bytesEncoding) {
+            this.bytesEncoding = bytesEncoding;
+            return this;
+        }
+
         public CsvSerializationSchema build() {
             return new CsvSerializationSchema(
                     seaTunnelRowType,
@@ -192,7 +204,8 @@ public class CsvSerializationSchema implements SerializationSchema {
                     nullValue,
                     quoteMode,
                     wallClockTimestampTz,
-                    wallClockTimestampTzZoneId);
+                    wallClockTimestampTzZoneId,
+                    bytesEncoding);
         }
     }
 
@@ -254,7 +267,7 @@ public class CsvSerializationSchema implements SerializationSchema {
             case NULL:
                 return "";
             case BYTES:
-                return new String((byte[]) field, StandardCharsets.UTF_8);
+                return bytesEncoding.encode((byte[]) field);
             case ARRAY:
                 SeaTunnelDataType<?> elementType = ((ArrayType<?, ?>) fieldType).getElementType();
                 return Arrays.stream((Object[]) field)

@@ -108,6 +108,7 @@ public class HdfsFileSourceFactory implements TableSourceFactory {
                 .optional(HdfsFileSourceOptions.COMPRESS_CODEC)
                 .optional(HdfsFileSourceOptions.ARCHIVE_COMPRESS_CODEC)
                 .optional(HdfsFileSourceOptions.NULL_FORMAT)
+                .optional(HdfsFileSourceOptions.BYTES_ENCODING)
                 .optional(HdfsFileSourceOptions.FILENAME_EXTENSION)
                 .optional(HdfsFileSourceOptions.READ_COLUMNS)
                 .optional(

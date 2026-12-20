@@ -24,6 +24,7 @@ import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
+import org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSourceOptions;
 import org.apache.seatunnel.format.avro.AvroDeserializationSchema;
 import org.apache.seatunnel.format.avro.AvroFormatOptions;
 import org.apache.seatunnel.format.avro.AvroSerializationSchema;
@@ -34,6 +35,7 @@ import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -305,6 +307,38 @@ public class KafkaSourceConfigTest {
                         .getOptionalOptions()
                         .contains(AvroFormatOptions.AVRO_ROW_NULLABLE));
         Assertions.assertFalse(AvroFormatOptions.AVRO_ROW_NULLABLE.defaultValue());
+    }
+
+    @Test
+    void testTextBytesEncoding() throws IOException {
+        Assertions.assertTrue(
+                new KafkaSourceFactory()
+                        .optionRule()
+                        .getOptionalOptions()
+                        .contains(KafkaSourceOptions.BYTES_ENCODING));
+
+        Assertions.assertArrayEquals(new byte[] {(byte) 0xFF}, deserializeTextBytes("base64"));
+        Assertions.assertArrayEquals("/w==".getBytes(), deserializeTextBytes(null));
+    }
+
+    private static byte[] deserializeTextBytes(String bytesEncoding) throws IOException {
+        Map<String, Object> configMap = new HashMap<>();
+        configMap.put("bootstrap.servers", "localhost:9092");
+        configMap.put("topic", "test");
+        configMap.put(
+                "schema",
+                Collections.singletonMap("fields", Collections.singletonMap("data", "bytes")));
+        configMap.put("format", "text");
+        if (bytesEncoding != null) {
+            configMap.put("bytes_encoding", bytesEncoding);
+        }
+        return (byte[])
+                new KafkaSourceConfig(ReadonlyConfig.fromMap(configMap))
+                        .getMapMetadata()
+                        .get(TablePath.of("test"))
+                        .getDeserializationSchema()
+                        .deserialize("/w==".getBytes())
+                        .getField(0);
     }
 
     /**

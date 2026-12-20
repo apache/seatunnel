@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.format.csv;
 
+import org.apache.seatunnel.api.serialization.BytesEncoding;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
@@ -31,6 +32,7 @@ import org.apache.seatunnel.api.table.type.PrimitiveByteArrayType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
+import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.common.utils.DateTimeUtils.Formatter;
 import org.apache.seatunnel.format.csv.constant.CsvStringQuoteMode;
 import org.apache.seatunnel.format.csv.processor.DefaultCsvLineProcessor;
@@ -47,6 +49,7 @@ import java.io.ObjectOutputStream;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -818,5 +821,77 @@ public class CsvTextFormatSchemaTest {
         } finally {
             TimeZone.setDefault(original);
         }
+    }
+
+    @Test
+    void testBytesBase64RoundTrip() throws IOException {
+        byte[] allBytes = new byte[256];
+        for (int i = 0; i < allBytes.length; i++) {
+            allBytes[i] = (byte) i;
+        }
+        byte[] looksLikeBase64 = "aGVsbG8=".getBytes(StandardCharsets.UTF_8);
+        SeaTunnelRow nested = new SeaTunnelRow(new Object[] {allBytes});
+        SeaTunnelRow row =
+                new SeaTunnelRow(
+                        new Object[] {allBytes, looksLikeBase64, new byte[0], null, nested});
+
+        byte[] line = bytesSerializer(BytesEncoding.BASE64).serialize(row);
+        SeaTunnelRow result = bytesDeserializer(BytesEncoding.BASE64).deserialize(line);
+
+        Assertions.assertArrayEquals(allBytes, (byte[]) result.getField(0));
+        Assertions.assertArrayEquals(looksLikeBase64, (byte[]) result.getField(1));
+        // Null is written as an empty field, so an empty value is read as null like other types.
+        Assertions.assertNull(result.getField(2));
+        Assertions.assertNull(result.getField(3));
+        Assertions.assertArrayEquals(
+                allBytes, (byte[]) ((SeaTunnelRow) result.getField(4)).getField(0));
+    }
+
+    @Test
+    void testBytesStayPlainTextByDefault() throws IOException {
+        byte[] line = "aGVsbG8=,hi,,,x".getBytes(StandardCharsets.UTF_8);
+
+        SeaTunnelRow row = bytesDeserializer(null).deserialize(line);
+
+        Assertions.assertArrayEquals(
+                "aGVsbG8=".getBytes(StandardCharsets.UTF_8), (byte[]) row.getField(0));
+        Assertions.assertArrayEquals(line, bytesSerializer(null).serialize(row));
+    }
+
+    @Test
+    void testInvalidBase64FailsWithFieldNameOnly() {
+        SeaTunnelRuntimeException e =
+                Assertions.assertThrows(
+                        SeaTunnelRuntimeException.class,
+                        () ->
+                                bytesDeserializer(BytesEncoding.BASE64)
+                                        .deserialize("secret!,,,,".getBytes()));
+        Assertions.assertTrue(e.getMessage().contains("'first'"), e.getMessage());
+        Assertions.assertFalse(e.getMessage().contains("secret"), e.getMessage());
+    }
+
+    private static final SeaTunnelRowType BYTES_ROW_TYPE =
+            new SeaTunnelRowType(
+                    new String[] {"first", "second", "empty", "nothing", "nested"},
+                    new SeaTunnelDataType<?>[] {
+                        PrimitiveByteArrayType.INSTANCE,
+                        PrimitiveByteArrayType.INSTANCE,
+                        PrimitiveByteArrayType.INSTANCE,
+                        PrimitiveByteArrayType.INSTANCE,
+                        new SeaTunnelRowType(
+                                new String[] {"data"},
+                                new SeaTunnelDataType<?>[] {PrimitiveByteArrayType.INSTANCE})
+                    });
+
+    private static CsvSerializationSchema bytesSerializer(BytesEncoding encoding) {
+        CsvSerializationSchema.Builder builder =
+                CsvSerializationSchema.builder().seaTunnelRowType(BYTES_ROW_TYPE).delimiter(",");
+        return encoding == null ? builder.build() : builder.bytesEncoding(encoding).build();
+    }
+
+    private static CsvDeserializationSchema bytesDeserializer(BytesEncoding encoding) {
+        CsvDeserializationSchema.Builder builder =
+                CsvDeserializationSchema.builder().seaTunnelRowType(BYTES_ROW_TYPE).delimiter(",");
+        return encoding == null ? builder.build() : builder.bytesEncoding(encoding).build();
     }
 }

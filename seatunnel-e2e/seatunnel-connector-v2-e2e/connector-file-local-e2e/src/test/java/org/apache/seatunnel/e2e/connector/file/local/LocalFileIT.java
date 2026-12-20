@@ -406,6 +406,8 @@ public class LocalFileIT extends TestSuiteBase {
         helper.execute("/csv/csv_with_header_to_assert.conf");
         helper.execute("/csv/default_values_to_assert.conf");
         helper.execute("/csv/breakline_csv_to_assert.conf");
+        helper.execute("/csv/fake_to_local_csv_bytes_base64.conf");
+        helper.execute("/csv/local_csv_bytes_base64_to_assert.conf");
     }
 
     @TestTemplate
@@ -444,6 +446,8 @@ public class LocalFileIT extends TestSuiteBase {
         helper.execute("/text/fake_to_local_file_with_encoding.conf");
         helper.execute("/text/local_file_text_to_console_with_encoding.conf");
         helper.execute("/text/local_file_null_format_assert.conf");
+        helper.execute("/text/fake_to_local_text_bytes_base64.conf");
+        helper.execute("/text/local_text_bytes_base64_to_assert.conf");
     }
 
     @TestTemplate

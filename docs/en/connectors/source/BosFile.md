@@ -84,6 +84,7 @@ To use this connector you need to put `bos-hdfs-sdk` (>= 1.0.4-community) into `
 | compress_codec             | string  | no       | none                        |
 | archive_compress_codec     | string  | no       | none                        |
 | encoding                   | string  | no       | UTF-8                       |
+| bytes_encoding             | enum    | no       | UTF8                        |
 | binary_chunk_size          | int     | no       | 1024                        |
 | binary_complete_file_mode  | boolean | no       | false                       |
 | common-options             |         | no       | -                           |
@@ -135,6 +136,10 @@ The BOS endpoint, for example `http://bj.bcebos.com`.
 ### file_format_type [string]
 
 Supported file types: `text`, `csv`, `parquet`, `orc`, `json`, `excel`, `xml`, `binary`, `markdown`, `pdf`.
+
+### bytes_encoding [enum]
+
+Only used when `file_format_type` is `text` or `csv`. How BYTES values are represented: `UTF8` (plain text, bytes that are not valid UTF-8 are lost) or `BASE64` (every value can be restored). Use the same value for writing and reading, and do not use a Base64 character (letters, digits, `+`, `/`, `=`) as the field delimiter. An empty value is read as null in both modes.
 
 ### common options
 

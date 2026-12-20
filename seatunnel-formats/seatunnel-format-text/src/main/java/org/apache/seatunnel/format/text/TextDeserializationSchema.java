@@ -19,6 +19,7 @@ package org.apache.seatunnel.format.text;
 
 import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
+import org.apache.seatunnel.api.serialization.BytesEncoding;
 import org.apache.seatunnel.api.serialization.DeserializationSchema;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.TablePath;
@@ -67,6 +68,7 @@ public class TextDeserializationSchema implements DeserializationSchema<SeaTunne
     private final String nullFormat;
     private final TextLineSplitor splitor;
     private final CatalogTable catalogTable;
+    private final BytesEncoding bytesEncoding;
 
     @SuppressWarnings("MagicNumber")
     public static final DateTimeFormatter TIME_FORMAT =
@@ -83,13 +85,15 @@ public class TextDeserializationSchema implements DeserializationSchema<SeaTunne
             String encoding,
             String nullFormat,
             TextLineSplitor splitor,
-            CatalogTable catalogTable) {
+            CatalogTable catalogTable,
+            BytesEncoding bytesEncoding) {
         this.seaTunnelRowType = seaTunnelRowType;
         this.separators = separators;
         this.encoding = encoding;
         this.nullFormat = nullFormat;
         this.splitor = splitor;
         this.catalogTable = catalogTable;
+        this.bytesEncoding = bytesEncoding;
     }
 
     public static Builder builder() {
@@ -107,6 +111,7 @@ public class TextDeserializationSchema implements DeserializationSchema<SeaTunne
         private String encoding = StandardCharsets.UTF_8.name();
         private String nullFormat;
         private TextLineSplitor textLineSplitor = new DefaultTextLineSplitor();
+        private BytesEncoding bytesEncoding = BytesEncoding.UTF8;
 
         private Builder() {}
 
@@ -160,6 +165,12 @@ public class TextDeserializationSchema implements DeserializationSchema<SeaTunne
             return this;
         }
 
+        /** Sets how BYTES values are represented. The other side must use the same encoding. */
+        public Builder bytesEncoding(BytesEncoding bytesEncoding) {
+            this.bytesEncoding = bytesEncoding;
+            return this;
+        }
+
         public TextDeserializationSchema build() {
             return new TextDeserializationSchema(
                     seaTunnelRowType,
@@ -167,7 +178,8 @@ public class TextDeserializationSchema implements DeserializationSchema<SeaTunne
                     encoding,
                     nullFormat,
                     textLineSplitor,
-                    catalogTable);
+                    catalogTable,
+                    bytesEncoding);
         }
     }
 
@@ -306,7 +318,7 @@ public class TextDeserializationSchema implements DeserializationSchema<SeaTunne
             case NULL:
                 return null;
             case BYTES:
-                return field.getBytes(StandardCharsets.UTF_8);
+                return bytesEncoding.decode(field, fieldName);
             case DATE:
                 DateTimeFormatter dateFormatter = fieldFormatterMap.get(fieldName);
                 if (dateFormatter == null) {

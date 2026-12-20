@@ -21,28 +21,40 @@ import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.source.Collector;
+import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
+import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.schema.event.AlterTableAddColumnEvent;
 import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.PrimitiveByteArrayType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.connectors.seatunnel.file.config.FileFormat;
 import org.apache.seatunnel.connectors.seatunnel.file.sink.config.FileSinkConfig;
 import org.apache.seatunnel.connectors.seatunnel.file.sink.writer.CsvWriteStrategy;
+import org.apache.seatunnel.connectors.seatunnel.file.sink.writer.WriteStrategy;
 import org.apache.seatunnel.connectors.seatunnel.file.source.reader.CsvReadStrategy;
+import org.apache.seatunnel.connectors.seatunnel.file.source.reader.ReadStrategy;
 import org.apache.seatunnel.connectors.seatunnel.file.util.LocalFileSystemConf;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import lombok.extern.slf4j.Slf4j;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 
 import static org.apache.hadoop.fs.CommonConfigurationKeysPublic.FS_DEFAULT_NAME_DEFAULT;
 
@@ -173,5 +185,89 @@ public class CsvWriteStrategyTest {
         readStrategy.read(readFilePath, "test", readCollector);
         Assertions.assertEquals(1, readRows.size());
         readStrategy.close();
+    }
+
+    /** Runs through the public options, before and after a schema change. */
+    @DisabledOnOs(OS.WINDOWS)
+    @ParameterizedTest
+    @EnumSource(
+            value = FileFormat.class,
+            names = {"CSV", "TEXT"})
+    public void testBytesEncodingOption(FileFormat format, @TempDir Path dir) throws Exception {
+        byte[] notUtf8 = {(byte) 0xFF, 0, ',', '\n', (byte) 0x80};
+
+        List<byte[]> base64 = writeAndReadBytes(format, dir.resolve("base64"), "base64", notUtf8);
+        Assertions.assertEquals(2, base64.size());
+        Assertions.assertArrayEquals(notUtf8, base64.get(0));
+        Assertions.assertArrayEquals(notUtf8, base64.get(1));
+
+        // Without the option the files keep plain text, also when it looks like Base64.
+        byte[] text = "aGVsbG8=".getBytes(StandardCharsets.UTF_8);
+        List<byte[]> plain = writeAndReadBytes(format, dir.resolve("plain"), null, text);
+        Assertions.assertEquals(2, plain.size());
+        Assertions.assertArrayEquals(text, plain.get(0));
+        Assertions.assertArrayEquals(text, plain.get(1));
+    }
+
+    private static List<byte[]> writeAndReadBytes(
+            FileFormat format, Path dir, String bytesEncoding, byte[] value) throws Exception {
+        Map<String, Object> options = new HashMap<>();
+        options.put("tmp_path", "file://" + dir);
+        options.put("path", "file://" + dir.resolveSibling(dir.getFileName() + "-target"));
+        options.put("file_format_type", format.name());
+        options.put("schema_evolution_enabled", true);
+        if (bytesEncoding != null) {
+            options.put("bytes_encoding", bytesEncoding);
+        }
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"id", "data"},
+                        new SeaTunnelDataType[] {
+                            BasicType.INT_TYPE, PrimitiveByteArrayType.INSTANCE
+                        });
+        CatalogTable table = CatalogTableUtil.getCatalogTable("test", null, null, "test", rowType);
+        LocalFileSystemConf.LocalConf hadoopConf =
+                new LocalFileSystemConf.LocalConf(FS_DEFAULT_NAME_DEFAULT);
+
+        WriteStrategy<?> writeStrategy =
+                format.getWriteStrategy(
+                        new FileSinkConfig(ReadonlyConfig.fromMap(options), rowType));
+        writeStrategy.setCatalogTable(table);
+        writeStrategy.init(hadoopConf, "test1", "test1", 0);
+        writeStrategy.beginTransaction(1L);
+        writeStrategy.write(new SeaTunnelRow(new Object[] {1, value}));
+        writeStrategy.finishAndCloseFile();
+        writeStrategy.beginTransaction(2L);
+        writeStrategy.applySchemaChange(
+                AlterTableAddColumnEvent.add(
+                        table.getTableId(),
+                        PhysicalColumn.of("note", BasicType.STRING_TYPE, 10L, true, null, null)));
+        writeStrategy.write(new SeaTunnelRow(new Object[] {2, value, "n"}));
+        writeStrategy.finishAndCloseFile();
+        writeStrategy.close();
+
+        ReadStrategy readStrategy = format.getReadStrategy();
+        readStrategy.init(hadoopConf);
+        readStrategy.setPluginConfig(ConfigFactory.parseMap(options));
+        List<String> files = readStrategy.getFileNamesByPath("file://" + dir);
+        readStrategy.setCatalogTable(table);
+        Map<Integer, byte[]> values = new TreeMap<>();
+        Collector<SeaTunnelRow> collector =
+                new Collector<SeaTunnelRow>() {
+                    @Override
+                    public void collect(SeaTunnelRow row) {
+                        values.put((Integer) row.getField(0), (byte[]) row.getField(1));
+                    }
+
+                    @Override
+                    public Object getCheckpointLock() {
+                        return null;
+                    }
+                };
+        for (String file : files) {
+            readStrategy.read(file, "test", collector);
+        }
+        readStrategy.close();
+        return new ArrayList<>(values.values());
     }
 }

@@ -18,6 +18,7 @@
 package org.apache.seatunnel.connectors.seatunnel.kafka.serialize;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.serialization.BytesEncoding;
 import org.apache.seatunnel.api.serialization.SerializationSchema;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
@@ -59,6 +60,7 @@ import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaBaseCo
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaBaseConstants.PARTITION;
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaBaseConstants.TIMESTAMP;
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaBaseConstants.VALUE;
+import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaBaseOptions.BYTES_ENCODING;
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaBaseOptions.PROTOBUF_MESSAGE_NAME;
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaBaseOptions.PROTOBUF_SCHEMA;
 
@@ -429,9 +431,15 @@ public class DefaultSeaTunnelRowSerializer implements SeaTunnelRowSerializer {
             case NATIVE:
                 return new JsonSerializationSchema(rowType);
             case TEXT:
+                // A null plugin config comes from the legacy create() overloads.
+                BytesEncoding bytesEncoding =
+                        pluginConfig == null
+                                ? BYTES_ENCODING.defaultValue()
+                                : pluginConfig.get(BYTES_ENCODING);
                 return TextSerializationSchema.builder()
                         .seaTunnelRowType(rowType)
                         .delimiter(delimiter)
+                        .bytesEncoding(bytesEncoding)
                         .build();
             case CANAL_JSON:
                 return new CanalJsonSerializationSchema(rowType);
