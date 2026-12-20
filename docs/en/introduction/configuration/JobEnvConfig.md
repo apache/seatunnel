@@ -29,6 +29,10 @@ In `STREAMING` mode, checkpoints is required, if you do not set it, it will be o
 
 The timeout (in milliseconds) for a checkpoint. If the checkpoint is not completed before the timeout, the job will fail. In Zeta, the default value is 30000 milliseconds.
 
+### checkpoint.tolerable-failed-checkpoints
+
+How many consecutive periodic checkpoint failures the job may tolerate before failing, only supported by the Zeta engine. `0` (the default) fails the job on the first checkpoint failure. When a positive limit is configured, failures up to the limit abort only the failed in-flight checkpoint so the job keeps running, and the counter resets after a successful checkpoint or coordinator reset. Savepoints, final checkpoints, and schema-change checkpoints are not tolerated and always fail immediately. When unset in `env`, the cluster default from `seatunnel.yaml` (`seatunnel.engine.checkpoint.tolerable-failed-checkpoints`) is used.
+
 ### min-pause
 
 The minimum pause (in milliseconds) between two consecutive checkpoints. When the previous checkpoint completes, the next one is not triggered before this pause has elapsed, even if `checkpoint.interval` is shorter. Set to `-1` (default) to disable the minimum pause. Only works in the Zeta engine. This is the job-level counterpart of `min-pause` under `seatunnel.engine.checkpoint` in `seatunnel.yaml`.

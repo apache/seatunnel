@@ -101,6 +101,10 @@ This is a count rather than a duration, so how much time it covers depends on ea
 
 The history is stored in the cluster-wide checkpoint overview map, and every checkpoint event rewrites that whole entry, so a larger window costs master CPU, network and backup traffic as well as heap. The value is read once at master startup, so changing it requires a restart.
 
+**tolerable-failed-checkpoints**
+
+How many consecutive periodic checkpoint failures a job may tolerate before it fails, defaulting to 0 (the job fails on the first checkpoint failure). While the limit is not exceeded, the coordinator aborts the failed in-flight checkpoint and keeps the job running; the counter resets to 0 when a checkpoint completes or the coordinator resets. Savepoints, final checkpoints, and schema-change checkpoints are not tolerated and fail immediately. The same limit can be overridden per job with `checkpoint.tolerable-failed-checkpoints` in `env`.
+
 Example
 
 ```yaml
@@ -115,6 +119,7 @@ seatunnel:
             timeout: 10000
             min-pause: 5000
             monitor-history-size: 32
+            tolerable-failed-checkpoints: 0
 
 ```
 

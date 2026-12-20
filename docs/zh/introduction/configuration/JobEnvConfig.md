@@ -29,6 +29,10 @@
 
 检查点的超时时间(毫秒)。如果检查点在超时之前没有完成，作业将失败。在Zeta中，默认值为30000毫秒。
 
+### checkpoint.tolerable-failed-checkpoints
+
+作业允许连续失败的周期性 checkpoint 次数，仅适用于 Zeta 引擎。`0`（默认值）表示第一次 checkpoint 失败就失败作业；配置正整数上限后，未超限的失败仅中止本次进行中的 checkpoint，作业继续运行，成功完成一次 checkpoint 或 coordinator 重置后计数清零。Savepoint、终态 checkpoint 及 schema-change checkpoint 不被容忍，失败后立即报错。`env` 中未设置时，使用 `seatunnel.yaml` 中的集群默认值（`seatunnel.engine.checkpoint.tolerable-failed-checkpoints`）。
+
 ### min-pause
 
 两次连续检查点之间的最小间隔（毫秒）。即使 `checkpoint.interval` 配置得更短，上一个检查点完成后也必须等待该间隔才会触发下一个检查点。设置为 `-1`（默认值）表示不启用最小间隔。仅适用于 Zeta 引擎。它是 `seatunnel.yaml` 中 `seatunnel.engine.checkpoint.min-pause` 的作业级别对应项。

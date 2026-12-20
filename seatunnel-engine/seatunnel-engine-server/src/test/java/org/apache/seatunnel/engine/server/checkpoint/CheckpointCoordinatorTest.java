@@ -1006,8 +1006,16 @@ public class CheckpointCoordinatorTest
      * mocked, so the test never touches Hazelcast / Hadoop I/O.
      */
     private CheckpointCoordinator buildMinimalCoordinator(ExecutorService executorService) {
+        return buildMinimalCoordinator(executorService, 0, null);
+    }
+
+    private CheckpointCoordinator buildMinimalCoordinator(
+            ExecutorService executorService,
+            int tolerableFailedCheckpoints,
+            CheckpointMonitorService checkpointMonitorService) {
         CheckpointConfig checkpointConfig = new CheckpointConfig();
         checkpointConfig.setStorage(new CheckpointStorageConfig());
+        checkpointConfig.setTolerableFailedCheckpoints(tolerableFailedCheckpoints);
 
         TaskLocation taskLocation = new TaskLocation(new TaskGroupLocation(1L, 1, 1), 1, 1);
         CheckpointPlan plan =
@@ -1034,7 +1042,7 @@ public class CheckpointCoordinatorTest
                 executorService,
                 mockIMap,
                 false,
-                null);
+                checkpointMonitorService);
     }
 
     @Test
@@ -1549,6 +1557,256 @@ public class CheckpointCoordinatorTest
                 expected,
                 delivered,
                 scenario + ": every checkpointed subtask state must be restored exactly once");
+    }
+
+    // ------------------------------------------------------------------
+    // Tolerable checkpoint failures
+    // ------------------------------------------------------------------
+
+    @Test
+    void testToleratedCheckpointFailureOnlyAbortsTheInFlightCheckpoint() {
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        try {
+            CheckpointMonitorService monitorService = Mockito.mock(CheckpointMonitorService.class);
+            CheckpointCoordinator coordinator =
+                    buildMinimalCoordinator(executorService, 2, monitorService);
+            PendingCheckpoint pendingCheckpoint = Mockito.mock(PendingCheckpoint.class);
+            Mockito.when(pendingCheckpoint.getCheckpointId()).thenReturn(1L);
+            Mockito.when(pendingCheckpoint.getCheckpointType())
+                    .thenReturn(CheckpointType.CHECKPOINT_TYPE);
+            Map<Long, PendingCheckpoint> pendingCheckpoints = pendingCheckpointsOf(coordinator);
+            pendingCheckpoints.put(1L, pendingCheckpoint);
+
+            boolean tolerated =
+                    coordinator.handleTolerableCheckpointError(
+                            CheckpointType.CHECKPOINT_TYPE,
+                            1L,
+                            "checkpoint expired before completing",
+                            null,
+                            CheckpointCloseReason.CHECKPOINT_EXPIRED);
+
+            Assertions.assertTrue(tolerated);
+            Assertions.assertEquals(1, coordinator.getConsecutiveFailedCounter());
+            Assertions.assertFalse(
+                    coordinator.waitCheckpointCoordinatorComplete().isDone(),
+                    "a tolerated failure must not fail the coordinator");
+            Assertions.assertTrue(
+                    pendingCheckpoints.isEmpty(), "the in-flight checkpoint must be aborted");
+            Mockito.verify(pendingCheckpoint)
+                    .abortCheckpointTolerated(CheckpointCloseReason.CHECKPOINT_EXPIRED);
+            Mockito.verify(monitorService)
+                    .onCheckpointFailed(
+                            Mockito.eq(1L),
+                            Mockito.eq(1),
+                            Mockito.eq(1L),
+                            Mockito.eq(CheckpointType.CHECKPOINT_TYPE),
+                            Mockito.eq(CheckpointCloseReason.CHECKPOINT_EXPIRED),
+                            Mockito.isNull(),
+                            Mockito.anyLong());
+        } finally {
+            executorService.shutdownNow();
+        }
+    }
+
+    @Test
+    void testTolerableCheckpointFailuresExceedingLimitFailsTheCoordinator() {
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        try {
+            CheckpointCoordinator coordinator =
+                    buildMinimalCoordinator(
+                            executorService, 1, Mockito.mock(CheckpointMonitorService.class));
+            Map<Long, PendingCheckpoint> pendingCheckpoints = pendingCheckpointsOf(coordinator);
+            PendingCheckpoint first = Mockito.mock(PendingCheckpoint.class);
+            Mockito.when(first.getCheckpointId()).thenReturn(1L);
+            Mockito.when(first.getCheckpointType()).thenReturn(CheckpointType.CHECKPOINT_TYPE);
+            pendingCheckpoints.put(1L, first);
+
+            Assertions.assertTrue(
+                    coordinator.handleTolerableCheckpointError(
+                            CheckpointType.CHECKPOINT_TYPE,
+                            1L,
+                            "first timeout",
+                            null,
+                            CheckpointCloseReason.CHECKPOINT_EXPIRED));
+            Assertions.assertEquals(1, coordinator.getConsecutiveFailedCounter());
+            Assertions.assertFalse(coordinator.waitCheckpointCoordinatorComplete().isDone());
+
+            PendingCheckpoint second = Mockito.mock(PendingCheckpoint.class);
+            Mockito.when(second.getCheckpointId()).thenReturn(2L);
+            Mockito.when(second.getCheckpointType()).thenReturn(CheckpointType.CHECKPOINT_TYPE);
+            pendingCheckpoints.put(2L, second);
+
+            Assertions.assertFalse(
+                    coordinator.handleTolerableCheckpointError(
+                            CheckpointType.CHECKPOINT_TYPE,
+                            2L,
+                            "second timeout",
+                            null,
+                            CheckpointCloseReason.CHECKPOINT_EXPIRED));
+            Assertions.assertEquals(2, coordinator.getConsecutiveFailedCounter());
+            Assertions.assertTrue(
+                    coordinator.waitCheckpointCoordinatorComplete().isDone(),
+                    "exceeding the tolerable limit must fail the coordinator");
+        } finally {
+            executorService.shutdownNow();
+        }
+    }
+
+    @Test
+    void testStaleTimeoutForCompletedOrRemovedCheckpointIsIgnored() {
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        try {
+            CheckpointCoordinator coordinator =
+                    buildMinimalCoordinator(
+                            executorService, 1, Mockito.mock(CheckpointMonitorService.class));
+            Map<Long, PendingCheckpoint> pendingCheckpoints = pendingCheckpointsOf(coordinator);
+            PendingCheckpoint newer = Mockito.mock(PendingCheckpoint.class);
+            Mockito.when(newer.getCheckpointId()).thenReturn(2L);
+            Mockito.when(newer.getCheckpointType()).thenReturn(CheckpointType.CHECKPOINT_TYPE);
+            pendingCheckpoints.put(2L, newer);
+
+            // Stale timeout for checkpoint 1 must not increment the counter or abort checkpoint 2.
+            Assertions.assertTrue(
+                    coordinator.handleTolerableCheckpointError(
+                            CheckpointType.CHECKPOINT_TYPE,
+                            1L,
+                            "stale timeout",
+                            null,
+                            CheckpointCloseReason.CHECKPOINT_EXPIRED));
+            Assertions.assertEquals(0, coordinator.getConsecutiveFailedCounter());
+            Assertions.assertTrue(pendingCheckpoints.containsKey(2L));
+            Mockito.verify(newer, Mockito.never()).abortCheckpointTolerated(Mockito.any());
+
+            // Timeout firing after checkpoint 2 is already fully acknowledged must also be ignored.
+            Mockito.when(newer.isFullyAcknowledged()).thenReturn(true);
+            Assertions.assertTrue(
+                    coordinator.handleTolerableCheckpointError(
+                            CheckpointType.CHECKPOINT_TYPE,
+                            2L,
+                            "late timeout",
+                            null,
+                            CheckpointCloseReason.CHECKPOINT_EXPIRED));
+            Assertions.assertEquals(0, coordinator.getConsecutiveFailedCounter());
+            Assertions.assertTrue(pendingCheckpoints.containsKey(2L));
+        } finally {
+            executorService.shutdownNow();
+        }
+    }
+
+    @Test
+    void testNonGeneralCheckpointsAreNeverTolerated() {
+        CheckpointType[] nonTolerableTypes = {
+            CheckpointType.SAVEPOINT_TYPE,
+            CheckpointType.COMPLETED_POINT_TYPE,
+            CheckpointType.SCHEMA_CHANGE_BEFORE_POINT_TYPE,
+            CheckpointType.SCHEMA_CHANGE_AFTER_POINT_TYPE
+        };
+        for (CheckpointType type : nonTolerableTypes) {
+            ExecutorService executorService = Executors.newCachedThreadPool();
+            try {
+                CheckpointCoordinator coordinator =
+                        buildMinimalCoordinator(
+                                executorService, 5, Mockito.mock(CheckpointMonitorService.class));
+                PendingCheckpoint pending = Mockito.mock(PendingCheckpoint.class);
+                Mockito.when(pending.getCheckpointId()).thenReturn(1L);
+                Mockito.when(pending.getCheckpointType()).thenReturn(type);
+                pendingCheckpointsOf(coordinator).put(1L, pending);
+
+                Assertions.assertFalse(
+                        coordinator.handleTolerableCheckpointError(
+                                type,
+                                1L,
+                                type + " expired",
+                                null,
+                                CheckpointCloseReason.CHECKPOINT_EXPIRED),
+                        type + " must never be tolerated");
+                Assertions.assertEquals(0, coordinator.getConsecutiveFailedCounter());
+                Assertions.assertTrue(coordinator.waitCheckpointCoordinatorComplete().isDone());
+            } finally {
+                executorService.shutdownNow();
+            }
+        }
+    }
+
+    @Test
+    void testCheckpointFailureFailsImmediatelyWhenToleranceIsDisabled() {
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        try {
+            // default is 0 -> legacy behaviour: the first failure fails the coordinator
+            CheckpointCoordinator coordinator = buildMinimalCoordinator(executorService);
+            PendingCheckpoint pending = Mockito.mock(PendingCheckpoint.class);
+            Mockito.when(pending.getCheckpointId()).thenReturn(1L);
+            Mockito.when(pending.getCheckpointType()).thenReturn(CheckpointType.CHECKPOINT_TYPE);
+            pendingCheckpointsOf(coordinator).put(1L, pending);
+
+            Assertions.assertFalse(
+                    coordinator.handleTolerableCheckpointError(
+                            CheckpointType.CHECKPOINT_TYPE,
+                            1L,
+                            "checkpoint expired",
+                            null,
+                            CheckpointCloseReason.CHECKPOINT_EXPIRED));
+            Assertions.assertEquals(0, coordinator.getConsecutiveFailedCounter());
+            Assertions.assertTrue(coordinator.waitCheckpointCoordinatorComplete().isDone());
+        } finally {
+            executorService.shutdownNow();
+        }
+    }
+
+    @Test
+    void testConsecutiveFailureCounterResetsOnCoordinatorReset() {
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        try {
+            CheckpointCoordinator coordinator =
+                    buildMinimalCoordinator(
+                            executorService, 2, Mockito.mock(CheckpointMonitorService.class));
+            PendingCheckpoint pending = Mockito.mock(PendingCheckpoint.class);
+            Mockito.when(pending.getCheckpointId()).thenReturn(1L);
+            Mockito.when(pending.getCheckpointType()).thenReturn(CheckpointType.CHECKPOINT_TYPE);
+            pendingCheckpointsOf(coordinator).put(1L, pending);
+
+            Assertions.assertTrue(
+                    coordinator.handleTolerableCheckpointError(
+                            CheckpointType.CHECKPOINT_TYPE,
+                            1L,
+                            "transient timeout",
+                            null,
+                            CheckpointCloseReason.CHECKPOINT_EXPIRED));
+            Assertions.assertEquals(1, coordinator.getConsecutiveFailedCounter());
+
+            coordinator.cleanPendingCheckpoint(CheckpointCloseReason.CHECKPOINT_COORDINATOR_RESET);
+            Assertions.assertEquals(0, coordinator.getConsecutiveFailedCounter());
+        } finally {
+            executorService.shutdownNow();
+        }
+    }
+
+    @Test
+    void testNonCheckpointAttemptFailureIsNotTolerated() {
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        try {
+            CheckpointCoordinator coordinator =
+                    buildMinimalCoordinator(
+                            executorService, 5, Mockito.mock(CheckpointMonitorService.class));
+
+            // notify-completion failures must stay fatal, they are not retried as checkpoints.
+            coordinator.handleCoordinatorError(
+                    "notify checkpoint completed failed",
+                    new RuntimeException("notify failed"),
+                    CheckpointCloseReason.CHECKPOINT_NOTIFY_COMPLETE_FAILED);
+
+            Assertions.assertTrue(coordinator.waitCheckpointCoordinatorComplete().isDone());
+            Assertions.assertEquals(0, coordinator.getConsecutiveFailedCounter());
+        } finally {
+            executorService.shutdownNow();
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<Long, PendingCheckpoint> pendingCheckpointsOf(CheckpointCoordinator coordinator) {
+        return (Map<Long, PendingCheckpoint>)
+                ReflectionUtils.getField(coordinator, "pendingCheckpoints")
+                        .orElseThrow(() -> new IllegalStateException("pendingCheckpoints missing"));
     }
 }
 
