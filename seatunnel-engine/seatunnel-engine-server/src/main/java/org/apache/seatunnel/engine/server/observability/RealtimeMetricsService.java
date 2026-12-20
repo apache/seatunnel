@@ -78,6 +78,13 @@ public class RealtimeMetricsService {
 
     private static final long POLL_INTERVAL_MS = 5000L;
     private static final long METRICS_FETCH_TIMEOUT_MS = 3000L;
+
+    /** Endpoint names shared between the REST servlet and the master-forwarding operation. */
+    public static final String ENDPOINT_JOBS = "jobs";
+
+    public static final String ENDPOINT_EDGES = "edges";
+    public static final String ENDPOINT_VERTICES = "vertices";
+
     private static final String JOB_ID_TAG =
             org.apache.seatunnel.api.common.metrics.MetricTags.JOB_ID;
     private static final String[] METRIC_PREFIX_FILTER =

@@ -611,7 +611,7 @@ In Job Detail's DAG view:
 2. **queueSize/capacity Aggregation Measurement is "Sample Moment Value"**: Same bucket only keeps last sample's size/capacity sum, not average/max.
 3. **capacity Expressed Using Counter**: Current implementation uses counter fixed at capacity value, avoiding introducing new Gauge type; UI side needs to understand this metric as "constant".
 4. **bpRatio is Estimated**: Denominator uses measurement count as approximation of subtask count, will fluctuate during restart/scale up/down.
-5. **Only Master Side Aggregation Provides REST**: Worker nodes don't maintain time series store; non-master node access returns 404/unavailable.
+5. **Master Side Aggregation with Transparent Forwarding**: Worker and standby nodes do not maintain the time series store locally; realtime metrics REST requests arriving at a non-master node are forwarded to the active master node (returning 503 if no master is elected or realtime metrics are disabled).
 
 ---
 

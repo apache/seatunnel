@@ -610,7 +610,7 @@ Sink 侧通常已经有“Sink 前队列”作为天然观测点，因此：
 2. **queueSize/capacity 的聚合口径是“采样时刻值”**：同一 bucket 内只保留最后一次采样的 size/capacity 求和，不是平均值/最大值。
 3. **capacity 使用 Counter 表达**：当前实现用 counter 固定为 capacity 值，避免引入新的 Gauge 类型；UI 侧需要按“常量”理解该指标。
 4. **bpRatio 是估算**：分母使用 measurement 数作为 subtask 数的近似，重启/扩缩容时会波动。
-5. **只有 Master 侧聚合并提供 REST**：Worker 节点上不会维护时序 store；非 master 节点访问会返回 404/不可用。
+5. **Master 侧聚合、非 Master 自动转发**：Worker 与 Standby 节点本地不维护时序 store；落到非 Master 节点的实时指标 REST 请求会自动转发给当前活跃 Master（无可用 Master 或实时指标关闭时返回 503）。
 
 ---
 

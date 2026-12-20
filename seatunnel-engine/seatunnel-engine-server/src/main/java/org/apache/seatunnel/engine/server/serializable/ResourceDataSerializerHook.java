@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server.serializable;
 import org.apache.seatunnel.engine.common.serializeable.SeaTunnelFactoryIdConstant;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
+import org.apache.seatunnel.engine.server.observability.GetRealtimeMetricsOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.GetOverviewOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.GetPendingJobsOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.GetWorkerResourcesOperation;
@@ -64,6 +65,8 @@ public class ResourceDataSerializerHook implements DataSerializerHook {
     public static final int JOB_CLEANUP_RECORD_TYPE = 12;
 
     public static final int GET_WORKER_RESOURCES_TYPE = 13;
+
+    public static final int GET_REALTIME_METRICS_TYPE = 14;
 
     public static final int FACTORY_ID =
             FactoryIdHelper.getFactoryId(
@@ -111,6 +114,8 @@ public class ResourceDataSerializerHook implements DataSerializerHook {
                     return new JobCleanupRecord();
                 case GET_WORKER_RESOURCES_TYPE:
                     return new GetWorkerResourcesOperation();
+                case GET_REALTIME_METRICS_TYPE:
+                    return new GetRealtimeMetricsOperation();
                 default:
                     throw new IllegalArgumentException("Unknown type id " + typeId);
             }
