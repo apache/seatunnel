@@ -28,6 +28,7 @@ import com.google.protobuf.Descriptors;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -37,6 +38,8 @@ public class CompileDescriptor {
     // The bundled protoc has no macOS ARM64 binary. Keep other platforms on their existing
     // compiler so working offline installations do not require a new download.
     private static final String MACOS_ARM64_PROTOC_VERSION = "3.25.3";
+    private static final String PROTO_FILE_NAME = ".proto";
+    private static final String DESC_FILE_NAME = ".desc";
 
     public static Descriptors.Descriptor compileDescriptorTempFile(
             String protoContent, String messageName)
@@ -44,20 +47,32 @@ public class CompileDescriptor {
         // Because Protobuf can only be dynamically parsed through the descriptor file, the file
         // needs to be compiled and generated. The following method is used here to solve the
         // problem: generate a temporary directory and compile .proto into a descriptor temporary
-        // file. The temporary file and directory are deleted after the JVM runs.
+        // file. The temporary directory and files are deleted after each compilation.
         File tmpDir = createTempDirectory();
-        File protoFile = createProtoFile(tmpDir, protoContent);
-        String targetDescPath = compileProtoToDescriptor(tmpDir, protoFile);
+        try {
+            File protoFile = createProtoFile(tmpDir, protoContent);
+            String targetDescPath = compileProtoToDescriptor(tmpDir, protoFile);
 
-        try (FileInputStream fis = new FileInputStream(targetDescPath)) {
-            DescriptorProtos.FileDescriptorSet descriptorSet =
-                    DescriptorProtos.FileDescriptorSet.parseFrom(fis);
-            Descriptors.FileDescriptor[] descriptorsArray = buildFileDescriptors(descriptorSet);
-            return descriptorsArray[0].findMessageTypeByName(messageName);
+            try (FileInputStream fis = new FileInputStream(targetDescPath)) {
+                DescriptorProtos.FileDescriptorSet descriptorSet =
+                        DescriptorProtos.FileDescriptorSet.parseFrom(fis);
+                Descriptors.FileDescriptor[] descriptorsArray = buildFileDescriptors(descriptorSet);
+                return descriptorsArray[0].findMessageTypeByName(messageName);
+            }
         } finally {
-            tmpDir.delete();
-            protoFile.delete();
-            new File(targetDescPath).delete();
+            // Delete the child files before the directory so the directory removal can succeed.
+            // Best-effort cleanup must not mask the compilation result or failure.
+            deleteQuietly(new File(tmpDir, PROTO_FILE_NAME));
+            deleteQuietly(new File(tmpDir, DESC_FILE_NAME));
+            deleteQuietly(tmpDir);
+        }
+    }
+
+    private static void deleteQuietly(File file) {
+        try {
+            Files.deleteIfExists(file.toPath());
+        } catch (IOException ignored) {
+            // Cleanup is best effort; the original result or exception takes precedence.
         }
     }
 
@@ -65,21 +80,18 @@ public class CompileDescriptor {
         File tmpDir = File.createTempFile("tmp_protobuf_", "_proto");
         tmpDir.delete();
         tmpDir.mkdirs();
-        tmpDir.deleteOnExit();
         return tmpDir;
     }
 
     private static File createProtoFile(File tmpDir, String protoContent) throws IOException {
-        File protoFile = new File(tmpDir, ".proto");
-        protoFile.deleteOnExit();
+        File protoFile = new File(tmpDir, PROTO_FILE_NAME);
         FileUtils.writeStringToFile(protoFile.getPath(), protoContent);
         return protoFile;
     }
 
     private static String compileProtoToDescriptor(File tmpDir, File protoFile)
             throws IOException, InterruptedException {
-        String targetDesc = tmpDir + "/.desc";
-        new File(targetDesc).deleteOnExit();
+        String targetDesc = tmpDir + "/" + DESC_FILE_NAME;
 
         int exitCode =
                 Protoc.runProtoc(
