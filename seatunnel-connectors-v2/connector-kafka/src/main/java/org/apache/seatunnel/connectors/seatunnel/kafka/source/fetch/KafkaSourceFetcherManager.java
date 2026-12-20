@@ -45,6 +45,9 @@ public class KafkaSourceFetcherManager
 
     private static final Logger logger = LoggerFactory.getLogger(KafkaSourceFetcherManager.class);
 
+    /** Reader of the newest fetcher. An idle fetcher may still be closing when the next starts. */
+    private KafkaPartitionSplitReader lastReader;
+
     public KafkaSourceFetcherManager(
             BlockingQueue<RecordsWithSplitIds<ConsumerRecord<byte[], byte[]>>> elementsQueue,
             Supplier<SplitReader<ConsumerRecord<byte[], byte[]>, KafkaSourceSplit>>
@@ -60,6 +63,20 @@ public class KafkaSourceFetcherManager
         super(elementsQueue, splitReaderSupplier, splitFinishedHook);
     }
 
+    @Override
+    protected synchronized SplitFetcher<ConsumerRecord<byte[], byte[]>, KafkaSourceSplit>
+            createSplitFetcher() {
+        SplitFetcher<ConsumerRecord<byte[], byte[]>, KafkaSourceSplit> splitFetcher =
+                super.createSplitFetcher();
+        KafkaPartitionSplitReader reader =
+                (KafkaPartitionSplitReader) splitFetcher.getSplitReader();
+        if (lastReader != null) {
+            reader.commitAfter(lastReader);
+        }
+        lastReader = reader;
+        return splitFetcher;
+    }
+
     public synchronized void commitOffsets(
             Map<TopicPartition, OffsetAndMetadata> offsetsToCommit, OffsetCommitCallback callback) {
         logger.debug("Committing offsets {}", offsetsToCommit);
@@ -67,7 +84,7 @@ public class KafkaSourceFetcherManager
             return;
         }
         SplitFetcher<ConsumerRecord<byte[], byte[]>, KafkaSourceSplit> splitFetcher =
-                fetchers.get(0);
+                getRunningFetcher();
         if (splitFetcher != null) {
             // The fetcher thread is still running. This should be the majority of the cases.
             enqueueOffsetsCommitTask(splitFetcher, offsetsToCommit, callback);

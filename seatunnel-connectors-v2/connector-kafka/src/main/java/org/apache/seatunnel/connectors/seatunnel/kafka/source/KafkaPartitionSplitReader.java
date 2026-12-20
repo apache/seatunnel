@@ -33,6 +33,7 @@ import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.clients.consumer.OffsetCommitCallback;
+import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.errors.WakeupException;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
@@ -56,6 +57,8 @@ import java.util.Queue;
 import java.util.Set;
 import java.util.StringJoiner;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -65,6 +68,10 @@ public class KafkaPartitionSplitReader
     private static final Logger LOG = LoggerFactory.getLogger(KafkaPartitionSplitReader.class);
 
     private static final String CLIENT_ID_PREFIX = "seatunnel";
+
+    /** Longest wait for the broker, the same as the default of {@link KafkaConsumer#close()}. */
+    private static final Duration COMMIT_TIMEOUT = Duration.ofSeconds(30);
+
     private final KafkaSourceConfig kafkaSourceConfig;
 
     private final KafkaConsumer<byte[], byte[]> consumer;
@@ -78,7 +85,12 @@ public class KafkaPartitionSplitReader
     private final long pollTimeout;
 
     /** Offset commits that were requested but not sent yet. */
-    private final Queue<Runnable> pendingCommits = new ConcurrentLinkedQueue<>();
+    private final Queue<PendingCommit> pendingCommits = new ConcurrentLinkedQueue<>();
+
+    private final CountDownLatch closed = new CountDownLatch(1);
+
+    /** Commits of this reader wait for it, so an older offset cannot arrive after a newer one. */
+    @Nullable private volatile CountDownLatch previousReaderClosed;
 
     public KafkaPartitionSplitReader(
             KafkaSourceConfig kafkaSourceConfig, SourceReader.Context context) {
@@ -302,27 +314,80 @@ public class KafkaPartitionSplitReader
     @Override
     public void close() throws Exception {
         // A closed fetcher drops its queued tasks, so the last commit may still be pending here.
-        // The consumer waits for commits in flight when it closes.
         try {
-            sendPendingCommits();
+            sendPendingCommits(true);
         } finally {
-            KafkaClientUtils.runWithConnectorClassLoader(consumer::close);
+            try {
+                KafkaClientUtils.runWithConnectorClassLoader(consumer::close);
+            } finally {
+                closed.countDown();
+            }
         }
+    }
+
+    /** Makes the commits of this reader wait until the previous reader is closed. */
+    public void commitAfter(KafkaPartitionSplitReader previousReader) {
+        previousReaderClosed = previousReader.closed;
     }
 
     /** Registers an offset commit. It is sent by {@link #sendPendingCommits()} or on close. */
     public void addPendingCommit(
             Map<TopicPartition, OffsetAndMetadata> offsetsToCommit,
             OffsetCommitCallback offsetCommitCallback) {
-        pendingCommits.add(() -> consumer.commitAsync(offsetsToCommit, offsetCommitCallback));
+        pendingCommits.add(new PendingCommit(offsetsToCommit, offsetCommitCallback));
     }
 
-    /** Sends the registered offset commits. Must run in the fetcher thread. */
+    /** Sends the registered offset commits in order. Must run in the fetcher thread. */
     public void sendPendingCommits() {
-        Runnable commit;
-        while ((commit = pendingCommits.poll()) != null) {
-            commit.run();
+        // An asynchronous commit is completed by later polls. Without partitions there are none.
+        sendPendingCommits(consumer.assignment().isEmpty());
+    }
+
+    private void sendPendingCommits(boolean waitForBroker) {
+        if (pendingCommits.isEmpty()) {
+            return;
         }
+        long deadline = System.nanoTime() + COMMIT_TIMEOUT.toNanos();
+        awaitPreviousReaderClosed();
+        PendingCommit commit;
+        while ((commit = pendingCommits.poll()) != null) {
+            if (waitForBroker) {
+                commitAndWait(commit, deadline);
+            } else {
+                consumer.commitAsync(commit.offsets, commit.callback);
+            }
+        }
+    }
+
+    private void commitAndWait(PendingCommit commit, long deadline) {
+        Exception error = null;
+        try {
+            retryOnWakeup(
+                    () -> {
+                        long remaining = Math.max(0L, deadline - System.nanoTime());
+                        consumer.commitSync(commit.offsets, Duration.ofNanos(remaining));
+                        return null;
+                    },
+                    "committing offsets");
+        } catch (KafkaException e) {
+            error = e;
+        }
+        commit.callback.onComplete(commit.offsets, error);
+    }
+
+    private void awaitPreviousReaderClosed() {
+        CountDownLatch previous = previousReaderClosed;
+        if (previous == null) {
+            return;
+        }
+        try {
+            if (!previous.await(COMMIT_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)) {
+                LOG.warn("The previous Kafka reader did not close within {}", COMMIT_TIMEOUT);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        previousReaderClosed = null;
     }
 
     /**
@@ -384,6 +449,17 @@ public class KafkaPartitionSplitReader
                     "Caught WakeupException while executing Kafka consumer call for {}. Will retry the consumer call.",
                     description);
             return consumerCall.get();
+        }
+    }
+
+    private static class PendingCommit {
+        private final Map<TopicPartition, OffsetAndMetadata> offsets;
+        private final OffsetCommitCallback callback;
+
+        private PendingCommit(
+                Map<TopicPartition, OffsetAndMetadata> offsets, OffsetCommitCallback callback) {
+            this.offsets = offsets;
+            this.callback = callback;
         }
     }
 
