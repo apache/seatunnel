@@ -20,14 +20,14 @@ package org.apache.seatunnel.engine.server.execution;
 import com.hazelcast.cluster.Address;
 import com.hazelcast.spi.impl.operationservice.Operation;
 
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 
 /**
  * The worker owns cluster invocations. A job JVM uses its private channel to reach that worker. The
  * local context retains the original covariant Hazelcast invocation methods.
  */
 public interface TaskGateway {
-    <E> CompletableFuture<E> sendToMaster(Operation operation);
+    <E> CompletionStage<E> sendToMaster(Operation operation);
 
-    <E> CompletableFuture<E> sendToMember(Operation operation, Address address);
+    <E> CompletionStage<E> sendToMember(Operation operation, Address address);
 }

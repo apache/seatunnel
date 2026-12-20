@@ -250,6 +250,7 @@ public abstract class SeaTunnelTask extends AbstractTask {
                             before
                                     ? new TriggerSchemaChangeBeforeCheckpointOperation(taskLocation)
                                     : new TriggerSchemaChangeAfterCheckpointOperation(taskLocation))
+                    .toCompletableFuture()
                     .get();
         }
     }
@@ -552,6 +553,7 @@ public abstract class SeaTunnelTask extends AbstractTask {
                                         this.taskLocation,
                                         (CheckpointBarrier) barrier,
                                         checkpointStates.remove(barrier.getId())))
+                        .toCompletableFuture()
                         .join();
             }
         }

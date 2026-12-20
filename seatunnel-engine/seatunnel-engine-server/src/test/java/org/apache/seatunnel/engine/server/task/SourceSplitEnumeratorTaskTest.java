@@ -97,6 +97,7 @@ public class SourceSplitEnumeratorTaskTest {
 
         TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
         InvocationFuture future = Mockito.mock(InvocationFuture.class);
+        Mockito.when(future.toCompletableFuture()).thenReturn(future);
         Mockito.when(context.getOrCreateMetricsContext(Mockito.any())).thenReturn(null);
         Mockito.when(context.sendToMaster(Mockito.any())).thenReturn(future);
         Mockito.when(future.join()).thenReturn(null);
@@ -150,6 +151,7 @@ public class SourceSplitEnumeratorTaskTest {
 
         TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
         InvocationFuture future = Mockito.mock(InvocationFuture.class);
+        Mockito.when(future.toCompletableFuture()).thenReturn(future);
         Mockito.when(context.getOrCreateMetricsContext(Mockito.any())).thenReturn(null);
         Mockito.when(context.sendToMaster(Mockito.any())).thenReturn(future);
         Mockito.when(context.sendToMember(Mockito.any(), Mockito.any())).thenReturn(future);
@@ -205,6 +207,7 @@ public class SourceSplitEnumeratorTaskTest {
 
         TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
         InvocationFuture<Object> future = Mockito.mock(InvocationFuture.class);
+        Mockito.when(future.toCompletableFuture()).thenReturn(future);
         Mockito.when(context.getOrCreateMetricsContext(Mockito.any())).thenReturn(null);
         Mockito.when(context.sendToMaster(Mockito.any())).thenReturn(future);
         Mockito.when(context.sendToMember(Mockito.any(), Mockito.any())).thenReturn(future);
@@ -293,6 +296,7 @@ public class SourceSplitEnumeratorTaskTest {
 
         TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
         InvocationFuture<Object> future = Mockito.mock(InvocationFuture.class);
+        Mockito.when(future.toCompletableFuture()).thenReturn(future);
         Mockito.when(context.getOrCreateMetricsContext(Mockito.any())).thenReturn(null);
         Mockito.when(context.sendToMaster(Mockito.any())).thenReturn(future);
         Mockito.when(context.sendToMember(Mockito.any(), Mockito.any())).thenReturn(future);

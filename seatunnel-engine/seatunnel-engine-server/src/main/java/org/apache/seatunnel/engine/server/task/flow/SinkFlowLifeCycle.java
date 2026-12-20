@@ -262,6 +262,7 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
         return (Address)
                 operations(runningTask.getExecutionContext())
                         .sendToMaster(new GetTaskGroupAddressOperation(committerTaskLocation))
+                        .toCompletableFuture()
                         .get();
     }
 
@@ -288,6 +289,7 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
                     .sendToMember(
                             new SinkRegisterOperation(taskLocation, committerTaskLocation),
                             committerTaskAddress)
+                    .toCompletableFuture()
                     .join();
         }
     }
@@ -843,6 +845,7 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
                                                             .serialize(commitInfoT)
                                                     : null),
                                     committerTaskAddress)
+                            .toCompletableFuture()
                             .join();
                 }
             } catch (Exception e) {
@@ -855,6 +858,7 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
                         .sendToMember(
                                 new BarrierFlowOperation(barrier, committerTaskLocation),
                                 committerTaskAddress)
+                        .toCompletableFuture()
                         .join();
             }
         }
