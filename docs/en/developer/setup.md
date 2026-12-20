@@ -17,7 +17,7 @@ have installed the following software:
 
 * [Git](https://git-scm.com/book/en/v2/Getting-Started-Installing-Git) installed.
 * [Java](https://www.java.com/en/download/) (JDK11/JDK17 are supported by now) installed and `JAVA_HOME` set.
-* [Scala](https://www.scala-lang.org/download/2.11.12.html) (only scala 2.11.12 supported by now) installed.
+* [Scala](https://www.scala-lang.org/download/2.12.15.html) (the build uses scala 2.12.15) installed.
 * [JetBrains IDEA](https://www.jetbrains.com/idea/) installed.
 
 ## Set Up
@@ -77,6 +77,20 @@ Apache SeaTunnel uses `Spotless` for code style and format checks. You can run t
 ```
 
 You could copy the `pre-commit hook` file `/tools/spotless_check/pre-commit.sh` to your `.git/hooks/` directory so that every time you commit your code with `git commit`, `Spotless` will automatically fix things for you.
+
+### Architecture Checks
+
+Run the architecture checks from the repository root with JDK 17 and Python 3. The script builds and installs all modules in the default Maven reactor, then checks engine dependencies, plugin registration, multi-table writers, and connector packaging.
+
+```shell
+bash tools/architecture/check_architecture.sh
+```
+
+If you already ran `./mvnw clean install -DskipTests` in this checkout, reuse those build outputs. You can repeat this command while editing the rules. Rebuild any module whose production code or dependencies have changed.
+
+```shell
+bash tools/architecture/check_architecture.sh --skip-build
+```
 
 ## Run Simple Example
 

@@ -30,6 +30,15 @@ http://<host>:8080/#/overview
 http://<host>:8080/<context-path>/#/overview
 ```
 
+路由存放在 URL fragment 中，正常情况下只保留在客户端。但有些客户端会对整条 URL 做百分号编码，
+把 fragment 当作路径的一部分发送——Safari 重新请求 hash 路由时就是这样，聊天工具、wiki 页面和
+Markdown 预览也有同样行为——`/#/overview` 于是变成 `/%23/overview`。对于这类 `GET` 或 `HEAD`
+请求，SeaTunnel 会返回 `302` 以及 `Location: <context-path>/#<route>`，Web UI 依然可以正常打开。
+不带 fragment 的路径走的是 REST API，例如 `GET /overview` 返回的是集群 JSON 而不是 UI。
+
+重定向地址是根据配置的 `context-path` 生成的，因此当 Web UI 通过某个前缀对外暴露时，请配置
+`context-path`；反向代理在转发前剥掉的前缀不会体现在重定向地址里。
+
 ## 概述
 
 Apache SeaTunnel 的 Web UI 是 SeaTunnel Engine 的可视化巡检控制台。它可以帮助运维人员查看集群概览、运行中和已完成作业、作业详情页、日志、实时 DAG 指标，以及 worker 和 master 节点状态。
@@ -46,6 +55,7 @@ Web UI 不负责提交作业，也不提供 cancel、stop、savepoint、restore 
 | Job Detail | 查看 DAG、作业指标、异常文本、作业配置、日志，以及开启后的实时可观测指标 |
 | Workers | 查看 worker 节点系统监控信息 |
 | Master | 查看 master 节点系统监控信息 |
+| 主题 | 在浅色和深色模式之间切换 |
 
 ## 作业
 
@@ -138,6 +148,12 @@ Web UI 不负责提交作业，也不提供 cancel、stop、savepoint、restore 
 “管理节点”模块展示 master 节点的系统监控信息。可以用它查看当前 master 侧运行状态和引擎暴露的资源信号。
 
 ![master.png](../../../images/ui/master.png)
+
+## 浅色与深色模式
+
+Web UI 提供浅色和深色两种模式,页头语言选择器旁边的太阳/月亮按钮可以在两者之间切换。它是一个切换按钮:无障碍名称为“深色模式”(随界面语言本地化),按下状态会告知屏幕阅读器当前是否处于深色模式。
+
+选择会保存在浏览器中(`localStorage`),刷新页面后依然生效,默认为浅色模式。主题适用于概览、作业、作业详情、工作节点和管理节点页面,包括作业图和指标面板。
 
 ## 下一步
 

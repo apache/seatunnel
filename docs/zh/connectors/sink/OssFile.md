@@ -19,7 +19,7 @@ import ChangeLog from '../changelog/connector-file-oss.md';
 
 ### 适用于SeaTunnel Zeta引擎
 
-1. 您必须确保在`${SEATUNNEL_HOME}/lib/`目录中有`seatunnel-shade-hadoop3-uber-3.1.4-3.0.0.jar`、`aliyun-sdk-oss-3.4.1.jar`、`hadoop-aliyun-3.1.4.jar`和`jdom-1.1.jar`。
+1. 使用发行包自带的 `seatunnel-shade-hadoop3-uber-*.jar`，并将 `aliyun-sdk-oss-3.4.1.jar`、`hadoop-aliyun-3.1.4.jar` 和 `jdom-1.1.jar` 添加到 `${SEATUNNEL_HOME}/lib/` 目录。
 
 ## 关键特性
 
@@ -127,7 +127,7 @@ import ChangeLog from '../changelog/connector-file-oss.md';
 | csv_string_quote_mode                 | enum    | 否  | MINIMAL                                    | 仅在file_format为csv时使用。                                                                                                                                |
 | xml_root_tag                          | string  | 否  | RECORDS                                    | 仅在file_format为xml时使用。                                                                                                                                |
 | xml_row_tag                           | string  | 否  | RECORD                                     | 仅在file_format为xml时使用。                                                                                                                                |
-| xml_use_attr_format                   | boolean | 否  | -                                          | 仅在file_format为xml时使用。                                                                                                                                |
+| xml_use_attr_format                   | boolean | 条件必填  | -                                          | 写入 `xml` 文件时必填。指定是否使用标记属性格式处理数据。                                                                                                |
 | single_file_mode                      | boolean | 否  | false                                      | 每个并行处理只会输出一个文件。启用此参数后，batch_size将不会生效。输出文件名没有文件块后缀。                                                                                                       |
 | create_empty_file_when_no_data        | boolean | 否  | false                                      | 当上游没有数据同步时，仍然会生成相应的数据文件。                                                                                                                              |
 | parquet_avro_write_timestamp_as_int96 | boolean | 否  | false                                      | 仅在file_format为parquet时使用。                                                                                                                          |
@@ -138,6 +138,10 @@ import ChangeLog from '../changelog/connector-file-oss.md';
 | data_save_mode                        | Enum    | 否  | APPEND_DATA                                | 在开启同步任务之前，对目标路径中的数据文件进行不同的处理                                                                                                                          |
 | merge_update_event                    | boolean | 否  | false                                      | 仅当file_format_type为canal_json、debezium_json、maxwell_json 时使用。                                                                                |
 | schema_evolution_enabled              | boolean | 否    | false                                      | 开启 Schema 演变支持，适用于 CDC 管道。为 true 时，来自上游的 ADD/DROP/RENAME/MODIFY 列事件无需重启作业即可应用到 Sink。不支持 binary 格式。 |
+| date_format                           | string  | 否    | yyyy-MM-dd                                 | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。日期类型格式，用于告知 connector 如何写出 date 值。支持格式（示例）：`yyyy-MM-dd`、`yyyy.MM.dd`、`yyyy/MM/dd`。 |
+| datetime_format                       | string  | 否    | yyyy-MM-dd HH:mm:ss                        | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。时间戳类型格式，用于告知 connector 如何写出 datetime 值。支持格式：`yyyy-MM-dd HH:mm:ss`、`yyyy.MM.dd HH:mm:ss`、`yyyy/MM/dd HH:mm:ss`、`yyyyMMddHHmmss`。 |
+| time_format                           | string  | 否    | HH:mm:ss                                   | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。时间类型格式，用于告知 connector 如何写出 time 值。支持格式（示例）：`HH:mm:ss`、`HH:mm:ss.SSS`。 |
+| multi_table_sink_replica              | int     | 否    | 1                                          | 多表 sink 作业中每张表使用的 sink writer 副本数量，最小为 1。                                                                                              |
 
 ### path [string]
 
@@ -254,7 +258,7 @@ oss文件系统的endpoint端点。
 - txt: `lzo` `none`
 - json: `lzo` `none`
 - csv: `lzo` `none`
-- orc: `lzo` `snappy` `lz4` `zlib` `none`
+- orc: `lzo` `snappy` `lz4` `zlib` `zstd` `none`
 - parquet: `lzo` `snappy` `lz4` `gzip` `brotli` `zstd` `none`
 
 提示：excel类型不支持任何压缩格式
@@ -275,9 +279,9 @@ Sink插件常用参数，请参考[Sink common Options](../common-options/sink-c
 
 编写工作簿的工作表
 
-### csv_string_quote_mode [string]
+### csv_string_quote_mode [enum]
 
-引号使用已配置的 `field_delimiter`：当字符串字段中包含分隔符、引号或换行时，在 `MINIMAL` 模式下该值会被加上引号，字段内已有的引号会被转义。
+引号使用已配置的 `field_delimiter`：当字符串字段中包含分隔符、引号或换行时，在 `MINIMAL` 模式下该值会被加上引号，字段内已有的引号会被转义。对于多字符分隔符，写入时只检查分隔符的首字符来判断是否需要加引号。例如，分隔符为 `||` 时，`a|b` 也会加上引号。
 
 当文件格式为CSV时，CSV的字符串引用模式。
 
@@ -295,7 +299,7 @@ Sink插件常用参数，请参考[Sink common Options](../common-options/sink-c
 
 ### xml_use_attr_format [boolean]
 
-指定是否使用标记属性格式处理数据。
+写入 `xml` 文件时必填。指定是否使用标记属性格式处理数据。
 
 ### parquet_avro_write_timestamp_as_int96 [boolean]
 
@@ -608,8 +612,12 @@ sink {
 CDC 管道中的使用示例：
 
 ```hocon
-LocalFile {
-    path = "/tmp/cdc/${table_name}"
+OssFile {
+    bucket = "oss://whale-ops"
+    access_key = "xxxxxxxxxxxxxxxxxxx"
+    access_secret = "xxxxxxxxxxxxxxxxxxx"
+    endpoint = "https://oss-accelerate.aliyuncs.com"
+    path = "/cdc/${table_name}"
     file_format_type = "parquet"
     schema_evolution_enabled = true
     have_partition = true

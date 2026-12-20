@@ -59,6 +59,10 @@ By default, we use 2PC commit to ensure `exactly-once`
 | filename_time_format                  | string  | no       | "yyyy.MM.dd"                               | Only used when custom_filename is true.                                                                                                                                         |
 | file_format_type                      | string  | no       | "csv"                                      | File format type, supported: `text`, `csv`, `parquet`, `orc`, `json`, `excel`, `xml`, `binary`, `canal_json`, `debezium_json`, `maxwell_json`.                                   |
 | filename_extension                    | string  | no       | -                                          | Override the default file name extensions with custom file name extensions. E.g. `.xml`, `.json`, `dat`, `.customtype`                                                          |
+| date_format                           | string  | no       | yyyy-MM-dd                                 | Only used when file_format_type is `text`, `csv`, `excel` or `xml`. Date type format, used to tell connector how to write date values. Supported formats (examples): `yyyy-MM-dd`, `yyyy.MM.dd`, `yyyy/MM/dd`.                                               |
+| datetime_format                       | string  | no       | yyyy-MM-dd HH:mm:ss                        | Only used when file_format_type is `text`, `csv`, `excel` or `xml`. Datetime type format, used to tell connector how to write datetime values. Supported formats (examples): `yyyy-MM-dd HH:mm:ss`, `yyyy.MM.dd HH:mm:ss`, `yyyy/MM/dd HH:mm:ss`, `yyyyMMddHHmmss`.                                                        |
+| time_format                           | string  | no       | HH:mm:ss                                   | Only used when file_format_type is `text`, `csv`, `excel` or `xml`. Time type format, used to tell connector how to write time values. Supported formats (examples): `HH:mm:ss`, `HH:mm:ss.SSS`.                                                             |
+| multi_table_sink_replica              | int     | no       | 1                                          | The replica number of multi table sink writer. Must be at least 1.                                                                                                              |
 | field_delimiter                       | string  | no       | '\001' for text and ',' for csv            | Only used when file_format_type is text and csv.                                                                                                                                |
 | row_delimiter                         | string  | no       | "\n"                                       | Only used when file_format_type is `text`, `csv` and `json`.                                                                                                                    |
 | have_partition                        | boolean | no       | false                                      | Whether you need processing partitions.                                                                                                                                         |
@@ -76,7 +80,7 @@ By default, we use 2PC commit to ensure `exactly-once`
 | csv_string_quote_mode                 | enum    | no       | MINIMAL                                    | Only used when file_format is csv.                                                                                                                                              |
 | xml_root_tag                          | string  | no       | RECORDS                                    | Only used when file_format is xml.                                                                                                                                              |
 | xml_row_tag                           | string  | no       | RECORD                                     | Only used when file_format is xml.                                                                                                                                              |
-| xml_use_attr_format                   | boolean | no       | -                                          | Only used when file_format is xml.                                                                                                                                              |
+| xml_use_attr_format | boolean | conditional | - | Only used when file_format is xml. Required when writing `xml` files. |
 | single_file_mode                      | boolean | no       | false                                      | Each parallelism will only output one file. When this parameter is turned on, batch_size will not take effect. The output file name does not have a file block suffix.          |
 | create_empty_file_when_no_data        | boolean | no       | false                                      | When there is no data synchronization upstream, the corresponding data files are still generated.                                                                               |
 | parquet_avro_write_timestamp_as_int96 | boolean | no       | false                                      | Only used when file_format is parquet.                                                                                                                                          |
@@ -148,6 +152,8 @@ Only used when `have_partition` is `true`.
 
 Partition data based on selected fields.
 
+A `NULL` value in a partition field is written as the literal text `null` in the partition directory (for example `c_null=null`), not as a missing value.
+
 ### partition_dir_expression [string]
 
 Only used when `have_partition` is `true`.
@@ -188,8 +194,10 @@ The compress codec of files and the details that supported as the following show
 - txt: `lzo` `none`
 - json: `lzo` `none`
 - csv: `lzo` `none`
-- orc: `lzo` `snappy` `lz4` `zlib` `none`
+- orc: `lzo` `snappy` `lz4` `zlib` `zstd` `none`
 - parquet: `lzo` `snappy` `lz4` `gzip` `brotli` `zstd` `none`
+
+ORC supports `compress_codec = "zstd"`. The shared file connector ORC dependency is upgraded from 1.5.6 to 1.8.7. ZSTD output is genuinely compressed, and downstream readers must support ORC ZSTD; keeping ORC file version 0.12 does not make older readers compatible. Verify or upgrade downstream readers before enabling ZSTD, or retain a mutually supported codec such as `snappy` or `zlib`. The default remains `none`.
 
 Tips: excel type does not support any compression format
 
@@ -209,7 +217,7 @@ When file format is Excel, the maximum number of rows per sheet.
 
 Writer the sheet of the workbook
 
-### csv_string_quote_mode [string]
+### csv_string_quote_mode [enum]
 
 When File Format is CSV,The string quote mode of CSV.
 
@@ -217,7 +225,7 @@ When File Format is CSV,The string quote mode of CSV.
 - MINIMAL: Quotes fields which contain special characters such as a the field delimiter, quote character or any of the characters in the line separator string.
 - NONE: Never quotes fields. When the delimiter occurs in data, the printer prefixes it with the escape character. If the escape character is not set, format validation throws an exception.
 
-Quoting uses the configured `field_delimiter`: if a string field contains the delimiter, quotes, or line breaks, the value is quoted under `MINIMAL`, and embedded quotes are escaped.
+Quoting uses the configured `field_delimiter`: if a string field contains the delimiter, quotes, or line breaks, the value is quoted under `MINIMAL`, and embedded quotes are escaped. For multi-character delimiters, the writer checks the first character when deciding whether to quote a field. For example, with `||`, it also quotes `a|b`.
 
 ### xml_root_tag [string]
 
@@ -229,7 +237,7 @@ Specifies the tag name of the data rows within the XML file.
 
 ### xml_use_attr_format [boolean]
 
-Specifies Whether to process data using the tag attribute format.
+Specifies Whether to process data using the tag attribute format. Required when writing `xml` files.
 
 ### parquet_avro_write_timestamp_as_int96 [boolean]
 
@@ -341,8 +349,6 @@ LocalFile {
     file_format_type="excel"
     filename_time_format="yyyy.MM.dd"
     is_enable_transaction=true
-    schema_save_mode=RECREATE_SCHEMA
-    data_save_mode=DROP_DATA
   }
 
 ```

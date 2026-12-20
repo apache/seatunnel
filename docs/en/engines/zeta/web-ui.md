@@ -30,6 +30,17 @@ If `context-path` is configured, include it before the hash route:
 http://<host>:8080/<context-path>/#/overview
 ```
 
+The route lives in the URL fragment, so it normally stays on the client. Some clients percent-encode
+the whole URL instead and send the fragment as part of the path - Safari does that when it
+re-requests a hash route, as do chat clients, wiki pages, and markdown previews - which turns
+`/#/overview` into `/%23/overview`. SeaTunnel answers such a `GET` or `HEAD` request with `302` and
+`Location: <context-path>/#<route>`, so the Web UI still loads. A path without a fragment is a REST
+API path instead: `GET /overview` returns cluster JSON, not the UI.
+
+The redirect is built from the configured `context-path`, so set `context-path` when the Web UI is
+exposed under a prefix. A prefix that a reverse proxy strips before forwarding the request is not
+part of the redirect target.
+
 ## Overview
 
 The Web UI of Apache SeaTunnel is a visual inspection console for SeaTunnel Engine. It helps operators view cluster overview data, running and finished jobs, job detail pages, logs, realtime DAG metrics, and the status of worker and master nodes.
@@ -46,6 +57,7 @@ The Web UI does not submit jobs or provide lifecycle control actions such as can
 | Job Detail | View DAG, job metrics, exception text, job configuration, logs, and realtime observability data |
 | Workers | View worker-node system monitoring information |
 | Master | View master-node system monitoring information |
+| Theme | Switch between light and dark mode |
 
 ## Jobs
 
@@ -147,6 +159,12 @@ inspect the slot summary or reach Details.
 The "Master" section displays system monitoring information for master nodes. Use it to inspect the current master-side runtime state and resource signals exposed by the engine.
 
 ![master.png](../../../images/ui/master.png)
+
+## Light and Dark Mode
+
+The Web UI has a light and a dark mode. The sun/moon button in the header, next to the language selector, switches between them. It is a toggle button: its accessible name is "Dark mode" (localized with the interface language) and its pressed state tells screen readers whether dark mode is on.
+
+The choice is remembered in the browser (`localStorage`) and applies after a reload. The default is light mode. The theme applies to the overview, jobs, job detail, workers and master pages, including the job graph and the metrics panels.
 
 ## Next Steps
 

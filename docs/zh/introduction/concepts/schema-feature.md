@@ -144,18 +144,18 @@ columns = [
 | smallint     | `java.lang.Short`                                  | 常规-32768 至 32767。 0 到 65535 无符号*。 指定括号中的最大位数。                                                                                                                                                                                                                                                                   |
 | int          | `java.lang.Integer`                                | 允许从 -2,147,483,648 到 2,147,483,647 的所有数字。                                                                                                                                                                                                                                                                       |
 | bigint       | `java.lang.Long`                                   | 允许 -9,223,372,036,854,775,808 和 9,223,372,036,854,775,807 之间的所有数字。                                                                                                                                                                                                                                              |
-| float        | `java.lang.Float`                                  | 从-1.79E+308 到 1.79E+308浮点精度数值数据。                                                                                                                                                                                                                                                                                |
+| float        | `java.lang.Float`                                  | 从-3.4028235E+38 到 3.4028235E+38 的浮点精度数值数据。                                                                                                                                                                                                                                                                     |
 | double       | `java.lang.Double`                                 | 双精度浮点。 处理大多数小数。                                                                                                                                                                                                                                                                                                 |
-| decimal      | `java.math.BigDecimal`                             | Double 类型存储为字符串，允许固定小数点。                                                                                                                                                                                                                                                                                        |
+| decimal      | `java.math.BigDecimal`                             | 用户指定精度和小数位数的定点十进制数，底层由 `java.math.BigDecimal` 支持。                                                                                                                                                                                                                                                              |
 | null         | `java.lang.Void`                                   | null                                                                                                                                                                                                                                                                                                            |
 | bytes        | `byte[]`                                           | 字节。                                                                                                                                                                                                                                                                                                             |
 | date         | `java.time.LocalDate`                              | 仅存储日期。从0001年1月1日到9999 年 12 月 31 日。                                                                                                                                                                                                                                                                              |
-| time         | `java.time.LocalTime`                              | 仅存储时间。精度为 100 纳秒。                                                                                                                                                                                                                                                                                               |
+| time         | `java.time.LocalTime`                              | 仅存储时间。精度为纳秒（最多 9 位小数），底层由 `java.time.LocalTime` 支持。                                                                                                                                                                                                                                                                 |
 | timestamp    | `java.time.LocalDateTime`                          | 存储不带时区的日期和时间信息，表示事件发生的本地时间。不包含任何偏移量或时区相关信息。                                                                                                                                           |
 | timestamp_tz | `java.time.OffsetDateTime`                         | 存储带有 UTC 偏移量的日期和时间信息，包含本地日期时间和 UTC 偏移量。在处理多时区场景时，可以提供更精确的时间信息。                                                                                     |
 | row          | `org.apache.seatunnel.api.table.type.SeaTunnelRowType` | 行类型，可以嵌套。                                                                                                                                                                                                                                                                                                       |
 | map          | `java.util.Map`                                    | Map 是将键映射到值的对象。 键类型包括： `int` `string` `boolean` `tinyint` `smallint` `bigint` `float` `double` `decimal` `date` `time` `timestamp` `null` , and the value type includes `int` `string` `boolean` `tinyint` `smallint` `bigint` `float` `double` `decimal` `date` `time` `timestamp` `null` `array` `map` `row`. |
-| array        | `ValueType[]`                                      | 数组是一种表示元素集合的数据类型。 元素类型包括： `int` `string` `boolean` `tinyint` `smallint` `bigint` `float` `double`.                                                                                                                                                                                                              |
+| array        | `ValueType[]`                                      | 数组是一种表示元素集合的数据类型。 元素类型包括： `int` `string` `boolean` `tinyint` `smallint` `bigint` `float` `double` `map` 以及嵌套的 `array`。                                                                                                                                                                                      |
 
 #### 如何声明支持的类型
 
@@ -165,9 +165,9 @@ SeaTunnel 提供了一种简单直接的方式来声明基本类型。基本类�
 
 声明复杂类型（例如 **decimal**、**array**、**map** 和 **row**）时，请注意具体注意事项。
 - 声明decimal类型时，需要设置精度(precision)和小数位数(scale)，类型定义遵循“decimal(precision, scale)”格式。 需要强调的是，十进制类型的声明必须用 `"` 括起来；不能像基本类型一样直接使用类型名称。例如，当声明精度为 10、小数位数为 2 的十进制字段时，您可以指定字段类型为`"decimal(10,2)"`。
-- 声明array类型时，需要指定元素类型，类型定义遵循 `array<T>` 格式，其中 `T` 代表元素类型。元素类型包括`int`,`string`,`boolean`,`tinyint`,`smallint`,`bigint`,`float` 和 `double`。与十进制类型声明类似，它也用 `"` 括起来。例如，在声明具有整数数组的字段时，将字段类型指定为 `"array<int>"`。
+- 声明array类型时，需要指定元素类型，类型定义遵循 `array<T>` 格式，其中 `T` 代表元素类型。元素类型包括`int`,`string`,`boolean`,`tinyint`,`smallint`,`bigint`,`float`,`double`、`map<K,V>` 以及嵌套的 `array<T>`。与十进制类型声明类似，它也用 `"` 括起来。例如，在声明具有整数数组的字段时，将字段类型指定为 `"array<int>"`；字符串到整数 map 的数组则为 `"array<map<string, int>>"`。
 - 声明map类型时，需要指定键和值类型。map类型定义遵循`map<K,V>`格式，其中`K`表示键类型，`V`表示值类型。 `K`可以是任何基本类型和十进制类型，`V`可以是 SeaTunnel 支持的任何类型。 与之前的类型声明类似，map类型声明必须用双引号引起来。 例如，当声明一个map类型的字段时，键类型为字符串，值类型为整数，则可以将该字段声明为`"map<string, int>"`。
-- 声明row类型时，需要定义一个 [HOCON](https://github.com/lightbend/config/blob/main/HOCON.md) 对象来描述字段及其类型。 字段类型可以是 SeaTunnel 支持的任何类型。 例如，当声明包含整数字段“a”和字符串字段“b”的行类型时，可以将其声明为“{a = int, b = string}”。 将定义作为字符串括在 `"` 中也是可以接受的，因此 `"{a = int, b = string}"` 相当于 `{a = int, c = string}`。由于 HOCON 与 JSON 兼容， `"{\"a\":\"int\", \"b\":\"string\"}"` 等价于 `"{a = int, b = string}"`。
+- 声明row类型时，需要定义一个 [HOCON](https://github.com/lightbend/config/blob/main/HOCON.md) 对象来描述字段及其类型。 字段类型可以是 SeaTunnel 支持的任何类型。 例如，当声明包含整数字段“a”和字符串字段“b”的行类型时，可以将其声明为“{a = int, b = string}”。 将定义作为字符串括在 `"` 中也是可以接受的，因此 `"{a = int, b = string}"` 相当于 `{a = int, b = string}`。由于 HOCON 与 JSON 兼容， `"{\"a\":\"int\", \"b\":\"string\"}"` 等价于 `"{a = int, b = string}"`。
 
 以下是复杂类型声明的示例：
 
@@ -193,19 +193,19 @@ schema {
 
 ### 主键（PrimaryKey）
 
-主键是用于定义模式中主键的配置，它包含name、columns字段。
+主键是用于定义模式中主键的配置，它包含name、columnNames字段。
 
 ```
 primaryKey {
     name = id
-    columns = [id]
+    columnNames = [id]
 }
 ```
 
-| 字段      | 是否必须 | 默认值 |   描述    |
-|:--------|:-----|:----|---------|
-| name    | 是    | -   | 主键名称    |
-| columns | 是    | -   | 主键中的列列表 |
+| 字段          | 是否必须 | 默认值 |   描述    |
+|:------------|:-----|:----|---------|
+| name        | 是    | -   | 主键名称    |
+| columnNames | 是    | -   | 主键中的列列表 |
 
 ### 约束键（constraintKeys）
 
@@ -215,7 +215,7 @@ primaryKey {
 constraintKeys = [
       {
          constraintName = "id_index"
-         constraintType = KEY
+         constraintType = INDEX_KEY
          constraintColumns = [
             {
                 columnName = "id"
@@ -229,7 +229,7 @@ constraintKeys = [
 | 字段                | 是否必须 | 默认值 |                                   描述                                   |
 |:------------------|:-----|:----|------------------------------------------------------------------------|
 | constraintName    | 是    | -   | 约束键的名称                                                                 |
-| constraintType    | 否    | KEY | 约束键的类型                                                                 |
+| constraintType    | 是    | -   | 约束键的类型，可选值见[目前支持哪些约束类型](#目前支持哪些约束类型)。                         |
 | constraintColumns | 是    | -   | 约束键中的列。每列必须包含 `columnName`。当 `constraintType` 为 `INDEX_KEY`/`UNIQUE_KEY`/`FOREIGN_KEY` 时，支持 `sortType`（ASC/DESC，默认 ASC）；当 `constraintType` 为 `VECTOR_INDEX_KEY` 时，`indexName` 为可选项；`indexType` 和 `metricType` 在 schema 解析层面为可选项，但需要创建向量索引的 connector（如 Milvus）可能要求必填。 |
 
 #### 目前支持哪些约束类型
