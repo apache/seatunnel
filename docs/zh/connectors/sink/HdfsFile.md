@@ -34,7 +34,9 @@ import ChangeLog from '../changelog/connector-file-hadoop.md';
   - [x] debezium_json
   - [x] maxwell_json
 - [x] 压缩编解码器
-  - [x] lzo
+  - [x] `text`/`json`/`csv`：lzo、none
+  - [x] `orc`：lzo、none、snappy、lz4、zstd、zlib
+  - [x] `parquet`：lzo、none、snappy、lz4、zstd、gzip、brotli
 - [ ] [定时刷新](../../introduction/concepts/connector-v2-features.md)
 
 ## 描述
@@ -82,7 +84,7 @@ import ChangeLog from '../changelog/connector-file-hadoop.md';
 | csv_string_quote_mode            | enum    | 否    | MINIMAL                                    | 仅在文件格式为 CSV 时使用。                                                                                                                                                                                                                                                                                 |
 | xml_root_tag                     | string  | 否    | RECORDS                                    | 仅在 file_format 为 xml 时使用，指定 XML 文件中根元素的标签名称。                                                                                                                                                                                                                                                     |
 | xml_row_tag                      | string  | 否    | RECORD                                     | 仅在 file_format 为 xml 时使用，指定 XML 文件中数据行的标签名称。                                                                                                                                                                                                                                                     |
-| xml_use_attr_format              | boolean | 否    | -                                          | 仅在 file_format 为 xml 时使用，指定是否使用标签属性格式处理数据。                                                                                                                                                                                                                                                       |
+| xml_use_attr_format | boolean | 条件必填 | - | 仅在 file_format 为 xml 时使用，指定是否使用标签属性格式处理数据。写入 `xml` 文件时必填。 |
 | enable_header_write              | boolean | 否    | false                                      | 仅在 file_format_type 为 text,csv 时使用。<br/> false:不写入表头,true:写入表头。                                                                                                                                                                                                                                  |
 | parquet_avro_write_timestamp_as_int96 | boolean | 否 | false                                 | 仅在 file_format 为 parquet 时使用。                                                                                                                                                                                                                                                                    |
 | parquet_avro_write_fixed_as_int96 | array   | 否    | -                                          | 仅在 file_format 为 parquet 时使用。                                                                                                                                                                                                                                                                    |
