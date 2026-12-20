@@ -145,10 +145,24 @@ public class DatabendSink
     @Override
     public SinkWriter<SeaTunnelRow, DatabendSinkCommitterInfo, Void> createWriter(
             @NonNull SinkWriter.Context context) throws IOException {
+        Connection connection;
         try {
-            Connection connection = DatabendUtil.createConnection(databendSinkConfig);
-            connection.setAutoCommit(autoCommit);
+            connection = DatabendUtil.createConnection(databendSinkConfig);
+        } catch (SQLException e) {
+            throw connectFailed(e);
+        }
+        return createWriter(context, connection);
+    }
 
+    /**
+     * Creates the writer on an opened connection. Until the writer exists, this method owns the
+     * connection: when the setup or a check of the writer fails, for example a rejected
+     * binary_format, it closes the connection and rethrows the original error, with a failed close
+     * added as suppressed.
+     */
+    DatabendSinkWriter createWriter(SinkWriter.Context context, Connection connection) {
+        try {
+            connection.setAutoCommit(autoCommit);
             return new DatabendSinkWriter(
                     context,
                     connection,
@@ -161,12 +175,24 @@ public class DatabendSink
                     streamName,
                     batchSize,
                     executeTimeoutSec);
-        } catch (SQLException e) {
-            throw new DatabendConnectorException(
-                    DatabendConnectorErrorCode.CONNECT_FAILED,
-                    "Failed to connect to Databend: " + e.getMessage(),
-                    e);
+        } catch (SQLException | RuntimeException e) {
+            try {
+                connection.close();
+            } catch (SQLException closeError) {
+                e.addSuppressed(closeError);
+            }
+            if (e instanceof SQLException) {
+                throw connectFailed((SQLException) e);
+            }
+            throw (RuntimeException) e;
         }
+    }
+
+    private static DatabendConnectorException connectFailed(SQLException e) {
+        return new DatabendConnectorException(
+                DatabendConnectorErrorCode.CONNECT_FAILED,
+                "Failed to connect to Databend: " + e.getMessage(),
+                e);
     }
 
     @Override
