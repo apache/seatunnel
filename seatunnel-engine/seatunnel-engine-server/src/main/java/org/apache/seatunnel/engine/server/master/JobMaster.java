@@ -211,6 +211,12 @@ public class JobMaster {
     /** Whether this JobMaster was recreated after an active-master switch. */
     private volatile boolean masterFailoverRestore;
 
+    /**
+     * Test gate run between the final interrupt/epoch checks and the publication fence, letting a
+     * test drop a coordinator generation exactly into the publication window. Null outside tests.
+     */
+    volatile Runnable beforePublicationHook;
+
     private CheckpointConfig jobCheckpointConfig;
 
     @Getter private Long jobId;
@@ -960,16 +966,27 @@ public class JobMaster {
      * @return {@code true} when every task group of the pipeline is now covered
      */
     public boolean tryAllocateWaitingPipeline(SubPlan subPlan) {
-        return tryAllocateWaitingPipeline(subPlan, false);
+        return tryAllocateWaitingPipeline(subPlan, false, false);
     }
 
     /**
      * Grant variant used by the matcher round. {@code quietFailures} keeps the expected "the
      * cluster cannot fit this pipeline yet" outcome off WARN level: a waiter is re-evaluated on
      * every worker-truth update, so for the matcher a failed attempt is the normal case, not an
-     * error. Admission (which decides WAIT/REJECT) keeps the legacy logging.
+     * error. Admission (which decides WAIT/REJECT) keeps the legacy logging. {@code
+     * scheduleOnGrant} hands the SCHEDULED -> DEPLOYING state process start into the publication
+     * fence below, so the grant and its deployment decision share one coordinator-generation
+     * handshake.
      */
-    public boolean tryAllocateWaitingPipeline(SubPlan subPlan, boolean quietFailures) {
+    public boolean tryAllocateWaitingPipeline(
+            SubPlan subPlan, boolean quietFailures, boolean scheduleOnGrant) {
+        // The publication fence: the matcher instance survives coordinator epoch changes and
+        // bumps its generation on every reset (clearCoordinatorService). A grant captured under
+        // one generation is published only if the generation still matches, otherwise its slots
+        // are released — a published-but-unscheduled grant in a dropped epoch would have no
+        // durable owner to deploy or release it.
+        ResourceMatcher publicationFence = getResourceMatcher();
+        long publicationGeneration = publicationFence.generation();
         synchronized (physicalPlan.getAllocationLock()) {
             List<TaskGroupLocation> needApplyLocations = missingSlotLocations(subPlan);
             if (needApplyLocations.isEmpty()) {
@@ -1078,24 +1095,67 @@ public class JobMaster {
                 releaseSlotsQuietly(slots);
                 return false;
             }
-            Map<TaskGroupLocation, CompletableFuture<SlotProfile>> futures =
-                    physicalPlan.getPreApplyResourceFutures();
-            for (int i = 0; i < needApplyLocations.size(); i++) {
-                TaskGroupLocation location = needApplyLocations.get(i);
-                futures.put(location, CompletableFuture.completedFuture(slots.get(i)));
-                SlotProfile slot = slots.get(i);
-                historyExecutionAddress.add(
-                        new ExecutionAddress(
-                                slot.getWorker().getHost(), slot.getWorker().getPort()));
+            // Publication fence, atomic with ResourceMatcher.reset() (which holds the matcher
+            // monitor while bumping the generation): a reset that lands after this attempt's
+            // final flag check but before publication is caught here, and a reset that lands
+            // during publication waits for the monitor and only clears a registry that no longer
+            // contains this entry. Whichever way the handshake goes, the losing epoch releases
+            // the grant instead of writing ownership into a dropped generation.
+            Runnable publicationGate = beforePublicationHook;
+            if (publicationGate != null) {
+                publicationGate.run();
             }
-            // A fresh allocation after failover is the first successful allocation, so retained
-            // slots must not be consulted by any later restore of this job.
-            masterFailoverRestore = false;
-            LOGGER.info(
-                    String.format(
-                            "Resource matcher granted %d slots to pipeline %s",
-                            slots.size(), subPlan.getPipelineFullName()));
-            return true;
+            synchronized (publicationFence) {
+                if (publicationFence.generation() != publicationGeneration) {
+                    LOGGER.info(
+                            String.format(
+                                    "Discarding the granted slots of pipeline %s, the coordinator"
+                                            + " generation changed while the grant was in flight",
+                                    subPlan.getPipelineFullName()));
+                    releaseSlotsQuietly(slots);
+                    return false;
+                }
+                Map<TaskGroupLocation, CompletableFuture<SlotProfile>> futures =
+                        physicalPlan.getPreApplyResourceFutures();
+                for (int i = 0; i < needApplyLocations.size(); i++) {
+                    TaskGroupLocation location = needApplyLocations.get(i);
+                    futures.put(location, CompletableFuture.completedFuture(slots.get(i)));
+                    SlotProfile slot = slots.get(i);
+                    historyExecutionAddress.add(
+                            new ExecutionAddress(
+                                    slot.getWorker().getHost(), slot.getWorker().getPort()));
+                }
+                // A fresh allocation after failover is the first successful allocation, so
+                // retained slots must not be consulted by any later restore of this job.
+                masterFailoverRestore = false;
+                LOGGER.info(
+                        String.format(
+                                "Resource matcher granted %d slots to pipeline %s",
+                                slots.size(), subPlan.getPipelineFullName()));
+                if (scheduleOnGrant) {
+                    // Deployment is not allocation: run the SCHEDULED -> DEPLOYING state process
+                    // on the job's executor so a slow transition cannot stall the coordinator-wide
+                    // matcher thread (and with it every other waiter). Inside the fence, so the
+                    // grant and its deployment decision share the same generation handshake: a
+                    // rejected hand-off releases the slots instead of leaving them owned by an
+                    // epoch that can no longer deploy.
+                    try {
+                        getExecutorService().execute(subPlan::startSubPlanStateProcess);
+                    } catch (RejectedExecutionException e) {
+                        LOGGER.info(
+                                String.format(
+                                        "Discarding the granted slots of pipeline %s, the job"
+                                                + " executor no longer accepts the deployment",
+                                        subPlan.getPipelineFullName()));
+                        for (int i = 0; i < needApplyLocations.size(); i++) {
+                            futures.remove(needApplyLocations.get(i));
+                        }
+                        releaseSlotsQuietly(slots);
+                        return false;
+                    }
+                }
+                return true;
+            }
         }
     }
 

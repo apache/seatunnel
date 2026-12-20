@@ -54,6 +54,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -416,6 +417,85 @@ public class JobMasterFixedSlotMatcherTest
                     jobMaster.getPhysicalPlan().getPreApplyResourceFutures().isEmpty(),
                     "a late grant must never be published");
         } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    /**
+     * Matcher reset interrupts but does not join the old matcher thread, so a grant attempt can
+     * pass the interrupt checks and still be publishing when {@code clearCoordinatorService()}
+     * drops the epoch. The publication fence hands the grant to whoever wins the handshake: a reset
+     * landing inside the publication window must leave the grant released and unpublished.
+     */
+    @Test
+    void resetInsideThePublicationWindowReleasesTheGrant() throws Exception {
+        long jobId = instance.getFlakeIdGenerator("fixed-slot-epoch-fence").newId();
+        // The grant is completed up front so the attempt reaches the publication window without
+        // any real RPC wait.
+        SlotProfile grantedSlot =
+                new SlotProfile(
+                        new Address("127.0.0.1", 5701), 1, new ResourceProfile(), "fence-sequence");
+        grantedSlot.assign(jobId, "fence-sequence");
+        ResourceManager mockedResourceManager = mock(ResourceManager.class);
+        when(mockedResourceManager.applyResources(eq(jobId), anyList(), any()))
+                .thenReturn(
+                        CompletableFuture.completedFuture(Collections.singletonList(grantedSlot)));
+        AtomicReference<List<SlotProfile>> released = new AtomicReference<>();
+        when(mockedResourceManager.releaseResources(eq(jobId), anyList()))
+                .thenAnswer(
+                        invocation -> {
+                            released.set(invocation.getArgument(1));
+                            return CompletableFuture.completedFuture(null);
+                        });
+
+        JobMaster jobMaster =
+                newJobMaster(
+                        jobId,
+                        mockedResourceManager,
+                        "stream_fake_to_inmemory_with_sleep.conf",
+                        loadSeaTunnelConfig().getEngineConfig());
+        jobMaster.init(System.currentTimeMillis(), false);
+        SubPlan subPlan = jobMaster.getPhysicalPlan().getPipelineList().get(0);
+        ResourceMatcher matcher = server.getCoordinatorService().getResourceMatcher();
+
+        CountDownLatch inPublicationWindow = new CountDownLatch(1);
+        CountDownLatch releasePublication = new CountDownLatch(1);
+        // Park the attempt exactly between the final checks and the fenced publication.
+        jobMaster.beforePublicationHook =
+                () -> {
+                    inPublicationWindow.countDown();
+                    try {
+                        releasePublication.await(30, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                };
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<Boolean> attempt =
+                    executor.submit(() -> jobMaster.tryAllocateWaitingPipeline(subPlan));
+            Assertions.assertTrue(
+                    inPublicationWindow.await(30, TimeUnit.SECONDS),
+                    "the attempt must reach the publication window");
+
+            // Drop the coordinator generation exactly inside the window: reset bumps the
+            // generation and clears the registry while publication is parked on the gate.
+            matcher.reset();
+            releasePublication.countDown();
+
+            Assertions.assertFalse(
+                    attempt.get(30, TimeUnit.SECONDS),
+                    "a grant fenced out by an epoch change must not be published");
+            Assertions.assertEquals(
+                    Collections.singletonList(grantedSlot),
+                    released.get(),
+                    "the fenced grant must be handed back to the workers");
+            Assertions.assertTrue(
+                    jobMaster.getPhysicalPlan().getPreApplyResourceFutures().isEmpty(),
+                    "a fenced grant must never be published into the dropped epoch");
+        } finally {
+            releasePublication.countDown();
             executor.shutdownNow();
         }
     }

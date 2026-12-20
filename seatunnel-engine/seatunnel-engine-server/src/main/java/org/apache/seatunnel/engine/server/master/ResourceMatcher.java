@@ -119,6 +119,11 @@ public class ResourceMatcher {
     // Matcher-thread only: the round number the reservation bookkeeping counts in.
     private long roundCounter;
 
+    // Guarded by this instance's monitor (reset() is synchronized): incremented on every
+    // coordinator epoch change, so a grant attempt can fence its publication against the epoch
+    // that dropped it. See JobMaster.tryAllocateWaitingPipeline.
+    private long generation;
+
     // Matcher-thread only: the last time the no-grant summary was logged at INFO.
     private long lastNoGrantInfoNanos;
 
@@ -176,6 +181,17 @@ public class ResourceMatcher {
         // instance survives the epoch change as a final field of CoordinatorService: leave the
         // flag set and the next activation — heartbeats included — would never schedule a round.
         scheduled.set(false);
+        // Invalidate every grant attempt still in flight in the dropped epoch: a publication that
+        // captured the previous generation is fenced out by JobMaster and releases its slots
+        // instead of writing ownership into a generation that no longer exists.
+        generation++;
+    }
+
+    /**
+     * The current coordinator generation; see {@link #reset()} and JobMaster's publication fence.
+     */
+    public synchronized long generation() {
+        return generation;
     }
 
     /**
@@ -280,7 +296,7 @@ public class ResourceMatcher {
             boolean granted;
             long attemptStart = System.nanoTime();
             try {
-                granted = entry.jobMaster.tryAllocateWaitingPipeline(subPlan, true);
+                granted = entry.jobMaster.tryAllocateWaitingPipeline(subPlan, true, true);
             } catch (Throwable e) {
                 LOGGER.warning(
                         "tryAllocateWaitingPipeline threw for "
@@ -294,14 +310,10 @@ public class ResourceMatcher {
             if (granted) {
                 grantedCount++;
                 waitingPipelines.remove(entry);
-                // Deployment is not allocation: run the SCHEDULED -> DEPLOYING state process on
-                // the job's executor so a slow transition cannot stall the coordinator-wide
-                // matcher thread (and with it every other waiter).
-                try {
-                    entry.jobMaster.getExecutorService().execute(subPlan::startSubPlanStateProcess);
-                } catch (RejectedExecutionException e) {
-                    // the job is tearing down; no deployment is needed any more
-                }
+                // Publication and the SCHEDULED -> DEPLOYING hand-off are fenced inside
+                // JobMaster.tryAllocateWaitingPipeline (scheduleOnGrant=true): the state process
+                // starts there under the same generation fence, so an epoch change that loses the
+                // handshake releases the grant before it can own slots.
             } else {
                 allocFailed++;
                 if (firstFailReason == null) {

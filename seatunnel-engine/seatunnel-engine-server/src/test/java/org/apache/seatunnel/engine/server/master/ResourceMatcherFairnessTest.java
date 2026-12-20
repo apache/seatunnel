@@ -209,7 +209,7 @@ class ResourceMatcherFairnessTest {
         when(jobMaster.getPhysicalPlan()).thenReturn(plan);
         when(plan.getJobStatus()).thenReturn(JobStatus.RUNNING);
         when(jobMaster.canFitInMasterView(pipeline)).thenReturn(fits);
-        when(jobMaster.tryAllocateWaitingPipeline(same(pipeline), eq(true)))
+        when(jobMaster.tryAllocateWaitingPipeline(same(pipeline), eq(true), eq(true)))
                 .thenAnswer(
                         invocation -> {
                             hook.onGranted();
