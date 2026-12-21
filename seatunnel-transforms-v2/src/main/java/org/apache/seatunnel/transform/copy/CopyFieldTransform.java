@@ -116,6 +116,15 @@ public class CopyFieldTransform extends MultipleFieldOutputTransform {
         return columns.toArray(new Column[0]);
     }
 
+    /**
+     * A schema change can add a column with the Copy destination name. Overwriting that column in
+     * place would expose the copied value to sibling branches that share the input row.
+     */
+    @Override
+    protected boolean reuseInputRow() {
+        return false;
+    }
+
     @Override
     protected Object[] getOutputFieldValues(SeaTunnelRowAccessor inputRow) {
         Object[] fieldValues = new Object[fieldNames.size()];

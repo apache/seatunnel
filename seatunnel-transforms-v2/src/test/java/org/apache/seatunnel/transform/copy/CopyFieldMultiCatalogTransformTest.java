@@ -133,6 +133,42 @@ class CopyFieldMultiCatalogTransformTest {
                 BasicType.STRING_TYPE, outputType.getFieldType(outputType.indexOf("name3")));
     }
 
+    /** Adding a source column named name_copy must leave the shared input row intact. */
+    @Test
+    void copyDoesNotUpdateSharedInputRowWhenDestinationExists() {
+        SeaTunnelRowType sourceRowType =
+                new SeaTunnelRowType(
+                        new String[] {"name", "city"},
+                        new SeaTunnelDataType<?>[] {BasicType.STRING_TYPE, BasicType.STRING_TYPE});
+        CatalogTable table =
+                CatalogTableUtil.getCatalogTable(
+                        "catalog", "database", "schema", "customers", sourceRowType);
+        CopyFieldMultiCatalogTransform copy =
+                new CopyFieldMultiCatalogTransform(
+                        Collections.singletonList(table),
+                        ReadonlyConfig.fromMap(
+                                Collections.singletonMap(
+                                        CopyTransformConfig.FIELDS.key(),
+                                        Collections.singletonMap("name_copy", "name"))));
+
+        copy.mapSchemaChangeEvent(
+                AlterTableAddColumnEvent.addFirst(
+                        table.getTableId(),
+                        PhysicalColumn.of(
+                                "name_copy", BasicType.STRING_TYPE, 32L, true, null, null)));
+        SeaTunnelRow sourceRow = new SeaTunnelRow(new Object[] {"raw", "Alice", "Paris"});
+        sourceRow.setTableId(table.getTableId().toTablePath().toString());
+
+        SeaTunnelRow output = copy.map(sourceRow);
+
+        Assertions.assertEquals(Arrays.asList("name_copy", "name", "city"), fieldNames(copy));
+        Assertions.assertArrayEquals(new Object[] {"Alice", "Alice", "Paris"}, output.getFields());
+        Assertions.assertNotSame(sourceRow, output);
+        output.getOptions().put("branch", "copy");
+        Assertions.assertFalse(sourceRow.getOptions().containsKey("branch"));
+        Assertions.assertArrayEquals(new Object[] {"raw", "Alice", "Paris"}, sourceRow.getFields());
+    }
+
     /** Tables without a matching {@code table_transform} entry must stay unchanged. */
     @Test
     void rulesOnlyConfigAppliesToListedTableAndLeavesUnlistedTableUnchanged() {

@@ -146,8 +146,10 @@ public abstract class MultipleFieldOutputTransform extends AbstractCatalogSuppor
                             return outputRow;
                         }
                     };
-        } else {
+        } else if (reuseInputRow()) {
             rowContainerGenerator = SeaTunnelRowContainerGenerator.REUSE_ROW;
+        } else {
+            rowContainerGenerator = SeaTunnelRowContainerGenerator.COPY_ROW;
         }
 
         log.info(
@@ -164,4 +166,9 @@ public abstract class MultipleFieldOutputTransform extends AbstractCatalogSuppor
     }
 
     protected abstract Column[] getOutputColumns();
+
+    /** Whether this transform may modify the input row when all output columns already exist. */
+    protected boolean reuseInputRow() {
+        return true;
+    }
 }
