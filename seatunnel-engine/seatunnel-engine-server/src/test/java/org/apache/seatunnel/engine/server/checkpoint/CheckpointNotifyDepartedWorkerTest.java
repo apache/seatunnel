@@ -33,6 +33,7 @@ import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -68,6 +69,14 @@ public class CheckpointNotifyDepartedWorkerTest {
 
     private static final int INVOCATION_RETRY_PAUSE_MILLIS = 2000;
 
+    private final CountDownLatch resumeNotification = new CountDownLatch(1);
+    private HazelcastInstanceImpl master;
+    private HazelcastInstanceImpl departingWorker;
+    private HazelcastInstanceImpl survivingWorker;
+    private CheckpointManager pausingManager;
+    private SeaTunnelServer server;
+    private JobMaster jobMaster;
+
     /**
      * The master must not wait for the notification retries of the departed worker before it
      * restores the pipeline on the surviving worker and completes a new checkpoint there.
@@ -77,111 +86,101 @@ public class CheckpointNotifyDepartedWorkerTest {
         String clusterName =
                 TestUtils.getClusterName("CheckpointNotifyDepartedWorkerTest_" + System.nanoTime());
         int port = TestUtils.getAvailablePort(100);
-        HazelcastInstanceImpl master = null;
-        HazelcastInstanceImpl departingWorker = null;
-        HazelcastInstanceImpl survivingWorker = null;
-        CountDownLatch resumeNotification = new CountDownLatch(1);
-        CheckpointManager pausingManager = null;
-        SeaTunnelServer server = null;
-        JobMaster jobMaster = null;
-        JobStatus finalStatus = null;
+        master =
+                SeaTunnelServerStarter.createMasterHazelcastInstance(
+                        buildConfig(clusterName, port));
+        departingWorker =
+                SeaTunnelServerStarter.createWorkerHazelcastInstance(
+                        buildConfig(clusterName, port));
+        awaitClusterSize(master, 2);
+
+        server = master.node.nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
+        long jobId = master.getFlakeIdGenerator("notify-departed-worker").newId();
+        submitStreamingJob(master, server, jobId);
+        jobMaster = server.getCoordinatorService().getJobMaster(jobId);
+        awaitJobRunning(server, jobId);
+
+        // The second worker joins after the deployment, so every task group runs on the first.
+        survivingWorker =
+                SeaTunnelServerStarter.createWorkerHazelcastInstance(
+                        buildConfig(clusterName, port));
+        awaitClusterSize(master, 3);
+
+        SubPlan pipeline = jobMaster.getPhysicalPlan().getPipelineList().get(0);
+        Address departingAddress = departingWorker.getCluster().getLocalMember().getAddress();
+        Address survivingAddress = survivingWorker.getCluster().getLocalMember().getAddress();
+        assertDeployedOn(pipeline, departingAddress);
+
+        CheckpointCoordinator coordinator =
+                jobMaster.getCheckpointManager().getCheckpointCoordinator(pipeline.getPipelineId());
+        CountDownLatch notificationStarted = new CountDownLatch(1);
+        AtomicLong acknowledged = new AtomicLong(-1);
+        pausingManager =
+                pauseNextCompletionNotification(
+                        jobMaster.getCheckpointManager(),
+                        coordinator,
+                        notificationStarted,
+                        resumeNotification,
+                        acknowledged);
+        Assertions.assertTrue(
+                notificationStarted.await(60, TimeUnit.SECONDS),
+                "no periodic checkpoint reached its completion notification");
+        long notifiedCheckpointId = latestCompletedCheckpointId(coordinator);
+
+        departingWorker.getLifecycleService().terminate();
+        awaitClusterSize(master, 2);
+        // From here on the notification is sent to a member that already left the cluster.
+        resumeNotification.countDown();
+
+        await().atMost(60, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertTrue(
+                                        pipeline.getPipelineRestoreNum() >= 1,
+                                        "the pipeline is still "
+                                                + pipeline.getPipelineState()
+                                                + " and was not restored"));
+        awaitJobRunning(server, jobId);
+        await().atMost(60, TimeUnit.SECONDS)
+                .untilAsserted(() -> assertDeployedOn(pipeline, survivingAddress));
+        await().atMost(60, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertTrue(
+                                        acknowledged.get() > notifiedCheckpointId,
+                                        "no worker acknowledged a newer checkpoint after restore"));
+        Assertions.assertEquals(
+                JobStatus.RUNNING, server.getCoordinatorService().getJobStatus(jobId));
+    }
+
+    @AfterEach
+    void tearDown() throws Exception {
+        resumeNotification.countDown();
         try {
-            master =
-                    SeaTunnelServerStarter.createMasterHazelcastInstance(
-                            buildConfig(clusterName, port));
-            departingWorker =
-                    SeaTunnelServerStarter.createWorkerHazelcastInstance(
-                            buildConfig(clusterName, port));
-            HazelcastInstanceImpl masterInstance = master;
-            awaitClusterSize(masterInstance, 2);
-
-            server = master.node.nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
-            long jobId = master.getFlakeIdGenerator("notify-departed-worker").newId();
-            submitStreamingJob(master, server, jobId);
-            jobMaster = server.getCoordinatorService().getJobMaster(jobId);
-            awaitJobRunning(server, jobId);
-
-            // The second worker joins after the deployment, so every task group runs on the first.
-            survivingWorker =
-                    SeaTunnelServerStarter.createWorkerHazelcastInstance(
-                            buildConfig(clusterName, port));
-            awaitClusterSize(masterInstance, 3);
-
-            SubPlan pipeline = jobMaster.getPhysicalPlan().getPipelineList().get(0);
-            Address departingAddress = departingWorker.getCluster().getLocalMember().getAddress();
-            Address survivingAddress = survivingWorker.getCluster().getLocalMember().getAddress();
-            assertDeployedOn(pipeline, departingAddress);
-
-            CheckpointCoordinator coordinator =
-                    jobMaster
-                            .getCheckpointManager()
-                            .getCheckpointCoordinator(pipeline.getPipelineId());
-            CountDownLatch notificationStarted = new CountDownLatch(1);
-            AtomicLong acknowledged = new AtomicLong(-1);
-            pausingManager =
-                    pauseNextCompletionNotification(
-                            jobMaster.getCheckpointManager(),
-                            coordinator,
-                            notificationStarted,
-                            resumeNotification,
-                            acknowledged);
-            Assertions.assertTrue(
-                    notificationStarted.await(60, TimeUnit.SECONDS),
-                    "no periodic checkpoint reached its completion notification");
-            long notifiedCheckpointId = latestCompletedCheckpointId(coordinator);
-
-            departingWorker.getLifecycleService().terminate();
-            awaitClusterSize(masterInstance, 2);
-            // From here on the notification is sent to a member that already left the cluster.
-            resumeNotification.countDown();
-
-            await().atMost(60, TimeUnit.SECONDS)
-                    .untilAsserted(
-                            () ->
-                                    Assertions.assertTrue(
-                                            pipeline.getPipelineRestoreNum() >= 1,
-                                            "the pipeline is still "
-                                                    + pipeline.getPipelineState()
-                                                    + " and was not restored"));
-            awaitJobRunning(server, jobId);
-            await().atMost(60, TimeUnit.SECONDS)
-                    .untilAsserted(() -> assertDeployedOn(pipeline, survivingAddress));
-            await().atMost(60, TimeUnit.SECONDS)
-                    .untilAsserted(
-                            () ->
-                                    Assertions.assertTrue(
-                                            acknowledged.get() > notifiedCheckpointId,
-                                            "no worker acknowledged a newer checkpoint after restore"));
-            Assertions.assertEquals(
-                    JobStatus.RUNNING, server.getCoordinatorService().getJobStatus(jobId));
+            if (jobMaster != null) {
+                // Let the job shut down its checkpoint scheduler while the cluster is still up.
+                server.getCoordinatorService()
+                        .cancelJob(jobMaster.getJobId())
+                        .get(60, TimeUnit.SECONDS);
+                JobStatus finalStatus =
+                        jobMaster
+                                .getJobMasterCompleteFuture()
+                                .get(60, TimeUnit.SECONDS)
+                                .getStatus();
+                Assertions.assertEquals(JobStatus.CANCELED, finalStatus);
+            }
         } finally {
-            resumeNotification.countDown();
-            try {
-                if (jobMaster != null) {
-                    // Let the job shut down its checkpoint scheduler while the cluster is still up.
-                    server.getCoordinatorService()
-                            .cancelJob(jobMaster.getJobId())
-                            .get(60, TimeUnit.SECONDS);
-                    finalStatus =
-                            jobMaster
-                                    .getJobMasterCompleteFuture()
-                                    .get(60, TimeUnit.SECONDS)
-                                    .getStatus();
-                }
-            } finally {
-                for (HazelcastInstanceImpl instance :
-                        new HazelcastInstanceImpl[] {survivingWorker, departingWorker, master}) {
-                    if (instance != null) {
-                        instance.getLifecycleService().terminate();
-                    }
-                }
-                if (pausingManager != null) {
-                    // Inline mocks keep their target reachable until they are cleared.
-                    Mockito.framework().clearInlineMock(pausingManager);
+            for (HazelcastInstanceImpl instance :
+                    new HazelcastInstanceImpl[] {survivingWorker, departingWorker, master}) {
+                if (instance != null) {
+                    instance.getLifecycleService().terminate();
                 }
             }
+            if (pausingManager != null) {
+                // Inline mocks keep their target reachable until they are cleared.
+                Mockito.framework().clearInlineMock(pausingManager);
+            }
         }
-        Assertions.assertEquals(JobStatus.CANCELED, finalStatus);
     }
 
     /**
