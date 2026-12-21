@@ -647,6 +647,8 @@ sink {
 使用 `COPY ${table} FROM STDIN` 语句导入数据。仅支持具有 `getCopyAPI()` 方法连接的驱动程序。例如：Postgresql
 驱动程序 `org.postgresql.Driver`
 
+PostgreSQL COPY 会完整保留 emoji 等 Unicode 补充字符，包括跨越驱动读取块边界的字符。
+
 注意：不支持 `MAP`、`ARRAY`、`ROW`类型
 
 ### oracle_insert_mode [Enum]
