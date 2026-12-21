@@ -18,7 +18,10 @@
 package org.apache.seatunnel.transform.validator;
 
 import org.apache.seatunnel.shade.com.google.common.collect.ImmutableMap;
+import org.apache.seatunnel.shade.com.typesafe.config.Config;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
+import org.apache.seatunnel.shade.com.typesafe.config.ConfigParseOptions;
+import org.apache.seatunnel.shade.com.typesafe.config.ConfigSyntax;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
@@ -151,20 +154,22 @@ public class DataValidatorTransformTest {
     }
 
     private static DataValidatorTransform rangeTransform(String bounds) {
-        SeaTunnelRowType rowType =
-                new SeaTunnelRowType(
-                        new String[] {"id"}, new SeaTunnelDataType[] {BasicType.INT_TYPE});
-        CatalogTable table =
-                CatalogTableUtil.getCatalogTable("catalog", "db", null, "source", rowType);
         String job =
                 "transform { DataValidator { row_error_handle_way = FAIL, "
                         + "field_rules = [{ field_name = id, rule_type = RANGE, "
                         + bounds
                         + " }] } }";
+        return rangeTransform(ConfigFactory.parseString(job));
+    }
+
+    private static DataValidatorTransform rangeTransform(Config job) {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"id"}, new SeaTunnelDataType[] {BasicType.INT_TYPE});
+        CatalogTable table =
+                CatalogTableUtil.getCatalogTable("catalog", "db", null, "source", rowType);
         return new DataValidatorTransform(
-                ReadonlyConfig.fromConfig(
-                        ConfigFactory.parseString(job).getConfigList("transform").get(0)),
-                table);
+                ReadonlyConfig.fromConfig(job.getConfigList("transform").get(0)), table);
     }
 
     private static void assertRejected(DataValidatorTransform transform, String reason) {
@@ -180,6 +185,32 @@ public class DataValidatorTransformTest {
     @ValueSource(strings = {"\"0.99999999999999999\"", "0.99999999999999999"})
     void rangeShouldPreserveDecimalMaximum(String literal) {
         DataValidatorTransform transform = rangeTransform("max_value = " + literal);
+        assertDecimalMaximum(transform);
+    }
+
+    @Test
+    void rangeShouldPreserveJsonMaximum() {
+        Config job =
+                ConfigFactory.parseString(
+                        "{\"transform\":[{\"row_error_handle_way\":\"FAIL\",\"field_rules\":["
+                                + "{\"field_name\":\"id\",\"rule_type\":\"RANGE\",\"max_value\":0.99999999999999999}],"
+                                + "\"plugin_name\":\"DataValidator\"}]}",
+                        ConfigParseOptions.defaults().setSyntax(ConfigSyntax.JSON));
+        assertDecimalMaximum(rangeTransform(job));
+    }
+
+    @Test
+    void rangeShouldPreserveMaximumWhenRuleTypeIsAReference() {
+        Config job =
+                ConfigFactory.parseString(
+                                "kind = RANGE\ntransform { DataValidator { row_error_handle_way = FAIL, "
+                                        + "field_rules = [{ field_name = id, rule_type = ${kind}, "
+                                        + "max_value = 0.99999999999999999 }] } }")
+                        .resolve();
+        assertDecimalMaximum(rangeTransform(job));
+    }
+
+    private static void assertDecimalMaximum(DataValidatorTransform transform) {
         SeaTunnelRow zero = new SeaTunnelRow(new Object[] {0});
         assertEquals(zero, transform.map(zero));
         assertRejected(transform, "Value 1 exceeds maximum 0.99999999999999999");

@@ -77,6 +77,9 @@ public class TestDataValidatorIT extends TestSuiteBase {
                 output.contains("quoted_id: Value 1 exceeds maximum 0.99999999999999999"), output);
         Assertions.assertTrue(
                 output.contains("numeric_id: Value 1 exceeds maximum 0.99999999999999999"), output);
+        Assertions.assertTrue(
+                output.contains("reference_id: Value 1 exceeds maximum 0.99999999999999999"),
+                output);
     }
 
     @TestTemplate

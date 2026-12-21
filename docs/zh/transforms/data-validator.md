@@ -68,7 +68,7 @@ field_rules = [
 规则参数说明：
 
 - **min_value / max_value**：两侧均为数值时按 `BigDecimal` 比较，因此字段类型不必与边界类型一致；无法解析为数字的值按其字符串表示比较。
-- 小数边界值无论是否加引号都保留精度。例如，`max_value = 0.99999999999999999` 和 `max_value = "0.99999999999999999"` 都会接受 `0` 并拒绝 `1`。
+- 在 HOCON 和 JSON 配置中，小数边界值无论是否加引号都保留精度。通过 HOCON 变量引用指定规则类型时也适用。例如，`max_value = 0.99999999999999999` 和 `max_value = "0.99999999999999999"` 都会接受 `0` 并拒绝 `1`。
 - **min_inclusive / max_inclusive**：默认 `true`（闭区间）。设为 `false` 则该端为开区间。
 - **min_length / max_length / exact_length**：整数。字符串长度按 Java UTF-16 代码单元计数；数组长度为元素个数（二进制数组按字节数）；集合长度为其大小。
 - **case_sensitive**：默认 `true`。

@@ -20,7 +20,9 @@ package org.apache.seatunnel.config;
 import org.apache.seatunnel.shade.com.typesafe.config.Config;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigObject;
+import org.apache.seatunnel.shade.com.typesafe.config.ConfigParseOptions;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigRenderOptions;
+import org.apache.seatunnel.shade.com.typesafe.config.ConfigSyntax;
 
 import org.apache.seatunnel.config.utils.FileUtils;
 
@@ -50,10 +52,74 @@ public class ConfigTest {
     }
 
     @Test
+    public void testJsonRangeBoundsAreScopedToDataValidator() {
+        String fields =
+                "\"field_rules\":[{\"rules\":[{\"rule_type\":\"RANGE\",\"min_value\":1.00000000000000001}]}]";
+        Config job =
+                ConfigFactory.parseString(
+                        "{\"transform\":[{\"plugin_name\":\"Other\","
+                                + fields
+                                + "},{\"table_transform\":[{"
+                                + fields
+                                + "}],\"plugin_name\":\"DataValidator\"}]}",
+                        ConfigParseOptions.defaults().setSyntax(ConfigSyntax.JSON));
+        List<? extends Config> transforms = job.getConfigList("transform");
+        Config other =
+                transforms.get(0).getConfigList("field_rules").get(0).getConfigList("rules").get(0);
+        Config validator =
+                transforms
+                        .get(1)
+                        .getConfigList("table_transform")
+                        .get(0)
+                        .getConfigList("field_rules")
+                        .get(0)
+                        .getConfigList("rules")
+                        .get(0);
+        Assertions.assertEquals(1, other.getAnyRef("min_value"));
+        Assertions.assertEquals("1.00000000000000001", validator.getAnyRef("min_value"));
+    }
+
+    @Test
+    public void testOnlyResolvedRangeRulesPreserveSharedBounds() {
+        Config template =
+                ConfigFactory.parseString(
+                        "fields = [{ rule_type = ${kind}, max_value = 0.99999999999999999 }]\n"
+                                + "transform { DataValidator { field_rules = ${fields} }, Other { field_rules = ${fields} } }");
+        Config job = template.withFallback(ConfigFactory.parseString("kind = RANGE")).resolve();
+        List<? extends Config> transforms = job.getConfigList("transform");
+        Assertions.assertEquals(
+                "0.99999999999999999",
+                transforms.get(0).getConfigList("field_rules").get(0).getAnyRef("max_value"));
+        Assertions.assertEquals(
+                1, transforms.get(1).getConfigList("field_rules").get(0).getAnyRef("max_value"));
+        Config otherRule =
+                template.withFallback(ConfigFactory.parseString("kind = NOT_NULL")).resolve();
+        Assertions.assertEquals(
+                1,
+                otherRule
+                        .getConfigList("transform")
+                        .get(0)
+                        .getConfigList("field_rules")
+                        .get(0)
+                        .getAnyRef("max_value"));
+    }
+
+    @Test
+    public void testStandaloneRangeWithResolvedType() {
+        Config config =
+                ConfigFactory.parseString(
+                                "kind = RANGE\nfield_rules = [{ rule_type = ${kind}, max_value = 0.99999999999999999 }]")
+                        .resolve();
+        Assertions.assertEquals(
+                "0.99999999999999999",
+                config.getConfigList("field_rules").get(0).getAnyRef("max_value"));
+    }
+
+    @Test
     public void testExactRangeNumbersKeepTheirTypes() {
         Config rule =
                 ConfigFactory.parseString(
-                                "field_rules = [{ rule_type = RANGE, min_value = 1.20, max_value = 2147483648 }]")
+                                "plugin_name = DataValidator, field_rules = [{ rule_type = RANGE, min_value = 1.20, max_value = 2147483648 }]")
                         .getConfigList("field_rules")
                         .get(0);
         Assertions.assertEquals(1.2d, rule.getAnyRef("min_value"));
