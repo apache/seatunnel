@@ -92,6 +92,7 @@ MongoDB Sink 连接器将 SeaTunnel 行记录写入 MongoDB 集合。每行记�
 > 3. SeaTunnel 的 `STRING` 值始终写为 BSON `String`，写入时不会转换为 `ObjectId`——即使是 `_id`
 >    字段也一样。如需写入 Extended JSON 值，请将值编码为 `{"_value": <extended-json>}`
 >    （参见 source 的「数据类型映射」说明）。
+> 4. `TINYINT` 写入 BSON `Int32` 时保留原值和符号，取值范围为 `-128` 到 `127`。
 
 ## Sink 参数说明
 

@@ -624,11 +624,14 @@ public class MongodbIT extends AbstractMongodbIT {
                 client.getDatabase(MONGODB_DATABASE)
                         .getCollection(collectionOneStr, BsonDocument.class);
         Assertions.assertEquals(1, collectionOne.countDocuments());
+        Assertions.assertEquals(
+                -128, collectionOne.find().first().getInt32("val_tinyint").getValue());
         String collectionTwoStr = "testDatabase2_testSchema2_testTable2_check";
         MongoCollection<BsonDocument> collectionTwo =
                 client.getDatabase(MONGODB_DATABASE)
                         .getCollection(collectionTwoStr, BsonDocument.class);
         Assertions.assertEquals(1, collectionTwo.countDocuments());
+        Assertions.assertEquals(1, collectionTwo.find().first().getInt32("val_tinyint").getValue());
         clearData(collectionOneStr);
         clearData(collectionTwoStr);
     }
