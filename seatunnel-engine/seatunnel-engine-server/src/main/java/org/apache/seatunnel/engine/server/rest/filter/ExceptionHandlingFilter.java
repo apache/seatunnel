@@ -21,6 +21,7 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.exception.ExceptionUtils;
 
 import org.apache.seatunnel.engine.server.rest.ErrResponse;
+import org.apache.seatunnel.engine.server.rest.service.JobInfoService;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -49,6 +50,10 @@ public class ExceptionHandlingFilter implements Filter {
             throws IOException, ServletException {
         try {
             chain.doFilter(request, response);
+        } catch (JobInfoService.InsufficientMembersException e) {
+            HttpServletResponse http = (HttpServletResponse) response;
+            http.setHeader("Retry-After", "2");
+            handleException(HttpServletResponse.SC_SERVICE_UNAVAILABLE, http, e);
         } catch (IllegalArgumentException e) {
             handleException(HttpServletResponse.SC_BAD_REQUEST, (HttpServletResponse) response, e);
         } catch (Exception e) {
@@ -73,7 +78,9 @@ public class ExceptionHandlingFilter implements Filter {
         String jsonResponse = objectMapper.writeValueAsString(errorResponse);
         response.getWriter().write(jsonResponse);
 
-        log.error("Error occurred while processing request", e);
+        if (status != HttpServletResponse.SC_SERVICE_UNAVAILABLE) {
+            log.error("Error occurred while processing request", e);
+        }
     }
 
     @Override

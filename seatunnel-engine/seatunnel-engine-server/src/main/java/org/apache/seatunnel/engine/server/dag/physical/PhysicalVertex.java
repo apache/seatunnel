@@ -119,6 +119,12 @@ public class PhysicalVertex {
 
     private JobMaster jobMaster;
 
+    private boolean missingOnRestore;
+
+    boolean wasMissingOnRestore() {
+        return missingOnRestore;
+    }
+
     private volatile ExecutionState currExecutionState;
 
     public volatile boolean isRunning = false;
@@ -182,6 +188,7 @@ public class PhysicalVertex {
     }
 
     public PassiveCompletableFuture<TaskExecutionState> initStateFuture() {
+        missingOnRestore = false;
         this.taskFuture = new CompletableFuture<>();
         this.currExecutionState = (ExecutionState) runningJobStateIMap.get(taskGroupLocation);
         if (currExecutionState != null) {
@@ -196,6 +203,7 @@ public class PhysicalVertex {
         // exists.
         if (ExecutionState.RUNNING.equals(currExecutionState)) {
             if (!checkTaskGroupIsExecuting(taskGroupLocation)) {
+                missingOnRestore = true;
                 updateTaskState(ExecutionState.FAILING);
             }
         } else if (ExecutionState.DEPLOYING.equals(currExecutionState)) {

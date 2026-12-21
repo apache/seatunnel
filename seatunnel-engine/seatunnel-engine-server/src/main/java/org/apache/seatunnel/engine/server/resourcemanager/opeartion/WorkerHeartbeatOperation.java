@@ -41,7 +41,11 @@ public class WorkerHeartbeatOperation extends Operation implements IdentifiedDat
     @Override
     public void run() throws Exception {
         SeaTunnelServer server = getService();
-        server.getCoordinatorService().getResourceManager().heartbeat(workerProfile);
+        // There is no active resource manager during suspension. The next periodic heartbeat
+        // registers this worker after the cluster has enough members again.
+        if (!server.isBelowMemberMinimum()) {
+            server.getCoordinatorService().getResourceManager().heartbeat(workerProfile);
+        }
     }
 
     @Override

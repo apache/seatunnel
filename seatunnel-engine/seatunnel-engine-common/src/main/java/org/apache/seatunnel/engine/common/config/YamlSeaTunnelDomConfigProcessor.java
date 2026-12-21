@@ -153,6 +153,10 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                         getIntegerValue(
                                 ServerConfigOptions.MasterServerConfigOptions.BACKUP_COUNT.key(),
                                 getTextContent(node)));
+            } else if (ServerConfigOptions.MasterServerConfigOptions.MIN_ACTIVE_MEMBERS
+                    .key()
+                    .equals(name)) {
+                engineConfig.setMinActiveMembers(getIntegerValue(name, getTextContent(node)));
             } else if (ServerConfigOptions.WorkerServerConfigOptions.QUEUE_TYPE
                     .key()
                     .equals(name)) {

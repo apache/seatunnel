@@ -33,6 +33,7 @@ import java.util.Map;
 
 import static com.hazelcast.internal.ascii.rest.HttpStatusCode.SC_400;
 import static com.hazelcast.internal.ascii.rest.HttpStatusCode.SC_500;
+import static com.hazelcast.internal.ascii.rest.HttpStatusCode.SC_503;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.CONTEXT_PATH;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_ENCRYPT_CONFIG;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_STOP_JOB;
@@ -91,6 +92,8 @@ public class RestHttpPostCommandProcessor extends HttpCommandProcessor<HttpPostC
             } else {
                 original.handle(httpPostCommand);
             }
+        } catch (JobInfoService.InsufficientMembersException e) {
+            prepareResponse(SC_503, httpPostCommand, exceptionResponse(e));
         } catch (IllegalArgumentException e) {
             prepareResponse(SC_400, httpPostCommand, exceptionResponse(e));
         } catch (Throwable e) {

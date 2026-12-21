@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.joiner;
 
 import org.apache.seatunnel.engine.server.TestUtils;
 
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -194,6 +195,40 @@ class LiteNodeDropOutTcpIpJoinerTest {
             Assertions.assertTrue(instance.node.isMaster());
         } finally {
             instance.shutdown();
+        }
+    }
+
+    /** An unlisted peer must remain discoverable only for merge until its retention expires. */
+    @Test
+    void departedPeerShouldOnlyBeUsedForMergeUntilExpiry() {
+        String name = TestUtils.getClusterName("LiteNodeDropOutTcpIpJoinerTest_departedPeer");
+        int seedPort = TestUtils.getAvailablePort();
+        Config seedConfig = newConfig(name, seedPort);
+        seedConfig.setProperty(
+                "hazelcast.tcp.join.previously.joined.member.address.retention.seconds", "3");
+        HazelcastInstanceImpl seed = startNode(seedConfig, null);
+        try {
+            LiteNodeDropOutTcpIpJoiner joiner = (LiteNodeDropOutTcpIpJoiner) seed.node.getJoiner();
+            HazelcastInstanceImpl peer =
+                    startNode(
+                            newConfig(name, TestUtils.getAvailablePort(), HOST + ":" + seedPort),
+                            null);
+            Address address = peer.node.getThisAddress();
+            try {
+                Assertions.assertEquals(2, seed.getCluster().getMembers().size());
+                Assertions.assertFalse(joiner.getMergeCandidates().contains(address));
+            } finally {
+                peer.getLifecycleService().terminate();
+            }
+            Awaitility.await()
+                    .atMost(15, SECONDS)
+                    .until(() -> joiner.getMergeCandidates().contains(address));
+            Assertions.assertFalse(joiner.getPossibleAddressesForInitialJoin().contains(address));
+            Awaitility.await()
+                    .atMost(10, SECONDS)
+                    .until(() -> !joiner.getMergeCandidates().contains(address));
+        } finally {
+            seed.getLifecycleService().terminate();
         }
     }
 

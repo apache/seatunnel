@@ -64,6 +64,10 @@ public class SubmitJobOperation extends AbstractJobAsyncOperation {
     @Override
     protected PassiveCompletableFuture<?> doRun() throws Exception {
         SeaTunnelServer seaTunnelServer = getService();
+        if (seaTunnelServer.isBelowMemberMinimum()) {
+            // Only signal retry before handing this job to the coordinator.
+            return retryWhenMembersRejoin();
+        }
         return seaTunnelServer
                 .getCoordinatorService()
                 .submitJob(jobId, jobImmutableInformation, isStartWithSavePoint);

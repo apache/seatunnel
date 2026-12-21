@@ -25,6 +25,7 @@ import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineRetryableException;
+import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
 import org.apache.seatunnel.engine.core.classloader.DefaultClassLoaderService;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
@@ -179,7 +180,7 @@ public class SeaTunnelServer
                 new DefaultClassLoaderService(
                         seaTunnelConfig.getEngineConfig().isClassloaderCacheMode(), nodeEngine);
 
-        eventService = new EventService(nodeEngine);
+        eventService = new EventService(nodeEngine, this::isBelowMemberMinimum);
 
         if (EngineConfig.ClusterRole.MASTER_AND_WORKER.ordinal()
                 == seaTunnelConfig.getEngineConfig().getClusterRole().ordinal()) {
@@ -259,14 +260,44 @@ public class SeaTunnelServer
     private void startWorker() {
         taskExecutionService =
                 new TaskExecutionService(
-                        classLoaderService, nodeEngine, engineContext, eventService);
+                        classLoaderService,
+                        nodeEngine,
+                        engineContext,
+                        eventService,
+                        this::isBelowMemberMinimum);
         nodeEngine.getMetricsRegistry().registerDynamicMetricsProvider(taskExecutionService);
         taskExecutionService.start();
         getSlotService();
     }
 
+    /**
+     * Gate Zeta execution only. Hazelcast must keep discovering peers while jobs are suspended. Do
+     * not derive the threshold from the current partition size or TCP seed addresses.
+     */
+    public boolean isBelowMemberMinimum() {
+        EngineConfig config = seaTunnelConfig.getEngineConfig();
+        int minimum = config.getMinActiveMembers();
+        if (minimum <= 1
+                || config.getMode() != ExecutionMode.CLUSTER
+                || config.getClusterRole() != EngineConfig.ClusterRole.MASTER_AND_WORKER) {
+            return false;
+        }
+        return !nodeEngine.getNode().getClusterService().isJoined()
+                || nodeEngine.getClusterService().getMembers().stream()
+                                .filter(member -> !member.isLiteMember())
+                                .limit(minimum)
+                                .count()
+                        < minimum;
+    }
+
     @Override
-    public void reset() {}
+    public void reset() {
+        // Cluster merges invalidate worker task deployments on this member. Coordinator and slot
+        // ownership follow their own master and worker lifecycle paths; this reset is worker-only.
+        if (taskExecutionService != null) {
+            taskExecutionService.reset();
+        }
+    }
 
     @Override
     public void shutdown(boolean terminate) {
@@ -314,7 +345,7 @@ public class SeaTunnelServer
             clusterObservabilityService.recordMemberRemoved();
         }
         try {
-            if (isMasterNode()) {
+            if (!isBelowMemberMinimum() && isMasterNode()) {
                 this.getCoordinatorService().memberRemoved(event);
             }
         } catch (SeaTunnelEngineException e) {
@@ -332,6 +363,12 @@ public class SeaTunnelServer
     }
 
     public CoordinatorService getCoordinatorService() {
+        if (isBelowMemberMinimum()) {
+            throw new SeaTunnelEngineException(
+                    "Cluster below min-active-members="
+                            + seaTunnelConfig.getEngineConfig().getMinActiveMembers()
+                            + "; job execution is suspended until members rejoin.");
+        }
         int retryCount = 0;
         if (isMasterNode()) {
             int maxRetry = 3;

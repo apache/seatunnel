@@ -162,6 +162,14 @@ public class ServerConfigOptions {
                         .defaultValue(10)
                         .withDescription("The interval (in seconds) of job metrics backups");
 
+        public static final Option<Integer> MIN_ACTIVE_MEMBERS =
+                Options.key("min-active-members")
+                        .intType()
+                        .defaultValue(1)
+                        .withDescription(
+                                "Minimum data members required for job execution in a hybrid cluster. "
+                                        + "The default of 1 disables this safeguard.");
+
         public static final Option<Integer> JOB_METRICS_PARTITION_COUNT =
                 Options.key("job-metrics-partition-count")
                         .intType()

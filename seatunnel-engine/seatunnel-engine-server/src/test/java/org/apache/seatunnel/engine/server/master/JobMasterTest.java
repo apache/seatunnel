@@ -66,6 +66,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 import static org.awaitility.Awaitility.await;
@@ -324,6 +325,30 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
 
         Assertions.assertDoesNotThrow(() -> jobMaster.init(System.currentTimeMillis(), true));
         Assertions.assertEquals(1, jobMaster.getPhysicalPlan().getPipelineList().size());
+    }
+
+    @Test
+    void interruptedMasterMustNotCancelTheSuccessorsPipeline() throws Exception {
+        long jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
+        JobMaster master =
+                newJobMaster(
+                        jobId,
+                        "stream_fakesource_to_file.conf",
+                        "retired_checkpoint_scheduler",
+                        false,
+                        Collections.emptyMap());
+        master.init(System.currentTimeMillis(), false);
+        ScheduledExecutorService scheduler =
+                ReflectionUtils.getField(
+                                master.getCheckpointManager().getCheckpointCoordinator(1),
+                                "scheduler")
+                        .map(ScheduledExecutorService.class::cast)
+                        .orElseThrow(AssertionError::new);
+        Assertions.assertFalse(scheduler.isShutdown());
+        master.interrupt();
+        Assertions.assertTrue(scheduler.isShutdown());
+        master.handleCheckpointError(1, true);
+        Assertions.assertTrue(master.isNeedRestore());
     }
 
     @Test

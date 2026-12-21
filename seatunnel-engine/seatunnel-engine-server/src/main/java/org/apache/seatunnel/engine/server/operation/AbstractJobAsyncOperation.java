@@ -17,10 +17,14 @@
 
 package org.apache.seatunnel.engine.server.operation;
 
+import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
+
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
+import com.hazelcast.spi.exception.RetryableHazelcastException;
 
 import java.io.IOException;
+import java.util.concurrent.CompletableFuture;
 
 public abstract class AbstractJobAsyncOperation extends AsyncOperation {
     protected long jobId;
@@ -29,6 +33,17 @@ public abstract class AbstractJobAsyncOperation extends AsyncOperation {
 
     public AbstractJobAsyncOperation(long jobId) {
         this.jobId = jobId;
+    }
+
+    /**
+     * Signal backpressure before admission. Returning a failed future lets the invocation retry
+     * without blocking an operation thread or logging a stack trace on each polling attempt.
+     */
+    protected final PassiveCompletableFuture<Void> retryWhenMembersRejoin() {
+        CompletableFuture<Void> response = new CompletableFuture<>();
+        response.completeExceptionally(
+                new RetryableHazelcastException("Waiting for min-active-members"));
+        return new PassiveCompletableFuture<>(response);
     }
 
     @Override
