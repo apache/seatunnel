@@ -23,6 +23,8 @@ import ChangeLog from '../changelog/connector-hive.md';
 如果您使用 SeaTunnel 引擎，请使用发行包自带的 `seatunnel-shade-hadoop3-uber-*.jar`，并将 `hive-exec-3.1.3.jar` 和 `libfb303-0.9.3.jar` 添加到 `$SEATUNNEL_HOME/lib/` 目录。
 :::
 
+从 checkpoint 或 savepoint 恢复任务时，必须保持 `enable_file_split` 和 `file_split_size` 不变。修改任一选项都可能改变 split 边界和标识，已有状态不一定与新的拆分布局匹配。需要调整这些选项时，应启动新任务，不恢复原任务状态。连接器目前不会在恢复时自动拒绝拆分布局变更。
+
 ## 关键特性
 
 - [x] [批处理](../../introduction/concepts/connector-v2-features.md)

@@ -21,6 +21,8 @@ In order to use this connector, You must ensure your spark/flink cluster already
 If you use SeaTunnel Engine, use the `seatunnel-shade-hadoop3-uber-*.jar` bundled in `$SEATUNNEL_HOME/lib/`. Add `hive-exec-3.1.3.jar` and `libfb303-0.9.3.jar` to the same directory.
 :::
 
+When restoring a job from a checkpoint or savepoint, keep `enable_file_split` and `file_split_size` unchanged. Changing either option can change split boundaries and identifiers, so the existing state cannot be assumed to match the new layout. To change these options, start a new job without restoring the previous state. The connector does not automatically reject split-layout changes on restore.
+
 ## Key features
 
 - [x] [batch](../../introduction/concepts/connector-v2-features.md)
