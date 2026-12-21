@@ -82,6 +82,9 @@ public class CheckpointNotifyDepartedWorkerTest {
         HazelcastInstanceImpl survivingWorker = null;
         CountDownLatch resumeNotification = new CountDownLatch(1);
         CheckpointManager pausingManager = null;
+        SeaTunnelServer server = null;
+        JobMaster jobMaster = null;
+        JobStatus finalStatus = null;
         try {
             master =
                     SeaTunnelServerStarter.createMasterHazelcastInstance(
@@ -92,10 +95,10 @@ public class CheckpointNotifyDepartedWorkerTest {
             HazelcastInstanceImpl masterInstance = master;
             awaitClusterSize(masterInstance, 2);
 
-            SeaTunnelServer server =
-                    master.node.nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
+            server = master.node.nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
             long jobId = master.getFlakeIdGenerator("notify-departed-worker").newId();
             submitStreamingJob(master, server, jobId);
+            jobMaster = server.getCoordinatorService().getJobMaster(jobId);
             awaitJobRunning(server, jobId);
 
             // The second worker joins after the deployment, so every task group runs on the first.
@@ -104,7 +107,6 @@ public class CheckpointNotifyDepartedWorkerTest {
                             buildConfig(clusterName, port));
             awaitClusterSize(masterInstance, 3);
 
-            JobMaster jobMaster = server.getCoordinatorService().getJobMaster(jobId);
             SubPlan pipeline = jobMaster.getPhysicalPlan().getPipelineList().get(0);
             Address departingAddress = departingWorker.getCluster().getLocalMember().getAddress();
             Address survivingAddress = survivingWorker.getCluster().getLocalMember().getAddress();
@@ -154,17 +156,32 @@ public class CheckpointNotifyDepartedWorkerTest {
                     JobStatus.RUNNING, server.getCoordinatorService().getJobStatus(jobId));
         } finally {
             resumeNotification.countDown();
-            for (HazelcastInstanceImpl instance :
-                    new HazelcastInstanceImpl[] {survivingWorker, departingWorker, master}) {
-                if (instance != null) {
-                    instance.getLifecycleService().terminate();
+            try {
+                if (jobMaster != null) {
+                    // Let the job shut down its checkpoint scheduler while the cluster is still up.
+                    server.getCoordinatorService()
+                            .cancelJob(jobMaster.getJobId())
+                            .get(60, TimeUnit.SECONDS);
+                    finalStatus =
+                            jobMaster
+                                    .getJobMasterCompleteFuture()
+                                    .get(60, TimeUnit.SECONDS)
+                                    .getStatus();
+                }
+            } finally {
+                for (HazelcastInstanceImpl instance :
+                        new HazelcastInstanceImpl[] {survivingWorker, departingWorker, master}) {
+                    if (instance != null) {
+                        instance.getLifecycleService().terminate();
+                    }
+                }
+                if (pausingManager != null) {
+                    // Inline mocks keep their target reachable until they are cleared.
+                    Mockito.framework().clearInlineMock(pausingManager);
                 }
             }
-            if (pausingManager != null) {
-                // Inline mocks keep their target reachable until they are cleared.
-                Mockito.framework().clearInlineMock(pausingManager);
-            }
         }
+        Assertions.assertEquals(JobStatus.CANCELED, finalStatus);
     }
 
     /**
