@@ -43,6 +43,7 @@ import org.apache.hadoop.fs.RawLocalFileSystem;
 import org.apache.orc.CompressionKind;
 import org.apache.orc.OrcFile;
 import org.apache.orc.Reader;
+import org.apache.orc.TypeDescription;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 
@@ -73,6 +74,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -93,7 +95,7 @@ public class LocalFileIT extends TestSuiteBase {
 
     private GenericContainer<?> baseContainer;
 
-    @TempDir private Path orcCompressionDirectory;
+    @TempDir private Path orcDirectory;
 
     /** Copy data files to container */
     @TestContainerExtension
@@ -480,12 +482,43 @@ public class LocalFileIT extends TestSuiteBase {
     }
 
     @TestTemplate
+    public void testLocalFileOrcProjection(TestContainer container)
+            throws IOException, InterruptedException {
+        Path dataFile =
+                Files.copy(
+                        ContainerUtil.getResourcesFile("/orc/e2e.orc").toPath(),
+                        orcDirectory.resolve("data.orc"));
+        // Infer the schema from the newer file, but read all five rows from the older file.
+        Files.setLastModifiedTime(dataFile, FileTime.from(1, TimeUnit.DAYS));
+        Path schemaFile = orcDirectory.resolve("schema.orc");
+        Configuration configuration = new Configuration();
+        try (Reader reader =
+                OrcFile.createReader(
+                        new org.apache.hadoop.fs.Path(dataFile.toUri()),
+                        OrcFile.readerOptions(configuration))) {
+            TypeDescription schema =
+                    reader.getSchema().clone().addField("amount", TypeDescription.createInt());
+            OrcFile.createWriter(
+                            new org.apache.hadoop.fs.Path(schemaFile.toUri()),
+                            OrcFile.writerOptions(configuration).setSchema(schema))
+                    .close();
+        }
+        container.executeExtraCommands(
+                engine -> {
+                    ContainerUtil.copyFileIntoContainers(
+                            dataFile, "/seatunnel/read/orc_projection/data.orc", engine);
+                    ContainerUtil.copyFileIntoContainers(
+                            schemaFile, "/seatunnel/read/orc_projection/schema.orc", engine);
+                });
+        new TestHelper(container).execute("/orc/local_file_orc_projection_to_assert.conf");
+    }
+
+    @TestTemplate
     public void testLocalFileOrcParquetBinaryXml(TestContainer container)
             throws IOException, InterruptedException {
         TestHelper helper = new TestHelper(container);
         helper.execute("/orc/fake_to_local_file_orc.conf");
         helper.execute("/orc/local_file_orc_to_assert.conf");
-        helper.execute("/orc/local_file_orc_projection_to_assert.conf");
         helper.execute("/orc/local_file_orc_to_assert_with_time_and_cast.conf");
         helper.execute("/parquet/fake_to_local_file_parquet.conf");
         helper.execute("/parquet/local_file_parquet_to_assert.conf");
@@ -545,8 +578,7 @@ public class LocalFileIT extends TestSuiteBase {
             long rows = 0;
             int fileIndex = 0;
             for (String file : files.getStdout().trim().split("\\R")) {
-                Path localFile =
-                        orcCompressionDirectory.resolve(codec + "-" + fileIndex++ + ".orc");
+                Path localFile = orcDirectory.resolve(codec + "-" + fileIndex++ + ".orc");
                 baseContainer.copyFileFromContainer(file, localFile.toString());
                 try (Reader reader =
                         OrcFile.createReader(

@@ -31,21 +31,26 @@ import org.apache.orc.OrcFile;
 import org.apache.orc.Reader;
 import org.apache.orc.RecordReader;
 import org.apache.orc.TypeDescription;
+import org.apache.orc.Writer;
 import org.apache.orc.storage.common.type.HiveDecimal;
 import org.apache.orc.storage.ql.exec.vector.ColumnVector;
 import org.apache.orc.storage.ql.exec.vector.DecimalColumnVector;
+import org.apache.orc.storage.ql.exec.vector.LongColumnVector;
 import org.apache.orc.storage.ql.exec.vector.VectorizedRowBatch;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.File;
 import java.io.FileNotFoundException;
+import java.io.IOException;
 import java.lang.reflect.Method;
 import java.math.BigDecimal;
 import java.net.URL;
+import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
@@ -113,6 +118,60 @@ public class OrcReadStrategyTest {
         for (SeaTunnelRow row : testCollector.getRows()) {
             Assertions.assertEquals(row.getField(0).getClass(), Byte.class);
             Assertions.assertEquals(row.getField(1).getClass(), Boolean.class);
+        }
+    }
+
+    @Test
+    public void testMissingProjectedColumnIsNullForEveryRow(@TempDir Path directory)
+            throws Exception {
+        Path fullFile = directory.resolve("full.orc");
+        Path oldFile = directory.resolve("old.orc");
+        writeIntRows(
+                fullFile,
+                "struct<id:int,amount:int>",
+                new Integer[][] {{1, 991}, {2, null}, {3, 0}});
+        writeIntRows(oldFile, "struct<id:int>", new Integer[][] {{1000}, {1001}, {1002}, {1003}});
+
+        TestCollector collector = new TestCollector();
+        try (OrcReadStrategy reader = new OrcReadStrategy()) {
+            reader.init(new LocalFileSystemConf.LocalConf(FS_DEFAULT_NAME_DEFAULT));
+            reader.getSeaTunnelRowTypeInfo(fullFile.toString());
+            reader.read(fullFile.toString(), "test", collector);
+            reader.read(oldFile.toString(), "test", collector);
+        }
+
+        List<SeaTunnelRow> rows = collector.getRows();
+        Assertions.assertEquals(7, rows.size());
+        Assertions.assertEquals(991, rows.get(0).getField(1));
+        Assertions.assertNull(rows.get(1).getField(1));
+        Assertions.assertEquals(0, rows.get(2).getField(1));
+        for (int i = 0; i < 4; i++) {
+            Assertions.assertEquals(1000 + i, rows.get(3 + i).getField(0));
+            Assertions.assertNull(rows.get(3 + i).getField(1));
+        }
+    }
+
+    private static void writeIntRows(Path file, String schemaString, Integer[][] rows)
+            throws IOException {
+        TypeDescription schema = TypeDescription.fromString(schemaString);
+        try (Writer writer =
+                OrcFile.createWriter(
+                        new org.apache.hadoop.fs.Path(file.toUri()),
+                        OrcFile.writerOptions(new Configuration()).setSchema(schema))) {
+            VectorizedRowBatch batch = schema.createRowBatch();
+            for (Integer[] row : rows) {
+                for (int i = 0; i < row.length; i++) {
+                    LongColumnVector column = (LongColumnVector) batch.cols[i];
+                    if (row[i] == null) {
+                        column.noNulls = false;
+                        column.isNull[batch.size] = true;
+                    } else {
+                        column.vector[batch.size] = row[i];
+                    }
+                }
+                batch.size++;
+            }
+            writer.addRowBatch(batch);
         }
     }
 
@@ -185,6 +244,7 @@ public class OrcReadStrategyTest {
         decimalVector.set(3, HiveDecimal.create("40.00"));
         // Index 2 is null while a non-null value remains in the backing array,
         // so a reader must skip it and only ever touch offset + i.
+        decimalVector.noNulls = false;
         decimalVector.isNull[2] = true;
 
         Method readDecimalListVector =
@@ -198,6 +258,17 @@ public class OrcReadStrategyTest {
                 new BigDecimal[] {new BigDecimal("20"), null, new BigDecimal("40")},
                 actual,
                 "A decimal list must be decoded from offset + i");
+
+        decimalVector.isRepeating = true;
+        Object[] repeated =
+                (Object[]) readDecimalListVector.invoke(new OrcReadStrategy(), decimalVector, 1, 3);
+        Assertions.assertArrayEquals(
+                new BigDecimal[] {BigDecimal.TEN, BigDecimal.TEN, BigDecimal.TEN}, repeated);
+
+        decimalVector.isNull[0] = true;
+        Object[] repeatedNulls =
+                (Object[]) readDecimalListVector.invoke(new OrcReadStrategy(), decimalVector, 1, 3);
+        Assertions.assertArrayEquals(new BigDecimal[] {null, null, null}, repeatedNulls);
     }
 
     public static class TestCollector implements Collector<SeaTunnelRow> {
