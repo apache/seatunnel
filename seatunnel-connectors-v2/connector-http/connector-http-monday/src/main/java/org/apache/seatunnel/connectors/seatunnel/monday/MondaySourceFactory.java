@@ -17,8 +17,6 @@
 
 package org.apache.seatunnel.connectors.seatunnel.monday;
 
-import org.apache.seatunnel.api.configuration.Option;
-import org.apache.seatunnel.api.configuration.Options;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
 import org.apache.seatunnel.api.source.SourceSplit;
@@ -31,24 +29,13 @@ import com.google.auto.service.AutoService;
 
 import java.io.Serializable;
 
+import static org.apache.seatunnel.connectors.seatunnel.monday.MondaySourceOptions.BOARD_ID;
+import static org.apache.seatunnel.connectors.seatunnel.monday.MondaySourceOptions.PAGE_SIZE;
+import static org.apache.seatunnel.connectors.seatunnel.monday.MondaySourceOptions.TOKEN;
+
 @AutoService(Factory.class)
 public class MondaySourceFactory implements TableSourceFactory {
     static final String ID = "Monday";
-    static final Option<String> TOKEN =
-            Options.key("token")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("monday.com API token with read access to the board.");
-    static final Option<String> BOARD_ID =
-            Options.key("board_id")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Numeric ID of the monday.com board to read.");
-    static final Option<Integer> PAGE_SIZE =
-            Options.key("page_size")
-                    .intType()
-                    .defaultValue(100)
-                    .withDescription("Number of items per page (1 to 500).");
 
     @Override
     public String factoryIdentifier() {

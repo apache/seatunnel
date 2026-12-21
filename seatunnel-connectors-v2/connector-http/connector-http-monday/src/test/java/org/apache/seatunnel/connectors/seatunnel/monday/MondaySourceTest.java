@@ -66,7 +66,7 @@ class MondaySourceTest {
 
     @Test
     void pageSizeBounds() {
-        Assertions.assertEquals(100, MondaySourceFactory.PAGE_SIZE.defaultValue().intValue());
+        Assertions.assertEquals(100, MondaySourceOptions.PAGE_SIZE.defaultValue().intValue());
         for (int size : new int[] {1, 500}) {
             options.put("page_size", size);
             Assertions.assertNotNull(source());

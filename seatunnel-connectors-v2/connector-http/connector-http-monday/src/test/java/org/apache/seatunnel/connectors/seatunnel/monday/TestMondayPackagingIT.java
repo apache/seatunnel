@@ -31,7 +31,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.jar.JarFile;
 
-class MondaySourceIT {
+class TestMondayPackagingIT {
     @Test
     void packagedSourceIsDiscoverableAndSerializable() throws Exception {
         ClassLoader loader = getClass().getClassLoader();
@@ -41,6 +41,9 @@ class MondaySourceIT {
             Assertions.assertNotNull(
                     jar.getJarEntry(
                             "META-INF/services/org.apache.seatunnel.api.table.factory.Factory"));
+            Assertions.assertNotNull(
+                    jar.getJarEntry(
+                            MondaySourceOptions.class.getName().replace('.', '/') + ".class"));
             Assertions.assertNotNull(
                     jar.getJarEntry("com/github/rholder/retry/RetryerBuilder.class"));
             Assertions.assertNotNull(

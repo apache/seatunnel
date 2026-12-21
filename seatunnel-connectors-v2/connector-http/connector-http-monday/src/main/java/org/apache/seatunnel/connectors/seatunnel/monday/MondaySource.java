@@ -58,9 +58,9 @@ public class MondaySource extends AbstractSingleSplitSource<SeaTunnelRow> {
                             }));
 
     public MondaySource(ReadonlyConfig config) {
-        token = config.get(MondaySourceFactory.TOKEN);
-        boardId = config.get(MondaySourceFactory.BOARD_ID);
-        pageSize = config.get(MondaySourceFactory.PAGE_SIZE);
+        token = config.get(MondaySourceOptions.TOKEN);
+        boardId = config.get(MondaySourceOptions.BOARD_ID);
+        pageSize = config.get(MondaySourceOptions.PAGE_SIZE);
         if (StringUtils.isBlank(token) || token.chars().anyMatch(Character::isISOControl)) {
             throw new HttpConnectorException(
                     HttpConnectorErrorCode.CONFIG_VALIDATION_FAILED,
