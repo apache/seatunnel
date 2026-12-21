@@ -138,8 +138,8 @@ When unset, a provider-specific built-in default path is used, for example OPENA
 `https://api.openai.com/v1/chat/completions`, DOUBAO
 `https://ark.cn-beijing.volces.com/api/v3/chat/completions`, KIMIAI
 `https://api.moonshot.cn/v1/chat/completions`, DEEPSEEK `https://api.deepseek.com/chat/completions`
-and ZHIPU `https://open.bigmodel.cn/api/paas/v4/chat/completions`. Providers without a
-built-in default (such as MICROSOFT, QIANFAN, CUSTOM and LOCAL) require this option to be set
+and ZHIPU `https://open.bigmodel.cn/api/paas/v4/chat/completions`. Among the supported LLM
+providers, MICROSOFT and CUSTOM have no built-in default and require this option to be set
 (for MICROSOFT it is mandatory, see the tip above).
 
 ### custom_config

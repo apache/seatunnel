@@ -132,8 +132,8 @@ transform {
 `https://api.openai.com/v1/chat/completions`、DOUBAO
 `https://ark.cn-beijing.volces.com/api/v3/chat/completions`、KIMIAI
 `https://api.moonshot.cn/v1/chat/completions`、DEEPSEEK `https://api.deepseek.com/chat/completions`、
-ZHIPU `https://open.bigmodel.cn/api/paas/v4/chat/completions`。没有内置默认值的提供商（如
-MICROSOFT、QIANFAN、CUSTOM、LOCAL）需要配置该选项（MICROSOFT 必须配置，见上方提示）。
+ZHIPU `https://open.bigmodel.cn/api/paas/v4/chat/completions`。在 LLM 转换支持的提供商中，
+MICROSOFT 和 CUSTOM 没有内置默认值，需要配置该选项（MICROSOFT 必须配置，见上方提示）。
 
 ### custom_config
 
