@@ -24,6 +24,7 @@ import org.apache.seatunnel.api.options.EnvCommonOptions;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.ExceptionUtil;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
@@ -492,9 +493,9 @@ public class SubPlan {
             // can still arrive while the waiter has released the monitor; reject their stale
             // FAILING/FAILED/FINISHED and premature SCHEDULED transitions before they mutate the
             // map. A cancellation-driven CANCELED transition is authoritative and must still be
-            // processed below; once the job no longer needs a restore (e.g. a forced stop during
-            // DOING_SAVEPOINT) its CANCELED is equally terminal even when cancelRequested was
-            // never set.
+            // processed below. A forced stop during DOING_SAVEPOINT only revokes the restore; the
+            // pipeline must still end with the failure that started it, so an unrequested CANCELED
+            // must not replace the terminal state either.
             if (restoreBackoffInFlight
                     && PipelineStatus.CREATED.equals(current)
                     && (targetState == PipelineStatus.SCHEDULED
@@ -503,8 +504,7 @@ public class SubPlan {
                             || targetState == PipelineStatus.FINISHED
                             || (targetState == PipelineStatus.CANCELED
                                     && !cancelRequested
-                                    && !PipelineStatus.CANCELING.equals(current)
-                                    && jobMaster.isNeedRestore()))) {
+                                    && !PipelineStatus.CANCELING.equals(current)))) {
                 log.info(
                         "{} waits out its restore backoff; ignore stale transition from {} to {}",
                         pipelineFullName,
@@ -790,6 +790,30 @@ public class SubPlan {
         return cancelRequested || !jobMaster.isNeedRestore() || !isRunning;
     }
 
+    /**
+     * Ends a pipeline whose restore was authorized but revoked during its backoff.
+     *
+     * <p>A forced stop during DOING_SAVEPOINT such as a failed savepoint calls {@link
+     * #forceStopPipeline()} and clears the job's needRestore flag. The reset tasks are cancelled,
+     * but the pipeline itself must still end with the failure that started the restore, so the job
+     * reports FAILED instead of CANCELED. Only an actual job cancellation ends it as CANCELED.
+     *
+     * @param failedState the terminal state the pipeline reached before the restore was prepared
+     * @param failure the pipeline error recorded before the restore reset it
+     */
+    private void abandonRestore(PipelineStatus failedState, String failure) {
+        PipelineStatus endState =
+                JobStatus.CANCELING.equals(jobMaster.getJobStatus())
+                        ? PipelineStatus.CANCELED
+                        : failedState;
+        log.info(
+                "{} no longer needs restore, ending it as {} instead of restarting it",
+                pipelineFullName,
+                endState);
+        errorByPhysicalVertex.compareAndSet(null, failure);
+        updatePipelineState(endState);
+    }
+
     /** restore the pipeline when pipeline failed or canceled by error. */
     public void restorePipeline() {
         try {
@@ -1036,26 +1060,21 @@ public class SubPlan {
                             "{} reached CANCELED while its restore backoff was in flight;"
                                     + " completing terminal bookkeeping",
                             getPipelineFullName());
-                } else if (checkNeedRestore(state) && prepareRestorePipeline()) {
-                    if (isRestoreRevoked()) {
-                        // The backoff was cut short by a cancel or a stop: do not allocate slots
-                        // or deploy tasks for a job the user already ended. A cancellation may
-                        // still be waiting for this monitor, so drive the pipeline to CANCELING
-                        // here instead of leaving it reset to CREATED; when the revoking path
-                        // already moved it, cancelPipeline() is a no-op.
-                        log.info(
-                                "Skip restoring {}, because the restore has been revoked during"
-                                        + " the backoff",
-                                getPipelineFullName());
-                        if (isRunning) {
-                            cancelPipeline();
+                } else if (checkNeedRestore(state)) {
+                    // Restoring resets the error; keep it in case the restore is abandoned.
+                    String failure = errorByPhysicalVertex.get();
+                    if (prepareRestorePipeline()) {
+                        if (isRestoreRevoked()) {
+                            if (isRunning) {
+                                abandonRestore(state, failure);
+                            }
+                            return;
                         }
+                        jobMaster.releasePipelineResource(this);
+                        jobMaster.preApplyResources(this);
+                        restorePipeline();
                         return;
                     }
-                    jobMaster.releasePipelineResource(this);
-                    jobMaster.preApplyResources(this);
-                    restorePipeline();
-                    return;
                 }
                 subPlanDone(state);
                 stopSubPlanStateProcess();

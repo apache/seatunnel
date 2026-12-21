@@ -112,7 +112,7 @@ class RetryBackoffRestoreStateTest
     }
 
     @Test
-    void stopPipelineWithCheckpointFallbackDuringBackoffStillEndsCanceled() throws Exception {
+    void stopPipelineWithCheckpointFallbackDuringBackoffEndsWithFailedState() throws Exception {
         Scenario scenario = newScenario();
         try {
             startRestore(scenario);
@@ -123,9 +123,9 @@ class RetryBackoffRestoreStateTest
             Awaitility.await()
                     .atMost(5, TimeUnit.SECONDS)
                     .until(() -> scenario.subPlan.getPipelineState().isEndState());
-            Assertions.assertEquals(PipelineStatus.CANCELED, scenario.subPlan.getPipelineState());
+            Assertions.assertEquals(PipelineStatus.FAILED, scenario.subPlan.getPipelineState());
             Assertions.assertEquals(
-                    PipelineStatus.CANCELED, future.get(5, TimeUnit.SECONDS).getPipelineStatus());
+                    PipelineStatus.FAILED, future.get(5, TimeUnit.SECONDS).getPipelineStatus());
             Assertions.assertEquals(
                     1,
                     scenario.subPlan.getPipelineRestoreNum(),
@@ -137,20 +137,20 @@ class RetryBackoffRestoreStateTest
     }
 
     @Test
-    void canceledTransitionIsAcceptedOnceRestoreIsRevoked() throws Exception {
+    void unsolicitedCanceledDuringBackoffLeavesTheRevokedRestoreFailed() throws Exception {
         Scenario scenario = newScenario();
         try {
             startRestore(scenario);
             CompletableFuture<PipelineExecutionState> future = scenario.subPlan.getPipelineFuture();
 
             // What a force stop does first: the job will no longer restore any pipeline. A
-            // CANCELED transition is then authoritative even if cancelRequested was not set.
+            // force-stop CANCELED must not replace the failure the pipeline was restoring from.
             scenario.needRestore.set(false);
             scenario.subPlan.updatePipelineState(PipelineStatus.CANCELED);
 
             Assertions.assertEquals(
-                    PipelineStatus.CANCELED, future.get(5, TimeUnit.SECONDS).getPipelineStatus());
-            Assertions.assertEquals(PipelineStatus.CANCELED, scenario.subPlan.getPipelineState());
+                    PipelineStatus.FAILED, future.get(5, TimeUnit.SECONDS).getPipelineStatus());
+            Assertions.assertEquals(PipelineStatus.FAILED, scenario.subPlan.getPipelineState());
             scenario.restoreTask.get(5, TimeUnit.SECONDS);
         } finally {
             scenario.cleanup();
