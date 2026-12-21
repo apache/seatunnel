@@ -114,6 +114,9 @@ public class FieldEncryptTransform extends AbstractCatalogSupportMapTransform {
 
     @Override
     protected TableSchema transformTableSchema() {
+        // Rebuild the cached indexes against the current schema, otherwise a column reorder
+        // would leave them pointing at the old positions and encrypt the wrong fields.
+        initializeFieldIndexes();
         return inputCatalogTable.getTableSchema();
     }
 
