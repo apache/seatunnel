@@ -126,6 +126,8 @@ When the SQL uses `align by device`, the second field normally describes the IoT
 
 You can use the time column as a partition key in SQL queries.
 
+If split assignment fails, the source reports the failure to the engine. The engine's retry policy determines whether the job retries or fails.
+
 ### num_partitions [int]
 
 The requested number of time partitions. See [Time-Range Partitioning](#time-range-partitioning) for the root-level split rules.
