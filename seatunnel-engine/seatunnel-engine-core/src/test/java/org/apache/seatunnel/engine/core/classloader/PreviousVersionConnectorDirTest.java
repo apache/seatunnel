@@ -24,6 +24,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -52,11 +53,13 @@ class PreviousVersionConnectorDirTest {
         DefaultClassLoaderService service =
                 new DefaultClassLoaderService(
                         true, null, new ConnectorJarLocator(connectorDir, previousDir.toString()));
-        try {
-            Assertions.assertEquals("connector", read(service.getClassLoader(1L, connector)));
+        try (URLClassLoader connectorLoader = openLoader(service, 1L, connector)) {
+            Assertions.assertEquals("connector", read(connectorLoader));
             Files.delete(dependency);
             // With no node, missing jars are left on the classpath instead of failing deployment.
-            Assertions.assertNull(service.getClassLoader(2L, other).getResource(RESOURCE));
+            try (URLClassLoader dependencyLoader = openLoader(service, 2L, other)) {
+                Assertions.assertNull(dependencyLoader.getResource(RESOURCE));
+            }
         } finally {
             service.close();
         }
@@ -74,9 +77,7 @@ class PreviousVersionConnectorDirTest {
         DefaultClassLoaderService service =
                 new DefaultClassLoaderService(
                         false, null, new ConnectorJarLocator(connectorDir, previousDir.toString()));
-        try {
-            ClassLoader classLoader = service.getClassLoader(1L, recorded);
-
+        try (URLClassLoader classLoader = openLoader(service, 1L, recorded)) {
             Assertions.assertEquals("3.1.0", read(classLoader));
             // the loader is still found and released by the jars the job recorded
             Assertions.assertSame(classLoader, service.getClassLoader(1L, recorded));
@@ -101,11 +102,10 @@ class PreviousVersionConnectorDirTest {
         DefaultClassLoaderService service =
                 new DefaultClassLoaderService(
                         true, null, new ConnectorJarLocator(connectorDir, previousDir.toString()));
-        try {
-            ClassLoader oldLoader = service.getClassLoader(1L, oldJob);
-            ClassLoader newLoader =
-                    service.getClassLoader(2L, Collections.singletonList(newJar.toUri().toURL()));
-
+        try (URLClassLoader oldLoader = openLoader(service, 1L, oldJob);
+                URLClassLoader newLoader =
+                        openLoader(
+                                service, 2L, Collections.singletonList(newJar.toUri().toURL()))) {
             Assertions.assertEquals("3.1.0", read(oldLoader));
             Assertions.assertEquals("3.2.0", read(newLoader));
             Assertions.assertSame(oldLoader, service.getClassLoader(3L, oldJob));
@@ -123,15 +123,19 @@ class PreviousVersionConnectorDirTest {
         DefaultClassLoaderService service =
                 new DefaultClassLoaderService(
                         false, null, new ConnectorJarLocator(connectorDir, previousDir.toString()));
-        try {
-            ClassLoader classLoader =
-                    service.getClassLoader(
-                            1L, Collections.singletonList(recordedJar.toUri().toURL()));
-
+        try (URLClassLoader classLoader =
+                openLoader(service, 1L, Collections.singletonList(recordedJar.toUri().toURL()))) {
             Assertions.assertEquals("recorded", read(classLoader));
         } finally {
             service.close();
         }
+    }
+
+    // The service clears its cache without closing the loaders. Close them before JUnit deletes
+    // the temporary jars on Windows.
+    private static URLClassLoader openLoader(
+            DefaultClassLoaderService service, long jobId, List<URL> jars) {
+        return (URLClassLoader) service.getClassLoader(jobId, jars);
     }
 
     private static void jar(Path path, String version) throws IOException {
