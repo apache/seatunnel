@@ -232,6 +232,12 @@ public class PhysicalPlan {
             // Tasks with the status 'INITIALIZING', 'CREATED', 'PENDING' need to be set directly to
             // the 'CANCELLED' state because it has not yet started running
             updateJobState(JobStatus.CANCELED);
+            // A partially admitted pending job has already published fixed-slot grants for the
+            // pipelines it could place. This shortcut never runs a pipeline state process, so
+            // without an explicit release the published grants would stay assigned to the
+            // canceled job and keep the next job waiting. releasePipelineResource also covers
+            // owned slots, which a pending job has none of.
+            getPipelineList().forEach(jobMaster::releasePipelineResource);
             jobEndFuture.complete(new JobResult(JobStatus.CANCELED));
         } else {
             updateJobState(JobStatus.CANCELING);

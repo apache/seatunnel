@@ -649,6 +649,55 @@ public class JobMasterFixedSlotMatcherTest
     }
 
     /**
+     * A partially admitted pending job has already published grants for the pipelines it could
+     * place, and its cancellation takes the shortcut straight to CANCELED without a pipeline state
+     * process — so without a pending-job release the published grants stay assigned to the canceled
+     * job and keep the next job waiting indefinitely.
+     */
+    @Test
+    void cancelingAPartiallyAdmittedPendingJobReleasesItsGrants() throws Exception {
+        long jobId = instance.getFlakeIdGenerator("fixed-slot-pending-cancel").newId();
+        ResourceManager resourceManager = server.getCoordinatorService().getResourceManager();
+        EngineConfig engineConfig = loadSeaTunnelConfig().getEngineConfig();
+        ScheduleStrategy originalStrategy = engineConfig.getScheduleStrategy();
+        engineConfig.setScheduleStrategy(ScheduleStrategy.WAIT);
+
+        JobMaster jobMaster =
+                newJobMaster(
+                        jobId,
+                        resourceManager,
+                        "stream_two_pipelines_over_capacity.conf",
+                        engineConfig);
+        jobMaster.init(System.currentTimeMillis(), false);
+        try {
+            // Partial admission: the pipelines that fit publish their grants, the rest wait.
+            Assertions.assertTrue(jobMaster.preApplyResources());
+            Assertions.assertFalse(
+                    jobMaster.getPhysicalPlan().getPreApplyResourceFutures().isEmpty(),
+                    "the fixture must publish at least one pipeline grant");
+
+            // Cancel the still-pending job: the shortcut goes straight to CANCELED without a
+            // pipeline state process, which used to leave the published grants assigned.
+            jobMaster.cancelJob();
+
+            Assertions.assertEquals(JobStatus.CANCELED, jobMaster.getPhysicalPlan().getJobStatus());
+            Assertions.assertTrue(
+                    jobMaster.getPhysicalPlan().getPreApplyResourceFutures().isEmpty(),
+                    "the pending-cancel shortcut must release the published grants");
+            Assertions.assertEquals(
+                    0,
+                    ((DefaultSlotService) server.getSlotService())
+                            .getWorkerProfile()
+                            .getAssignedSlots()
+                            .length,
+                    "the worker must keep every slot free after the canceled pending job");
+        } finally {
+            engineConfig.setScheduleStrategy(originalStrategy);
+            releasePreAppliedSlots(resourceManager, jobMaster, jobId);
+        }
+    }
+
+    /**
      * A trigger that won the coalescing CAS just before {@code reset()} can have its queued round
      * dropped (shutdownNow) or rejected (executor swap), and then its finally block never runs. The
      * matcher instance survives the epoch change, so the flag must be cleared by reset itself.
