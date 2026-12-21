@@ -24,6 +24,7 @@ import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.schema.event.RestoreTableSchemaEvent;
 import org.apache.seatunnel.api.table.type.ArrayType;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.DecimalType;
@@ -341,6 +342,37 @@ public class CopyFieldTransformTest {
     }
 
     @Test
+    void testInputSchemaHandoffRebindsFieldIndexes() {
+        CatalogTable initial = createTwoFieldCatalogTable("other_field", SOURCE_FIELD);
+        CopyFieldTransform transform = buildTransform(initial);
+        transform.getProducedCatalogTable();
+
+        CatalogTable reordered = createTwoFieldCatalogTable(SOURCE_FIELD, "other_field");
+        transform.setInputCatalogTable(reordered);
+
+        SeaTunnelRow output = transform.map(new SeaTunnelRow(new Object[] {"value1", "value2"}));
+        assertEquals("value1", output.getField(0));
+        assertEquals("value2", output.getField(1));
+        assertEquals("value1", output.getField(2));
+    }
+
+    @Test
+    void testRestoreSchemaRebindsFieldIndexes() {
+        CatalogTable initial = createTwoFieldCatalogTable("other_field", SOURCE_FIELD);
+        CopyFieldTransform transform = buildTransform(initial);
+        transform.getProducedCatalogTable();
+
+        CatalogTable restored = createTwoFieldCatalogTable(SOURCE_FIELD, "other_field");
+        RestoreTableSchemaEvent event = new RestoreTableSchemaEvent(restored);
+
+        Assertions.assertSame(event, transform.mapSchemaChangeEvent(event));
+        SeaTunnelRow output = transform.map(new SeaTunnelRow(new Object[] {"value1", "value2"}));
+        assertEquals("value1", output.getField(0));
+        assertEquals("value2", output.getField(1));
+        assertEquals("value1", output.getField(2));
+    }
+
+    @Test
     void denseVectorCloneShouldFailForNonByteBufferValue() {
         CopyFieldTransform transform =
                 buildTransform(createCatalogTable(VectorType.VECTOR_FLOAT_TYPE));
@@ -447,6 +479,24 @@ public class CopyFieldTransformTest {
         byte[] bytes = new byte[duplicate.remaining()];
         duplicate.get(bytes);
         return bytes;
+    }
+
+    private static CatalogTable createTwoFieldCatalogTable(String first, String second) {
+        TableSchema tableSchema =
+                TableSchema.builder()
+                        .column(
+                                PhysicalColumn.of(
+                                        first, BasicType.STRING_TYPE, 1L, false, null, null))
+                        .column(
+                                PhysicalColumn.of(
+                                        second, BasicType.STRING_TYPE, 1L, false, null, null))
+                        .build();
+        return CatalogTable.of(
+                TableIdentifier.of("catalog", TablePath.DEFAULT),
+                tableSchema,
+                Collections.emptyMap(),
+                Collections.emptyList(),
+                "copy schema-change test");
     }
 
     private static CatalogTable createCatalogTable(SeaTunnelDataType<?> sourceFieldType) {
