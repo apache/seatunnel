@@ -23,6 +23,7 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.common.exception.CommonErrorCode;
 import org.apache.seatunnel.common.utils.SeaTunnelException;
 import org.apache.seatunnel.transform.exception.TransformException;
+import org.apache.seatunnel.transform.sql.zeta.ZetaSQLEngine;
 
 import net.sf.jsqlparser.expression.Expression;
 import net.sf.jsqlparser.expression.Function;
@@ -234,7 +235,13 @@ public class ArrayFunction {
             Function function, SeaTunnelRowType inputRowType) {
         List<Expression> expressions = CommonFunction.getExpressions(function);
         String columnName = expressions.get(0).toString();
-        int columnIndex = inputRowType.indexOf(columnName);
+        int columnIndex = inputRowType.indexOf(columnName, false);
+        if (columnIndex == -1
+                && columnName.startsWith(ZetaSQLEngine.ESCAPE_IDENTIFIER)
+                && columnName.endsWith(ZetaSQLEngine.ESCAPE_IDENTIFIER)) {
+            columnName = columnName.substring(1, columnName.length() - 1);
+            columnIndex = inputRowType.indexOf(columnName, false);
+        }
         ArrayType arrayType = (ArrayType) inputRowType.getFieldType(columnIndex);
         return arrayType.getElementType();
     }

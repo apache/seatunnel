@@ -383,4 +383,34 @@ class ArrayFunctionTest {
         SeaTunnelDataType<?> elementType = ArrayFunction.getElementType(function, inputType);
         Assertions.assertEquals(BasicType.INT_TYPE, elementType);
     }
+
+    @Test
+    void testGetElementTypeFromQuotedColumn() {
+        SeaTunnelRowType inputType =
+                new SeaTunnelRowType(
+                        new String[] {"arr"}, new SeaTunnelDataType[] {ArrayType.INT_ARRAY_TYPE});
+
+        Function function = new Function();
+        function.setName("ARRAY_MAX");
+        function.setParameters(new ExpressionList<Expression>(Arrays.asList(new Column("`arr`"))));
+
+        SeaTunnelDataType<?> elementType = ArrayFunction.getElementType(function, inputType);
+        Assertions.assertEquals(BasicType.INT_TYPE, elementType);
+    }
+
+    @Test
+    void testGetElementTypeFromQuotedColumnWithSpecialCharacter() {
+        SeaTunnelRowType inputType =
+                new SeaTunnelRowType(
+                        new String[] {"my-col"},
+                        new SeaTunnelDataType[] {ArrayType.INT_ARRAY_TYPE});
+
+        Function function = new Function();
+        function.setName("ARRAY_MIN");
+        function.setParameters(
+                new ExpressionList<Expression>(Arrays.asList(new Column("`my-col`"))));
+
+        SeaTunnelDataType<?> elementType = ArrayFunction.getElementType(function, inputType);
+        Assertions.assertEquals(BasicType.INT_TYPE, elementType);
+    }
 }
