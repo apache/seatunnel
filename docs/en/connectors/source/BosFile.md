@@ -76,8 +76,8 @@ To use this connector you need to put `bos-hdfs-sdk` (>= 1.0.4-community) into `
 | excel_use_header_line      | boolean | no       | false                       |
 | excel_engine               | string  | no       | POI                         |
 | poi_excel_max_file_size    | long    | no       | 52428800                    |
-| xml_row_tag                | string  | no       | -                           |
-| xml_use_attr_format        | boolean | no       | -                           |
+| xml_row_tag | string | conditional | - |
+| xml_use_attr_format | boolean | conditional | - |
 | csv_use_header_line        | boolean | no       | false                       |
 | file_filter_pattern        | string  | no       | -                           |
 | filename_extension         | string  | no       | -                           |
