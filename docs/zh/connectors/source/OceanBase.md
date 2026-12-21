@@ -88,7 +88,7 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 | driver | String | 是 | - | 用于连接到远程数据源的 jdbc 类名，应为 `com.oceanbase.jdbc.Driver`。 |
 | username | String | 否 | - | 连接实例用户名 |
 | password | String | 否 | - | 连接实例密码 |
-| compatible_mode | String | 否 | - | OceanBase 的兼容模式，可以是 `mysql` 或 `oracle`。可选；未设置时默认使用 MySQL 兼容模式，Oracle 兼容租户需设置为 `oracle`。 |
+| compatible_mode | String | 是 | - | OceanBase 的兼容模式，可以是 `mysql` 或 `oracle`；使用 OceanBase 时必须配置，Oracle 兼容租户需设置为 `oracle`。 |
 | query | String | 否 | - | 查询语句。`query`、`table_path`、`table_list` 三者至少配置一个。 |
 | table_path | String | 否 | - | 完整表路径，可替代 `query` 使用，例如 `test.source`。 |
 | table_list | Array | 否 | - | 待读取的表列表，用于多表读取。每个表配置中可以包含 `table_path`、`query`、`partition_column` 等表级参数。 |
