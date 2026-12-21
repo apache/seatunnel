@@ -255,6 +255,8 @@ sh bin/seatunnel.sh --master local --config $SEATUNNEL_HOME/config/v2.batch.conf
 
 该参数默认不启用。请不要在 Local 模式（`-m local`、`-e local`、`--master local` 或 `--deploy-mode local`）下运行的作业中使用它，因为此时客户端 JVM 本身负责执行作业，会失去数据处理路径上的 C2 优化。同步方式提交到集群时，客户端会在作业运行期间一直存活，启用前请先进行测试。该参数只影响客户端 JVM，引擎 master 和 worker 进程的 JVM 参数是单独配置的。
 
+注意，`$SEATUNNEL_HOME/config/jvm_client_options` 也会被 `bin/seatunnel-application.sh`（Application 模式）加载，因此在该文件中取消注释后，同一安装目录下以 Application 模式启动的进程也会受到影响。如果该安装同时用于 Application 模式，建议改为在需要的 `bin/seatunnel.sh` 提交命令上使用 `-DJvmOption="-XX:TieredStopAtLevel=1"` 按次指定。
+
 
 # 服务端命令行工具
 

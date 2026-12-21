@@ -241,6 +241,8 @@ When a scheduler starts many short-lived clients that only submit jobs to a clus
 
 This option is not enabled by default. Do not use it for jobs that run in local mode (`-m local`, `-e local`, `--master local` or `--deploy-mode local`), because the client JVM then executes the job itself and would lose C2 optimizations on the data path. Synchronous cluster submissions keep the client alive while the job runs, so measure before enabling it there. The option only affects the client JVM; the engine master and worker processes are configured separately.
 
+Note that `$SEATUNNEL_HOME/config/jvm_client_options` is also loaded by `bin/seatunnel-application.sh` (application mode), so uncommenting the line there affects application-mode launches from the same installation as well. If the installation is shared with application mode, prefer the per-launch `-DJvmOption="-XX:TieredStopAtLevel=1"` form on the `bin/seatunnel.sh` submissions that benefit from it.
+
 # Server Command Line Tool
 
 SeaTunnel Engine provides server management commands for starting, stopping, and managing SeaTunnel Engine cluster nodes.

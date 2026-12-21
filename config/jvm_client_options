@@ -70,4 +70,8 @@
 # jobs in local mode (`-m local`, `-e local`, `--master local`, `--deploy-mode local`): there
 # this JVM executes the job itself and would lose C2 optimizations on the data path. It also
 # applies to synchronous cluster submissions, which keep the client alive while the job runs.
+# This file is also loaded by `bin/seatunnel-application.sh` (application mode), so enabling
+# the line here affects those launches too. If the installation is shared with application
+# mode, prefer the per-launch form instead:
+# `bin/seatunnel.sh ... -DJvmOption="-XX:TieredStopAtLevel=1"`
 # -XX:TieredStopAtLevel=1
