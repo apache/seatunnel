@@ -20,7 +20,12 @@ package org.apache.seatunnel.connectors.seatunnel.file.writer;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
+import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.TableIdentifier;
+import org.apache.seatunnel.api.table.schema.event.AlterTableColumnsEvent;
+import org.apache.seatunnel.api.table.schema.event.AlterTableModifyColumnEvent;
 import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.DecimalType;
 import org.apache.seatunnel.api.table.type.LocalTimeType;
 import org.apache.seatunnel.api.table.type.PrimitiveByteArrayType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
@@ -48,6 +53,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mockito;
 
 import lombok.extern.slf4j.Slf4j;
@@ -58,6 +64,10 @@ import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.math.BigDecimal;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -66,6 +76,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.apache.hadoop.fs.CommonConfigurationKeysPublic.FS_DEFAULT_NAME_DEFAULT;
 
@@ -527,5 +539,264 @@ public class ParquetWriteStrategyTest {
                 cache.isEmpty(), "nestedSchemaCache must be cleared on onSchemaChanged");
 
         strategy.close();
+    }
+
+    @Test
+    public void testNestedRowDecimalDateRoundTripAcrossFileRollAndSchemaChange(
+            @TempDir Path directory) throws Exception {
+        String tmpPath = directory.resolve("pending").toUri().toString();
+        String outputPath = directory.resolve("output").toUri().toString();
+
+        Map<String, Object> writeConfig = new HashMap<>();
+        writeConfig.put("tmp_path", tmpPath);
+        writeConfig.put("path", outputPath);
+        writeConfig.put("file_format_type", FileFormat.PARQUET.name());
+        writeConfig.put("batch_size", 2);
+        writeConfig.put("schema_evolution_enabled", true);
+
+        SeaTunnelRowType nestedTypeV1 =
+                new SeaTunnelRowType(
+                        new String[] {"user_id", "UserName", "balance", "active_date"},
+                        new SeaTunnelDataType[] {
+                            BasicType.INT_TYPE,
+                            BasicType.STRING_TYPE,
+                            new DecimalType(10, 2),
+                            LocalTimeType.LOCAL_DATE_TYPE
+                        });
+        SeaTunnelRowType rootTypeV1 =
+                new SeaTunnelRowType(
+                        new String[] {"id", "amount", "biz_date", "profile"},
+                        new SeaTunnelDataType[] {
+                            BasicType.INT_TYPE,
+                            new DecimalType(10, 2),
+                            LocalTimeType.LOCAL_DATE_TYPE,
+                            nestedTypeV1
+                        });
+
+        LocalFileSystemConf.LocalConf hadoopConf =
+                new LocalFileSystemConf.LocalConf(FS_DEFAULT_NAME_DEFAULT) {
+                    @Override
+                    public String getFsHdfsImpl() {
+                        return OrcWriteStrategyTest.JavaLocalFileSystem.class.getName();
+                    }
+                };
+
+        TableIdentifier tableId = TableIdentifier.of("test", null, null, "nested_round_trip");
+        ParquetWriteStrategy strategy =
+                new ParquetWriteStrategy(
+                        new FileSinkConfig(ReadonlyConfig.fromMap(writeConfig), rootTypeV1));
+        strategy.setCatalogTable(
+                CatalogTableUtil.getCatalogTable(
+                        "test", null, null, "nested_round_trip", rootTypeV1));
+        strategy.init(hadoopConf, "nested-rt", "nested-rt", 0);
+        strategy.beginTransaction(1L);
+
+        // Phase 1: 3 rows with batch_size=2 exercises writer creation, file rolling, and
+        // GenericData/nested schema reuse across files (including null nested fields).
+        strategy.write(
+                new SeaTunnelRow(
+                        new Object[] {
+                            1,
+                            new BigDecimal("12.34"),
+                            LocalDate.of(2026, 1, 15),
+                            new SeaTunnelRow(
+                                    new Object[] {
+                                        101,
+                                        "alice",
+                                        new BigDecimal("100.50"),
+                                        LocalDate.of(2026, 1, 1)
+                                    })
+                        }));
+        strategy.write(
+                new SeaTunnelRow(
+                        new Object[] {
+                            2,
+                            new BigDecimal("56.78"),
+                            LocalDate.of(2026, 2, 20),
+                            new SeaTunnelRow(
+                                    new Object[] {
+                                        102,
+                                        "bob",
+                                        new BigDecimal("200.25"),
+                                        LocalDate.of(2026, 2, 2)
+                                    })
+                        }));
+        // Rolls to part-1 under the same strategy and transaction
+        strategy.write(
+                new SeaTunnelRow(
+                        new Object[] {
+                            3,
+                            new BigDecimal("90.10"),
+                            LocalDate.of(2026, 3, 25),
+                            new SeaTunnelRow(
+                                    new Object[] {103, null, null, LocalDate.of(2026, 3, 3)})
+                        }));
+
+        // Phase 2: apply public schema change widening DECIMAL scale (2 -> 3) and evolving the
+        // nested ROW schema to verify cache invalidation at the real write/read boundary.
+        SeaTunnelRowType nestedTypeV2 =
+                new SeaTunnelRowType(
+                        new String[] {"user_id", "UserName", "balance", "active_date", "tier"},
+                        new SeaTunnelDataType[] {
+                            BasicType.INT_TYPE,
+                            BasicType.STRING_TYPE,
+                            new DecimalType(12, 3),
+                            LocalTimeType.LOCAL_DATE_TYPE,
+                            BasicType.STRING_TYPE
+                        });
+        PhysicalColumn widenedAmount =
+                PhysicalColumn.builder()
+                        .name("amount")
+                        .dataType(new DecimalType(12, 3))
+                        .nullable(true)
+                        .build();
+        PhysicalColumn evolvedProfile =
+                PhysicalColumn.builder()
+                        .name("profile")
+                        .dataType(nestedTypeV2)
+                        .nullable(true)
+                        .build();
+        strategy.applySchemaChange(
+                new AlterTableColumnsEvent(
+                        tableId,
+                        Arrays.asList(
+                                AlterTableModifyColumnEvent.modify(tableId, widenedAmount),
+                                AlterTableModifyColumnEvent.modify(tableId, evolvedProfile))));
+        strategy.beginTransaction(2L);
+
+        strategy.write(
+                new SeaTunnelRow(
+                        new Object[] {
+                            4,
+                            new BigDecimal("123.456"),
+                            LocalDate.of(2026, 4, 10),
+                            new SeaTunnelRow(
+                                    new Object[] {
+                                        104,
+                                        "carol",
+                                        new BigDecimal("300.125"),
+                                        LocalDate.of(2026, 4, 4),
+                                        "gold"
+                                    })
+                        }));
+        strategy.write(
+                new SeaTunnelRow(
+                        new Object[] {
+                            5,
+                            new BigDecimal("789.012"),
+                            LocalDate.of(2026, 5, 11),
+                            new SeaTunnelRow(
+                                    new Object[] {
+                                        105,
+                                        "dave",
+                                        new BigDecimal("400.875"),
+                                        LocalDate.of(2026, 5, 5),
+                                        "silver"
+                                    })
+                        }));
+
+        strategy.finishAndCloseFile();
+        strategy.close();
+
+        List<String> files;
+        try (Stream<Path> paths = Files.walk(directory.resolve("pending"))) {
+            files =
+                    paths.filter(path -> path.toString().endsWith(".parquet"))
+                            .map(path -> path.toUri().toString())
+                            .collect(Collectors.toList());
+        }
+        Assertions.assertEquals(
+                4,
+                files.size(),
+                "expected 4 Parquet files (2 rolled pre-ALTER files + 2 rolled post-ALTER files)");
+
+        Map<Integer, SeaTunnelRow> rowsById = new HashMap<>();
+        int preAlterFiles = 0;
+        int postAlterFiles = 0;
+        for (String file : files) {
+            ParquetReadStrategy reader = new ParquetReadStrategy();
+            reader.init(hadoopConf);
+            SeaTunnelRowType fileSchema = reader.getSeaTunnelRowTypeInfo(file);
+            DecimalType amountType = (DecimalType) fileSchema.getFieldType(1);
+            Assertions.assertEquals(LocalTimeType.LOCAL_DATE_TYPE, fileSchema.getFieldType(2));
+            SeaTunnelRowType profileType = (SeaTunnelRowType) fileSchema.getFieldType(3);
+
+            List<SeaTunnelRow> fileRows = new ArrayList<>();
+            reader.read(
+                    file,
+                    "nested_round_trip",
+                    new Collector<SeaTunnelRow>() {
+                        @Override
+                        public void collect(SeaTunnelRow record) {
+                            fileRows.add(record);
+                        }
+
+                        @Override
+                        public Object getCheckpointLock() {
+                            return null;
+                        }
+                    });
+            reader.close();
+
+            if (profileType.getTotalFields() == 4) {
+                preAlterFiles++;
+                Assertions.assertEquals(new DecimalType(10, 2), amountType);
+                Assertions.assertEquals(new DecimalType(10, 2), profileType.getFieldType(2));
+                Assertions.assertEquals(LocalTimeType.LOCAL_DATE_TYPE, profileType.getFieldType(3));
+            } else {
+                postAlterFiles++;
+                Assertions.assertEquals(5, profileType.getTotalFields());
+                Assertions.assertEquals(new DecimalType(12, 3), amountType);
+                Assertions.assertEquals(new DecimalType(12, 3), profileType.getFieldType(2));
+                Assertions.assertEquals(LocalTimeType.LOCAL_DATE_TYPE, profileType.getFieldType(3));
+                Assertions.assertEquals("tier", profileType.getFieldName(4));
+            }
+
+            for (SeaTunnelRow row : fileRows) {
+                rowsById.put((Integer) row.getField(0), row);
+            }
+        }
+
+        Assertions.assertEquals(2, preAlterFiles, "expected 2 rolled pre-ALTER Parquet files");
+        Assertions.assertEquals(2, postAlterFiles, "expected 2 rolled post-ALTER Parquet files");
+        Assertions.assertEquals(5, rowsById.size(), "expected all 5 rows read back");
+
+        SeaTunnelRow row1 = rowsById.get(1);
+        Assertions.assertEquals(new BigDecimal("12.34"), row1.getField(1));
+        Assertions.assertEquals(LocalDate.of(2026, 1, 15), row1.getField(2));
+        SeaTunnelRow profile1 = (SeaTunnelRow) row1.getField(3);
+        Assertions.assertEquals(101, profile1.getField(0));
+        Assertions.assertEquals("alice", profile1.getField(1));
+        Assertions.assertEquals(new BigDecimal("100.50"), profile1.getField(2));
+        Assertions.assertEquals(LocalDate.of(2026, 1, 1), profile1.getField(3));
+
+        SeaTunnelRow row3 = rowsById.get(3);
+        Assertions.assertEquals(new BigDecimal("90.10"), row3.getField(1));
+        Assertions.assertEquals(LocalDate.of(2026, 3, 25), row3.getField(2));
+        SeaTunnelRow profile3 = (SeaTunnelRow) row3.getField(3);
+        Assertions.assertEquals(103, profile3.getField(0));
+        Assertions.assertNull(profile3.getField(1));
+        Assertions.assertNull(profile3.getField(2));
+        Assertions.assertEquals(LocalDate.of(2026, 3, 3), profile3.getField(3));
+
+        SeaTunnelRow row4 = rowsById.get(4);
+        Assertions.assertEquals(new BigDecimal("123.456"), row4.getField(1));
+        Assertions.assertEquals(LocalDate.of(2026, 4, 10), row4.getField(2));
+        SeaTunnelRow profile4 = (SeaTunnelRow) row4.getField(3);
+        Assertions.assertEquals(104, profile4.getField(0));
+        Assertions.assertEquals("carol", profile4.getField(1));
+        Assertions.assertEquals(new BigDecimal("300.125"), profile4.getField(2));
+        Assertions.assertEquals(LocalDate.of(2026, 4, 4), profile4.getField(3));
+        Assertions.assertEquals("gold", profile4.getField(4));
+
+        SeaTunnelRow row5 = rowsById.get(5);
+        Assertions.assertEquals(new BigDecimal("789.012"), row5.getField(1));
+        Assertions.assertEquals(LocalDate.of(2026, 5, 11), row5.getField(2));
+        SeaTunnelRow profile5 = (SeaTunnelRow) row5.getField(3);
+        Assertions.assertEquals(105, profile5.getField(0));
+        Assertions.assertEquals("dave", profile5.getField(1));
+        Assertions.assertEquals(new BigDecimal("400.875"), profile5.getField(2));
+        Assertions.assertEquals(LocalDate.of(2026, 5, 5), profile5.getField(3));
+        Assertions.assertEquals("silver", profile5.getField(4));
     }
 }
