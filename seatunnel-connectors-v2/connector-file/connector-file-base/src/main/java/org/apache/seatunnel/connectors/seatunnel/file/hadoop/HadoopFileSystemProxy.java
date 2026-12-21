@@ -53,6 +53,7 @@ public class HadoopFileSystemProxy implements Serializable, Closeable {
 
     private static final int DEFAULT_BUFFER_SIZE = 4096;
     private static final String APPEND_TARGET_LENGTH_MARKER_SUFFIX = ".append-target-length";
+    private static final String KRB5_CONF_PROPERTY = "java.security.krb5.conf";
 
     private transient UserGroupInformation userGroupInformation;
     private transient FileSystem fileSystem;
@@ -668,9 +669,10 @@ public class HadoopFileSystemProxy implements Serializable, Closeable {
      * <p>{@link UserGroupInformation#checkTGTAndReloginFromKeytab()} interacts with JVM-global
      * Kerberos state ({@code java.security.krb5.conf} and UGI configuration) in the same way as
      * {@link HadoopLoginFactory#loginWithKerberos}. Running it under the same {@code
-     * synchronized(UserGroupInformation.class)} monitor and restoring this proxy's {@code krb5Path}
-     * prevents concurrent logins or relogins for different clusters from corrupting each other's
-     * Kerberos handshake (e.g., {@code KrbException 906}).
+     * synchronized(UserGroupInformation.class)} monitor and scoping any {@code krb5Path} override
+     * to the relogin call prevents concurrent multi-cluster logins/relogins from corrupting each
+     * other's handshake (e.g., {@code KrbException 906}) without leaking a modified process-wide
+     * {@code java.security.krb5.conf} to proxies relying on the JVM default.
      */
     private void maybeRelogin() {
         if (!isAuthTypeKerberos || userGroupInformation == null) {
@@ -679,10 +681,24 @@ public class HadoopFileSystemProxy implements Serializable, Closeable {
         try {
             if (userGroupInformation.isFromKeytab()) {
                 synchronized (UserGroupInformation.class) {
-                    if (StringUtils.isNotEmpty(hadoopConf.getKrb5Path())) {
-                        System.setProperty("java.security.krb5.conf", hadoopConf.getKrb5Path());
+                    String krb5Path = hadoopConf.getKrb5Path();
+                    boolean overrideKrb5 = StringUtils.isNotEmpty(krb5Path);
+                    String previousKrb5 =
+                            overrideKrb5 ? System.getProperty(KRB5_CONF_PROPERTY) : null;
+                    if (overrideKrb5) {
+                        System.setProperty(KRB5_CONF_PROPERTY, krb5Path);
                     }
-                    userGroupInformation.checkTGTAndReloginFromKeytab();
+                    try {
+                        userGroupInformation.checkTGTAndReloginFromKeytab();
+                    } finally {
+                        if (overrideKrb5) {
+                            if (previousKrb5 == null) {
+                                System.clearProperty(KRB5_CONF_PROPERTY);
+                            } else {
+                                System.setProperty(KRB5_CONF_PROPERTY, previousKrb5);
+                            }
+                        }
+                    }
                 }
             }
         } catch (IOException e) {
