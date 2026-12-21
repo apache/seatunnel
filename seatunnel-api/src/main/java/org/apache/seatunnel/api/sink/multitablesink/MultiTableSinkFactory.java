@@ -47,9 +47,6 @@ public class MultiTableSinkFactory implements TableSinkFactory {
 
     @Override
     public OptionRule optionRule() {
-        // multi_table_sink_replica is the writer count per subtask and becomes the queue count
-        // and the thread-pool size in MultiTableSinkWriter. A value below 1 leaves the sink with
-        // no writers, so reject it declaratively before the sink is constructed.
         return OptionRule.builder()
                 .optional(
                         SinkConnectorCommonOptions.MULTI_TABLE_SINK_REPLICA,

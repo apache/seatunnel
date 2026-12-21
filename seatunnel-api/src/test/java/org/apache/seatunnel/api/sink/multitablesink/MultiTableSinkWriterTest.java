@@ -1315,9 +1315,6 @@ public class MultiTableSinkWriterTest {
 
     @Test
     public void testOptionRuleRejectsReplicaNumBelowOne() {
-        // The lower bound now lives in MultiTableSinkFactory#optionRule(), so ConfigValidator
-        // rejects 0 and negative values before the sink is ever constructed. The thrown
-        // OptionValidationException names the option whose value is out of range.
         OptionRule optionRule = new MultiTableSinkFactory().optionRule();
         for (int replicaNum : new int[] {0, -1}) {
             OptionValidationException exception =
@@ -1335,30 +1332,79 @@ public class MultiTableSinkWriterTest {
     }
 
     @Test
-    public void testCreateMultiTableSinkRejectsReplicaNumBelowOne() {
-        // FactoryUtil#createMultiTableSink runs ConfigValidator against the factory option rule
-        // before constructing the sink, and wraps any failure in a FactoryException. 0 and
-        // negative values must fail there, with the OptionValidationException naming the option.
+    public void testCreateMultiTableSinkRejectsZeroReplicaNumWithTheValue() {
+        assertCreateMultiTableSinkRejects(0);
+    }
+
+    @Test
+    public void testCreateMultiTableSinkRejectsNegativeReplicaNumWithTheValue() {
+        assertCreateMultiTableSinkRejects(-1);
+    }
+
+    private void assertCreateMultiTableSinkRejects(int replicaNum) {
+        // FactoryUtil#createMultiTableSink validates the factory option rule before constructing
+        // the sink. The failure must name both the option and the rejected value.
+        FactoryException exception =
+                Assertions.assertThrows(
+                        FactoryException.class,
+                        () ->
+                                FactoryUtil.createMultiTableSink(
+                                        singleSink(),
+                                        replicaConfig(replicaNum),
+                                        Thread.currentThread().getContextClassLoader()));
+        Assertions.assertInstanceOf(
+                OptionValidationException.class,
+                exception.getCause(),
+                "validation must fail before sink construction, but cause was: "
+                        + exception.getCause());
+        String message = exception.getCause().getMessage();
+        Assertions.assertTrue(
+                message.contains(SinkConnectorCommonOptions.MULTI_TABLE_SINK_REPLICA.key()),
+                "message must name the option, but was: " + message);
+        Assertions.assertTrue(
+                message.contains(
+                        "'"
+                                + SinkConnectorCommonOptions.MULTI_TABLE_SINK_REPLICA.key()
+                                + "' = "
+                                + replicaNum),
+                "message must name the rejected value, but was: " + message);
+    }
+
+    @Test
+    public void testDirectConstructionRejectsReplicaNumBelowOne() {
+        // Callers such as the benchmark fixtures build MultiTableSink directly and skip
+        // FactoryUtil, so the constructor keeps its own guard with the original diagnostic.
         for (int replicaNum : new int[] {0, -1}) {
-            FactoryException exception =
+            IllegalArgumentException exception =
                     Assertions.assertThrows(
-                            FactoryException.class,
+                            IllegalArgumentException.class,
                             () ->
-                                    FactoryUtil.createMultiTableSink(
-                                            singleSink(),
-                                            replicaConfig(replicaNum),
-                                            Thread.currentThread().getContextClassLoader()));
-            Assertions.assertInstanceOf(
-                    OptionValidationException.class,
-                    exception.getCause(),
-                    "validation must fail before sink construction, but cause was: "
-                            + exception.getCause());
+                                    new MultiTableSink(
+                                            new MultiTableFactoryContext(
+                                                    replicaConfig(replicaNum),
+                                                    Thread.currentThread().getContextClassLoader(),
+                                                    singleSink())));
             Assertions.assertTrue(
                     exception
-                            .getCause()
                             .getMessage()
                             .contains(SinkConnectorCommonOptions.MULTI_TABLE_SINK_REPLICA.key()),
-                    "message must name the option, but was: " + exception.getCause().getMessage());
+                    "message must name the option, but was: " + exception.getMessage());
+            Assertions.assertTrue(
+                    exception.getMessage().contains("but was " + replicaNum),
+                    "message must name the rejected value, but was: " + exception.getMessage());
+        }
+    }
+
+    @Test
+    public void testDirectConstructionAcceptsValidReplicaNum() {
+        for (int replicaNum : new int[] {1, 4}) {
+            Assertions.assertDoesNotThrow(
+                    () ->
+                            new MultiTableSink(
+                                    new MultiTableFactoryContext(
+                                            replicaConfig(replicaNum),
+                                            Thread.currentThread().getContextClassLoader(),
+                                            singleSink())));
         }
     }
 
