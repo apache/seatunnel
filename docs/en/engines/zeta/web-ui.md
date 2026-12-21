@@ -134,7 +134,8 @@ links redirect to the corresponding filter without opening a separate page.
   Use **Show all nodes** to include members that did not report.
 
 Only the Worker serving this Web UI connection can edit tags. In its **Details** drawer, select
-**Edit Tags**, then confirm **Update Tags** or **Clear Tags**. The request carries the member UUID
+**Edit Tags**, and enter each key and value in separate fields. Both can contain `=`. Confirm
+**Update Tags** or **Clear Tags**. The request carries the member UUID
 to `/update-local-member-tags`, so another member cannot apply it. For a remote Worker, open its
 own Web UI directly. Updates replace the entire tag map; refresh before editing, and keep secrets
 out of tags.

@@ -17,11 +17,13 @@
 
 import { computed, defineComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
+  AddOutline,
   ChevronDownOutline,
   ChevronUpOutline,
   RefreshOutline,
   SearchOutline,
-  SwapVerticalOutline
+  SwapVerticalOutline,
+  TrashOutline
 } from '@vicons/ionicons5'
 import {
   NAlert,
@@ -32,8 +34,6 @@ import {
   NDescriptionsItem,
   NDrawer,
   NDrawerContent,
-  NForm,
-  NFormItem,
   NIcon,
   NInput,
   NLayout,
@@ -131,20 +131,21 @@ export default defineComponent({
     // Tag editor state. Only the member that serves the current REST request can be edited, so the
     // selection is keyed by member UUID and re-resolved after every refresh.
     const selectedMonitor = ref<Monitor | null>(null)
-    const tagContent = ref('')
+    let nextTagId = 0
+    const tagRow = (originalKey?: string, value = '') => ({
+      id: nextTagId++,
+      originalKey,
+      key: originalKey ?? '',
+      value
+    })
+    const tagRows = ref<ReturnType<typeof tagRow>[]>([])
     const tagMessage = ref('')
     const tagError = ref('')
     const tagLoading = ref(false)
-    // Existing tags are arbitrary server strings that the key=value line format cannot always
-    // represent unambiguously: a key may itself contain "=" and a value may carry surrounding
-    // whitespace. Each entry is remembered under the exact line it was serialized to, so a line
-    // the operator did not touch is sent back as the original pair instead of being re-parsed.
-    let existingTagLines = new Map<string, [string, string]>()
-    // True when an existing tag cannot be shown as one unambiguous key=value line (a line break in
-    // a key or value, or two entries that serialize to the same line). Updating is blocked then,
-    // because the server replaces the whole map and saving the text would silently drop or alter
-    // entries; Clear Tags stays available because it is an explicit full replacement.
-    const tagEditBlocked = ref(false)
+    // Single-line inputs strip line breaks. Never replace a map we cannot display faithfully.
+    const tagEditBlocked = computed(() =>
+      tagRows.value.some(({ key, value }) => /[\r\n]/.test(key) || /[\r\n]/.test(value))
+    )
     let timer: ReturnType<typeof setTimeout> | undefined
     let generation = 0
     let refreshQueued = false
@@ -234,36 +235,6 @@ export default defineComponent({
       document.removeEventListener('visibilitychange', onVisibilityChange)
     })
 
-    // New or edited lines split on the first "=" only; the key is trimmed, the value is kept
-    // verbatim because the server accepts any string and trimming would silently change it.
-    const parseTagLine = (line: string): [string, string] => {
-      const separatorIndex = line.indexOf('=')
-      const key = line.substring(0, separatorIndex).trim()
-      if (!key) {
-        throw new Error(t('managers.tagEditor.invalid'))
-      }
-      return [key, line.substring(separatorIndex + 1)]
-    }
-
-    const parseTags = () => {
-      // Collected in a Map and converted with Object.fromEntries so that a literal "__proto__" key
-      // becomes an own property instead of reaching the prototype setter of a plain object.
-      const tags = new Map<string, string>()
-      for (const rawLine of tagContent.value.split('\n')) {
-        if (!rawLine.trim()) {
-          continue
-        }
-        // A line that still reads exactly as serialized by selectMonitor is the untouched original
-        // entry and keeps its exact key and value; only other lines are parsed.
-        const [key, value] = existingTagLines.get(rawLine) ?? parseTagLine(rawLine)
-        if (tags.has(key)) {
-          throw new Error(t('managers.tagEditor.duplicate'))
-        }
-        tags.set(key, value)
-      }
-      return Object.fromEntries(tags)
-    }
-
     // The poll loop allows one request in flight at a time. If a poll is already running it may
     // have sampled the member before the update was applied, so discard it and poll again instead
     // of trusting the mutation response.
@@ -294,31 +265,37 @@ export default defineComponent({
         tagError.value = t('managers.tagEditor.unrepresentable')
         return
       }
-      if (!clear && !tagContent.value.trim()) {
-        tagError.value = t('managers.tagEditor.contentRequired')
-        return
-      }
-      let tags: Record<string, string>
-      try {
-        tags = clear ? {} : parseTags()
-      } catch (error) {
-        tagError.value = error instanceof Error ? error.message : t('managers.tagEditor.invalid')
-        return
+      const tags = new Map<string, string>()
+      if (!clear) {
+        if (!tagRows.value.length) {
+          tagError.value = t('managers.tagEditor.contentRequired')
+          return
+        }
+        for (const row of tagRows.value) {
+          // Only normalize new or renamed keys. Existing keys are exact scheduling identifiers.
+          const unchanged = row.key === row.originalKey
+          const key = unchanged ? row.key : row.key.trim()
+          if (!unchanged && !key) {
+            tagError.value = t('managers.tagEditor.invalid')
+            return
+          }
+          if (tags.has(key)) {
+            tagError.value = t('managers.tagEditor.duplicate')
+            return
+          }
+          tags.set(key, row.value)
+        }
       }
 
       tagLoading.value = true
       try {
+        // Preserve literal keys such as "__proto__" without invoking a property setter.
+        const replacement = Object.fromEntries(tags)
         await managerService.updateTags({
           uuid: selectedMonitor.value.uuid,
-          tags
+          tags: replacement
         })
-        if (clear) {
-          // The worker now has no tags, so nothing is unrepresentable any more and new lines
-          // typed into the empty editor must be parseable and savable without re-selecting.
-          tagContent.value = ''
-          existingTagLines = new Map()
-          tagEditBlocked.value = false
-        }
+        loadTagRows(replacement)
         tagMessage.value = t('managers.tagEditor.success')
         await refreshAfterTagUpdate()
       } catch (error) {
@@ -330,19 +307,16 @@ export default defineComponent({
       }
     }
 
+    const loadTagRows = (tags: Record<string, string>) => {
+      const entries = Object.entries(tags)
+      tagRows.value = entries.length
+        ? entries.map(([key, value]) => tagRow(key, value))
+        : [tagRow()]
+    }
+
     const selectMonitor = (monitor: Monitor) => {
       selectedMonitor.value = monitor
-      const entries = Object.entries(monitor.tags || {})
-      const lines = entries.map(([key, value]) => `${key}=${value}`)
-      existingTagLines = new Map(
-        entries.map(([key, value], index): [string, [string, string]] => [
-          lines[index],
-          [key, value]
-        ])
-      )
-      tagEditBlocked.value =
-        existingTagLines.size !== entries.length || lines.some((line) => /[\r\n]/.test(line))
-      tagContent.value = lines.join('\n')
+      loadTagRows(monitor.tags ?? {})
       tagMessage.value = ''
       tagError.value = tagEditBlocked.value ? t('managers.tagEditor.unrepresentable') : ''
     }
@@ -350,8 +324,7 @@ export default defineComponent({
     const closeDetails = () => {
       selectedAddress.value = undefined
       selectedMonitor.value = null
-      tagEditBlocked.value = false
-      tagContent.value = ''
+      tagRows.value = []
       tagMessage.value = ''
       tagError.value = ''
     }
@@ -566,18 +539,49 @@ export default defineComponent({
             {tagError.value}
           </NAlert>
         )}
-        <NForm labelPlacement="left" labelWidth={100}>
-          <NFormItem label={t('managers.tagEditor.content')}>
-            <NInput
-              value={tagContent.value}
-              type="textarea"
-              placeholder={t('managers.tagEditor.placeholder')}
-              autosize={{ minRows: 3, maxRows: 8 }}
-              onUpdateValue={(value) => {
-                tagContent.value = value
-              }}
-            />
-          </NFormItem>
+        <NSpace vertical>
+          {!tagEditBlocked.value && (
+            <>
+              {tagRows.value.map((row, index) => (
+                <div key={row.id} class="mb-2 flex items-center gap-2">
+                  {(['key', 'value'] as const).map((field) => (
+                    <NInput
+                      key={field}
+                      class="min-w-0 flex-1"
+                      value={row[field]}
+                      disabled={tagLoading.value}
+                      placeholder={t(`managers.tagEditor.${field}`)}
+                      inputProps={{ 'aria-label': t(`managers.tagEditor.${field}`) }}
+                      onUpdateValue={(value) => {
+                        row[field] = value
+                      }}
+                    />
+                  ))}
+                  <NButton
+                    quaternary
+                    circle
+                    title={t('managers.tagEditor.remove')}
+                    aria-label={t('managers.tagEditor.remove')}
+                    disabled={tagLoading.value}
+                    onClick={() => tagRows.value.splice(index, 1)}
+                  >
+                    {{ icon: () => <NIcon component={TrashOutline} /> }}
+                  </NButton>
+                </div>
+              ))}
+              <NButton
+                dashed
+                block
+                disabled={tagLoading.value}
+                onClick={() => tagRows.value.push(tagRow())}
+              >
+                {{
+                  icon: () => <NIcon component={AddOutline} />,
+                  default: () => t('managers.tagEditor.add')
+                }}
+              </NButton>
+            </>
+          )}
           <NSpace justify="end">
             <NPopconfirm
               positiveText={t('managers.tagEditor.confirm')}
@@ -608,7 +612,7 @@ export default defineComponent({
                     loading={tagLoading.value}
                     disabled={
                       !selectedMonitor.value ||
-                      !tagContent.value.trim() ||
+                      !tagRows.value.length ||
                       tagEditBlocked.value ||
                       tagLoading.value
                     }
@@ -620,7 +624,7 @@ export default defineComponent({
               }}
             </NPopconfirm>
           </NSpace>
-        </NForm>
+        </NSpace>
       </div>
     )
 

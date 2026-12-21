@@ -268,7 +268,7 @@ describe('managers', () => {
     await openTagEditor(wrapper)
     expect(wrapper.text()).toContain('zone=old')
     expect(wrapper.text()).toContain('localhost:5802')
-    await wrapper.find('textarea').setValue('zone=prod')
+    await wrapper.get('input[aria-label="Tag value"]').setValue('prod')
     const updateButton = wrapper.findAll('button').find((button) => button.text() === 'Update Tags')
     expect(updateButton).toBeTruthy()
     await updateButton?.trigger('click')
@@ -289,7 +289,45 @@ describe('managers', () => {
     // The table is refetched after the mutation instead of trusting the response.
     expect(managerService.getMonitors).toHaveBeenCalledTimes(2)
   })
-  test('keeps untouched tag strings verbatim and only parses edited lines', async () => {
+  const tagKeys = (wrapper: ReturnType<typeof mount>) =>
+    wrapper.findAll<HTMLInputElement>('input[aria-label="Tag key"]')
+  const tagValues = (wrapper: ReturnType<typeof mount>) =>
+    wrapper.findAll<HTMLInputElement>('input[aria-label="Tag value"]')
+  async function addTag(wrapper: ReturnType<typeof mount>) {
+    await wrapper
+      .findAllComponents(NButton)
+      .find((button) => button.text() === 'Add Tag')!
+      .trigger('click')
+  }
+  async function confirmUpdate(wrapper: ReturnType<typeof mount>) {
+    const onPositiveClick = wrapper.findAllComponents(NPopconfirm)[1].props('onPositiveClick') as (
+      event: MouseEvent
+    ) => Promise<void>
+    await onPositiveClick(new MouseEvent('click'))
+    await flushPromises()
+  }
+  test('keeps the scheduling key when editing only the value, even for identical key=value text', async () => {
+    vi.mocked(managerService.getMonitors).mockResolvedValue([
+      {
+        ...monitor(),
+        uuid: 'worker-1',
+        localMember: true,
+        tags: { 'zone=region': 'prod', zone: 'region=prod' }
+      }
+    ])
+    const { wrapper } = await setup()
+    await flushPromises()
+    await openTagEditor(wrapper)
+    expect(tagKeys(wrapper).map((input) => input.element.value)).toEqual(['zone=region', 'zone'])
+    expect(tagValues(wrapper).map((input) => input.element.value)).toEqual(['prod', 'region=prod'])
+    await tagValues(wrapper)[0].setValue('dev')
+    await confirmUpdate(wrapper)
+    expect(managerService.updateTags).toHaveBeenCalledWith({
+      uuid: 'worker-1',
+      tags: { 'zone=region': 'dev', zone: 'region=prod' }
+    })
+  })
+  test('keeps untouched tag strings verbatim when adding a tag', async () => {
     // Server tags are arbitrary strings: a key may contain "=", a value may carry whitespace and
     // "__proto__" is an ordinary key. Saving must not rewrite entries the operator did not touch,
     // because the server replaces the whole map and scheduling matches tags exactly.
@@ -304,14 +342,14 @@ describe('managers', () => {
     const { wrapper } = await setup()
     await flushPromises()
     await openTagEditor(wrapper)
-    const textarea = wrapper.find('textarea')
-    expect(textarea.element.value).toBe('zone=region=prod\nnote= a=b \n__proto__=literal')
-    await textarea.setValue(`${textarea.element.value}\nowner=team=data`)
-    const onPositiveClick = wrapper.findAllComponents(NPopconfirm)[1].props('onPositiveClick') as (
-      event: MouseEvent
-    ) => Promise<void>
-    await onPositiveClick(new MouseEvent('click'))
-    await flushPromises()
+    expect(tagKeys(wrapper).map((input) => input.element.value)).toEqual(Object.keys(existingTags))
+    expect(tagValues(wrapper).map((input) => input.element.value)).toEqual(
+      Object.values(existingTags)
+    )
+    await addTag(wrapper)
+    await tagKeys(wrapper)[3].setValue(' owner ')
+    await tagValues(wrapper)[3].setValue('team=data')
+    await confirmUpdate(wrapper)
     expect(managerService.updateTags).toHaveBeenCalledTimes(1)
     const sentTags = vi.mocked(managerService.updateTags).mock.calls[0][0].tags
     expect(Object.entries(sentTags)).toEqual([
@@ -322,9 +360,7 @@ describe('managers', () => {
     ])
   })
   test.each([
-    // ['a=b','c'] and ['a','b=c'] both read as "a=b=c"; one would be lost on save.
-    ['colliding pairs', { 'a=b': 'c', a: 'b=c' }],
-    // A line break inside a value would split one entry into two lines.
+    ['a line break in a key', { 'zone\rregion': 'dev' }],
     ['a line break in a value', { note: 'first\nsecond' }]
   ])('blocks updating when existing tags are unrepresentable: %s', async (_name, tags) => {
     vi.mocked(managerService.getMonitors).mockResolvedValue([
@@ -333,7 +369,7 @@ describe('managers', () => {
     const { wrapper } = await setup()
     await flushPromises()
     await openTagEditor(wrapper)
-    expect(wrapper.text()).toContain('cannot be shown as unambiguous key=value lines')
+    expect(wrapper.text()).toContain('A tag contains a line break.')
     const updateButton = wrapper
       .findAllComponents(NButton)
       .find((button) => button.text() === 'Update Tags')!
@@ -352,7 +388,8 @@ describe('managers', () => {
     await onClearClick(new MouseEvent('click'))
     await flushPromises()
     expect(managerService.updateTags).toHaveBeenLastCalledWith({ uuid: 'worker-1', tags: {} })
-    await wrapper.find('textarea').setValue('zone=prod')
+    await tagKeys(wrapper)[0].setValue('zone')
+    await tagValues(wrapper)[0].setValue('prod')
     const reopenedUpdate = wrapper
       .findAllComponents(NButton)
       .find((button) => button.text() === 'Update Tags')!
@@ -367,22 +404,68 @@ describe('managers', () => {
       tags: { zone: 'prod' }
     })
   })
-  test('rejects duplicate tag keys before calling the server', async () => {
+  test('preserves existing keys and empty values when removing and renaming other tags', async () => {
     vi.mocked(managerService.getMonitors).mockResolvedValue([
-      { ...monitor(), uuid: 'worker-1', localMember: true, tags: {} }
+      {
+        ...monitor(),
+        uuid: 'worker-1',
+        localMember: true,
+        tags: { obsolete: 'old', ' zone=region ': 'prod', owner: '' }
+      }
     ])
     const { wrapper } = await setup()
     await flushPromises()
     await openTagEditor(wrapper)
-    await wrapper.find('textarea').setValue('zone=a\nzone=b')
-    const confirmations = wrapper.findAllComponents(NPopconfirm)
-    const onPositiveClick = confirmations[1].props('onPositiveClick') as (
-      event: MouseEvent
-    ) => Promise<void>
-    await onPositiveClick(new MouseEvent('click'))
+    await wrapper.findAll('button[aria-label="Remove tag"]')[0].trigger('click')
+    await tagValues(wrapper)[0].setValue('dev')
+    await tagKeys(wrapper)[1].setValue(' team=name ')
+    await confirmUpdate(wrapper)
+    expect(managerService.updateTags).toHaveBeenCalledWith({
+      uuid: 'worker-1',
+      tags: { ' zone=region ': 'dev', 'team=name': '' }
+    })
+    expect(tagKeys(wrapper).map((input) => input.element.value)).toEqual([
+      ' zone=region ',
+      'team=name'
+    ])
+  })
+  test.each(['zone', ' zone '])(
+    'rejects duplicate tag key "%s" before calling the server',
+    async (duplicate) => {
+      vi.mocked(managerService.getMonitors).mockResolvedValue([
+        { ...monitor(), uuid: 'worker-1', localMember: true, tags: {} }
+      ])
+      const { wrapper } = await setup()
+      await flushPromises()
+      await openTagEditor(wrapper)
+      await tagKeys(wrapper)[0].setValue('zone')
+      await tagValues(wrapper)[0].setValue('a')
+      await addTag(wrapper)
+      await tagKeys(wrapper)[1].setValue(duplicate)
+      await tagValues(wrapper)[1].setValue('b')
+      await confirmUpdate(wrapper)
+      expect(managerService.updateTags).not.toHaveBeenCalled()
+      expect(wrapper.text()).toContain('Tag keys must be unique.')
+    }
+  )
+  test('rejects blank keys and does not implicitly clear the last tag', async () => {
+    vi.mocked(managerService.getMonitors).mockResolvedValue([
+      { ...monitor(), uuid: 'worker-1', localMember: true, tags: { zone: 'prod' } }
+    ])
+    const { wrapper } = await setup()
     await flushPromises()
+    await openTagEditor(wrapper)
+    await tagKeys(wrapper)[0].setValue('  ')
+    await confirmUpdate(wrapper)
+    expect(wrapper.text()).toContain('Tag keys cannot be blank.')
+    await wrapper.get('button[aria-label="Remove tag"]').trigger('click')
+    const updateButton = wrapper
+      .findAllComponents(NButton)
+      .find((button) => button.text() === 'Update Tags')!
+    expect(updateButton.props('disabled')).toBe(true)
+    await confirmUpdate(wrapper)
+    expect(wrapper.text()).toContain('Enter at least one tag, or use Clear Tags.')
     expect(managerService.updateTags).not.toHaveBeenCalled()
-    expect(wrapper.text()).toContain('Tag keys must be unique.')
   })
   test('a local master without worker membership cannot edit tags', async () => {
     vi.mocked(managerService.getMonitors).mockResolvedValue([
@@ -396,7 +479,8 @@ describe('managers', () => {
       .trigger('click')
     expect(wrapper.text()).not.toContain('Edit Tags')
     expect(wrapper.findAllComponents(NPopconfirm)).toHaveLength(0)
-    expect(wrapper.find('textarea').exists()).toBe(false)
+    expect(tagKeys(wrapper)).toHaveLength(0)
+    expect(tagValues(wrapper)).toHaveLength(0)
   })
   test('dynamic slots never show tracked totals as capacity', async () => {
     vi.mocked(managerService.getWorkerResources).mockResolvedValue(
