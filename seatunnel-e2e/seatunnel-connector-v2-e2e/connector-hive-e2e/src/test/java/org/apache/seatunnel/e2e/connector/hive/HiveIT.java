@@ -48,6 +48,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.TestTemplate;
 import org.testcontainers.containers.Container;
+import org.testcontainers.containers.ExecConfig;
 import org.testcontainers.lifecycle.Startables;
 import org.testcontainers.utility.MountableFile;
 
@@ -318,8 +319,16 @@ public class HiveIT extends TestSuiteBase implements TestResource {
                                 + " (id BIGINT, name STRING) STORED AS PARQUET LOCATION '"
                                 + location
                                 + "'");
+                // The bind-mounted warehouse is not writable by the image's default user.
                 Container.ExecResult mkdir =
-                        hiveServerContainer.execInContainer("mkdir", "-p", location);
+                        hiveServerContainer.execInContainer(
+                                ExecConfig.builder()
+                                        .user("root")
+                                        .command(
+                                                new String[] {
+                                                    "mkdir", "-p", "-m", "0755", location
+                                                })
+                                        .build());
                 Assertions.assertEquals(0, mkdir.getExitCode(), mkdir.getStderr());
                 hiveServerContainer.copyFileToContainer(
                         MountableFile.forHostPath(file), location + "/single.parquet");
