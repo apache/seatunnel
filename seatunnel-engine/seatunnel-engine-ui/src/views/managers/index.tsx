@@ -557,16 +557,17 @@ export default defineComponent({
                       }}
                     />
                   ))}
-                  <NButton
-                    quaternary
-                    circle
-                    title={t('managers.tagEditor.remove')}
-                    aria-label={t('managers.tagEditor.remove')}
-                    disabled={tagLoading.value}
-                    onClick={() => tagRows.value.splice(index, 1)}
-                  >
-                    {{ icon: () => <NIcon component={TrashOutline} /> }}
-                  </NButton>
+                  <span class="inline-flex" title={t('managers.tagEditor.remove')}>
+                    <NButton
+                      quaternary
+                      circle
+                      aria-label={t('managers.tagEditor.remove')}
+                      disabled={tagLoading.value}
+                      onClick={() => tagRows.value.splice(index, 1)}
+                    >
+                      {{ icon: () => <NIcon component={TrashOutline} /> }}
+                    </NButton>
+                  </span>
                 </div>
               ))}
               <NButton
