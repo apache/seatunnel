@@ -22,11 +22,20 @@ import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.configuration.util.ConfigValidator;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
 import org.apache.seatunnel.api.configuration.util.OptionValidationException;
+import org.apache.seatunnel.api.options.ConnectorCommonOptions;
+import org.apache.seatunnel.api.source.SeaTunnelSource;
+import org.apache.seatunnel.api.source.SourceSplit;
+import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.factory.FactoryException;
+import org.apache.seatunnel.api.table.factory.FactoryUtil;
 import org.apache.seatunnel.connectors.seatunnel.snmp.config.SnmpSourceOptions;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import scala.Tuple2;
+
+import java.io.Serializable;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -108,6 +117,42 @@ class SnmpSourceFactoryTest {
         ReadonlyConfig config = ReadonlyConfig.fromMap(values);
         ConfigValidator.of(config).validate(new SnmpSourceFactory().optionRule());
         Assertions.assertEquals(" monitoring-community ", config.get(SnmpSourceOptions.COMMUNITY));
+    }
+
+    @Test
+    void testFactoryEntryRejectsInvalidOptionBeforeSourceCreation() {
+        // Goes through FactoryUtil#createAndPrepareSource, the path used at job submission, so a
+        // regression that skips the option rule would surface here as a late constructor error.
+        Map<String, Object> values = baseConfig();
+        values.put(ConnectorCommonOptions.PLUGIN_NAME.key(), SnmpSourceOptions.CONNECTOR_IDENTITY);
+        values.put("port", 0);
+        FactoryException exception =
+                Assertions.assertThrows(
+                        FactoryException.class, () -> createAndPrepareSource(values));
+        Assertions.assertInstanceOf(OptionValidationException.class, exception.getCause());
+        Assertions.assertTrue(exception.getCause().getMessage().contains("port"));
+        Assertions.assertFalse(exception.getCause().getMessage().contains("monitoring-community"));
+    }
+
+    @Test
+    void testFactoryEntryCreatesSourceForValidOptions() {
+        Map<String, Object> values = baseConfig();
+        values.put(ConnectorCommonOptions.PLUGIN_NAME.key(), SnmpSourceOptions.CONNECTOR_IDENTITY);
+        values.put("host", " 127.0.0.1 ");
+        Assertions.assertInstanceOf(SnmpSource.class, createAndPrepareSource(values));
+    }
+
+    private static SeaTunnelSource<Object, SourceSplit, Serializable> createAndPrepareSource(
+            Map<String, Object> values) {
+        Tuple2<SeaTunnelSource<Object, SourceSplit, Serializable>, List<CatalogTable>> created =
+                FactoryUtil.createAndPrepareSource(
+                        ReadonlyConfig.fromMap(values),
+                        Thread.currentThread().getContextClassLoader(),
+                        SnmpSourceOptions.CONNECTOR_IDENTITY,
+                        null,
+                        new SnmpSourceFactory(),
+                        null);
+        return created._1();
     }
 
     private static void assertInvalidOption(String key, Object value) {
