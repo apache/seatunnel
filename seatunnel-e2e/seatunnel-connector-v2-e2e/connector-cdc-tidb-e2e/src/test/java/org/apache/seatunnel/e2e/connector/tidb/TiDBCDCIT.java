@@ -31,6 +31,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.TestTemplate;
+import org.testcontainers.containers.Container;
 import org.tikv.common.TiSession;
 
 import com.mysql.cj.jdbc.Driver;
@@ -93,6 +94,21 @@ public class TiDBCDCIT extends TiDBTestBase implements TestResource {
     public void startUp() throws Exception {
         startContainers();
         initializeTidbTable("tidb_cdc");
+    }
+
+    @TestTemplate
+    public void testBlankDatabaseNameRejectedAtSubmission(TestContainer container)
+            throws IOException, InterruptedException {
+        // A blank database-name must be rejected by the factory option rule at job submission,
+        // before the source loads the driver, opens the catalog or connects to TiKV.
+        Container.ExecResult execResult =
+                container.executeJob("/tidb/tidbcdc_blank_database_name.conf");
+        Assertions.assertNotEquals(0, execResult.getExitCode());
+        String stderr = execResult.getStderr();
+        Assertions.assertNotNull(stderr, "stderr should not be null");
+        Assertions.assertTrue(
+                stderr.contains("Option validation failed") && stderr.contains("'database-name'"),
+                "stderr should report the failed database-name validation, but was: " + stderr);
     }
 
     /**
