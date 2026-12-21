@@ -502,6 +502,34 @@ public class OracleCDCIT extends AbstractOracleCDCIT implements TestResource {
             disabledReason = "Currently SPARK and FLINK do not support restore")
     public void testMultiTableWithRestore(TestContainer container)
             throws IOException, InterruptedException {
+        verifyMultiTableRestore(
+                container,
+                "/oraclecdc_to_oracle_with_multi_table_mode_one_table.conf",
+                "/oraclecdc_to_oracle_with_multi_table_mode_two_table.conf");
+    }
+
+    /**
+     * Same savepoint and restore as {@link #testMultiTableWithRestore}, with Debezium transaction
+     * metadata enabled, so the saved offset holds the transaction id and per-table event counts.
+     *
+     * @param container engine test container used to run and restore the job
+     */
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.SPARK, EngineType.FLINK},
+            disabledReason = "Currently SPARK and FLINK do not support restore")
+    public void testMultiTableWithRestoreAndTransactionMetadata(TestContainer container)
+            throws IOException, InterruptedException {
+        verifyMultiTableRestore(
+                container,
+                "/oraclecdc_to_oracle_with_transaction_metadata_one_table.conf",
+                "/oraclecdc_to_oracle_with_transaction_metadata_two_table.conf");
+    }
+
+    private void verifyMultiTableRestore(
+            TestContainer container, String oneTableConf, String twoTableConf)
+            throws IOException, InterruptedException {
 
         clearTable(SCEHMA_NAME, SOURCE_TABLE1);
         clearTable(SCEHMA_NAME, SOURCE_TABLE2);
@@ -515,9 +543,7 @@ public class OracleCDCIT extends AbstractOracleCDCIT implements TestResource {
         CompletableFuture.supplyAsync(
                 () -> {
                     try {
-                        return container.executeJob(
-                                "/oraclecdc_to_oracle_with_multi_table_mode_one_table.conf",
-                                String.valueOf(jobId));
+                        return container.executeJob(oneTableConf, String.valueOf(jobId));
                     } catch (Exception e) {
                         log.error("Commit task exception :" + e.getMessage());
                         throw new RuntimeException(e);
@@ -565,9 +591,7 @@ public class OracleCDCIT extends AbstractOracleCDCIT implements TestResource {
         CompletableFuture.supplyAsync(
                 () -> {
                     try {
-                        container.restoreJob(
-                                "/oraclecdc_to_oracle_with_multi_table_mode_two_table.conf",
-                                String.valueOf(jobId));
+                        container.restoreJob(twoTableConf, String.valueOf(jobId));
                     } catch (Exception e) {
                         log.error("Commit task exception :" + e.getMessage());
                         throw new RuntimeException(e);
@@ -632,6 +656,15 @@ public class OracleCDCIT extends AbstractOracleCDCIT implements TestResource {
         log.info(containerLogs);
         Assertions.assertFalse(containerLogs.contains("ERROR"));
         log.info("****************** container logs end ******************");
+
+        // Stop the restored job so it does not write into the tables of the next test.
+        Container.ExecResult cancelJobResult = container.cancelJob(String.valueOf(jobId));
+        Assertions.assertEquals(0, cancelJobResult.getExitCode(), cancelJobResult.getStderr());
+        await().atMost(30, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertEquals(
+                                        "CANCELED", container.getJobStatus(String.valueOf(jobId))));
 
         clearTable(SCEHMA_NAME, SOURCE_TABLE1);
         clearTable(SCEHMA_NAME, SOURCE_TABLE2);

@@ -17,13 +17,22 @@
 
 package org.apache.seatunnel.connectors.seatunnel.cdc.mysql.source.offset;
 
+import org.apache.seatunnel.api.source.SourceReader;
+import org.apache.seatunnel.connectors.cdc.base.source.offset.OffsetFactory;
+import org.apache.seatunnel.connectors.cdc.base.source.reader.IncrementalSourceRecordEmitter;
+
+import org.apache.kafka.connect.errors.ConnectException;
+
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentMatchers;
+import org.mockito.Mockito;
 
 import io.debezium.config.Configuration;
 import io.debezium.connector.mysql.MySqlConnectorConfig;
 import io.debezium.connector.mysql.MySqlOffsetContext;
 import io.debezium.pipeline.txmetadata.TransactionContext;
+import io.debezium.relational.TableId;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -130,38 +139,80 @@ public class BinlogOffsetTest {
         Assertions.assertFalse(regular.isNeverStop());
     }
 
+    private static final String TRANSACTION_ID = "file=mysql-bin.000003,pos=6698";
+    private static final String ORDERS_COUNT = "transaction_data_collection_order_st.orders";
+    private static final String USERS_COUNT = "transaction_data_collection_order_st.users";
+
+    /**
+     * A streamed transaction offset as Debezium builds it, saved the way the CDC emitter saves
+     * every offset (all values as strings, the format of existing savepoints) and restored again.
+     */
     @Test
     public void testSavedOffsetWithTransactionMetadataIsLoadedByDebezium() {
-        Map<String, String> saved = savedOffset();
-        saved.put("transaction_id", "file=mysql-bin.000003,pos=6698");
-        saved.put("transaction_data_collection_order_st.orders", "3");
-        saved.put("transaction_data_collection_order_st.users", "2");
-        BinlogOffset offset = new BinlogOffset(saved);
+        MySqlOffsetContext streaming = load(new BinlogOffset(savedOffset()));
+        TransactionContext running = streaming.getTransactionContext();
+        running.beginTransaction(TRANSACTION_ID);
+        for (int i = 0; i < 3; i++) {
+            running.event(TableId.parse("st.orders"));
+        }
+        for (int i = 0; i < 2; i++) {
+            running.event(TableId.parse("st.users"));
+        }
+        Map<String, ?> debeziumOffset = streaming.getOffset();
+        BinlogOffset saved = saveLikeTheEmitter(debeziumOffset);
+        Assertions.assertEquals("3", saved.getOffset().get(ORDERS_COUNT));
 
-        MySqlOffsetContext context = load(offset);
+        // The saved map as is (what the loader got before the fix) fails in Debezium.
+        Assertions.assertThrows(ClassCastException.class, () -> loader().load(saved.getOffset()));
 
+        Map<String, Object> restored = saved.toDebeziumOffset();
+        Assertions.assertInstanceOf(Long.class, restored.get(ORDERS_COUNT));
+        Assertions.assertInstanceOf(Long.class, restored.get(USERS_COUNT));
+        for (Map.Entry<String, String> entry : saved.getOffset().entrySet()) {
+            if (!entry.getKey().startsWith("transaction_data_collection_order_")) {
+                Assertions.assertSame(entry.getValue(), restored.get(entry.getKey()));
+            }
+        }
+
+        MySqlOffsetContext context = loader().load(restored);
         TransactionContext transaction = context.getTransactionContext();
-        Assertions.assertEquals("file=mysql-bin.000003,pos=6698", transaction.getTransactionId());
+        Assertions.assertEquals(TRANSACTION_ID, transaction.getTransactionId());
         Assertions.assertEquals(5L, transaction.getTotalEventCount());
         Assertions.assertEquals(3L, transaction.getPerTableEventCount().get("st.orders"));
         Assertions.assertEquals(2L, transaction.getPerTableEventCount().get("st.users"));
-        Assertions.assertEquals("mysql-bin.000003", context.getSource().binlogFilename());
+        Assertions.assertEquals(debeziumOffset, context.getOffset());
         Assertions.assertEquals(
-                "3",
-                offset.getOffset().get("transaction_data_collection_order_st.orders"),
-                "the saved offset must stay unchanged");
+                "3", saved.getOffset().get(ORDERS_COUNT), "the saved offset must stay unchanged");
+    }
+
+    /** Offsets saved with transaction metadata disabled, or before any transaction, still load. */
+    @Test
+    public void testSavedOffsetWithoutTransactionMetadataIsLoadedByDebezium() {
+        Map<String, ?> debeziumOffset = load(new BinlogOffset(savedOffset())).getOffset();
+        BinlogOffset saved = saveLikeTheEmitter(debeziumOffset);
+        Assertions.assertEquals(saved.getOffset(), saved.toDebeziumOffset());
+        Assertions.assertEquals(
+                debeziumOffset, loader().load(saved.toDebeziumOffset()).getOffset());
+
+        Map<String, String> noTransaction = savedOffset();
+        noTransaction.put("transaction_id", null);
+        TransactionContext transaction =
+                load(new BinlogOffset(noTransaction)).getTransactionContext();
+        Assertions.assertFalse(transaction.isTransactionInProgress());
+        Assertions.assertEquals(0L, transaction.getTotalEventCount());
     }
 
     @Test
-    public void testSavedOffsetWithoutTransactionIsLoadedByDebezium() {
+    public void testInvalidTransactionCountNamesTheOffsetKey() {
         Map<String, String> saved = savedOffset();
-        Assertions.assertEquals(saved, new BinlogOffset(saved).toDebeziumOffset());
+        saved.put("transaction_id", TRANSACTION_ID);
+        saved.put(ORDERS_COUNT, "three");
+        BinlogOffset offset = new BinlogOffset(saved);
 
-        saved.put("transaction_id", null);
-        TransactionContext transaction = load(new BinlogOffset(saved)).getTransactionContext();
-
-        Assertions.assertFalse(transaction.isTransactionInProgress());
-        Assertions.assertEquals(0L, transaction.getTotalEventCount());
+        ConnectException e =
+                Assertions.assertThrows(ConnectException.class, offset::toDebeziumOffset);
+        Assertions.assertTrue(e.getMessage().contains(ORDERS_COUNT), e.getMessage());
+        Assertions.assertEquals("three", offset.getOffset().get(ORDERS_COUNT));
     }
 
     private static Map<String, String> savedOffset() {
@@ -170,10 +221,25 @@ public class BinlogOffsetTest {
                         .getOffset());
     }
 
-    private static MySqlOffsetContext load(BinlogOffset offset) {
-        MySqlConnectorConfig config =
+    private static BinlogOffset saveLikeTheEmitter(Map<String, ?> debeziumOffset) {
+        OffsetFactory offsetFactory = Mockito.mock(OffsetFactory.class);
+        Mockito.when(offsetFactory.specific(ArgumentMatchers.<Map<String, String>>any()))
+                .thenAnswer(invocation -> new BinlogOffset(invocation.getArgument(0)));
+        IncrementalSourceRecordEmitter<Object> emitter =
+                new IncrementalSourceRecordEmitter<>(
+                        null,
+                        offsetFactory,
+                        Mockito.mock(SourceReader.Context.class, Mockito.RETURNS_DEEP_STUBS));
+        return (BinlogOffset) emitter.getOffsetPosition(debeziumOffset);
+    }
+
+    private static MySqlOffsetContext.Loader loader() {
+        return new MySqlOffsetContext.Loader(
                 new MySqlConnectorConfig(
-                        Configuration.create().with("database.server.name", "mysql").build());
-        return new MySqlOffsetContext.Loader(config).load(offset.toDebeziumOffset());
+                        Configuration.create().with("database.server.name", "mysql").build()));
+    }
+
+    private static MySqlOffsetContext load(BinlogOffset offset) {
+        return loader().load(offset.toDebeziumOffset());
     }
 }
