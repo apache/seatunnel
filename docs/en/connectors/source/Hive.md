@@ -12,7 +12,7 @@ import ChangeLog from '../changelog/connector-hive.md';
 
 ## Description
 
-Read data from Apache Hive tables. The connector talks to Hive Metastore for schema discovery and reads the underlying files from HDFS (or S3/OSS when configured). The supported table storage formats are text, parquet and ORC; the format is detected from the Hive table's storage format (`STORED AS`) and tables stored in any other format are rejected. The data files of each table are enumerated as one split per file, with parallelism and snapshot/offset resume supported through the checkpoint mechanism.
+Read data from Apache Hive tables. The connector talks to Hive Metastore for schema discovery and reads the underlying files from HDFS (or S3/OSS when configured). The supported table storage formats are text, parquet and ORC; the format is detected from the Hive table's storage format (`STORED AS`) and tables stored in any other format are rejected. By default, each file produces one split. For Parquet tables, `enable_file_split = true` enables row-group-aligned splits within each file. Checkpoints preserve the assigned splits and pending reader splits.
 
 :::tip
 
@@ -45,6 +45,8 @@ Read all the data in a split in a pollNext call. What splits are read will be sa
 | table_list            | array  | no       | -              | Multi-table configuration list. Each item is a self-contained configuration: options such as `table_name`, `metastore_uri` and the authentication/Hadoop settings are **not** inherited from the root block and must be repeated in every item (connector options outside `table_list` are ignored when `table_list` is present; framework-level options such as `plugin_output` and `parallelism` are still honoured). Takes precedence if both `table_list` and `tables_configs` are set. |
 | tables_configs        | array  | no       | Deprecated, use `table_list` instead | Deprecated multi-table configuration list. Hive is a structured data source, new jobs should use `table_list`. Kept for backward compatibility. |
 | use_regex             | boolean| no       | false          | Treat `table_name` as a regular expression that matches multiple tables. Works at the root level and inside each `table_list` / `tables_configs` entry. |
+| enable_file_split     | boolean| no       | false          | Split Parquet files into row-group-aligned ranges for parallel reading. Other Hive storage formats retain one split per file. Set this in each entry when using `table_list`. |
+| file_split_size       | long   | no       | 134217728      | Target size in bytes for Parquet splits when `enable_file_split = true`. Must be positive. A row group is indivisible and can exceed this size; a file with one row group still produces one split. |
 | metastore_uri         | string | no       | Required for single-table mode | Hive metastore URI. Comma-separated values enable HA failover; whitespace is ignored. |
 | krb5_path             | string | no       | /etc/krb5.conf | Path of the `krb5.conf` file used for Kerberos authentication. |
 | kerberos_principal    | string | no       | -              | Principal for Kerberos authentication against Hive Metastore / HDFS. |

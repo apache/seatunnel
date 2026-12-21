@@ -85,6 +85,7 @@ public class HiveSourceConfig implements Serializable {
     private final ReadStrategy readStrategy;
     private final List<String> filePaths;
     private final HadoopConf hadoopConf;
+    private final ReadonlyConfig fileSplitConfig;
 
     @SneakyThrows
     public HiveSourceConfig(ReadonlyConfig readonlyConfig) {
@@ -106,6 +107,13 @@ public class HiveSourceConfig implements Serializable {
         }
         this.hadoopConf = parseHiveHadoopConfig(readonlyConfig, table);
         this.fileFormat = HiveTableUtils.parseFileFormat(table);
+        this.fileSplitConfig =
+                ReadonlyConfig.fromConfig(
+                        readonlyConfig
+                                .toConfig()
+                                .withValue(
+                                        FILE_FORMAT_TYPE.key(),
+                                        ConfigValueFactory.fromAnyRef(fileFormat.name())));
         this.readStrategy = parseReadStrategy(table, readonlyConfig, fileFormat, hadoopConf);
         this.filePaths = parseFilePaths(table, readStrategy);
         this.catalogTable =
