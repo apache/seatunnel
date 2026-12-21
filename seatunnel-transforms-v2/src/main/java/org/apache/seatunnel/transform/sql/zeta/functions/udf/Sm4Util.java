@@ -224,7 +224,9 @@ public class Sm4Util {
                             + ": decryption failed (wrong key, wrong IV, or corrupted ciphertext)",
                     e);
         } catch (Exception e) {
-            throw TransformCommonError.encryptionError(operation + ": encryption failed", e);
+            throw TransformCommonError.encryptionError(
+                    operation + ": " + (forEncryption ? "encryption" : "decryption") + " failed",
+                    e);
         }
     }
 

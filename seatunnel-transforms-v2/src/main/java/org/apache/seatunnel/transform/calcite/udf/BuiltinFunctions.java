@@ -62,6 +62,10 @@ public final class BuiltinFunctions {
                                             name);
                                     return;
                                 }
+                                // Stage the functions first and add them to the schema only
+                                // after open() succeeds, so a failed open() leaves no partially
+                                // registered, untracked functions behind.
+                                List<ScalarFunction> functions = new ArrayList<>();
                                 for (Method evalMethod : evalMethods) {
                                     ScalarFunction function;
                                     if (BinaryAwareScalarFunction.requiresBinaryBridging(
@@ -77,11 +81,14 @@ public final class BuiltinFunctions {
                                     } else {
                                         function = ScalarFunctionImpl.create(evalMethod);
                                     }
-                                    schema.add(name, function);
+                                    functions.add(function);
                                 }
                                 udf.open();
                                 opened = true;
                                 loadedUdfs.add(udf);
+                                for (ScalarFunction function : functions) {
+                                    schema.add(name, function);
+                                }
                                 log.info("Registered Calcite UDF via SPI: {}", name);
                             } catch (Exception e) {
                                 log.warn("Failed to register Calcite UDF: {}", name, e);

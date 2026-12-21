@@ -17,6 +17,9 @@
 
 package org.apache.seatunnel.transform.sql.zeta.functions.udf;
 
+import org.apache.seatunnel.shade.transform.org.bouncycastle.crypto.engines.SM4Engine;
+import org.apache.seatunnel.shade.transform.org.bouncycastle.crypto.params.KeyParameter;
+
 import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 
 import org.junit.jupiter.api.Assertions;
@@ -35,7 +38,7 @@ public class Sm4UtilTest {
     // The GB/T 32907-2016 Annex A standard key 0123456789ABCDEFFEDCBA9876543210 in raw
     // base64: form. Validated against the BouncyCastle lightweight API; proves the raw-key
     // path handles the canonical Chinese national standard test vector material.
-    private static final String KAT_KEY = "base64:ASNFZ4mrze8/ZcuSFjAG1A==";
+    private static final String KAT_KEY = "base64:ASNFZ4mrze/+3LqYdlQyEA==";
 
     @Test
     public void testEncryptRandomIvRoundTrip() {
@@ -85,6 +88,34 @@ public class Sm4UtilTest {
         // flows through the raw-key path.
         byte[] cipher = Sm4Util.encrypt("seatunnel-sm4", KAT_KEY, EXPLICIT_IV);
         Assertions.assertEquals("seatunnel-sm4", Sm4Util.decrypt(cipher, KAT_KEY, EXPLICIT_IV));
+    }
+
+    @Test
+    public void testGbTAnnexAStandardVectorSingleBlock() {
+        // The published GB/T 32907-2016 Annex A known-answer vector: the key and plaintext block
+        // 0123456789ABCDEFFEDCBA9876543210 must encrypt to 681EDF34D206965E86B3E94F536E4246.
+        // Feeding it straight through the relocated SM4Engine pins the cipher primitive against
+        // the standard itself (the relocated BouncyCastle is the only provider on the classpath).
+        byte[] block = hex("0123456789ABCDEFFEDCBA9876543210");
+        SM4Engine engine = new SM4Engine();
+        engine.init(true, new KeyParameter(block));
+        byte[] out = new byte[block.length];
+        engine.processBlock(block, 0, out, 0);
+        Assertions.assertArrayEquals(hex("681EDF34D206965E86B3E94F536E4246"), out);
+    }
+
+    @Test
+    public void testExplicitIvGoldenCiphertext() {
+        // Byte-exact golden for the documented wire contract: the fixed key (the Annex A
+        // standard key), the fixed 16-byte IV and the fixed UTF-8 plaintext must produce exactly
+        // these ciphertext bytes, precomputed with an independent conforming SM4/CBC/PKCS7
+        // implementation (standalone BouncyCastle 1.87). A regression that swaps the mode,
+        // mis-wires the padding or binds a different implementation changes these bytes and
+        // fails here, not only the round-trip tests.
+        byte[] golden = hex("A2EB875AF5AF8B8107A543D465C99D4F");
+        Assertions.assertArrayEquals(
+                golden, Sm4Util.encrypt("seatunnel-sm4", KAT_KEY, EXPLICIT_IV));
+        Assertions.assertEquals("seatunnel-sm4", Sm4Util.decrypt(golden, KAT_KEY, EXPLICIT_IV));
     }
 
     @Test
@@ -212,5 +243,13 @@ public class Sm4UtilTest {
         byte[] asPassphrase = Sm4Util.encrypt("seatunnel", PASSPHRASE, EXPLICIT_IV);
         byte[] asRaw = Sm4Util.encrypt("seatunnel", RAW_KEY, EXPLICIT_IV);
         Assertions.assertFalse(Arrays.equals(asPassphrase, asRaw));
+    }
+
+    private static byte[] hex(String hex) {
+        byte[] out = new byte[hex.length() / 2];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = (byte) Integer.parseInt(hex.substring(2 * i, 2 * i + 2), 16);
+        }
+        return out;
     }
 }
