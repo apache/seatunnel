@@ -433,7 +433,7 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
         when(jobMaster.isNeedRestore()).thenReturn(true);
 
         SubPlan subPlan =
-                newSubPlan(executorService, Collections.emptyList(), Collections.emptyList(), 3);
+                newSubPlan(executorService, Collections.emptyList(), Collections.emptyList(), 3600);
         subPlan.setJobMaster(jobMaster);
         subPlan.updatePipelineState(PipelineStatus.FAILED);
         Future<?> restoreTask = executorService.submit(subPlan::startSubPlanStateProcess);
@@ -454,10 +454,12 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
                     "plan startup must not schedule the pipeline while its restore backoff is in"
                             + " flight");
 
+            // Keep the backoff parked until the guard assertion is complete, then interrupt the
+            // waiting restore explicitly instead of depending on wall-clock expiry to release it.
+            restoreTask.cancel(true);
             Awaitility.await()
                     .atMost(5, TimeUnit.SECONDS)
                     .until(() -> PipelineStatus.RUNNING.equals(subPlan.getPipelineState()));
-            restoreTask.get(5, TimeUnit.SECONDS);
         } finally {
             subPlan.stopSubPlanStateProcess();
             restoreTask.cancel(true);
