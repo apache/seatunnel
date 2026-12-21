@@ -184,9 +184,10 @@ public class FlinkExecution implements TaskExecution {
                 LOGGER.info("Flink job Mode: {}", JobMode.BATCH);
             }
         }
+        StreamGraph lineageStreamGraph = null;
         try {
             final long jobStartTime = System.currentTimeMillis();
-            StreamGraph lineageStreamGraph =
+            lineageStreamGraph =
                     lineageConfig.enabled()
                             ? FlinkLineageSupport.register(
                                     flinkRuntimeEnvironment.getStreamExecutionEnvironment(),
@@ -215,6 +216,13 @@ public class FlinkExecution implements TaskExecution {
 
             LOGGER.info("Job finished, execution result: \n{}", jobMetricsSummary);
         } catch (Exception e) {
+            if (lineageStreamGraph != null) {
+                // A synchronous executor rejection never reaches onJobSubmitted, so the listener
+                // cannot close the START events register() already sent. After acceptance the
+                // JobManager hook owns the terminal event, and a failed future has already been
+                // closed by the listener; the handle emits FAIL only when neither happened.
+                FlinkLineageSupport.closeUnsubmittedRuns();
+            }
             String lineageDeploymentHint = FlinkLineageSupport.describeMissingHookClass(e);
             if (lineageDeploymentHint != null) {
                 throw new TaskExecuteException(lineageDeploymentHint, e);

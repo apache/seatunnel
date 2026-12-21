@@ -194,8 +194,10 @@ JobManager 的 status hook 为每个正常结束的作业上报 `COMPLETE`，att
 Token 保护不是集群级总开关。JobManager 仍然按现有优先级解析非敏感字段：作业 `env {}`，然后是进程环境，然后是集群配置，因此作业仍然可以覆盖是否启用，以及目标 URL。这里不增加作业无法覆盖这些字段的集群侧设置。
 
 `FAIL` 和 `ABORT` 由 status hook 上报，作业根本没有启动的情况除外：提交
-失败时——没有可用 slot、凭据被拒绝，或者 JobManager 无法加载 status hook——由客户端上报
-`FAIL`，因为集群从未创建过这个作业，也就不会有 hook 运行。
+失败时——没有可用 slot、凭据被拒绝、JobManager 无法加载 status hook，或者 local executor
+拒绝 detached 提交——由客户端上报 `FAIL`，因为集群从未创建过这个作业，也就不会有 hook 运行。
+当 Flink 把失败报告为已完成的 submission future 时，客户端在 `onJobSubmitted` 中发送该
+`FAIL`；当 executor 在该回调之前同步抛出异常时，由 starter 的 catch 路径发送。
 
 Flink 事件不包含 `outputStatistics`：detached 结果不暴露 accumulators，而 attached 的
 accumulators 是作业级数据，无法可靠归属到单个输出 dataset。

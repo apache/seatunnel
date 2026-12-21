@@ -32,7 +32,11 @@ import org.apache.seatunnel.lineage.flink.LineageJobStatusHook;
 
 import org.apache.flink.api.common.JobExecutionResult;
 import org.apache.flink.api.common.JobID;
+import org.apache.flink.api.common.restartstrategy.RestartStrategies;
+import org.apache.flink.configuration.Configuration;
 import org.apache.flink.configuration.DeploymentOptions;
+import org.apache.flink.configuration.JobManagerOptions;
+import org.apache.flink.configuration.RestOptions;
 import org.apache.flink.core.execution.DetachedJobExecutionResult;
 import org.apache.flink.core.execution.JobListener;
 import org.apache.flink.core.execution.JobStatusHook;
@@ -270,6 +274,34 @@ public class FlinkLineageRegistrationTest {
     }
 
     /**
+     * Builds the CLI-style environment. {@code getExecutionEnvironment()} in a unit-test JVM
+     * returns a {@code LocalStreamEnvironment} that forces {@code execution.attached=true}.
+     */
+    private static StreamExecutionEnvironment cliEnvironment(String target, boolean attached) {
+        Configuration configuration = new Configuration();
+        configuration.set(DeploymentOptions.TARGET, target);
+        configuration.set(DeploymentOptions.ATTACHED, attached);
+        StreamExecutionEnvironment environment = new StreamExecutionEnvironment(configuration);
+        environment.setParallelism(1);
+        return environment;
+    }
+
+    /**
+     * Mirrors {@code FlinkExecution.execute}: submit the registered graph, and close unsubmitted
+     * lineage runs if submission throws.
+     */
+    private static Exception executeLikeFlinkExecution(
+            StreamExecutionEnvironment environment, StreamGraph streamGraph) {
+        try {
+            environment.execute(streamGraph);
+            return null;
+        } catch (Exception e) {
+            FlinkLineageSupport.closeUnsubmittedRuns();
+            return e;
+        }
+    }
+
+    /**
      * A submission that never produces a running job leaves the start events sent at registration
      * describing runs that nothing would ever close: no JobManager hook runs for a job that was
      * never created, so the client is the only side that learns of the failure. The case this
@@ -306,6 +338,110 @@ public class FlinkLineageRegistrationTest {
                 Collections.singletonList(LineageEventType.START),
                 recordedEventTypes(),
                 "a successful submission must not close its own runs");
+    }
+
+    /**
+     * The Flink CLI local executor rejects {@code execution.attached=false} by throwing before it
+     * returns a submission future. {@code onJobSubmitted} never runs, so the starter catch path
+     * must close the START events itself.
+     */
+    @Test
+    @Timeout(value = 60, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void cliLocalDetachedRejectionClosesTheRunsFromTheCatchPath() {
+        StreamExecutionEnvironment environment = cliEnvironment("local", false);
+        environment.fromElements(1).print();
+        StreamGraph streamGraph = register(environment, RecordingLineageBackend.NAME);
+        Assertions.assertNotNull(streamGraph);
+        Assertions.assertEquals(
+                Collections.singletonList(LineageEventType.START), recordedEventTypes());
+
+        Exception thrown = executeLikeFlinkExecution(environment, streamGraph);
+        Assertions.assertNotNull(thrown, "detached local CLI submission must fail");
+        Assertions.assertEquals(
+                Arrays.asList(LineageEventType.START, LineageEventType.FAIL),
+                recordedEventTypes(),
+                "a synchronous local rejection must close the run exactly once");
+        FlinkLineageSupport.closeUnsubmittedRuns();
+        Assertions.assertEquals(
+                Arrays.asList(LineageEventType.START, LineageEventType.FAIL),
+                recordedEventTypes(),
+                "a second catch-path close must not emit another FAIL");
+    }
+
+    /**
+     * A remote submission failure is reported through {@code onJobSubmitted}. The catch path must
+     * see that the listener already closed the runs and must not emit a second FAIL.
+     */
+    @Test
+    @Timeout(value = 90, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void remoteDetachedSubmissionFailureEmitsOneFail() {
+        Configuration configuration = new Configuration();
+        configuration.set(DeploymentOptions.TARGET, "remote");
+        configuration.set(DeploymentOptions.ATTACHED, false);
+        configuration.set(JobManagerOptions.ADDRESS, "127.0.0.1");
+        configuration.set(RestOptions.ADDRESS, "127.0.0.1");
+        configuration.set(RestOptions.PORT, 1);
+        StreamExecutionEnvironment environment = new StreamExecutionEnvironment(configuration);
+        environment.setParallelism(1);
+        environment.fromElements(1).print();
+        StreamGraph streamGraph = register(environment, RecordingLineageBackend.NAME);
+        Assertions.assertNotNull(streamGraph);
+
+        Exception thrown = executeLikeFlinkExecution(environment, streamGraph);
+        Assertions.assertNotNull(thrown, "an unreachable remote cluster must fail submission");
+        Assertions.assertEquals(
+                Arrays.asList(LineageEventType.START, LineageEventType.FAIL),
+                recordedEventTypes(),
+                "listener and catch path together must emit exactly one FAIL");
+    }
+
+    /** After acceptance the hook owns COMPLETE; the catch path must not add another terminal. */
+    @Test
+    @Timeout(value = 90, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void cliLocalAttachedSuccessEmitsStartThenComplete() throws Exception {
+        StreamExecutionEnvironment environment = cliEnvironment("local", true);
+        environment.fromElements(1).print();
+        StreamGraph streamGraph = register(environment, RecordingLineageBackend.NAME);
+        Assertions.assertNotNull(streamGraph);
+
+        Assertions.assertNull(executeLikeFlinkExecution(environment, streamGraph));
+        Assertions.assertTrue(LineageJobStatusHook.awaitPendingEmissions(10000));
+        Assertions.assertEquals(
+                Arrays.asList(LineageEventType.START, LineageEventType.COMPLETE),
+                recordedEventTypes());
+        FlinkLineageSupport.closeUnsubmittedRuns();
+        Assertions.assertEquals(
+                Arrays.asList(LineageEventType.START, LineageEventType.COMPLETE),
+                recordedEventTypes(),
+                "an accepted job must not be closed again by the catch path");
+    }
+
+    /**
+     * A job that fails after the JobManager accepted it is closed by the status hook. The catch
+     * path must leave that single FAIL in place.
+     */
+    @Test
+    @Timeout(value = 90, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void cliLocalAttachedFailureAfterAcceptanceEmitsOneHookFail() throws Exception {
+        StreamExecutionEnvironment environment = cliEnvironment("local", true);
+        environment.setRestartStrategy(RestartStrategies.noRestart());
+        environment
+                .fromElements(1)
+                .map(
+                        value -> {
+                            throw new RuntimeException("forced job failure");
+                        })
+                .print();
+        StreamGraph streamGraph = register(environment, RecordingLineageBackend.NAME);
+        Assertions.assertNotNull(streamGraph);
+
+        Exception thrown = executeLikeFlinkExecution(environment, streamGraph);
+        Assertions.assertNotNull(thrown);
+        Assertions.assertTrue(LineageJobStatusHook.awaitPendingEmissions(10000));
+        Assertions.assertEquals(
+                Arrays.asList(LineageEventType.START, LineageEventType.FAIL),
+                recordedEventTypes(),
+                "the hook must close a job that failed after accept, without a second FAIL");
     }
 
     @Test

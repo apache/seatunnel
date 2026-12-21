@@ -203,6 +203,23 @@ public final class FlinkLineageSupport {
     }
 
     /**
+     * Closes runs that were started for a submission Flink rejected before {@code onJobSubmitted}.
+     *
+     * <p>Flink notifies {@code JobListener} only when submission completes as a failed future. A
+     * synchronous executor rejection, such as the local executor refusing {@code
+     * execution.attached=false}, throws before that callback, so the client is the only remaining
+     * place that can emit the terminal event. The call is best effort and never replaces the
+     * original submission failure.
+     */
+    public static void closeUnsubmittedRuns() {
+        try {
+            FlinkLineageHooks.closeUnsubmittedRuns();
+        } catch (Throwable error) {
+            LOGGER.warn("Failed to close unsubmitted Flink lineage runs", error);
+        }
+    }
+
+    /**
      * Explains a job submission that failed because the status hook is missing on the JobManager.
      *
      * <p>The hook is a structural field of the JobGraph, not user code, so the JobManager

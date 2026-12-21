@@ -63,4 +63,10 @@ final class FlinkLineageHooks {
             List<LineageEvent> events) {
         return false;
     }
+
+    /**
+     * Closes lineage runs whose START events were sent but whose submission never reached the
+     * JobManager. This starter never registers lineage, so there is nothing to close.
+     */
+    static void closeUnsubmittedRuns() {}
 }

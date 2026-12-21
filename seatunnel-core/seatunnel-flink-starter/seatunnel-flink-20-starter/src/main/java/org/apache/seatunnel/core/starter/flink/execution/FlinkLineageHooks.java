@@ -35,6 +35,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * The Flink 1.20 lineage registration, overriding the unsupported one in the common starter.
@@ -47,6 +48,13 @@ import java.util.List;
  */
 final class FlinkLineageHooks {
     private static final Logger LOGGER = LoggerFactory.getLogger(FlinkLineageHooks.class);
+
+    /**
+     * Submission state for the lineage registration on this thread. {@code FlinkExecution} submits
+     * on the same thread that registered the listener, so the catch path can close a run whose
+     * {@code onJobSubmitted} callback never ran.
+     */
+    private static final ThreadLocal<SubmissionState> CURRENT = new ThreadLocal<>();
 
     private FlinkLineageHooks() {}
 
@@ -69,6 +77,8 @@ final class FlinkLineageHooks {
             StreamExecutionEnvironment environment,
             LineageConfig config,
             List<LineageEvent> events) {
+        SubmissionState state = new SubmissionState(config, events);
+        CURRENT.set(state);
         try {
             streamGraph.registerJobStatusHook(new LineageJobStatusHook(config, events));
         } catch (Throwable error) {
@@ -76,40 +86,29 @@ final class FlinkLineageHooks {
             // calling here). Without a correcting terminal event the receiver keeps those runs
             // open until its abandoned-run timeout, so close them as ABORT and refuse registration.
             LOGGER.warn("Failed to register Flink lineage job status hook", error);
-            emitAbort(config, events);
+            state.emitAbort();
             return false;
         }
         try {
-            environment.registerJobListener(new TerminalEventListener(config, events));
+            environment.registerJobListener(new TerminalEventListener(state));
         } catch (Throwable error) {
             LOGGER.warn("Failed to register Flink lineage result listener", error);
-            emitAbort(config, events);
+            state.emitAbort();
             return false;
         }
         return true;
     }
 
     /**
-     * Closes runs whose START events were already emitted when hook registration fails.
+     * Emits {@code FAIL} for a registered submission that Flink rejected before acceptance.
      *
-     * <p>Uses ABORT rather than FAIL: the job never reached the JobManager, so there is no failed
-     * execution to report — only an abandoned attempt to attach lineage to a submission that will
-     * fall back to a plain {@code execute(jobName)}.
+     * <p>Does nothing when the listener already closed the runs, or when the JobManager accepted
+     * the job and the status hook now owns the terminal event.
      */
-    private static void emitAbort(LineageConfig config, List<LineageEvent> events) {
-        try {
-            LineageConfig runtimeConfig =
-                    LineageConfig.resolve(
-                            config.toNonSensitiveMap(),
-                            FlinkClusterOptions.load(),
-                            System.getenv());
-            List<LineageEvent> aborted = new ArrayList<>(events.size());
-            for (LineageEvent event : events) {
-                aborted.add(event.withEventType(LineageEventType.ABORT));
-            }
-            LineageRuntime.emitEach(runtimeConfig, aborted, null);
-        } catch (Throwable error) {
-            LOGGER.warn("Failed to abort Flink lineage runs after hook registration failed", error);
+    static void closeUnsubmittedRuns() {
+        SubmissionState state = CURRENT.get();
+        if (state != null) {
+            state.closeIfUnsubmitted();
         }
     }
 
@@ -121,12 +120,10 @@ final class FlinkLineageHooks {
      * before a hook can run on the JobManager.
      */
     private static final class TerminalEventListener implements JobListener {
-        private final LineageConfig config;
-        private final List<LineageEvent> events;
+        private final SubmissionState state;
 
-        private TerminalEventListener(LineageConfig config, List<LineageEvent> events) {
-            this.config = config;
-            this.events = events;
+        private TerminalEventListener(SubmissionState state) {
+            this.state = state;
         }
 
         /**
@@ -147,10 +144,13 @@ final class FlinkLineageHooks {
         @Override
         public void onJobSubmitted(JobClient jobClient, Throwable throwable) {
             if (throwable == null) {
+                // The JobManager accepted the job. From here the status hook owns COMPLETE, FAIL
+                // and ABORT, including for a detached client that returns immediately.
+                state.markAccepted();
                 return;
             }
             try {
-                emit(LineageEventType.FAIL, null);
+                state.emitFailIfUnsent();
             } catch (Throwable error) {
                 LOGGER.warn("Failed to close the Flink lineage runs of a failed submission", error);
             }
@@ -164,9 +164,69 @@ final class FlinkLineageHooks {
             // leave the run with START and no terminal event. The hook event carries no output
             // statistics, so nothing is lost by not sending a client copy.
         }
+    }
 
-        /** Sends one terminal event for every run this listener owns. */
-        private void emit(LineageEventType eventType, String flinkJobId) {
+    /**
+     * Shared client-side view of one lineage registration.
+     *
+     * <p>{@code accepted} is set when Flink reports a successful submission. {@code terminalSent}
+     * is set before the client emits {@code FAIL} or {@code ABORT}, so a later catch-path close
+     * cannot send a second terminal event for the same runs.
+     */
+    private static final class SubmissionState {
+        private final LineageConfig config;
+        private final List<LineageEvent> events;
+        private final AtomicBoolean accepted = new AtomicBoolean();
+        private final AtomicBoolean terminalSent = new AtomicBoolean();
+
+        private SubmissionState(LineageConfig config, List<LineageEvent> events) {
+            this.config = config;
+            this.events = events;
+        }
+
+        private void markAccepted() {
+            accepted.set(true);
+        }
+
+        private void closeIfUnsubmitted() {
+            if (accepted.get()) {
+                return;
+            }
+            emitFailIfUnsent();
+        }
+
+        private void emitFailIfUnsent() {
+            if (accepted.get() || !terminalSent.compareAndSet(false, true)) {
+                return;
+            }
+            try {
+                emit(LineageEventType.FAIL);
+            } catch (Throwable error) {
+                LOGGER.warn("Failed to close the Flink lineage runs of a failed submission", error);
+            }
+        }
+
+        /**
+         * Closes runs whose START events were already emitted when hook registration fails.
+         *
+         * <p>Uses ABORT rather than FAIL: the job never reached the JobManager, so there is no
+         * failed execution to report — only an abandoned attempt to attach lineage to a submission
+         * that will fall back to a plain {@code execute(jobName)}.
+         */
+        private void emitAbort() {
+            if (!terminalSent.compareAndSet(false, true)) {
+                return;
+            }
+            try {
+                emit(LineageEventType.ABORT);
+            } catch (Throwable error) {
+                LOGGER.warn(
+                        "Failed to abort Flink lineage runs after hook registration failed", error);
+            }
+        }
+
+        /** Sends one terminal event for every run this registration owns. */
+        private void emit(LineageEventType eventType) {
             LineageConfig runtimeConfig =
                     LineageConfig.resolve(
                             config.toNonSensitiveMap(),
@@ -176,8 +236,7 @@ final class FlinkLineageHooks {
             for (LineageEvent event : events) {
                 prepared.add(
                         event.withEventType(eventType)
-                                .withRunProperty(
-                                        LineageJobStatusHook.FLINK_JOB_ID_PROPERTY, flinkJobId));
+                                .withRunProperty(LineageJobStatusHook.FLINK_JOB_ID_PROPERTY, null));
             }
             LineageRuntime.emitEach(runtimeConfig, prepared, null);
         }

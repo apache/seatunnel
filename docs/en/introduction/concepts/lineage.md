@@ -220,9 +220,11 @@ configuration, so a job can still override enablement or the target URL. No clus
 added that a job cannot override for those fields.
 
 `FAIL` and `ABORT` come from the status hook, except for a job that never started: a submission
-that fails — no available slots, a rejected credential, or a JobManager that cannot load the status
-hook — is reported as `FAIL` by the client, because no hook runs for a job the cluster never
-created.
+that fails — no available slots, a rejected credential, a JobManager that cannot load the status
+hook, or a local executor that rejects detached submission — is reported as `FAIL` by the client,
+because no hook runs for a job the cluster never created. The client emits that `FAIL` from
+`onJobSubmitted` when Flink reports the failure as a completed submission future, and from the
+starter catch path when the executor throws before that callback.
 
 Flink events omit `outputStatistics`: detached results do not expose accumulators, and attached
 accumulators are job-wide and cannot reliably be attributed to an individual output dataset.
