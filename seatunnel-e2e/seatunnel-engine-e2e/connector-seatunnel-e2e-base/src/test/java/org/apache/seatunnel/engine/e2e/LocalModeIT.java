@@ -34,6 +34,7 @@ import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
+import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.IdGenerator;
 import org.apache.seatunnel.engine.core.dag.actions.Action;
@@ -146,17 +147,36 @@ public class LocalModeIT {
         }
     }
 
-    private static final Map<String, LifecycleObservation> LIFECYCLE_OBSERVATIONS =
+    private static final Map<String, StartupObservation> STARTUP_OBSERVATIONS =
             new ConcurrentHashMap<>();
 
     @TempDir private Path checkpointDirectory;
 
     @ParameterizedTest
     @CsvSource({"0,ALL", "1,ALL", "0,OFF", "1,OFF"})
+    void transformStartupFailureFailsEmptyAndNonemptyJobs(int rows, ThreadShareMode mode)
+            throws Exception {
+        checkTransformLifecycle(rows, mode, TransformLayout.DIRECT);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0,ALL", "1,ALL", "0,OFF", "1,OFF"})
     void multiTableLifecycleForEmptyAndNonemptyJobs(int rows, ThreadShareMode mode)
             throws Exception {
+        checkTransformLifecycle(
+                rows, mode, TransformLayout.MULTI_MAP, TransformLayout.MULTI_FLAT_MAP);
+    }
+
+    private enum TransformLayout {
+        DIRECT,
+        MULTI_MAP,
+        MULTI_FLAT_MAP
+    }
+
+    private void checkTransformLifecycle(int rows, ThreadShareMode mode, TransformLayout... layouts)
+            throws Exception {
         SeaTunnelConfig config = ConfigProvider.locateAndGetSeaTunnelConfig();
-        config.getHazelcastConfig().setClusterName("multi-table-lifecycle-" + UUID.randomUUID());
+        config.getHazelcastConfig().setClusterName("transform-startup-" + UUID.randomUUID());
         config.getEngineConfig().setTaskExecutionThreadShareMode(mode);
         config.getEngineConfig().getHttpConfig().setEnabled(false);
         config.getEngineConfig()
@@ -187,8 +207,10 @@ public class LocalModeIT {
                             Collections.singletonList(
                                     "localhost:" + node.node.getThisAddress().getPort()));
             try (SeaTunnelClient client = new SeaTunnelClient(clientConfig)) {
-                runMultiTableLifecycleJob(node, client, rows, true, observationKeys);
-                runMultiTableLifecycleJob(node, client, rows, false, observationKeys);
+                for (TransformLayout layout : layouts) {
+                    runTransformStartupJob(node, client, rows, layout, true, observationKeys);
+                    runTransformStartupJob(node, client, rows, layout, false, observationKeys);
+                }
             }
         } finally {
             try {
@@ -196,22 +218,23 @@ public class LocalModeIT {
                     node.shutdown();
                 }
             } finally {
-                observationKeys.forEach(LIFECYCLE_OBSERVATIONS::remove);
+                observationKeys.forEach(STARTUP_OBSERVATIONS::remove);
             }
         }
     }
 
-    private void runMultiTableLifecycleJob(
+    private void runTransformStartupJob(
             HazelcastInstanceImpl node,
             SeaTunnelClient client,
             int rows,
-            boolean flatMap,
+            TransformLayout layout,
+            boolean failOpen,
             List<String> observationKeys)
             throws Exception {
         long jobId = client.getJobClient().getNewJobId();
         String key = Long.toString(jobId);
-        LifecycleObservation observation = new LifecycleObservation();
-        LIFECYCLE_OBSERVATIONS.put(key, observation);
+        StartupObservation observation = new StartupObservation();
+        STARTUP_OBSERVATIONS.put(key, observation);
         observationKeys.add(key);
         JobContext context = new JobContext(jobId);
         context.setJobMode(JobMode.BATCH);
@@ -232,45 +255,31 @@ public class LocalModeIT {
                         Collections.emptySet(),
                         Collections.emptySet());
         upstream.setParallelism(1);
-        List<Map<String, Object>> rules = new ArrayList<>();
-        for (int position = 0; position < 3; position++) {
-            Map<String, Object> rule = new HashMap<>();
-            rule.put("table_path", table.getTableId().toTablePath().toString());
-            rule.put("observation_key", key);
-            rule.put("position", position);
-            rules.add(rule);
+        List<SeaTunnelTransform<SeaTunnelRow>> transforms =
+                startupTransforms(layout, table, key, failOpen);
+        for (int position = 0; position < transforms.size(); position++) {
+            Action transform =
+                    new TransformAction(
+                            ids.getNextId(),
+                            "transform-" + position,
+                            Collections.singletonList(upstream),
+                            transforms.get(position),
+                            Collections.emptySet(),
+                            Collections.emptySet());
+            transform.setParallelism(1);
+            upstream = transform;
         }
-        Map<String, Object> transformOptions = new HashMap<>();
-        transformOptions.put("rule_match_mode", "ALL_MATCH");
-        transformOptions.put("table_transform", rules);
-        ReadonlyConfig transformConfig = ReadonlyConfig.fromMap(transformOptions);
-        SeaTunnelTransform<SeaTunnelRow> wrapper =
-                flatMap
-                        ? new LifecycleFlatMapWrapper(
-                                Collections.singletonList(table), transformConfig)
-                        : new LifecycleMapWrapper(
-                                Collections.singletonList(table), transformConfig);
-        Action transform =
-                new TransformAction(
-                        ids.getNextId(),
-                        "multi-table-transform",
-                        Collections.singletonList(upstream),
-                        wrapper,
-                        Collections.emptySet(),
-                        Collections.emptySet());
-        transform.setParallelism(1);
-        upstream = transform;
         Action sink =
                 new SinkAction<>(
                         ids.getNextId(),
                         "sink",
                         Collections.singletonList(upstream),
-                        new LifecycleSink(key),
+                        new StartupSink(key),
                         Collections.emptySet(),
                         Collections.emptySet());
         sink.setParallelism(1);
         JobConfig jobConfig = new JobConfig();
-        jobConfig.setName("multi-table-lifecycle-" + key);
+        jobConfig.setName("transform-startup-" + layout + "-" + key);
         jobConfig.setJobContext(context);
         jobConfig.getEnvOptions().put("job.retry.times", 0);
         jobConfig.getEnvOptions().put("checkpoint.interval", 1000);
@@ -291,8 +300,14 @@ public class LocalModeIT {
                                         Collections.emptyList()));
         await().atMost(Duration.ofSeconds(60))
                 .untilAsserted(
-                        () -> Assertions.assertEquals(JobStatus.FINISHED, job.getJobStatus()));
-        job.waitForJobCompleteV2();
+                        () ->
+                                Assertions.assertEquals(
+                                        failOpen ? JobStatus.FAILED : JobStatus.FINISHED,
+                                        job.getJobStatus()));
+        JobResult result = job.waitForJobCompleteV2();
+        if (failOpen) {
+            Assertions.assertTrue(result.getError().contains("startup-denied-" + key));
+        }
         await().atMost(Duration.ofSeconds(10))
                 .untilAsserted(
                         () -> {
@@ -303,15 +318,48 @@ public class LocalModeIT {
                         });
         Assertions.assertEquals(1, observation.opens[0].get());
         Assertions.assertEquals(1, observation.opens[1].get());
-        Assertions.assertEquals(1, observation.opens[2].get());
-        Assertions.assertEquals(rows * 3, observation.maps.get());
-        Assertions.assertEquals(rows, observation.outputs.get());
+        Assertions.assertEquals(failOpen ? 0 : 1, observation.opens[2].get());
+        Assertions.assertEquals(failOpen ? 0 : rows * 3, observation.maps.get());
+        Assertions.assertEquals(failOpen ? 0 : rows, observation.outputs.get());
+    }
+
+    private static List<SeaTunnelTransform<SeaTunnelRow>> startupTransforms(
+            TransformLayout layout, CatalogTable table, String key, boolean failOpen) {
+        if (layout == TransformLayout.DIRECT) {
+            List<SeaTunnelTransform<SeaTunnelRow>> transforms = new ArrayList<>();
+            for (int position = 0; position < 3; position++) {
+                transforms.add(
+                        new StartupTransform(key, position, failOpen && position == 1, table));
+            }
+            return transforms;
+        }
+        List<Map<String, Object>> rules = new ArrayList<>();
+        for (int position = 0; position < 3; position++) {
+            Map<String, Object> rule = new HashMap<>();
+            rule.put("table_path", table.getTableId().toTablePath().toString());
+            rule.put("observation_key", key);
+            rule.put("position", position);
+            rule.put("fail_open", failOpen && position == 1);
+            rules.add(rule);
+        }
+        Map<String, Object> transformOptions = new HashMap<>();
+        transformOptions.put("rule_match_mode", "ALL_MATCH");
+        transformOptions.put("table_transform", rules);
+        ReadonlyConfig transformConfig = ReadonlyConfig.fromMap(transformOptions);
+        SeaTunnelTransform<SeaTunnelRow> wrapper =
+                layout == TransformLayout.MULTI_FLAT_MAP
+                        ? new LifecycleFlatMapWrapper(
+                                Collections.singletonList(table), transformConfig)
+                        : new LifecycleMapWrapper(
+                                Collections.singletonList(table), transformConfig);
+        return Collections.singletonList(wrapper);
     }
 
     private static LifecycleChild child(CatalogTable table, ReadonlyConfig config) {
         return new LifecycleChild(
                 config.toConfig().getString("observation_key"),
                 config.toConfig().getInt("position"),
+                config.toConfig().getBoolean("fail_open"),
                 table);
     }
 
@@ -360,7 +408,19 @@ public class LocalModeIT {
         }
     }
 
-    private static final class LifecycleObservation {
+    private static final class LifecycleChild extends StartupTransform
+            implements SeaTunnelFlatMapTransform<SeaTunnelRow> {
+        private LifecycleChild(String key, int position, boolean failOpen, CatalogTable table) {
+            super(key, position, failOpen, table);
+        }
+
+        @Override
+        public List<SeaTunnelRow> flatMap(SeaTunnelRow row) {
+            return Collections.singletonList(map(row));
+        }
+    }
+
+    private static final class StartupObservation {
         private final AtomicInteger resources = new AtomicInteger();
         private final AtomicInteger maps = new AtomicInteger();
         private final AtomicInteger outputs = new AtomicInteger();
@@ -372,43 +432,41 @@ public class LocalModeIT {
         };
     }
 
-    private static final class LifecycleChild
-            implements SeaTunnelMapTransform<SeaTunnelRow>,
-                    SeaTunnelFlatMapTransform<SeaTunnelRow> {
+    private static class StartupTransform implements SeaTunnelMapTransform<SeaTunnelRow> {
         private final String key;
         private final int position;
+        private final boolean fail;
         private final CatalogTable table;
         private transient boolean allocated;
 
-        private LifecycleChild(String key, int position, CatalogTable table) {
+        private StartupTransform(String key, int position, boolean fail, CatalogTable table) {
             this.key = key;
             this.position = position;
+            this.fail = fail;
             this.table = table;
         }
 
         @Override
         public void open() {
-            LifecycleObservation observation = LIFECYCLE_OBSERVATIONS.get(key);
+            StartupObservation observation = STARTUP_OBSERVATIONS.get(key);
             observation.opens[position].incrementAndGet();
             observation.resources.incrementAndGet();
             allocated = true;
-        }
-
-        @Override
-        public List<SeaTunnelRow> flatMap(SeaTunnelRow row) {
-            return Collections.singletonList(map(row));
+            if (fail) {
+                throw new IllegalStateException("startup-denied-" + key);
+            }
         }
 
         @Override
         public SeaTunnelRow map(SeaTunnelRow row) {
-            Assertions.assertTrue(allocated, "Child must open before row processing");
-            LIFECYCLE_OBSERVATIONS.get(key).maps.incrementAndGet();
+            STARTUP_OBSERVATIONS.get(key).maps.incrementAndGet();
+            Assertions.assertTrue(allocated, "Transform must open before row processing");
             return row;
         }
 
         @Override
         public void close() {
-            LifecycleObservation observation = LIFECYCLE_OBSERVATIONS.get(key);
+            StartupObservation observation = STARTUP_OBSERVATIONS.get(key);
             observation.closes[position].incrementAndGet();
             if (allocated) {
                 allocated = false;
@@ -418,7 +476,7 @@ public class LocalModeIT {
 
         @Override
         public String getPluginName() {
-            return "LifecycleChild";
+            return "StartupTransform";
         }
 
         @Override
@@ -432,17 +490,17 @@ public class LocalModeIT {
         }
     }
 
-    private static final class LifecycleSink
+    private static final class StartupSink
             implements SeaTunnelSink<SeaTunnelRow, Void, Void, Void> {
         private final String key;
 
-        private LifecycleSink(String key) {
+        private StartupSink(String key) {
             this.key = key;
         }
 
         @Override
         public String getPluginName() {
-            return "LifecycleSink";
+            return "StartupSink";
         }
 
         @Override
@@ -450,7 +508,7 @@ public class LocalModeIT {
             return new SinkWriter<SeaTunnelRow, Void, Void>() {
                 @Override
                 public void write(SeaTunnelRow row) {
-                    LIFECYCLE_OBSERVATIONS.get(key).outputs.incrementAndGet();
+                    STARTUP_OBSERVATIONS.get(key).outputs.incrementAndGet();
                 }
 
                 @Override

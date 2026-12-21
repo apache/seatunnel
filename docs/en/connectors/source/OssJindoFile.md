@@ -78,8 +78,8 @@ It only supports hadoop version **2.9.X+**.
 | sheet_name                 | string  | no       | -                           | The sheet name to read; only valid for excel files. |
 | excel_engine               | string  | no       | POI                         | Only used when `file_format` is excel. Supported engines include `POI` and `EasyExcel`. |
 | poi_excel_max_file_size    | long    | no       | 52428800                    | Only used when `file_format` is excel and `excel_engine` is POI. The maximum Excel file size (default 50 MB) that the POI engine allows reading. |
-| xml_row_tag                | string  | no       | -                           | Specifies the tag name of the data rows within the XML file. |
-| xml_use_attr_format        | boolean | no       | -                           | Specifies whether to process data using the tag attribute format. |
+| xml_row_tag                | string  | conditional | -                        | Specifies the tag name of the data rows within the XML file. Required when reading `xml` files. |
+| xml_use_attr_format        | boolean | conditional | -                        | Specifies whether to process data using the tag attribute format. Required when reading `xml` files. |
 | csv_use_header_line        | boolean | no       | false                       | Whether to use the header line to parse the file; only used when `file_format` is csv. |
 | file_filter_pattern        | string  | no       | -                           | File pattern. The connector will filter files based on the pattern. |
 | filename_extension         | string  | no       | -                           | Filter files by the specified filename extension, e.g. `csv`, `.txt`, `json` or `.xml`. |
@@ -468,10 +468,10 @@ The compress codec of archive files and the details that supported as the follow
 
 | archive_compress_codec | file_format        | archive_compress_suffix |
 |------------------------|--------------------|-------------------------|
-| ZIP                    | txt,json,excel,xml | .zip                    |
-| TAR                    | txt,json,excel,xml | .tar                    |
-| TAR_GZ                 | txt,json,excel,xml | .tar.gz                 |
-| GZ                     | txt,json,excel,xml | .gz                     |
+| ZIP                    | txt,json,csv,excel,xml | .zip                    |
+| TAR                    | txt,json,csv,excel,xml | .tar                    |
+| TAR_GZ                 | txt,json,csv,excel,xml | .tar.gz                 |
+| GZ                     | txt,json,csv,excel,xml | .gz                     |
 | NONE                   | all                | .*                      |
 
 Note: gz compressed excel file needs to compress the original file or specify the file suffix, such as e2e.xls ->e2e_test.xls.gz

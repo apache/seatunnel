@@ -21,10 +21,18 @@ more.
 | model                      | string | yes                                   |               |
 | api_key                    | string | conditional (required for OPENAI, DOUBAO, MICROSOFT) |             |
 | api_path                   | string | no                                    |               |
-| custom_config              | map    | no                                    |               |
+| process_batch_size         | int    | no                                    | 100           |
+| custom_config              | map    | conditional (required for CUSTOM)     |               |
 | custom_response_parse      | string | no                                    |               |
 | custom_request_headers     | map    | no                                    |               |
 | custom_request_body        | map    | no                                    |               |
+| table_transform            | array  | no                                    |               |
+| table_match_regex          | string | no                                    | `.*`          |
+| rule_match_mode            | enum   | no                                    | FIRST_MATCH   |
+
+> Note: `process_batch_size` is accepted by the LLM transform factory for compatibility and defaults to `100`, but the LLM transform does not currently consume it: every row is sent to the model as a single-element request, so changing this option does not alter batching behavior.
+
+> Note: for multi-table processing, the transform also accepts `table_transform`, `table_match_regex` and `rule_match_mode`; see [Multi-Table Transform](transform-multi-table.md).
 
 ### model_provider
 

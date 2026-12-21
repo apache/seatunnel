@@ -59,7 +59,7 @@ import ChangeLog from '../changelog/connector-file-sftp.md';
 | filename_time_format                  | string  | 否    | "yyyy.MM.dd"                               | 仅在custom_filename为true时使用                                 |
 | file_format_type                      | string  | 否    | "csv"                                      |                                                           |
 | filename_extension                    | string  | 否    | -                                          | 使用自定义的文件扩展名覆盖默认的文件扩展名。例如：`.xml`、`.json`、`dat`、`.customtype` |
-| field_delimiter                       | string  | 否    | '\001' for text and ',' for csv            | 仅当file_format_type为text时使用                                |
+| field_delimiter                       | string  | 否    | '\001' for text and ',' for csv            | 仅当 file_format_type 为 text 和 csv 时使用                      |
 | row_delimiter                         | string  | 否    | "\n"                                       | 仅当file_format_type为 `text`、`csv`、`json` 时使用               |
 | have_partition                        | boolean | 否    | false                                      | 是否需要处理分区。                                                 |
 | partition_by                          | array   | 否    | -                                          | 只有在have_partition为true时才使用                                |
@@ -86,6 +86,10 @@ import ChangeLog from '../changelog/connector-file-sftp.md';
 | schema_evolution_enabled              | boolean | 否    | false                                      | 开启 Schema 演变支持，适用于 CDC 管道。为 true 时，来自上游的 ADD/DROP/RENAME/MODIFY 列事件无需重启作业即可应用到 Sink。不支持 binary 格式。 |
 | schema_save_mode                      | string  | 否    | CREATE_SCHEMA_WHEN_NOT_EXIST               | 现有目录处理方式                                                  |
 | data_save_mode                        | string  | 否    | APPEND_DATA                                | 现有数据处理方式                                                  |
+| multi_table_sink_replica              | int     | 否    | 1                                          | 多表写入时，每张表对应的 Sink Writer 副本数，最小为 1。                                      |
+| date_format                           | string  | 否    | yyyy-MM-dd                                 | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。日期类型格式，用于告知 connector 如何写出 date 值。支持格式（示例）：`yyyy-MM-dd`、`yyyy.MM.dd`、`yyyy/MM/dd`。 |
+| datetime_format                       | string  | 否    | yyyy-MM-dd HH:mm:ss                        | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。时间戳类型格式，用于告知 connector 如何写出 datetime 值。支持格式（示例）：`yyyy-MM-dd HH:mm:ss`、`yyyy.MM.dd HH:mm:ss`、`yyyy/MM/dd HH:mm:ss`、`yyyyMMddHHmmss`。 |
+| time_format                           | string  | 否    | HH:mm:ss                                   | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。时间类型格式，用于告知 connector 如何写出 time 值。支持格式（示例）：`HH:mm:ss`、`HH:mm:ss.SSS`。 |
 | merge_update_event                    | boolean | 否    | false                                      | 仅当file_format_type为canal_json、debezium_json、maxwell_json. |
 
 ### host [string]
@@ -150,7 +154,7 @@ import ChangeLog from '../changelog/connector-file-sftp.md';
 
 ### field_delimiter [string]
 
-数据行中列之间的分隔符。仅在`text`文件格式中需要。
+数据行中列之间的分隔符。仅在 `text`、`csv` 文件格式中需要。
 
 ### row_delimiter [string]
 
