@@ -423,6 +423,49 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
     }
 
     @Test
+    void shouldDeferStartupSchedulingWhileRestoreBackoffIsInFlight() throws Exception {
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        JobMaster jobMaster = mock(JobMaster.class);
+        CheckpointManager checkpointManager = mock(CheckpointManager.class);
+        PhysicalPlan physicalPlan = mock(PhysicalPlan.class);
+        when(jobMaster.getCheckpointManager()).thenReturn(checkpointManager);
+        when(jobMaster.getPhysicalPlan()).thenReturn(physicalPlan);
+        when(jobMaster.isNeedRestore()).thenReturn(true);
+
+        SubPlan subPlan =
+                newSubPlan(executorService, Collections.emptyList(), Collections.emptyList(), 3);
+        subPlan.setJobMaster(jobMaster);
+        subPlan.updatePipelineState(PipelineStatus.FAILED);
+        Future<?> restoreTask = executorService.submit(subPlan::startSubPlanStateProcess);
+        try {
+            Awaitility.await()
+                    .atMost(5, TimeUnit.SECONDS)
+                    .until(() -> subPlan.getRestoreBackoffEntryNanos() > 0);
+            Assertions.assertEquals(1, subPlan.getPipelineRestoreNum());
+            Assertions.assertEquals(PipelineStatus.CREATED, subPlan.getPipelineState());
+
+            // PhysicalPlan.stateProcess() starts CREATED pipelines whenever the plan is started
+            // again, such as after a master failover. It must not let that startup race ahead of
+            // the restore waiter that still owns this pipeline.
+            subPlan.startSubPlanStateProcess();
+            Assertions.assertEquals(
+                    PipelineStatus.CREATED,
+                    subPlan.getPipelineState(),
+                    "plan startup must not schedule the pipeline while its restore backoff is in"
+                            + " flight");
+
+            Awaitility.await()
+                    .atMost(5, TimeUnit.SECONDS)
+                    .until(() -> PipelineStatus.RUNNING.equals(subPlan.getPipelineState()));
+            restoreTask.get(5, TimeUnit.SECONDS);
+        } finally {
+            subPlan.stopSubPlanStateProcess();
+            restoreTask.cancel(true);
+            executorService.shutdownNow();
+        }
+    }
+
+    @Test
     void shouldAcceptFailureAfterCancelingWhileRestoreBackoffIsInFlight() throws Exception {
         ExecutorService executorService = Executors.newCachedThreadPool();
         JobMaster jobMaster = mock(JobMaster.class);

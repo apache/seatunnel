@@ -488,15 +488,17 @@ public class SubPlan {
             }
 
             // A backoff-then-restore cycle has already reset the pipeline to CREATED and owns
-            // its next transition. Vertex callbacks from the previous attempt can still arrive
-            // while the waiter has released the monitor; reject their stale FAILING/FAILED/
-            // FINISHED transition before it mutates the map. A cancellation-driven CANCELED
-            // transition is authoritative and must still be processed below; once the job no
-            // longer needs a restore (e.g. a forced stop during DOING_SAVEPOINT) its CANCELED is
-            // equally terminal even when cancelRequested was never set.
+            // its next transition. Vertex callbacks from the previous attempt and plan startup
+            // can still arrive while the waiter has released the monitor; reject their stale
+            // FAILING/FAILED/FINISHED and premature SCHEDULED transitions before they mutate the
+            // map. A cancellation-driven CANCELED transition is authoritative and must still be
+            // processed below; once the job no longer needs a restore (e.g. a forced stop during
+            // DOING_SAVEPOINT) its CANCELED is equally terminal even when cancelRequested was
+            // never set.
             if (restoreBackoffInFlight
                     && PipelineStatus.CREATED.equals(current)
-                    && (targetState == PipelineStatus.FAILING
+                    && (targetState == PipelineStatus.SCHEDULED
+                            || targetState == PipelineStatus.FAILING
                             || targetState == PipelineStatus.FAILED
                             || targetState == PipelineStatus.FINISHED
                             || (targetState == PipelineStatus.CANCELED
