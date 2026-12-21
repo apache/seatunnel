@@ -27,11 +27,15 @@ final class DataValidatorBounds {
 
     static SimpleConfigObject preserveInRoot(SimpleConfigObject root) {
         if (root.containsKey("transform")) {
-            // HOCON plugin blocks and JSON transform entries both expose plugin_name here.
-            return mapObjects(root, "transform", DataValidatorBounds::preserveInPlugin);
+            return preserveInJob(root);
         }
         // Standalone field_rules fragments may omit the plugin wrapper.
         return root.containsKey("plugin_name") ? preserveInPlugin(root) : preserveRules(root);
+    }
+
+    static SimpleConfigObject preserveInJob(SimpleConfigObject root) {
+        // HOCON plugin blocks and JSON transform entries both expose plugin_name here.
+        return mapObjects(root, "transform", DataValidatorBounds::preserveInPlugin);
     }
 
     private static SimpleConfigObject preserveInPlugin(SimpleConfigObject plugin) {

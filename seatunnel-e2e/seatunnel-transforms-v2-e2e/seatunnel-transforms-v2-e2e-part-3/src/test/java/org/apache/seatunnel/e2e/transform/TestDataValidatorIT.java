@@ -24,6 +24,7 @@ import org.junit.jupiter.api.TestTemplate;
 import org.testcontainers.containers.Container;
 
 import java.io.IOException;
+import java.util.Collections;
 
 public class TestDataValidatorIT extends TestSuiteBase {
 
@@ -69,7 +70,9 @@ public class TestDataValidatorIT extends TestSuiteBase {
     public void testDataValidatorRangePrecision(TestContainer container)
             throws IOException, InterruptedException {
         Container.ExecResult result =
-                container.executeJob("/data_validator/data_validator_range_precision.conf");
+                container.executeJob(
+                        "/data_validator/data_validator_range_precision.conf",
+                        Collections.singletonList("cliKind=RANGE"));
         Assertions.assertNotEquals(0, result.getExitCode());
         String output = result.getStdout() + result.getStderr();
         Assertions.assertTrue(output.contains("COMMON-38"), output);
@@ -79,6 +82,9 @@ public class TestDataValidatorIT extends TestSuiteBase {
                 output.contains("numeric_id: Value 1 exceeds maximum 0.99999999999999999"), output);
         Assertions.assertTrue(
                 output.contains("reference_id: Value 1 exceeds maximum 0.99999999999999999"),
+                output);
+        Assertions.assertTrue(
+                output.contains("placeholder_id: Value 1 exceeds maximum 0.99999999999999999"),
                 output);
     }
 
