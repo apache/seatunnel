@@ -915,6 +915,11 @@ public class ZetaSQLFunction {
         for (Expression expression : expressions) {
             if (expression instanceof Column) {
                 String column = ((Column) expression).getColumnName();
+                if (outRowType.indexOf(column, false) == -1
+                        && column.startsWith(ZetaSQLEngine.ESCAPE_IDENTIFIER)
+                        && column.endsWith(ZetaSQLEngine.ESCAPE_IDENTIFIER)) {
+                    column = column.substring(1, column.length() - 1);
+                }
                 List<SeaTunnelRow> next = new ArrayList<>();
                 for (SeaTunnelRow row : seaTunnelRows) {
                     int fieldIndex = outRowType.indexOf(column);
@@ -1019,6 +1024,13 @@ public class ZetaSQLFunction {
                     if (expression instanceof Column) {
                         String column = ((Column) expression).getColumnName();
                         int columnIndex = Arrays.asList(fieldNames).indexOf(column);
+                        if (columnIndex == -1
+                                && column.startsWith(ZetaSQLEngine.ESCAPE_IDENTIFIER)
+                                && column.endsWith(ZetaSQLEngine.ESCAPE_IDENTIFIER)) {
+                            columnIndex =
+                                    Arrays.asList(fieldNames)
+                                            .indexOf(column.substring(1, column.length() - 1));
+                        }
                         if (columnIndex == -1) {
                             throw new TransformException(
                                     INPUT_FIELDS_NOT_FOUND,
