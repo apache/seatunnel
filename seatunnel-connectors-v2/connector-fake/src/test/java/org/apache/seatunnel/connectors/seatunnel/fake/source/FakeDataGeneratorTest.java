@@ -54,7 +54,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 public class FakeDataGeneratorTest {
 
@@ -332,6 +338,42 @@ public class FakeDataGeneratorTest {
         assertIds(sales, 101);
         assertIds(audit, 901);
         assertIds(otherJob, 101);
+    }
+
+    @Test
+    public void testConcurrentAutoIncrementWithIndependentConfigs() throws Exception {
+        String jobId = UUID.randomUUID().toString();
+        List<FakeDataGenerator> generators =
+                Arrays.asList(
+                        autoIncrementGenerator(jobId, "sales.orders", "id", 100),
+                        autoIncrementGenerator(jobId, "sales.orders", "id", 100),
+                        autoIncrementGenerator(jobId, "audit.orders", "id", 900));
+        ExecutorService executor = Executors.newFixedThreadPool(generators.size());
+        CyclicBarrier start = new CyclicBarrier(generators.size());
+        try {
+            List<Future<List<Integer>>> results = new ArrayList<>();
+            for (FakeDataGenerator generator : generators) {
+                results.add(
+                        executor.submit(
+                                () -> {
+                                    start.await(10, TimeUnit.SECONDS);
+                                    return generator.generateFakedRows(50).stream()
+                                            .map(row -> (Integer) row.getField(0))
+                                            .collect(Collectors.toList());
+                                }));
+            }
+
+            List<Integer> sales = new ArrayList<>(results.get(0).get(10, TimeUnit.SECONDS));
+            sales.addAll(results.get(1).get(10, TimeUnit.SECONDS));
+            sales.sort(Integer::compareTo);
+            Assertions.assertEquals(
+                    IntStream.range(100, 200).boxed().collect(Collectors.toList()), sales);
+            Assertions.assertEquals(
+                    IntStream.range(900, 950).boxed().collect(Collectors.toList()),
+                    results.get(2).get(10, TimeUnit.SECONDS));
+        } finally {
+            executor.shutdownNow();
+        }
     }
 
     private FakeDataGenerator autoIncrementGenerator(
