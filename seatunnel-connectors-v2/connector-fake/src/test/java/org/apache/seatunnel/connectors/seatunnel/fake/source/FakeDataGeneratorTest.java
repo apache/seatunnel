@@ -34,7 +34,9 @@ import org.apache.seatunnel.api.table.type.VectorType;
 import org.apache.seatunnel.connectors.seatunnel.fake.config.FakeConfig;
 
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.File;
@@ -289,6 +291,69 @@ public class FakeDataGeneratorTest {
         Assertions.assertEquals(200, ids.size());
         ids.stream().min(Integer::compareTo).ifPresent(min -> Assertions.assertEquals(100, min));
         ids.stream().max(Integer::compareTo).ifPresent(max -> Assertions.assertEquals(299, max));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "sales.orders, id, 100, audit.orders, id, 900",
+        "audit.orders, id, 900, sales.orders, id, 100",
+        "db.sales.orders, id, 100, db.audit.orders, id, 900",
+        "sales.orders, id, 100, sales.orders, order_id, 900",
+        "db.user_info, id, 100, db.user, info_id, 900"
+    })
+    public void testAutoIncrementIsolatedByTableAndColumn(
+            String firstTable,
+            String firstColumn,
+            int firstStart,
+            String secondTable,
+            String secondColumn,
+            int secondStart) {
+        String jobId = UUID.randomUUID().toString();
+        FakeDataGenerator first =
+                autoIncrementGenerator(jobId, firstTable, firstColumn, firstStart);
+        FakeDataGenerator second =
+                autoIncrementGenerator(jobId, secondTable, secondColumn, secondStart);
+
+        assertIds(first, firstStart, firstStart + 1);
+        assertIds(second, secondStart, secondStart + 1);
+    }
+
+    @Test
+    public void testInterleavedAutoIncrementAcrossTablesAndJobs() {
+        String jobId = UUID.randomUUID().toString();
+        FakeDataGenerator sales = autoIncrementGenerator(jobId, "sales.orders", "id", 100);
+        FakeDataGenerator audit = autoIncrementGenerator(jobId, "audit.orders", "id", 900);
+        FakeDataGenerator otherJob =
+                autoIncrementGenerator(UUID.randomUUID().toString(), "sales.orders", "id", 100);
+
+        assertIds(sales, 100);
+        assertIds(audit, 900);
+        assertIds(otherJob, 100);
+        assertIds(sales, 101);
+        assertIds(audit, 901);
+        assertIds(otherJob, 101);
+    }
+
+    private FakeDataGenerator autoIncrementGenerator(
+            String jobId, String table, String column, int start) {
+        Config config =
+                ConfigFactory.parseString(
+                        String.format(
+                                "auto.increment.enabled = true\n"
+                                        + "auto.increment.start = %d\n"
+                                        + "schema { table = \"%s\", fields { %s = int }, "
+                                        + "primaryKey { name = pk, columnNames = [%s] } }",
+                                start, table, column, column));
+        return new FakeDataGenerator(
+                FakeConfig.buildWithConfig(ReadonlyConfig.fromConfig(config)), jobId);
+    }
+
+    private void assertIds(FakeDataGenerator generator, Integer... expected) {
+        List<Integer> actual =
+                generator.generateFakedRows(expected.length).stream()
+                        .map(row -> (Integer) row.getField(0))
+                        .collect(Collectors.toList());
+        Assertions.assertEquals(Arrays.asList(expected), actual);
     }
 
     private ReadonlyConfig getTestConfigFile(String configFile)

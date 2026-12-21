@@ -52,4 +52,11 @@ public class FakeIT extends TestSuiteBase {
                         "/fake_to_assert_with_compatible_source_and_result_table_name.conf");
         Assertions.assertEquals(0, compatibleTableNameCase.getExitCode());
     }
+
+    @TestTemplate
+    public void testAutoIncrementAcrossDatabases(TestContainer container)
+            throws IOException, InterruptedException {
+        Container.ExecResult result = container.executeJob("/fake_to_assert_auto_increment.conf");
+        Assertions.assertEquals(0, result.getExitCode(), result.getStdout() + result.getStderr());
+    }
 }
