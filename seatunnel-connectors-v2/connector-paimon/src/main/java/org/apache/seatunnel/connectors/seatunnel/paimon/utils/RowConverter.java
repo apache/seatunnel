@@ -420,6 +420,12 @@ public class RowConverter {
             Object fieldValue = seaTunnelRow.getField(sourceIndex);
             // judge the field is or not equals null
             if (fieldValue == null) {
+                if (fieldTypes[sourceIndex] instanceof SeaTunnelRowType
+                        && sinkFields.get(i).type() instanceof RowType) {
+                    validateNestedRowFields(
+                            (SeaTunnelRowType) fieldTypes[sourceIndex],
+                            ((RowType) sinkFields.get(i).type()).getFields());
+                }
                 binaryWriter.setNullAt(i);
                 continue;
             }
@@ -594,6 +600,26 @@ public class RowConverter {
             sourceIndices[i] = idx;
         }
         return sourceIndices;
+    }
+
+    private static void validateNestedRowFields(
+            SeaTunnelRowType seaTunnelRowType, List<DataField> sinkFields) {
+        int sourceTotalFields = seaTunnelRowType.getTotalFields();
+        if (sourceTotalFields != sinkFields.size()) {
+            throw CommonError.writeRowErrorWithFieldsCountNotMatch(
+                    PaimonBaseOptions.CONNECTOR_IDENTITY, sourceTotalFields, sinkFields.size());
+        }
+        int[] sourceFieldIndices = resolveSourceFieldIndices(seaTunnelRowType, sinkFields);
+        SeaTunnelDataType<?>[] fieldTypes = seaTunnelRowType.getFieldTypes();
+        for (int i = 0; i < fieldTypes.length; i++) {
+            int sourceIndex = sourceFieldIndices == null ? i : sourceFieldIndices[i];
+            if (fieldTypes[sourceIndex] instanceof SeaTunnelRowType
+                    && sinkFields.get(i).type() instanceof RowType) {
+                validateNestedRowFields(
+                        (SeaTunnelRowType) fieldTypes[sourceIndex],
+                        ((RowType) sinkFields.get(i).type()).getFields());
+            }
+        }
     }
 
     private static TableSchema extractNestedSchema(DataType nestedType) {

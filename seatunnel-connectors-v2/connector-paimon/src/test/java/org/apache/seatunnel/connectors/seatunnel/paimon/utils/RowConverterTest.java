@@ -807,6 +807,149 @@ public class RowConverterTest {
                 actual.getMessage());
     }
 
+    @Test
+    public void seaTunnelToPaimonRejectsMissingNestedSinkFieldWhenParentRowIsNull() {
+        SeaTunnelRowType sourceAddrType =
+                new SeaTunnelRowType(
+                        new String[] {"city", "postcode"},
+                        new SeaTunnelDataType<?>[] {BasicType.STRING_TYPE, BasicType.INT_TYPE});
+        SeaTunnelRowType sourceType =
+                new SeaTunnelRowType(
+                        new String[] {"addr", "name"},
+                        new SeaTunnelDataType<?>[] {sourceAddrType, BasicType.STRING_TYPE});
+        RowType sinkAddrType =
+                RowType.of(
+                        new DataType[] {DataTypes.INT(), DataTypes.STRING()},
+                        new String[] {"state", "city"});
+        RowType sinkRowType =
+                RowType.of(
+                        new DataType[] {DataTypes.STRING(), sinkAddrType},
+                        new String[] {"name", "addr"});
+
+        SeaTunnelRow nullAddrRow = new SeaTunnelRow(new Object[] {null, "Jane"});
+        SeaTunnelRow nonNullAddrRow =
+                new SeaTunnelRow(
+                        new Object[] {new SeaTunnelRow(new Object[] {"NYC", 10001}), "Jane"});
+
+        String expectedMessage =
+                CommonError.writeRowErrorWithSchemaIncompatibleSchema(
+                                "Paimon",
+                                "postcode" + StringUtils.SPACE + "INT",
+                                new DataField(1, "postcode", DataTypes.INT()).asSQLString(),
+                                sinkAddrType.getFields().get(0).asSQLString())
+                        .getMessage();
+
+        SeaTunnelRuntimeException nullAddrEx =
+                Assertions.assertThrows(
+                        SeaTunnelRuntimeException.class,
+                        () ->
+                                RowConverter.reconvert(
+                                        nullAddrRow, sourceType, tableSchema(sinkRowType)));
+        SeaTunnelRuntimeException nonNullAddrEx =
+                Assertions.assertThrows(
+                        SeaTunnelRuntimeException.class,
+                        () ->
+                                RowConverter.reconvert(
+                                        nonNullAddrRow, sourceType, tableSchema(sinkRowType)));
+
+        Assertions.assertEquals(expectedMessage, nullAddrEx.getMessage());
+        Assertions.assertEquals(expectedMessage, nonNullAddrEx.getMessage());
+    }
+
+    @Test
+    public void
+            seaTunnelToPaimonRejectsNestedFieldCountMismatchAndDeeplyNestedMissingFieldWhenNull() {
+        SeaTunnelRowType sourceAddrType =
+                new SeaTunnelRowType(
+                        new String[] {"city", "postcode"},
+                        new SeaTunnelDataType<?>[] {BasicType.STRING_TYPE, BasicType.INT_TYPE});
+        SeaTunnelRowType sourceType =
+                new SeaTunnelRowType(
+                        new String[] {"addr", "name"},
+                        new SeaTunnelDataType<?>[] {sourceAddrType, BasicType.STRING_TYPE});
+        RowType sinkSingleFieldAddr =
+                RowType.of(new DataType[] {DataTypes.INT()}, new String[] {"state"});
+        RowType sinkCountMismatchRowType =
+                RowType.of(
+                        new DataType[] {DataTypes.STRING(), sinkSingleFieldAddr},
+                        new String[] {"name", "addr"});
+
+        SeaTunnelRuntimeException countMismatchEx =
+                Assertions.assertThrows(
+                        SeaTunnelRuntimeException.class,
+                        () ->
+                                RowConverter.reconvert(
+                                        new SeaTunnelRow(new Object[] {null, "Jane"}),
+                                        sourceType,
+                                        tableSchema(sinkCountMismatchRowType)));
+        Assertions.assertEquals(
+                CommonError.writeRowErrorWithFieldsCountNotMatch("Paimon", 2, 1).getMessage(),
+                countMismatchEx.getMessage());
+
+        SeaTunnelRowType sourceOuterType =
+                new SeaTunnelRowType(
+                        new String[] {"inner"}, new SeaTunnelDataType<?>[] {sourceAddrType});
+        SeaTunnelRowType deepSourceType =
+                new SeaTunnelRowType(
+                        new String[] {"outer", "name"},
+                        new SeaTunnelDataType<?>[] {sourceOuterType, BasicType.STRING_TYPE});
+        RowType sinkInnerType =
+                RowType.of(
+                        new DataType[] {DataTypes.INT(), DataTypes.STRING()},
+                        new String[] {"state", "city"});
+        RowType sinkOuterType = RowType.of(new DataType[] {sinkInnerType}, new String[] {"inner"});
+        RowType deepSinkRowType =
+                RowType.of(
+                        new DataType[] {DataTypes.STRING(), sinkOuterType},
+                        new String[] {"name", "outer"});
+
+        SeaTunnelRuntimeException deepMissingEx =
+                Assertions.assertThrows(
+                        SeaTunnelRuntimeException.class,
+                        () ->
+                                RowConverter.reconvert(
+                                        new SeaTunnelRow(new Object[] {null, "Jane"}),
+                                        deepSourceType,
+                                        tableSchema(deepSinkRowType)));
+        Assertions.assertEquals(
+                CommonError.writeRowErrorWithSchemaIncompatibleSchema(
+                                "Paimon",
+                                "postcode" + StringUtils.SPACE + "INT",
+                                new DataField(1, "postcode", DataTypes.INT()).asSQLString(),
+                                sinkInnerType.getFields().get(0).asSQLString())
+                        .getMessage(),
+                deepMissingEx.getMessage());
+    }
+
+    @Test
+    public void seaTunnelToPaimonAllowsNullReorderedNestedRowWhenNestedFieldsMatch() {
+        SeaTunnelRowType sourceAddrType =
+                new SeaTunnelRowType(
+                        new String[] {"city", "state"},
+                        new SeaTunnelDataType<?>[] {BasicType.STRING_TYPE, BasicType.INT_TYPE});
+        SeaTunnelRowType sourceType =
+                new SeaTunnelRowType(
+                        new String[] {"addr", "name"},
+                        new SeaTunnelDataType<?>[] {sourceAddrType, BasicType.STRING_TYPE});
+        RowType sinkAddrType =
+                RowType.of(
+                        new DataType[] {DataTypes.INT(), DataTypes.STRING()},
+                        new String[] {"state", "city"});
+        RowType sinkRowType =
+                RowType.of(
+                        new DataType[] {DataTypes.STRING(), sinkAddrType},
+                        new String[] {"name", "addr"});
+
+        InternalRow actual =
+                RowConverter.reconvert(
+                        new SeaTunnelRow(new Object[] {null, "Jane"}),
+                        sourceType,
+                        tableSchema(sinkRowType));
+
+        Assertions.assertEquals("Jane", actual.getString(0).toString());
+        Assertions.assertTrue(actual.isNullAt(1));
+    }
+
     private static SeaTunnelRowType nestedRowType(SeaTunnelDataType<?> buyerNameType) {
         SeaTunnelRowType buyerType =
                 new SeaTunnelRowType(
