@@ -85,6 +85,10 @@ public class HiveSourceConfig implements Serializable {
     private final ReadStrategy readStrategy;
     private final List<String> filePaths;
     private final HadoopConf hadoopConf;
+    /**
+     * Configuration for split enumeration, retaining per-table split options while overriding any
+     * supplied file format with the Hive Metastore format.
+     */
     private final ReadonlyConfig fileSplitConfig;
 
     @SneakyThrows
