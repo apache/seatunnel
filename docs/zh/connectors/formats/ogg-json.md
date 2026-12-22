@@ -51,7 +51,7 @@ Ogg 为变更日志提供了统一的格式，下面是从 Oracle PRODUCTS 表�
     "weight": 5.15
   },
   "op_type": "U",
-  "op_ts": "2020-05-13 15:40:06.000000",
+  "op_ts": "2020-05-13 15:40:06.123456",
   "current_ts": "2020-05-13 15:40:07.000000",
   "primary_keys": [
     "id"
@@ -60,6 +60,8 @@ Ogg 为变更日志提供了统一的格式，下面是从 Oracle PRODUCTS 表�
   "table": "PRODUCTS"
 }
 ```
+
+SeaTunnel 按 UTC 解析 `op_ts`，并将从 Unix 纪元起经过的毫秒数写入 `EventTime`。在本例中，更新前后两行的 `EventTime` 均为 `1589384406123`，剩余的 456 微秒会被舍去。
 
 注：各字段含义请参考 [Debezium 文档](https://github.com/debezium/debezium/blob/v1.9.8.Final/documentation/modules/ROOT/pages/connectors/oracle.adoc#data-change-events)
 
