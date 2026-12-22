@@ -224,8 +224,9 @@ public class BatchSubmitPreflightIT {
         // A partially submitted first job would be immediately visible as PENDING while the
         // source holds the pool. Check continuously across more than one three-second scheduling
         // retry so a delayed first attempt cannot slip past a single observation.
-        long deadline = System.currentTimeMillis() + PREFLIGHT_STABILITY_MILLIS;
-        while (System.currentTimeMillis() < deadline) {
+        long deadline =
+                System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(PREFLIGHT_STABILITY_MILLIS);
+        while (System.nanoTime() < deadline) {
             assertNotSubmitted(rejectedFirstJobId);
             assertNotSubmitted(rejectedRestoreJobId);
             Assertions.assertEquals(
