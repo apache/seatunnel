@@ -108,6 +108,25 @@ public class FileSinkConfigTest {
     }
 
     @Test
+    void shouldRejectAmbiguousPartitionColumn() {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"id", "Region", "region"},
+                        new SeaTunnelDataType[] {
+                            BasicType.INT_TYPE, BasicType.STRING_TYPE, BasicType.STRING_TYPE
+                        });
+        Config config =
+                ConfigFactory.parseString(
+                        "path = \"/data/test\"\nsink_columns = [id, REGION]\npartition_by = [REGION]");
+        FileConnectorException error =
+                Assertions.assertThrows(
+                        FileConnectorException.class,
+                        () -> new FileSinkConfig(ReadonlyConfig.fromConfig(config), rowType));
+        Assertions.assertTrue(error.getMessage().contains("REGION"), error.getMessage());
+        Assertions.assertTrue(error.getMessage().contains("ambiguous"), error.getMessage());
+    }
+
+    @Test
     public void testDataSaveModeExplicitlyConfigured() {
         SeaTunnelRowType rowType = newRowType();
         FileSinkConfig defaultConfig =

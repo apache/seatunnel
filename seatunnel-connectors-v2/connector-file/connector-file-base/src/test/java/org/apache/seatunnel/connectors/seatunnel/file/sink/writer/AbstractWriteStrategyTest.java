@@ -206,6 +206,39 @@ class AbstractWriteStrategyTest {
                         .generatorPartitionDir(new SeaTunnelRow(new Object[] {1, value})));
     }
 
+    @ParameterizedTest
+    @CsvSource({"Region, region, US, CA, 2", "region, Region, CA, US, 1"})
+    void shouldPreferExactPartitionAndOutputNames(
+            String first, String second, String firstValue, String secondValue, int outputIndex) {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"id", first, second},
+                        new SeaTunnelDataType[] {
+                            BasicType.INT_TYPE, BasicType.STRING_TYPE, BasicType.STRING_TYPE
+                        });
+        FileSinkConfig config =
+                newPartitionedFileSinkConfig(rowType, null, Collections.singletonList("Region"));
+
+        Assertions.assertEquals(
+                Collections.singletonMap("Region=US", Collections.singletonList("US")),
+                new TestTextWriteStrategy(config)
+                        .generatorPartitionDir(
+                                new SeaTunnelRow(new Object[] {1, firstValue, secondValue})));
+        Assertions.assertEquals(Arrays.asList(0, outputIndex), config.getSinkColumnsIndexInRow());
+    }
+
+    @Test
+    void shouldPreservePartitionSpellingForUniqueCaseInsensitiveMatch() {
+        FileSinkConfig config =
+                newPartitionedFileSinkConfig(
+                        newPartitionRowType(), null, Collections.singletonList("C_Null"));
+        Assertions.assertEquals(
+                Collections.singletonMap("C_Null=US", Collections.singletonList("US")),
+                new TestTextWriteStrategy(config)
+                        .generatorPartitionDir(new SeaTunnelRow(new Object[] {1, "US"})));
+        Assertions.assertEquals(Collections.singletonList("id"), config.getSinkColumnList());
+    }
+
     @Test
     void generatorPartitionDirFollowsConfiguredFieldOrder() {
         SeaTunnelRowType rowType =

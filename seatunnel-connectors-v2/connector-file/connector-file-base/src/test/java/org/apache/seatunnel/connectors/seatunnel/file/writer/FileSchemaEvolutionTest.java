@@ -703,6 +703,100 @@ public class FileSchemaEvolutionTest {
                 "binary format must reject schema_evolution_enabled=true at config time");
     }
 
+    private static NoOpWriteStrategy caseSensitiveStrategy(String partition) {
+        return caseSensitiveStrategy(partition, "Region", "region");
+    }
+
+    private static NoOpWriteStrategy caseSensitiveStrategy(
+            String partition, String first, String second) {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"id", first, second},
+                        new SeaTunnelDataType[] {
+                            BasicType.INT_TYPE, BasicType.STRING_TYPE, BasicType.STRING_TYPE
+                        });
+        Config config =
+                ConfigFactory.parseString(
+                        "path = \"/tmp/test\"\nschema_evolution_enabled = true\npartition_by = ["
+                                + partition
+                                + "]");
+        NoOpWriteStrategy strategy =
+                new NoOpWriteStrategy(
+                        new FileSinkConfig(ReadonlyConfig.fromConfig(config), rowType));
+        strategy.setCatalogTable(
+                CatalogTableUtil.getCatalogTable(TABLE_ID.getTableName(), rowType));
+        return strategy;
+    }
+
+    @Test
+    void shouldKeepExactPartitionAndOutputColumnsAfterRestore() throws IOException {
+        NoOpWriteStrategy strategy = caseSensitiveStrategy("Region");
+        SeaTunnelRowType restored =
+                new SeaTunnelRowType(
+                        new String[] {"Region", "region", "id"},
+                        new SeaTunnelDataType[] {
+                            BasicType.STRING_TYPE, BasicType.STRING_TYPE, BasicType.INT_TYPE
+                        });
+        strategy.applySchemaChange(
+                new RestoreTableSchemaEvent(
+                        CatalogTableUtil.getCatalogTable(TABLE_ID.getTableName(), restored)));
+
+        Assertions.assertEquals(
+                Collections.singletonMap("Region=US", Collections.singletonList("US")),
+                strategy.generatorPartitionDir(new SeaTunnelRow(new Object[] {"US", "CA", 1})));
+        Assertions.assertEquals(Arrays.asList("region", "id"), strategy.getSinkColumnNames());
+        Assertions.assertEquals(Arrays.asList(1, 2), strategy.getSinkColumnsIndexInRow());
+    }
+
+    @Test
+    void shouldUseNewExactPartitionAndKeepThePreviousFieldInTheFile() throws IOException {
+        NoOpWriteStrategy strategy = caseSensitiveStrategy("Region", "region", "city");
+        PhysicalColumn column =
+                PhysicalColumn.of("Region", BasicType.STRING_TYPE, 128L, true, null, null);
+        strategy.applySchemaChange(AlterTableAddColumnEvent.addFirst(TABLE_ID, column));
+        Assertions.assertEquals(
+                Collections.singletonMap("Region=US", Collections.singletonList("US")),
+                strategy.generatorPartitionDir(
+                        new SeaTunnelRow(new Object[] {"US", 1, "CA", "NY"})));
+        Assertions.assertEquals(
+                Arrays.asList("id", "region", "city"), strategy.getSinkColumnNames());
+        Assertions.assertEquals(Arrays.asList(1, 2, 3), strategy.getSinkColumnsIndexInRow());
+    }
+
+    @Test
+    void shouldRejectAnAmbiguousPartitionAfterSchemaChange() {
+        NoOpWriteStrategy strategy = caseSensitiveStrategy("REGION", "region", "city");
+        PhysicalColumn column =
+                PhysicalColumn.of("Region", BasicType.STRING_TYPE, 128L, true, null, null);
+        FileConnectorException error =
+                Assertions.assertThrows(
+                        FileConnectorException.class,
+                        () ->
+                                strategy.applySchemaChange(
+                                        AlterTableAddColumnEvent.add(TABLE_ID, column)));
+        Assertions.assertTrue(error.getMessage().contains("REGION"), error.getMessage());
+        Assertions.assertTrue(error.getMessage().contains("ambiguous"), error.getMessage());
+    }
+
+    @Test
+    void shouldNotSwitchToAnotherColumnWhenPartitionIsDropped() {
+        NoOpWriteStrategy strategy = caseSensitiveStrategy("Region");
+        IllegalStateException error =
+                Assertions.assertThrows(
+                        IllegalStateException.class,
+                        () ->
+                                strategy.applySchemaChange(
+                                        new AlterTableDropColumnEvent(TABLE_ID, "Region")));
+        Assertions.assertTrue(error.getMessage().contains("Region"), error.getMessage());
+    }
+
+    @Test
+    void shouldDropOnlyTheExactOutputColumn() throws IOException {
+        NoOpWriteStrategy strategy = caseSensitiveStrategy("id");
+        strategy.applySchemaChange(new AlterTableDropColumnEvent(TABLE_ID, "Region"));
+        Assertions.assertEquals(Collections.singletonList("region"), strategy.getSinkColumnNames());
+    }
+
     @Test
     public void testPartitionByWithSchemaEvolutionEnabledIsAccepted() {
         // partition_by + schema_evolution_enabled is supported: applySchemaChange rebuilds

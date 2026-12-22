@@ -38,12 +38,9 @@ import lombok.NonNull;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.checkArgument;
 
@@ -100,7 +97,8 @@ public class FileSinkConfig extends BaseFileSinkConfig implements PartitionConfi
                 !CollectionUtils.isEmpty(Arrays.asList(seaTunnelRowTypeInfo.getFieldNames())));
 
         if (pluginConfig.getOptional(FileBaseSinkOptions.SINK_COLUMNS).isPresent()) {
-            this.sinkColumnList = pluginConfig.get(FileBaseSinkOptions.SINK_COLUMNS);
+            this.sinkColumnList =
+                    new ArrayList<>(pluginConfig.get(FileBaseSinkOptions.SINK_COLUMNS));
         }
 
         // if the config sink_columns is empty, all fields in SeaTunnelRowTypeInfo will being write
@@ -142,33 +140,26 @@ public class FileSinkConfig extends BaseFileSinkConfig implements PartitionConfi
                             + " when is_enable_transaction is true");
         }
 
-        String[] fieldNames = seaTunnelRowTypeInfo.getFieldNames();
-        Map<String, Integer> columnsMap = new HashMap<>(fieldNames.length);
-        for (int i = 0; i < fieldNames.length; i++) {
-            columnsMap.put(fieldNames[i].toLowerCase(), i);
-        }
-
-        if (!CollectionUtils.isEmpty(this.partitionFieldList)) {
-            Set<String> sinkColumns = new HashSet<>(this.sinkColumnList);
-            this.partitionFieldsIndexInRow = new ArrayList<>(this.partitionFieldList.size());
-            for (String field : this.partitionFieldList) {
-                Integer index = field == null ? null : columnsMap.get(field.toLowerCase());
-                if (index == null || !sinkColumns.contains(field)) {
+        FileSinkColumnIndex columns = new FileSinkColumnIndex(seaTunnelRowTypeInfo.getFieldNames());
+        this.sinkColumnsIndexInRow = columns.resolvePresent(sinkColumnList);
+        if (!partitionFieldList.isEmpty()) {
+            Set<Integer> selected = new HashSet<>(sinkColumnsIndexInRow);
+            this.partitionFieldsIndexInRow = new ArrayList<>(partitionFieldList.size());
+            for (String field : partitionFieldList) {
+                Integer index = columns.resolve(field);
+                if (index == null || !selected.contains(index)) {
                     throw new FileConnectorException(
                             CommonErrorCodeDeprecated.ILLEGAL_ARGUMENT,
                             "Partition field ["
                                     + field
                                     + "] in partition_by must exist in both the input schema and sink_columns");
                 }
-                this.partitionFieldsIndexInRow.add(index);
+                partitionFieldsIndexInRow.add(index);
             }
-        }
-
-        if (!CollectionUtils.isEmpty(this.partitionFieldList) && !isPartitionFieldWriteInFile) {
-            if (!this.sinkColumnList.removeAll(this.partitionFieldList)) {
-                throw new FileConnectorException(
-                        CommonErrorCodeDeprecated.ILLEGAL_ARGUMENT,
-                        "remove partition field from sink columns error");
+            if (!isPartitionFieldWriteInFile) {
+                Set<Integer> partitions = new HashSet<>(partitionFieldsIndexInRow);
+                sinkColumnList.removeIf(name -> partitions.contains(columns.resolve(name)));
+                sinkColumnsIndexInRow.removeAll(partitions);
             }
         }
 
@@ -176,12 +167,6 @@ public class FileSinkConfig extends BaseFileSinkConfig implements PartitionConfi
             throw new FileConnectorException(
                     CommonErrorCodeDeprecated.ILLEGAL_ARGUMENT, "sink columns can not be empty");
         }
-
-        this.sinkColumnsIndexInRow =
-                this.sinkColumnList.stream()
-                        .map(column -> columnsMap.get(column.toLowerCase()))
-                        .filter(e -> e != null)
-                        .collect(Collectors.toList());
 
         if (pluginConfig.getOptional(FileBaseSinkOptions.MAX_ROWS_IN_MEMORY).isPresent()) {
             this.maxRowsInMemory = pluginConfig.get(FileBaseSinkOptions.MAX_ROWS_IN_MEMORY);

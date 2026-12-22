@@ -150,7 +150,9 @@ Whether you need processing partitions.
 
 Only used when `have_partition` is `true`.
 
-Each partition field must exist in the input schema and, if specified, in `sink_columns`. The default directory path preserves the names and order in `partition_by`. For example, `partition_by = ["Region"]` writes a row with `Region` set to `US` under `Region=US/`.
+Each partition field must exist in the input schema and, if specified, in `sink_columns`. Column names are matched exactly first. If no exact match exists, a case-insensitive match must be unique. For example, if both `Region` and `region` exist, `REGION` is ambiguous and configuration fails.
+
+The default directory path preserves the names and order in `partition_by`. For example, `partition_by = ["Region"]` writes a row with `Region` set to `US` under `Region=US/`.
 
 A `NULL` value in a partition field is written as the literal text `null` in the partition directory (for example `c_null=null`), not as a missing value.
 
