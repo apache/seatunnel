@@ -267,20 +267,44 @@ public final class PendingDiagnosticsCollector {
         } catch (Exception e) {
             log.warn("Collect worker count failed: {}", ExceptionUtils.getMessage(e));
         }
-        snapshot.setWorkers(collectWorkerResourceSnapshot(resourceManager).getWorkers());
+        // Filtered with the same tags as the counts above. Listing every registered worker here
+        // beside tag-scoped slot counts described two different populations in one response, and
+        // each entry also carries runningJobIds -- so a tag-filtered request named jobs holding
+        // slots in pools the queried job can never be placed on.
+        snapshot.setWorkers(collectWorkerResourceSnapshot(resourceManager, tags).getWorkers());
         return snapshot;
     }
 
-    /** Collects a point-in-time projection of the resources registered by the master. */
+    /**
+     * Collects a point-in-time projection of every resource registered by the master.
+     *
+     * <p>Unfiltered on purpose: this is what {@code /resource/workers} reports, where the whole
+     * cluster is the subject. Use {@link #collectWorkerResourceSnapshot(ResourceManager, Map)} when
+     * the answer sits beside tag-scoped figures.
+     */
     public static WorkerResourceSnapshot collectWorkerResourceSnapshot(
             ResourceManager resourceManager) {
+        return collectWorkerResourceSnapshot(resourceManager, Collections.emptyMap());
+    }
+
+    /**
+     * Collects a point-in-time projection of the resources a job carrying {@code tags} could use.
+     *
+     * @param tags the tag filter; {@code null} or empty means every registered worker
+     */
+    public static WorkerResourceSnapshot collectWorkerResourceSnapshot(
+            ResourceManager resourceManager, Map<String, String> tags) {
         WorkerResourceSnapshot snapshot = new WorkerResourceSnapshot();
         snapshot.setCollectedAt(System.currentTimeMillis());
         if (resourceManager == null) {
             return snapshot;
         }
         try {
-            Map<Address, WorkerProfile> registerWorker = resourceManager.getRegisterWorker();
+            Map<String, String> filter = tags == null ? Collections.emptyMap() : tags;
+            Map<Address, WorkerProfile> registerWorker =
+                    filter.isEmpty()
+                            ? resourceManager.getRegisterWorker()
+                            : resourceManager.getRegisterWorker(filter);
             if (registerWorker == null) {
                 return snapshot;
             }
