@@ -49,11 +49,11 @@ semantics (using XA transaction guarantee).
 
 ## Data Type Mapping
 
-Cloudberry uses PostgreSQL's data type implementation. Please refer to PostgreSQL documentation for data type compatibility and mappings.
+Cloudberry uses PostgreSQL's data type implementation. Please refer to the [PostgreSQL connector documentation](./PostgreSql.md) for data type compatibility and mappings.
 
 ## Options
 
-Cloudberry connector uses the same options as PostgreSQL. For detailed configuration options, please refer to the PostgreSQL documentation.
+Cloudberry connector uses the same options as the SeaTunnel [PostgreSQL connector](./PostgreSql.md). For detailed configuration options, please refer to the [PostgreSQL connector documentation](./PostgreSql.md).
 
 Key options include:
 
@@ -178,7 +178,7 @@ sink {
 }
 ```
 
-For more detailed examples and options, please refer to the PostgreSQL connector documentation.
+For more detailed examples and options, please refer to the [PostgreSQL connector documentation](./PostgreSql.md).
 
 ## Changelog
 

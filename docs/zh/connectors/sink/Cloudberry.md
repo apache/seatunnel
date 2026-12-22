@@ -47,11 +47,11 @@ import ChangeLog from '../changelog/connector-cloudberry.md';
 
 ## 数据类型映射
 
-Cloudberry 使用 PostgreSQL 的数据类型实现。请参考 PostgreSQL 文档了解数据类型兼容性和映射。
+Cloudberry 使用 PostgreSQL 的数据类型实现。请参考 [PostgreSQL 连接器文档](./PostgreSql.md) 了解数据类型兼容性和映射。
 
 ## 选项
 
-Cloudberry 连接器使用与 PostgreSQL 相同的选项。有关详细的配置选项，请参考 PostgreSQL 文档。
+Cloudberry 连接器使用与 SeaTunnel [PostgreSQL 连接器](./PostgreSql.md) 相同的选项。有关详细的配置选项，请参考 [PostgreSQL 连接器文档](./PostgreSql.md)。
 
 关键选项包括：
 - url（必需）：JDBC 连接 URL
@@ -175,7 +175,7 @@ sink {
 }
 ```
 
-有关更多详细的示例和选项，请参考 PostgreSQL 连接器文档。
+有关更多详细的示例和选项，请参考 [PostgreSQL 连接器文档](./PostgreSql.md)。
 
 ## 变更日志
 
