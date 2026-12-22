@@ -64,13 +64,14 @@ class FieldEncryptSchemaChainTest {
 
         // The source now emits a leading x column; Filter projects it away before FieldEncrypt.
         SeaTunnelRow output =
-                chain.map(new SeaTunnelRow(new Object[] {"x-value", "1", "my-secret", "public-note"}));
+                chain.map(
+                        new SeaTunnelRow(
+                                new Object[] {"x-value", "1", "my-secret", "public-note"}));
         Assertions.assertEquals("1", output.getField(0));
         Assertions.assertNotEquals("my-secret", output.getField(1));
         Assertions.assertEquals("public-note", output.getField(2));
         Assertions.assertEquals(
-                Arrays.asList("id", "secret", "note"),
-                fieldNames(chain.getProducedCatalogTable()));
+                Arrays.asList("id", "secret", "note"), fieldNames(chain.getProducedCatalogTable()));
     }
 
     @Test
@@ -82,7 +83,8 @@ class FieldEncryptSchemaChainTest {
             SchemaChangeEvent event =
                     AlterTableAddColumnEvent.addFirst(
                             source.getTableId(),
-                            PhysicalColumn.of(column, BasicType.STRING_TYPE, 64L, true, null, null));
+                            PhysicalColumn.of(
+                                    column, BasicType.STRING_TYPE, 64L, true, null, null));
             Assertions.assertSame(event, chain.mapSchemaChangeEvent(event));
         }
 
@@ -117,9 +119,7 @@ class FieldEncryptSchemaChainTest {
     private CatalogTable table(String... columns) {
         TableSchema.Builder schema = TableSchema.builder();
         for (String column : columns) {
-            schema.column(
-                    PhysicalColumn.of(
-                            column, BasicType.STRING_TYPE, 64L, true, null, null));
+            schema.column(PhysicalColumn.of(column, BasicType.STRING_TYPE, 64L, true, null, null));
         }
         return CatalogTable.of(
                 TableIdentifier.of("catalog", TablePath.DEFAULT),
