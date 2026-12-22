@@ -75,8 +75,8 @@ To use this connector you need put hadoop-cos-{hadoop.version}-{version}.jar and
 | sheet_name                 | string  | no       | -                           | Workbook sheet to read, only for excel. |
 | excel_engine               | string  | no       | POI                         | Excel reading engine, supports `POI` (default) and `EasyExcel`. |
 | poi_excel_max_file_size    | long    | no       | 52428800                    | Max Excel file size in bytes for POI engine, default 50 MB. |
-| xml_row_tag                | string  | no       | -                           | Tag name of data rows in XML files, only for xml. |
-| xml_use_attr_format        | boolean | no       | -                           | Whether to use tag attribute format for XML data, only for xml. |
+| xml_row_tag | string | conditional | - | Tag name of data rows in XML files, only for xml. Required when reading `xml` files. |
+| xml_use_attr_format | boolean | conditional | - | Whether to use tag attribute format for XML data, only for xml. Required when reading `xml` files. |
 | csv_use_header_line        | boolean | no       | false                       | Whether to use the header line to parse CSV files matching RFC 4180. |
 | file_filter_pattern        | string  | no       | -                           | Regex pattern for filtering files by name or path. |
 | filename_extension         | string  | no       | -                           | Filter files by the specified file extension, e.g. `csv`, `.txt`, `json`, or `.xml`. |
@@ -377,13 +377,13 @@ The maximum Excel file size in bytes that the POI engine can read. The default v
 
 ### xml_row_tag [string]
 
-Only need to be configured when file_format is xml.
+Only need to be configured when file_format is xml. Required when reading `xml` files.
 
 Specifies the tag name of the data rows within the XML file.
 
 ### xml_use_attr_format [boolean]
 
-Only need to be configured when file_format is xml.
+Only need to be configured when file_format is xml. Required when reading `xml` files.
 
 Specifies Whether to process data using the tag attribute format.
 
@@ -470,10 +470,10 @@ The compress codec of archive files and the details that supported as the follow
 
 | archive_compress_codec | file_format        | archive_compress_suffix |
 |------------------------|--------------------|-------------------------|
-| ZIP                    | txt,json,excel,xml | .zip                    |
-| TAR                    | txt,json,excel,xml | .tar                    |
-| TAR_GZ                 | txt,json,excel,xml | .tar.gz                 |
-| GZ                     | txt,json,excel,xml | .gz                     |
+| ZIP                    | txt,json,csv,excel,xml | .zip                    |
+| TAR                    | txt,json,csv,excel,xml | .tar                    |
+| TAR_GZ                 | txt,json,csv,excel,xml | .tar.gz                 |
+| GZ                     | txt,json,csv,excel,xml | .gz                     |
 | NONE                   | all                | .*                      |
 
 Note: gz compressed excel file needs to compress the original file or specify the file suffix, such as e2e.xls ->e2e_test.xls.gz

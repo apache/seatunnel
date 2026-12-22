@@ -1,3 +1,7 @@
+---
+sidebar_position: 5
+---
+
 # Integrating SeaTunnel with DolphinScheduler via Docker Compose
 
 A common question when deploying SeaTunnel through Docker Compose is: which `SEATUNNEL_HOME` path should DolphinScheduler be configured with so it can correctly submit SeaTunnel jobs? This document explains the reasoning and provides a minimal, ready-to-use example.

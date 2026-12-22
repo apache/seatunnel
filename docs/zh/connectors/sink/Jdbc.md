@@ -647,6 +647,8 @@ sink {
 使用 `COPY ${table} FROM STDIN` 语句导入数据。仅支持具有 `getCopyAPI()` 方法连接的驱动程序。例如：Postgresql
 驱动程序 `org.postgresql.Driver`
 
+PostgreSQL COPY 会完整保留 emoji 等 Unicode 补充字符，包括跨越驱动读取块边界的字符。
+
 注意：不支持 `MAP`、`ARRAY`、`ROW`类型
 
 ### oracle_insert_mode [Enum]
@@ -1063,10 +1065,6 @@ sink {
 `dialect = "Dsql"` 表示选择 Amazon Aurora DSQL。`username` 填写数据库角色名。连接器使用
 `access_key_id`、`secret_access_key` 和 `region` 生成 IAM token，作为 JDBC 密码。
 Aurora DSQL 不支持 XA，因此请将 `is_exactly_once` 保持为默认值 `false`。
-
-### multi_table_sink_replica [int]
-
-多表 Sink 写入器的副本数，必须至少为 1。默认值为 `1`。
 
 ## 故障排查
 
