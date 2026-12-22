@@ -287,8 +287,8 @@ public class FlinkLineageRegistrationTest {
     }
 
     /**
-     * Mirrors {@code FlinkExecution.execute}: submit the registered graph, and close unsubmitted
-     * lineage runs if submission throws.
+     * Mirrors {@code FlinkExecution.execute}: submit the registered graph, close unsubmitted
+     * lineage runs if submission throws, then drop the thread-local submission state.
      */
     private static Exception executeLikeFlinkExecution(
             StreamExecutionEnvironment environment, StreamGraph streamGraph) {
@@ -298,6 +298,8 @@ public class FlinkLineageRegistrationTest {
         } catch (Exception e) {
             FlinkLineageSupport.closeUnsubmittedRuns();
             return e;
+        } finally {
+            FlinkLineageSupport.clearCurrentSubmission();
         }
     }
 
@@ -324,6 +326,53 @@ public class FlinkLineageRegistrationTest {
                 Arrays.asList(LineageEventType.START, LineageEventType.FAIL),
                 recordedEventTypes(),
                 "a failed submission must close the runs its start events opened");
+    }
+
+    /**
+     * The listener keeps the submission state after the thread-local is removed, and the next
+     * registration on the same thread does not see the previous run.
+     */
+    @Test
+    void clearsSubmissionStateWithoutDetachingTheListener() {
+        StreamExecutionEnvironment first = environmentWithOneSink();
+        Assertions.assertNotNull(register(first, RecordingLineageBackend.NAME));
+        JobListener listener = first.getJobListeners().get(0);
+        Assertions.assertEquals(
+                Collections.singletonList(LineageEventType.START), recordedEventTypes());
+
+        FlinkLineageSupport.clearCurrentSubmission();
+        FlinkLineageSupport.closeUnsubmittedRuns();
+        Assertions.assertEquals(
+                Collections.singletonList(LineageEventType.START),
+                recordedEventTypes(),
+                "a cleared thread must not close the previous run");
+
+        listener.onJobSubmitted(null, new IllegalStateException("still owned by the listener"));
+        Assertions.assertEquals(
+                Arrays.asList(LineageEventType.START, LineageEventType.FAIL),
+                recordedEventTypes(),
+                "the listener must close its own submission after the thread-local is gone");
+
+        RecordingLineageBackend.reset();
+        StreamExecutionEnvironment second = environmentWithOneSink();
+        Assertions.assertNotNull(register(second, RecordingLineageBackend.NAME));
+        Assertions.assertEquals(
+                Collections.singletonList(LineageEventType.START),
+                recordedEventTypes(),
+                "a reused thread must register a new submission");
+        FlinkLineageSupport.closeUnsubmittedRuns();
+        Assertions.assertEquals(
+                Arrays.asList(LineageEventType.START, LineageEventType.FAIL), recordedEventTypes());
+        Assertions.assertNotEquals(
+                listener,
+                second.getJobListeners().get(0),
+                "the new registration has its own listener");
+        FlinkLineageSupport.clearCurrentSubmission();
+        FlinkLineageSupport.closeUnsubmittedRuns();
+        Assertions.assertEquals(
+                Arrays.asList(LineageEventType.START, LineageEventType.FAIL),
+                recordedEventTypes(),
+                "clearing the second submission must not emit another FAIL");
     }
 
     /** A submitted job is closed by its terminal callback, so nothing may be reported here. */
@@ -365,7 +414,7 @@ public class FlinkLineageRegistrationTest {
         Assertions.assertEquals(
                 Arrays.asList(LineageEventType.START, LineageEventType.FAIL),
                 recordedEventTypes(),
-                "a second catch-path close must not emit another FAIL");
+                "cleanup must drop the thread-local so a later close cannot re-emit FAIL");
     }
 
     /**
@@ -413,7 +462,7 @@ public class FlinkLineageRegistrationTest {
         Assertions.assertEquals(
                 Arrays.asList(LineageEventType.START, LineageEventType.COMPLETE),
                 recordedEventTypes(),
-                "an accepted job must not be closed again by the catch path");
+                "cleanup must drop the accepted submission so a later close cannot emit FAIL");
     }
 
     /**

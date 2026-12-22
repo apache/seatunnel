@@ -228,6 +228,10 @@ public class FlinkExecution implements TaskExecution {
                 throw new TaskExecuteException(lineageDeploymentHint, e);
             }
             throw new TaskExecuteException("Execute Flink job error", e);
+        } finally {
+            // After the catch path has closed an unsubmitted run. The listener keeps the
+            // SubmissionState itself, so this only drops the thread-local copy.
+            FlinkLineageSupport.clearCurrentSubmission();
         }
     }
 

@@ -113,6 +113,16 @@ final class FlinkLineageHooks {
     }
 
     /**
+     * Drops the submission state for this thread.
+     *
+     * <p>{@link TerminalEventListener} keeps its own {@link SubmissionState} reference, so removing
+     * the thread-local does not change a callback Flink invokes after submission returns.
+     */
+    static void clearCurrentSubmission() {
+        CURRENT.remove();
+    }
+
+    /**
      * Reports the terminal events only the submitting client can report.
      *
      * <p>The JobManager hook owns {@code COMPLETE}, including for an attached submission whose
@@ -120,6 +130,7 @@ final class FlinkLineageHooks {
      * before a hook can run on the JobManager.
      */
     private static final class TerminalEventListener implements JobListener {
+        /** Owned by the listener, not by {@link #CURRENT}. Clearing the thread-local is safe. */
         private final SubmissionState state;
 
         private TerminalEventListener(SubmissionState state) {

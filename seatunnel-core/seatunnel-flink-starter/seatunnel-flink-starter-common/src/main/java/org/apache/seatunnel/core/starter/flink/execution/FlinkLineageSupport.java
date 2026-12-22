@@ -220,6 +220,22 @@ public final class FlinkLineageSupport {
     }
 
     /**
+     * Drops the submission state registered on this thread.
+     *
+     * <p>Called after {@link #closeUnsubmittedRuns()} so a reused submission thread does not retain
+     * the previous run's configuration and start events. The client listener keeps its own
+     * reference to that state, so removing the thread-local does not affect a callback that is
+     * already in flight or that Flink invokes later.
+     */
+    public static void clearCurrentSubmission() {
+        try {
+            FlinkLineageHooks.clearCurrentSubmission();
+        } catch (Throwable error) {
+            LOGGER.warn("Failed to clear the current Flink lineage submission", error);
+        }
+    }
+
+    /**
      * Explains a job submission that failed because the status hook is missing on the JobManager.
      *
      * <p>The hook is a structural field of the JobGraph, not user code, so the JobManager

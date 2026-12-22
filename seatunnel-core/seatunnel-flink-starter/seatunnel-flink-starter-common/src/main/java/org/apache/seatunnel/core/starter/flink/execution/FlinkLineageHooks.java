@@ -69,4 +69,10 @@ final class FlinkLineageHooks {
      * JobManager. This starter never registers lineage, so there is nothing to close.
      */
     static void closeUnsubmittedRuns() {}
+
+    /**
+     * Drops submission state held for this thread. This starter never registers lineage, so there
+     * is nothing to drop.
+     */
+    static void clearCurrentSubmission() {}
 }
