@@ -572,7 +572,7 @@ DuckDB Sink 自动建表时，精度为 0、3、6、9 的 SeaTunnel `TIMESTAMP` 
 
 - **影响范围**：`seatunnel-transforms-v2`，`Calcite` 转换。
 - **变更说明**：由查询计算得到的 TIMESTAMP（例如 `CAST(s AS TIMESTAMP)`）此前会按 JVM 时区偏移，现在保持计算结果不变。`CURRENT_DATE` 和 `CURRENT_TIME` 此前返回 UTC 日期和时间，现在与 `CURRENT_TIMESTAMP` 一样使用 JVM 时区。
-- **影响**：在非 UTC 时区的 JVM 中运行的作业，结果会发生变化。仅透传的 TIMESTAMP 列不受影响。
+- **影响**：在非 UTC 时区的 JVM 中运行的作业，结果会发生变化。仅透传的 TIMESTAMP 列不受影响。基于 `CURRENT_TIMESTAMP` 的表达式（例如 `EXTRACT` 或转换为字符串）现在也使用本地时间，因此在非 UTC 时区中，`EXTRACT(EPOCH FROM CURRENT_TIMESTAMP)` 不再返回 Unix 时间。将 epoch 秒数加到 `TIMESTAMP '1970-01-01 00:00:00'` 上，现在得到 UTC 时间，而不是本地时间。
 - **迁移指南**：移除为修正该偏移而手动添加的时间差，并检查此前作业写入的数据。无需修改配置。
 
 ### SQL ARRAY_MAX 和 ARRAY_MIN 精度
