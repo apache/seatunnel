@@ -37,6 +37,8 @@ import org.apache.hadoop.util.Progressable;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.net.URI;
@@ -122,6 +124,25 @@ public class BaseFileSourceTest {
                 concat(MARKDOWN_FIELD_NAMES, MARKDOWN_RAG_METADATA_FIELD_NAMES),
                 catalogTable.getSeaTunnelRowType().getFieldNames());
         assertMarkdownKnowledgeSyncMetadata(catalogTable);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"orc", "parquet", "excel", "xml", "binary", "pdf", "markdown"})
+    void testSkipIsRejectedForFormatsWithoutRowLevelParsing(String format) {
+        Map<String, Object> map = new HashMap<>();
+        map.put(FileBaseSourceOptions.FILE_PATH.key(), EMPTY_PATH);
+        map.put(FileBaseSourceOptions.FILE_FORMAT_TYPE.key(), format);
+        map.put(FileBaseSourceOptions.PARSE_ERROR_HANDLE_WAY.key(), "SKIP");
+
+        FileConnectorException exception =
+                Assertions.assertThrows(
+                        FileConnectorException.class,
+                        () -> new TestFileSource(ReadonlyConfig.fromMap(map)));
+
+        Assertions.assertTrue(
+                exception
+                        .getMessage()
+                        .contains(FileBaseSourceOptions.PARSE_ERROR_HANDLE_WAY.key()));
     }
 
     @Test
