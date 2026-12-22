@@ -660,6 +660,13 @@ If you project a timestamp as a string in the source query and keep it a `STRING
   affect results when mixed with non-finite elements. Normalized output elements
   remain float, and random-projection arithmetic is unaffected.
 
+### Calcite Transform: computed TIMESTAMP values no longer shift with the JVM time zone
+
+- **Affected component**: `seatunnel-transforms-v2`, `Calcite` transform.
+- **Description**: TIMESTAMP values computed by a query, such as `CAST(s AS TIMESTAMP)`, were shifted by the time zone offset of the JVM. They now keep the computed time. `CURRENT_DATE` and `CURRENT_TIME` returned the UTC date and time. They now use the JVM time zone, as `CURRENT_TIMESTAMP` already did.
+- **Impact**: Results change for jobs that run in a JVM time zone other than UTC. TIMESTAMP columns that are only passed through are not affected.
+- **Migration Guide**: Remove any manual offset added to correct the shift, and check values written by earlier runs. No configuration change is needed.
+
 ### SQL ARRAY_MAX and ARRAY_MIN Precision
 
 - **Behavior correction: exact integral and DECIMAL array extrema**

@@ -90,8 +90,12 @@ public final class SeaTunnelDataContext implements DataContext {
             return null;
         }
         if (DataContext.Variable.CURRENT_TIMESTAMP.camelName.equals(name)
-                || DataContext.Variable.LOCAL_TIMESTAMP.camelName.equals(name)
-                || DataContext.Variable.UTC_TIMESTAMP.camelName.equals(name)) {
+                || DataContext.Variable.LOCAL_TIMESTAMP.camelName.equals(name)) {
+            // Calcite expects the local wall clock time here and derives CURRENT_DATE and
+            // CURRENT_TIME from it.
+            return currentEpochMillis + timeZone.getOffset(currentEpochMillis);
+        }
+        if (DataContext.Variable.UTC_TIMESTAMP.camelName.equals(name)) {
             return currentEpochMillis;
         }
         if (DataContext.Variable.TIME_ZONE.camelName.equals(name)) {

@@ -42,6 +42,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.TimeZone;
 
 class CalciteSQLEngineTest {
 
@@ -2564,6 +2565,65 @@ class CalciteSQLEngineTest {
         SeaTunnelRowType outType = engine.getOutputRowType();
         Assertions.assertEquals("t_now", outType.getFieldName(0));
         engine.close();
+    }
+
+    @Test
+    void testComputedTimestampIgnoresJvmTimeZone() {
+        TimeZone original = TimeZone.getDefault();
+        try {
+            for (String zone : new String[] {"UTC", "Asia/Kolkata", "America/New_York"}) {
+                TimeZone.setDefault(TimeZone.getTimeZone(zone));
+                CalciteSQLEngine engine =
+                        createAndInit(
+                                "SELECT CAST(name AS TIMESTAMP) AS a, "
+                                        + "TIMESTAMP '1969-12-31 23:59:59.123' AS b, "
+                                        + "TIMESTAMPADD(HOUR, 1, CAST(name AS TIMESTAMP)) AS c "
+                                        + "FROM test_table",
+                                "test_table",
+                                buildRowType());
+                // 02:30 does not exist in New York on this day.
+                SeaTunnelRow row = exec(engine, new Object[] {1, "2024-03-10 02:30:00", 20}).get(0);
+                engine.close();
+                Assertions.assertEquals(
+                        LocalDateTime.of(2024, 3, 10, 2, 30), row.getField(0), zone);
+                Assertions.assertEquals(
+                        LocalDateTime.of(1969, 12, 31, 23, 59, 59, 123_000_000),
+                        row.getField(1),
+                        zone);
+                Assertions.assertEquals(
+                        LocalDateTime.of(2024, 3, 10, 3, 30), row.getField(2), zone);
+            }
+        } finally {
+            TimeZone.setDefault(original);
+        }
+    }
+
+    @Test
+    void testCurrentDateAndTimeUseJvmTimeZone() {
+        TimeZone original = TimeZone.getDefault();
+        try {
+            // These zones are 26 hours apart, so one of them is always on another day than UTC.
+            for (String zone : new String[] {"GMT+14:00", "GMT-12:00"}) {
+                TimeZone.setDefault(TimeZone.getTimeZone(zone));
+                CalciteSQLEngine engine =
+                        createAndInit(
+                                "SELECT CURRENT_TIMESTAMP AS a, LOCALTIMESTAMP AS b, "
+                                        + "CURRENT_DATE AS c, CURRENT_TIME AS d FROM test_table",
+                                "test_table",
+                                buildRowType());
+                LocalDateTime before = LocalDateTime.now().minusSeconds(1);
+                SeaTunnelRow row = exec(engine, new Object[] {1, "a", 20}).get(0);
+                LocalDateTime after = LocalDateTime.now().plusSeconds(1);
+                engine.close();
+                LocalDateTime now = (LocalDateTime) row.getField(0);
+                Assertions.assertTrue(now.isAfter(before) && now.isBefore(after), zone);
+                Assertions.assertEquals(now, row.getField(1), zone);
+                Assertions.assertEquals(now.toLocalDate(), row.getField(2), zone);
+                Assertions.assertEquals(now.toLocalTime(), row.getField(3), zone);
+            }
+        } finally {
+            TimeZone.setDefault(original);
+        }
     }
 
     @Test

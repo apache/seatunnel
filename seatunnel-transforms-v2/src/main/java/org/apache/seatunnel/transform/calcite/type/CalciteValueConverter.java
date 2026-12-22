@@ -110,7 +110,9 @@ public final class CalciteValueConverter {
                     return ((Timestamp) value).toLocalDateTime();
                 }
                 if (value instanceof Number) {
-                    return new Timestamp(((Number) value).longValue()).toLocalDateTime();
+                    // Calcite stores the wall clock time as UTC millis, so no zone is applied.
+                    return LocalDateTime.ofInstant(
+                            Instant.ofEpochMilli(((Number) value).longValue()), ZoneOffset.UTC);
                 }
                 return value;
             case TIMESTAMP_TZ:

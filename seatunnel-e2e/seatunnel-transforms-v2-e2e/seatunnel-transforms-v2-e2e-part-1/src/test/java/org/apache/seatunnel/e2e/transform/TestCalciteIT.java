@@ -58,6 +58,14 @@ public class TestCalciteIT extends TestSuiteBase {
     }
 
     @TestTemplate
+    public void testCalciteTimestamp(TestContainer container)
+            throws IOException, InterruptedException {
+        Container.ExecResult result =
+                container.executeJob("/calcite_transform/calcite_timestamp.conf");
+        Assertions.assertEquals(0, result.getExitCode());
+    }
+
+    @TestTemplate
     public void testCalciteDesUdf(TestContainer container)
             throws IOException, InterruptedException {
         Container.ExecResult result =
