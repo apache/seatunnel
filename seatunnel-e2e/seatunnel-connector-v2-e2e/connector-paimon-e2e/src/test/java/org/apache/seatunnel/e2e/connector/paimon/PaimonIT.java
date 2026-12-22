@@ -61,6 +61,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.TestTemplate;
 import org.testcontainers.containers.Container;
+import org.testcontainers.containers.ExecConfig;
 import org.testcontainers.utility.MountableFile;
 
 import java.io.File;
@@ -139,6 +140,27 @@ public class PaimonIT extends TestSuiteBase implements TestResource {
                     }
                     commit.commit(writer.prepareCommit());
                 }
+                // The fixture is created after container setup; Flink runs as a different user.
+                container.executeExtraCommands(
+                        worker -> {
+                            Container.ExecResult permissions =
+                                    worker.execInContainer(
+                                            ExecConfig.builder()
+                                                    .user("root")
+                                                    .command(
+                                                            new String[] {
+                                                                "chmod",
+                                                                "-R",
+                                                                "a+rwX",
+                                                                CONTAINER_VOLUME_MOUNT_PATH
+                                                                        + "/paimon/default.db/not_between_input",
+                                                                CONTAINER_VOLUME_MOUNT_PATH
+                                                                        + "/paimon/default.db/not_between_output"
+                                                            })
+                                                    .build());
+                            Assertions.assertEquals(
+                                    0, permissions.getExitCode(), permissions.getStderr());
+                        });
                 Container.ExecResult result = container.executeJob("/paimon_not_between.conf");
                 Assertions.assertEquals(
                         0, result.getExitCode(), result.getStdout() + result.getStderr());
@@ -153,7 +175,8 @@ public class PaimonIT extends TestSuiteBase implements TestResource {
                     }
                 }
                 Collections.sort(values);
-                Assertions.assertEquals(Arrays.asList(0, 4), values);
+                Assertions.assertEquals(
+                        Arrays.asList(0, 4), values, result.getStdout() + result.getStderr());
             } finally {
                 catalog.dropTable(output, true);
                 catalog.dropTable(input, true);
