@@ -150,7 +150,7 @@ import ChangeLog from '../changelog/connector-file-local.md';
 
 仅在 `have_partition` 为 `true` 时使用。
 
-基于选定字段进行数据分区。
+分区字段必须存在于输入表中。如果指定了 `sink_columns`，也必须包含这些字段。默认分区目录保留 `partition_by` 中的字段名和顺序。例如，配置 `partition_by = ["Region"]` 时，`Region` 值为 `US` 的记录会写入 `Region=US/` 目录。
 
 分区字段的值为 `NULL` 时，会以字面量 `null` 写入分区目录（例如 `c_null=null`），而不是作为缺失值处理。
 

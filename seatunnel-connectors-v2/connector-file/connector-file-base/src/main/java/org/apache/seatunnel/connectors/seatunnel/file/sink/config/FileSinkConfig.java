@@ -42,6 +42,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.checkArgument;
@@ -141,14 +142,26 @@ public class FileSinkConfig extends BaseFileSinkConfig implements PartitionConfi
                             + " when is_enable_transaction is true");
         }
 
-        // check partition field must in seaTunnelRowTypeInfo
-        if (!CollectionUtils.isEmpty(this.partitionFieldList)
-                && (CollectionUtils.isEmpty(this.sinkColumnList)
-                        || !new HashSet<>(this.sinkColumnList)
-                                .containsAll(this.partitionFieldList))) {
-            throw new FileConnectorException(
-                    CommonErrorCodeDeprecated.ILLEGAL_ARGUMENT,
-                    "partition fields must in sink columns");
+        String[] fieldNames = seaTunnelRowTypeInfo.getFieldNames();
+        Map<String, Integer> columnsMap = new HashMap<>(fieldNames.length);
+        for (int i = 0; i < fieldNames.length; i++) {
+            columnsMap.put(fieldNames[i].toLowerCase(), i);
+        }
+
+        if (!CollectionUtils.isEmpty(this.partitionFieldList)) {
+            Set<String> sinkColumns = new HashSet<>(this.sinkColumnList);
+            this.partitionFieldsIndexInRow = new ArrayList<>(this.partitionFieldList.size());
+            for (String field : this.partitionFieldList) {
+                Integer index = field == null ? null : columnsMap.get(field.toLowerCase());
+                if (index == null || !sinkColumns.contains(field)) {
+                    throw new FileConnectorException(
+                            CommonErrorCodeDeprecated.ILLEGAL_ARGUMENT,
+                            "Partition field ["
+                                    + field
+                                    + "] in partition_by must exist in both the input schema and sink_columns");
+                }
+                this.partitionFieldsIndexInRow.add(index);
+            }
         }
 
         if (!CollectionUtils.isEmpty(this.partitionFieldList) && !isPartitionFieldWriteInFile) {
@@ -164,27 +177,11 @@ public class FileSinkConfig extends BaseFileSinkConfig implements PartitionConfi
                     CommonErrorCodeDeprecated.ILLEGAL_ARGUMENT, "sink columns can not be empty");
         }
 
-        Map<String, Integer> columnsMap =
-                new HashMap<>(seaTunnelRowTypeInfo.getFieldNames().length);
-        String[] fieldNames = seaTunnelRowTypeInfo.getFieldNames();
-        for (int i = 0; i < fieldNames.length; i++) {
-            columnsMap.put(fieldNames[i].toLowerCase(), i);
-        }
-
-        // init sink column index and partition field index, we will use the column index to found
-        // the data in SeaTunnelRow
         this.sinkColumnsIndexInRow =
                 this.sinkColumnList.stream()
                         .map(column -> columnsMap.get(column.toLowerCase()))
                         .filter(e -> e != null)
                         .collect(Collectors.toList());
-
-        if (!CollectionUtils.isEmpty(this.partitionFieldList)) {
-            this.partitionFieldsIndexInRow =
-                    this.partitionFieldList.stream()
-                            .map(columnsMap::get)
-                            .collect(Collectors.toList());
-        }
 
         if (pluginConfig.getOptional(FileBaseSinkOptions.MAX_ROWS_IN_MEMORY).isPresent()) {
             this.maxRowsInMemory = pluginConfig.get(FileBaseSinkOptions.MAX_ROWS_IN_MEMORY);

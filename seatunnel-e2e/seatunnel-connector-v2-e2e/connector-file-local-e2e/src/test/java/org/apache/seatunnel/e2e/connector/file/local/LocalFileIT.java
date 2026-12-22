@@ -447,6 +447,15 @@ public class LocalFileIT extends TestSuiteBase {
     }
 
     @TestTemplate
+    public void testLocalFileMixedCasePartitionColumn(TestContainer container)
+            throws IOException, InterruptedException {
+        new TestHelper(container).execute("/text/fake_to_local_file_mixed_case_partition.conf");
+        Assertions.assertTrue(
+                countLocalFiles("/tmp/seatunnel/text_mixed_case_partition/Region=US", "*.txt") > 0,
+                "Expected a data file under Region=US");
+    }
+
+    @TestTemplate
     public void testLocalFileNullPartitionValue(TestContainer container)
             throws IOException, InterruptedException {
         TestHelper helper = new TestHelper(container);

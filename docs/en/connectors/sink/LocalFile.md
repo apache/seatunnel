@@ -150,7 +150,7 @@ Whether you need processing partitions.
 
 Only used when `have_partition` is `true`.
 
-Partition data based on selected fields.
+Each partition field must exist in the input schema and, if specified, in `sink_columns`. The default directory path preserves the names and order in `partition_by`. For example, `partition_by = ["Region"]` writes a row with `Region` set to `US` under `Region=US/`.
 
 A `NULL` value in a partition field is written as the literal text `null` in the partition directory (for example `c_null=null`), not as a missing value.
 
