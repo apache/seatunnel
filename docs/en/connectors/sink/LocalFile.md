@@ -177,6 +177,8 @@ For example, if you want to write a Hive Data File, Its value should be `false`.
 Which columns need be write to file, default value is all of the columns get from `Transform` or `Source`.
 The order of the fields determines the order in which the file is actually written.
 
+With schema evolution enabled, an existing output column keeps its original source when a new column differs only in case. For example, if `Region` in `sink_columns` initially matches `region`, adding a column named `Region` writes both columns.
+
 ### is_enable_transaction [boolean]
 
 If `is_enable_transaction` is true, we will ensure that data will not be lost or duplicated when it is written to the target directory.

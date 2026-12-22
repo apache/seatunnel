@@ -19,6 +19,7 @@ package org.apache.seatunnel.connectors.seatunnel.file.writer;
 
 import org.apache.seatunnel.shade.com.typesafe.config.Config;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
+import org.apache.seatunnel.shade.com.typesafe.config.ConfigValueFactory;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
@@ -653,6 +654,10 @@ public class FileSchemaEvolutionTest {
             return beingWrittenFile;
         }
 
+        Object[] project(Object... fields) {
+            return safeProjectedRow(new SeaTunnelRow(fields)).getFields();
+        }
+
         Object callGetFieldSafe(SeaTunnelRow row, int index) {
             return getFieldSafe(row, index);
         }
@@ -708,7 +713,7 @@ public class FileSchemaEvolutionTest {
     }
 
     private static NoOpWriteStrategy caseSensitiveStrategy(
-            String partition, String first, String second) {
+            String partition, String first, String second, String... sinkColumns) {
         SeaTunnelRowType rowType =
                 new SeaTunnelRowType(
                         new String[] {"id", first, second},
@@ -720,6 +725,12 @@ public class FileSchemaEvolutionTest {
                         "path = \"/tmp/test\"\nschema_evolution_enabled = true\npartition_by = ["
                                 + partition
                                 + "]");
+        if (sinkColumns.length > 0) {
+            config =
+                    config.withValue(
+                            "sink_columns",
+                            ConfigValueFactory.fromIterable(Arrays.asList(sinkColumns)));
+        }
         NoOpWriteStrategy strategy =
                 new NoOpWriteStrategy(
                         new FileSinkConfig(ReadonlyConfig.fromConfig(config), rowType));
@@ -746,6 +757,34 @@ public class FileSchemaEvolutionTest {
                 strategy.generatorPartitionDir(new SeaTunnelRow(new Object[] {"US", "CA", 1})));
         Assertions.assertEquals(Arrays.asList("region", "id"), strategy.getSinkColumnNames());
         Assertions.assertEquals(Arrays.asList(1, 2), strategy.getSinkColumnsIndexInRow());
+    }
+
+    @Test
+    void shouldKeepSelectedColumnWhenNewColumnMatchesConfiguredSpelling() throws IOException {
+        NoOpWriteStrategy strategy =
+                caseSensitiveStrategy("id", "region", "city", "id", "Region", "city");
+        Assertions.assertArrayEquals(
+                new Object[] {"CA", "Paris"}, strategy.project(1, "CA", "Paris"));
+
+        PhysicalColumn column =
+                PhysicalColumn.of("Region", BasicType.STRING_TYPE, 128L, true, null, null);
+        strategy.applySchemaChange(AlterTableAddColumnEvent.add(TABLE_ID, column));
+
+        Assertions.assertArrayEquals(
+                new Object[] {"CA", "Paris", "US"}, strategy.project(1, "CA", "Paris", "US"));
+    }
+
+    @Test
+    void shouldPreserveSelectedOrderWhenAddingCaseVariantFirst() throws IOException {
+        NoOpWriteStrategy strategy =
+                caseSensitiveStrategy("id", "region", "city", "id", "city", "REGION");
+        PhysicalColumn column =
+                PhysicalColumn.of("Region", BasicType.STRING_TYPE, 128L, true, null, null);
+
+        strategy.applySchemaChange(AlterTableAddColumnEvent.addFirst(TABLE_ID, column));
+
+        Assertions.assertArrayEquals(
+                new Object[] {"US", "Paris", "CA"}, strategy.project("US", 1, "CA", "Paris"));
     }
 
     @Test

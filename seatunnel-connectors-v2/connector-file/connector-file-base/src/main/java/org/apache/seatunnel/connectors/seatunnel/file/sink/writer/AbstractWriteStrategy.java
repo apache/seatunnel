@@ -296,6 +296,12 @@ public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
         if (event instanceof RestoreTableSchemaEvent) {
             this.sinkColumnNames = restoreSinkColumnNames(previousFields, previous, columns);
         } else {
+            // Bind configured aliases to the previous schema before an ADD can shadow them.
+            sinkColumnNames.replaceAll(
+                    name -> {
+                        Integer index = previous.resolve(name);
+                        return index == null ? name : previousFields[index];
+                    });
             if (!fileSinkConfig.isPartitionFieldWriteInFile()) {
                 restoreFormerPartitionColumns(previousFields, previous, columns, partitions);
             }

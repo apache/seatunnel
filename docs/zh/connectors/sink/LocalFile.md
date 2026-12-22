@@ -176,6 +176,8 @@ import ChangeLog from '../changelog/connector-file-local.md';
 
 需要写入文件的列，默认值为从 `Transform` 或 `Source` 获取的所有列。字段的顺序决定了实际写入文件的顺序。
 
+启用表结构变更后，新增仅大小写不同的列时，原有输出列仍读取原来的字段。例如，`sink_columns` 中的 `Region` 最初匹配输入列 `region`，之后新增 `Region` 列时，文件会同时写入这两列。
+
 ### is_enable_transaction [boolean]
 
 如果 `is_enable_transaction` 为 true，我们将确保数据在写入目标目录时不会丢失或重复。
