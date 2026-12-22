@@ -297,7 +297,9 @@ public interface JdbcDialect extends Serializable {
     default ResultSetMetaData getResultSetMetaData(Connection conn, String query)
             throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(query)) {
-            return ps.getMetaData();
+            // Snapshot before the statement closes: some drivers invalidate the metadata object
+            // once its statement is closed, but callers read it after this method returns.
+            return new ResultSetMetaDataSnapshot(ps.getMetaData());
         }
     }
 
