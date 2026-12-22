@@ -70,6 +70,8 @@ import ChangeLog from '../changelog/connector-iotdb-v2.md';
 
 可以使用时间列把一次查询拆成多个分片执行。启用分片读取时，需要同时配置 `lower_bound`、`upper_bound` 和 `num_partitions`。
 
+如果分片分配失败，Source 会将异常上报给引擎。引擎根据重试策略决定重试作业还是将作业标记为失败。
+
 ### num_partitions [int]
 
 请求的时间分区数。

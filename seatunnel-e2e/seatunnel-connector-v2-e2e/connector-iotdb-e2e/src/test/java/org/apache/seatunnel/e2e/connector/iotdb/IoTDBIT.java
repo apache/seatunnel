@@ -103,6 +103,8 @@ public class IoTDBIT extends TestSuiteBase implements TestResource {
 
     @TestTemplate
     public void testIoTDB(TestContainer container) throws Exception {
+        // Rows from a previous engine run could mask a missing source split.
+        session.executeNonQueryStatement("DELETE FROM " + SINK_GROUP + ".*.* WHERE time > 0");
         Container.ExecResult execResult = container.executeJob("/iotdb/iotdb_source_to_sink.conf");
         Assertions.assertEquals(0, execResult.getExitCode());
 
