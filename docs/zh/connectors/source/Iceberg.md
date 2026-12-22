@@ -34,6 +34,8 @@ import ChangeLog from '../changelog/connector-iceberg.md';
 
 Apache Iceberg 的源连接器。它可以支持批处理和流模式。
 
+分片分配失败时，源连接器会保留该批待分配的分片。批处理模式下，连接器将异常上报给引擎，不发送读取结束信号。流模式下，连接器会在后续扫描时重试分配。
+
 ## 支持的数据源信息
 
 | 数据源 | 依赖 |                                   Maven                                   |

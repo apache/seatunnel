@@ -143,6 +143,7 @@ public class ElasticsearchSourceSplitEnumerator
                 restoredSplitKeys.clear();
                 restoredSplitCounts.clear();
             }
+            // A restored enumerator may still have pending splits after enumeration is complete.
             assignSplit(readers);
         }
 
