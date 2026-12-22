@@ -50,6 +50,18 @@ public class TaskGroupContext {
     private final long executionId;
 
     /**
+     * Slot ID of the worker allocation that owns this deployment, or {@code null} when deployed
+     * without slot metadata (for example in legacy callers and unit tests).
+     */
+    private final Integer slotId;
+
+    /**
+     * Unique allocation sequence assigned to the owning slot by {@code DefaultSlotService}, or
+     * {@code null} when deployed without slot metadata.
+     */
+    private final String slotSequence;
+
+    /**
      * Runtime task group created for this deployment.
      *
      * <p>It contains the executable tasks and their shared lifecycle state. Worker operations use
@@ -81,10 +93,22 @@ public class TaskGroupContext {
             TaskGroup taskGroup,
             ConcurrentHashMap<Long, ClassLoader> classLoaders,
             ConcurrentHashMap<Long, Collection<URL>> jars) {
+        this(executionId, taskGroup, classLoaders, jars, null, null);
+    }
+
+    public TaskGroupContext(
+            long executionId,
+            TaskGroup taskGroup,
+            ConcurrentHashMap<Long, ClassLoader> classLoaders,
+            ConcurrentHashMap<Long, Collection<URL>> jars,
+            Integer slotId,
+            String slotSequence) {
         this.executionId = executionId;
         this.taskGroup = taskGroup;
         this.classLoaders = classLoaders;
         this.jars = jars;
+        this.slotId = slotId;
+        this.slotSequence = slotSequence;
     }
 
     public ClassLoader getClassLoader(long taskId) {

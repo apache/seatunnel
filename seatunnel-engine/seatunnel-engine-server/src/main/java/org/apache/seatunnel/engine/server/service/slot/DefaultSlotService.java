@@ -202,36 +202,48 @@ public class DefaultSlotService implements SlotService {
     }
 
     @Override
-    public synchronized void releaseSlot(long jobId, SlotProfile profile) {
-        LOGGER.info(
-                String.format(
-                        "received slot release request, jobID: %d, slot: %s", jobId, profile));
-        SlotProfile assignedSlot = assignedSlots.get(profile.getSlotID());
-        if (assignedSlot == null) {
-            throw new WrongTargetSlotException(
-                    "Not exist this slot in slot service, slot profile: " + profile);
-        }
+    public void releaseSlot(long jobId, SlotProfile profile) {
+        final int releasedSlotId;
+        final String releasedSequence;
+        synchronized (this) {
+            LOGGER.info(
+                    String.format(
+                            "received slot release request, jobID: %d, slot: %s", jobId, profile));
+            SlotProfile assignedSlot = assignedSlots.get(profile.getSlotID());
+            if (assignedSlot == null) {
+                throw new WrongTargetSlotException(
+                        "Not exist this slot in slot service, slot profile: " + profile);
+            }
 
-        if (!assignedSlot.getSequence().equals(profile.getSequence())) {
-            throw new WrongTargetSlotException(
-                    "Wrong slot sequence in profile, slot profile: " + profile);
-        }
+            if (!assignedSlot.getSequence().equals(profile.getSequence())) {
+                throw new WrongTargetSlotException(
+                        "Wrong slot sequence in profile, slot profile: " + profile);
+            }
 
-        if (assignedSlot.getOwnerJobID() != jobId) {
-            throw new WrongTargetSlotException(
-                    String.format("The profile %s not belong with job %d", assignedSlot, jobId));
-        }
+            if (assignedSlot.getOwnerJobID() != jobId) {
+                throw new WrongTargetSlotException(
+                        String.format(
+                                "The profile %s not belong with job %d", assignedSlot, jobId));
+            }
 
-        assignedResource.accumulateAndGet(
-                assignedSlot.getResourceProfile(), ResourceProfile::subtract);
-        unassignedResource.accumulateAndGet(
-                assignedSlot.getResourceProfile(), ResourceProfile::merge);
-        assignedSlot.unassigned();
-        if (!config.isDynamicSlot()) {
-            unassignedSlots.put(assignedSlot.getSlotID(), assignedSlot);
+            releasedSlotId = assignedSlot.getSlotID();
+            releasedSequence = assignedSlot.getSequence();
+            assignedResource.accumulateAndGet(
+                    assignedSlot.getResourceProfile(), ResourceProfile::subtract);
+            unassignedResource.accumulateAndGet(
+                    assignedSlot.getResourceProfile(), ResourceProfile::merge);
+            assignedSlot.unassigned();
+            if (!config.isDynamicSlot()) {
+                unassignedSlots.put(assignedSlot.getSlotID(), assignedSlot);
+            }
+            assignedSlots.remove(assignedSlot.getSlotID());
+            contexts.remove(assignedSlot.getSlotID());
         }
-        assignedSlots.remove(assignedSlot.getSlotID());
-        contexts.remove(assignedSlot.getSlotID());
+        // Cancel only task groups bound to this exact allocation outside the slot-service monitor
+        // so lock ordering with TaskExecutionService cannot invert.
+        if (taskExecutionService != null) {
+            taskExecutionService.cancelTaskGroupsForSlot(jobId, releasedSlotId, releasedSequence);
+        }
     }
 
     @Override

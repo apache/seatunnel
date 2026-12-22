@@ -40,6 +40,10 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TestTask;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.service.slot.DefaultSlotService;
+import org.apache.seatunnel.engine.server.service.slot.WrongTargetSlotException;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 
 import org.junit.jupiter.api.Assertions;
@@ -1034,6 +1038,251 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         } finally {
             removeTestContext(taskExecutionService, groupLocation, context);
         }
+    }
+
+    @Test
+    public void testRedeployWithRetainedSlotReattachesAcrossExecutionIds() {
+        TaskExecutionService taskExecutionService = server.getTaskExecutionService();
+        AtomicBoolean stop = new AtomicBoolean(false);
+        long testJobId = FLAKE_ID_GENERATOR.newId();
+        TaskGroupLocation location = new TaskGroupLocation(testJobId, 1, 1);
+        long firstExecutionId = FLAKE_ID_GENERATOR.newId();
+        long secondExecutionId = FLAKE_ID_GENERATOR.newId();
+        SlotProfile retainedSlot = newSlotProfile(testJobId, 10, "seq-retained");
+
+        Data firstDeploy = newTestDeployData(testJobId, location, firstExecutionId, stop);
+        Data secondDeploy = newTestDeployData(testJobId, location, secondExecutionId, stop);
+
+        assertEquals(
+                TaskDeployState.success(),
+                taskExecutionService.deployTask(firstDeploy, retainedSlot));
+        assertEquals(
+                firstExecutionId,
+                taskExecutionService.getActiveExecutionContext(location).getExecutionId());
+
+        // Master failover generates a new executionId but reuses the same retained slot allocation.
+        assertEquals(
+                TaskDeployState.success(),
+                taskExecutionService.deployTask(secondDeploy, retainedSlot));
+        assertEquals(
+                firstExecutionId,
+                taskExecutionService.getActiveExecutionContext(location).getExecutionId(),
+                "retained allocation must reattach without starting a second task");
+
+        stop.set(true);
+        taskExecutionService.cancelTaskGroup(location);
+        await().atMost(5, TimeUnit.SECONDS)
+                .until(
+                        () -> {
+                            try {
+                                taskExecutionService.getActiveExecutionContext(location);
+                                return false;
+                            } catch (TaskGroupContextNotFoundException e) {
+                                return true;
+                            }
+                        });
+    }
+
+    @Test
+    public void testRedeployWithNewSlotWhileOldContextActiveFailsThenSucceedsAfterCancel() {
+        TaskExecutionService taskExecutionService = server.getTaskExecutionService();
+        AtomicBoolean firstStop = new AtomicBoolean(false);
+        AtomicBoolean secondStop = new AtomicBoolean(false);
+        long testJobId = FLAKE_ID_GENERATOR.newId();
+        TaskGroupLocation location = new TaskGroupLocation(testJobId, 1, 1);
+        long firstExecutionId = FLAKE_ID_GENERATOR.newId();
+        long secondExecutionId = FLAKE_ID_GENERATOR.newId();
+        SlotProfile oldSlot = newSlotProfile(testJobId, 11, "seq-old");
+        SlotProfile newSlot = newSlotProfile(testJobId, 12, "seq-new");
+
+        Data firstDeploy = newTestDeployData(testJobId, location, firstExecutionId, firstStop);
+        Data secondDeploy = newTestDeployData(testJobId, location, secondExecutionId, secondStop);
+
+        assertEquals(
+                TaskDeployState.success(), taskExecutionService.deployTask(firstDeploy, oldSlot));
+
+        TaskDeployState conflictResult = taskExecutionService.deployTask(secondDeploy, newSlot);
+        Assertions.assertFalse(
+                conflictResult.isSuccess(),
+                "deploying a new slot allocation while an older allocation is active must fail");
+        assertEquals(
+                firstExecutionId,
+                taskExecutionService.getActiveExecutionContext(location).getExecutionId());
+
+        // Cancelling the released old slot removes only the stale context; retry then succeeds.
+        assertEquals(
+                1, taskExecutionService.cancelTaskGroupsForSlot(testJobId, 11, "seq-old"));
+        firstStop.set(true);
+        await().atMost(5, TimeUnit.SECONDS)
+                .until(
+                        () -> {
+                            try {
+                                taskExecutionService.getActiveExecutionContext(location);
+                                return false;
+                            } catch (TaskGroupContextNotFoundException e) {
+                                return true;
+                            }
+                        });
+
+        assertEquals(
+                TaskDeployState.success(), taskExecutionService.deployTask(secondDeploy, newSlot));
+        assertEquals(
+                secondExecutionId,
+                taskExecutionService.getActiveExecutionContext(location).getExecutionId());
+
+        secondStop.set(true);
+        taskExecutionService.cancelTaskGroup(location);
+        await().atMost(5, TimeUnit.SECONDS)
+                .until(
+                        () -> {
+                            try {
+                                taskExecutionService.getActiveExecutionContext(location);
+                                return false;
+                            } catch (TaskGroupContextNotFoundException e) {
+                                return true;
+                            }
+                        });
+    }
+
+    @Test
+    public void testDelayedSlotReleaseDoesNotCancelNewAllocationAtSameLocation() {
+        TaskExecutionService taskExecutionService = server.getTaskExecutionService();
+        AtomicBoolean stop = new AtomicBoolean(false);
+        long testJobId = FLAKE_ID_GENERATOR.newId();
+        TaskGroupLocation location = new TaskGroupLocation(testJobId, 1, 1);
+        long newExecutionId = FLAKE_ID_GENERATOR.newId();
+        SlotProfile newAllocationSameSlotId = newSlotProfile(testJobId, 13, "seq-2");
+
+        assertEquals(
+                TaskDeployState.success(),
+                taskExecutionService.deployTask(
+                        newTestDeployData(testJobId, location, newExecutionId, stop),
+                        newAllocationSameSlotId));
+
+        // A delayed release carrying the old sequence for the same slot ID must be a no-op.
+        assertEquals(0, taskExecutionService.cancelTaskGroupsForSlot(testJobId, 13, "seq-1"));
+        assertEquals(
+                newExecutionId,
+                taskExecutionService.getActiveExecutionContext(location).getExecutionId());
+
+        ConcurrentMap<TaskGroupContext, CompletableFuture<Void>> cancellationFutures =
+                getField(taskExecutionService, "cancellationFutures");
+        TaskGroupContext activeContext = taskExecutionService.getActiveExecutionContext(location);
+        Assertions.assertFalse(cancellationFutures.get(activeContext).isCancelled());
+
+        stop.set(true);
+        taskExecutionService.cancelTaskGroup(location);
+        await().atMost(5, TimeUnit.SECONDS)
+                .until(
+                        () -> {
+                            try {
+                                taskExecutionService.getActiveExecutionContext(location);
+                                return false;
+                            } catch (TaskGroupContextNotFoundException e) {
+                                return true;
+                            }
+                        });
+    }
+
+    @Test
+    public void testDefaultSlotServiceReleaseSlotCancelsOnlyMatchingAllocation() {
+        TaskExecutionService taskExecutionService = server.getTaskExecutionService();
+        DefaultSlotService slotService = (DefaultSlotService) server.getSlotService();
+        long testJobId = FLAKE_ID_GENERATOR.newId();
+        TaskGroupLocation location = new TaskGroupLocation(testJobId, 1, 1);
+        AtomicBoolean firstStop = new AtomicBoolean(false);
+        AtomicBoolean secondStop = new AtomicBoolean(false);
+
+        SlotProfile firstSlot =
+                slotService.requestSlot(testJobId, new ResourceProfile()).getSlotProfile();
+        Assertions.assertNotNull(firstSlot);
+        long firstExecutionId = FLAKE_ID_GENERATOR.newId();
+        assertEquals(
+                TaskDeployState.success(),
+                taskExecutionService.deployTask(
+                        newTestDeployData(testJobId, location, firstExecutionId, firstStop),
+                        firstSlot));
+
+        // Capture the active context and cancellation future before releasing so fast teardown
+        // cannot race with the assertion.
+        ConcurrentMap<TaskGroupContext, CompletableFuture<Void>> cancellationFutures =
+                getField(taskExecutionService, "cancellationFutures");
+        TaskGroupContext firstContext = taskExecutionService.getActiveExecutionContext(location);
+        CompletableFuture<Void> firstCancelFuture = cancellationFutures.get(firstContext);
+        // Releasing the slot cancels the task group bound to that exact allocation.
+        slotService.releaseSlot(testJobId, firstSlot);
+        assertTrue(firstCancelFuture.isCancelled());
+        firstStop.set(true);
+        await().atMost(5, TimeUnit.SECONDS)
+                .until(
+                        () -> {
+                            try {
+                                taskExecutionService.getActiveExecutionContext(location);
+                                return false;
+                            } catch (TaskGroupContextNotFoundException e) {
+                                return true;
+                            }
+                        });
+
+        // A new assignment for the same job gets a fresh sequence; replaying the old release fails
+        // and must not cancel the new deployment.
+        SlotProfile secondSlot =
+                slotService.requestSlot(testJobId, new ResourceProfile()).getSlotProfile();
+        Assertions.assertNotNull(secondSlot);
+        long secondExecutionId = FLAKE_ID_GENERATOR.newId();
+        assertEquals(
+                TaskDeployState.success(),
+                taskExecutionService.deployTask(
+                        newTestDeployData(testJobId, location, secondExecutionId, secondStop),
+                        secondSlot));
+        Assertions.assertThrows(
+                WrongTargetSlotException.class,
+                () -> slotService.releaseSlot(testJobId, firstSlot));
+        TaskGroupContext secondContext = taskExecutionService.getActiveExecutionContext(location);
+        CompletableFuture<Void> secondCancelFuture = cancellationFutures.get(secondContext);
+        assertEquals(secondExecutionId, secondContext.getExecutionId());
+        Assertions.assertFalse(secondCancelFuture.isCancelled());
+
+        slotService.releaseSlot(testJobId, secondSlot);
+        assertTrue(secondCancelFuture.isCancelled());
+        secondStop.set(true);
+        await().atMost(5, TimeUnit.SECONDS)
+                .until(
+                        () -> {
+                            try {
+                                taskExecutionService.getActiveExecutionContext(location);
+                                return false;
+                            } catch (TaskGroupContextNotFoundException e) {
+                                return true;
+                            }
+                        });
+    }
+
+    private SlotProfile newSlotProfile(long ownerJobId, int slotId, String sequence) {
+        SlotProfile profile =
+                new SlotProfile(
+                        nodeEngine.getThisAddress(), slotId, new ResourceProfile(), sequence);
+        profile.assign(ownerJobId, sequence);
+        return profile;
+    }
+
+    private Data newTestDeployData(
+            long testJobId, TaskGroupLocation location, long executionId, AtomicBoolean stop) {
+        TestTask testTask1 = new TestTask(stop, 500, true);
+        TestTask testTask2 = new TestTask(stop, 500, false);
+        TaskGroupImmutableInformation info =
+                new TaskGroupImmutableInformation(
+                        testJobId,
+                        executionId,
+                        TaskGroupType.INTERMEDIATE_BLOCKING_QUEUE,
+                        location,
+                        "slot-allocation-test",
+                        Arrays.asList(
+                                nodeEngine.getSerializationService().toData(testTask1),
+                                nodeEngine.getSerializationService().toData(testTask2)),
+                        Arrays.asList(emptySet(), emptySet()),
+                        Arrays.asList(emptySet(), emptySet()));
+        return nodeEngine.getSerializationService().toData(info);
     }
 
     @Test
