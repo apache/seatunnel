@@ -254,6 +254,122 @@ public class CsvTextFormatSchemaTest {
     }
 
     @Test
+    public void testNestedValuesWithSpecialCharactersRoundTrip() throws IOException {
+        SeaTunnelRowType rowType = nestedRowType();
+        for (CsvStringQuoteMode quoteMode :
+                Arrays.asList(CsvStringQuoteMode.MINIMAL, CsvStringQuoteMode.ALL)) {
+            for (String delimiter : Arrays.asList(",", "|", "\t")) {
+                CsvSerializationSchema serializer =
+                        CsvSerializationSchema.builder()
+                                .seaTunnelRowType(rowType)
+                                .delimiter(delimiter)
+                                .quoteMode(quoteMode)
+                                .build();
+                CsvDeserializationSchema deserializer =
+                        CsvDeserializationSchema.builder()
+                                .seaTunnelRowType(rowType)
+                                .delimiter(delimiter)
+                                .build();
+                for (String value :
+                        Arrays.asList(
+                                "ab",
+                                "a" + delimiter + "b",
+                                "a\nb",
+                                "a\rb",
+                                "a\r\nb",
+                                "a\"b",
+                                "\"ab",
+                                "\"ab\"",
+                                "\"a\"" + delimiter + "\"b\"")) {
+                    SeaTunnelRow actual =
+                            deserializer.deserialize(serializer.serialize(nestedRow(value)));
+
+                    String message = quoteMode + " [" + delimiter + "] [" + value + "]";
+                    Assertions.assertArrayEquals(
+                            new String[] {value, "c", value},
+                            (Object[]) actual.getField(0),
+                            message);
+                    assertEquals(nestedRow(value).getField(1), actual.getField(1), message);
+                    SeaTunnelRow nested = (SeaTunnelRow) actual.getField(2);
+                    assertEquals(value, nested.getField(0), message);
+                    Assertions.assertArrayEquals(
+                            new String[] {value, "d"}, (Object[]) nested.getField(1), message);
+                    assertEquals("last", actual.getField(3), message);
+                }
+            }
+        }
+    }
+
+    @Test
+    public void testNestedValuesAreQuotedOnlyWhenNeeded() {
+        assertEquals(
+                "ab\u0002c\u0002ab,k\u0003ab,ab\u0002ab\u0003d,last",
+                serializeNested(CsvStringQuoteMode.MINIMAL, "ab"));
+        assertEquals(
+                "ab\u0002c\u0002ab,k\u0003ab,ab\u0002ab\u0003d,\"last\"",
+                serializeNested(CsvStringQuoteMode.ALL, "ab"));
+        assertEquals(
+                "\"a,b\u0002c\u0002a,b\",\"k\u0003a,b\",\"a,b\u0002a,b\u0003d\",last",
+                serializeNested(CsvStringQuoteMode.MINIMAL, "a,b"));
+    }
+
+    @Test
+    public void testNoneQuoteModeKeepsNestedValuesUnquoted() {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"tags"},
+                        new SeaTunnelDataType<?>[] {ArrayType.STRING_ARRAY_TYPE});
+        CsvSerializationSchema serializer =
+                CsvSerializationSchema.builder()
+                        .seaTunnelRowType(rowType)
+                        .delimiter(",")
+                        .quoteMode(CsvStringQuoteMode.NONE)
+                        .build();
+        assertEquals(
+                "a,b\u0002c",
+                new String(
+                        serializer.serialize(
+                                new SeaTunnelRow(new Object[] {new String[] {"a,b", "c"}}))));
+    }
+
+    private static String serializeNested(CsvStringQuoteMode quoteMode, String value) {
+        return new String(
+                CsvSerializationSchema.builder()
+                        .seaTunnelRowType(nestedRowType())
+                        .delimiter(",")
+                        .quoteMode(quoteMode)
+                        .build()
+                        .serialize(nestedRow(value)));
+    }
+
+    private static SeaTunnelRowType nestedRowType() {
+        SeaTunnelRowType nested =
+                new SeaTunnelRowType(
+                        new String[] {"s", "tags"},
+                        new SeaTunnelDataType<?>[] {
+                            BasicType.STRING_TYPE, ArrayType.STRING_ARRAY_TYPE
+                        });
+        return new SeaTunnelRowType(
+                new String[] {"tags", "attrs", "nested", "name"},
+                new SeaTunnelDataType<?>[] {
+                    ArrayType.STRING_ARRAY_TYPE,
+                    new MapType<>(BasicType.STRING_TYPE, BasicType.STRING_TYPE),
+                    nested,
+                    BasicType.STRING_TYPE
+                });
+    }
+
+    private static SeaTunnelRow nestedRow(String value) {
+        return new SeaTunnelRow(
+                new Object[] {
+                    new String[] {value, "c", value},
+                    Collections.singletonMap("k", value),
+                    new SeaTunnelRow(new Object[] {value, new String[] {value, "d"}}),
+                    "last"
+                });
+    }
+
+    @Test
     public void testCsvFileDeserialization() throws Exception {
         // Test reading and parsing from CSV file
         Path testFile =

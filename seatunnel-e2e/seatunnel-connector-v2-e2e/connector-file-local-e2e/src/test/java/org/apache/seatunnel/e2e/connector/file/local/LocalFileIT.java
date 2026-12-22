@@ -403,6 +403,12 @@ public class LocalFileIT extends TestSuiteBase {
         helper.execute("/csv/fake_to_local_csv.conf");
         helper.execute("/csv/local_csv_to_assert.conf");
         helper.execute("/csv/local_csv_enable_split_to_assert.conf");
+        helper.execute("/csv/fake_to_local_csv_nested_delimiter.conf");
+        // On Flink the file is written in the TaskManager container, but files are listed in the
+        // JobManager container.
+        if (!container.identifier().getEngineType().equals(EngineType.FLINK)) {
+            helper.execute("/csv/local_csv_nested_delimiter_to_assert.conf");
+        }
         helper.execute("/csv/csv_with_header_to_assert.conf");
         helper.execute("/csv/default_values_to_assert.conf");
         helper.execute("/csv/breakline_csv_to_assert.conf");
