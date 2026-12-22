@@ -31,13 +31,4 @@ public abstract class SeaTunnelRowContainerGenerator
                     return inputRow;
                 }
             };
-
-    /** Copies the field array and shares row options until either branch writes to them. */
-    public static final SeaTunnelRowContainerGenerator COPY_ROW =
-            new SeaTunnelRowContainerGenerator() {
-                @Override
-                public SeaTunnelRow apply(SeaTunnelRow inputRow) {
-                    return inputRow.copy();
-                }
-            };
 }

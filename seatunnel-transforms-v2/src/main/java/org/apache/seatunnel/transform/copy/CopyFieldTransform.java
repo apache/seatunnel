@@ -44,6 +44,8 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 public class CopyFieldTransform extends MultipleFieldOutputTransform {
+    private static final long serialVersionUID = -3137981458276217938L;
+
     public static final String PLUGIN_NAME = "Copy";
 
     private final CopyTransformConfig config;

@@ -37,6 +37,8 @@ import java.util.stream.Collectors;
 @Slf4j
 public abstract class MultipleFieldOutputTransform extends AbstractCatalogSupportMapTransform {
 
+    private static final long serialVersionUID = -3482185381079355007L;
+
     private static final String[] TYPE_ARRAY_STRING = new String[0];
 
     private String[] outputFieldNames;
@@ -60,6 +62,10 @@ public abstract class MultipleFieldOutputTransform extends AbstractCatalogSuppor
             return null;
         }
         SeaTunnelRow outputRow = rowContainerGenerator.apply(inputRow);
+        // Older serialized transforms may already hold a generator that reuses the input row.
+        if (outputRow == inputRow && !reuseInputRow()) {
+            outputRow = inputRow.copy();
+        }
         for (int i = 0; i < outputFieldNames.length; i++) {
             outputRow.setField(fieldsIndex[i], fieldValues == null ? null : fieldValues[i]);
         }
@@ -146,10 +152,8 @@ public abstract class MultipleFieldOutputTransform extends AbstractCatalogSuppor
                             return outputRow;
                         }
                     };
-        } else if (reuseInputRow()) {
-            rowContainerGenerator = SeaTunnelRowContainerGenerator.REUSE_ROW;
         } else {
-            rowContainerGenerator = SeaTunnelRowContainerGenerator.COPY_ROW;
+            rowContainerGenerator = SeaTunnelRowContainerGenerator.REUSE_ROW;
         }
 
         log.info(
