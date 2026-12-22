@@ -193,12 +193,18 @@ public class DefaultSlotService implements SlotService {
     }
 
     @Override
-    public SlotContext getSlotContext(SlotProfile slotProfile) {
-        if (!contexts.containsKey(slotProfile.getSlotID())) {
+    /** Resolves the current assignment, since a fixed slot ID can be reused after release. */
+    public synchronized SlotContext getSlotContext(SlotProfile slotProfile) {
+        SlotProfile assigned = assignedSlots.get(slotProfile.getSlotID());
+        SlotContext context = contexts.get(slotProfile.getSlotID());
+        if (context == null
+                || assigned == null
+                || !assigned.equals(slotProfile)
+                || assigned.getOwnerJobID() != slotProfile.getOwnerJobID()) {
             throw new WrongTargetSlotException(
-                    "Unknown slot in slot service, slot profile: " + slotProfile);
+                    "Slot assignment has changed, slot profile: " + slotProfile);
         }
-        return contexts.get(slotProfile.getSlotID());
+        return context;
     }
 
     @Override

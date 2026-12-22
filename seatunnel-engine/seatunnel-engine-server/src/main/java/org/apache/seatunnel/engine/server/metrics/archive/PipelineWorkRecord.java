@@ -295,6 +295,13 @@ public class PipelineWorkRecord implements IdentifiedDataSerializable, Serializa
         return manifestVersion;
     }
 
+    /** The sweep needs only keys of pipelines with outstanding predecessors. */
+    public boolean isPredecessorCleanupPending() {
+        return stage == Stage.ACTIVE_ARCHIVE
+                && groupMaxAttemptSeq.entrySet().stream()
+                        .anyMatch(e -> getReclaimCursor(e.getKey()) < e.getValue());
+    }
+
     public Stage getStage() {
         return stage;
     }
@@ -420,11 +427,26 @@ public class PipelineWorkRecord implements IdentifiedDataSerializable, Serializa
         this.version++;
     }
 
+    /** Retire exactly the acknowledged attempt together with its contiguous cursor step. */
+    void retirePredecessor(String key) {
+        workerCleanTargets.remove(key);
+        workerCleanedTargets.remove(key);
+    }
+
     void advanceReclaimCursor(TaskGroupLocation location, int newCursor) {
         int current = this.groupReclaimCursor.getOrDefault(location, 1);
         if (newCursor > current) {
             this.groupReclaimCursor.put(location, newCursor);
             this.version++;
+        }
+    }
+
+    /** Move a failed target behind the others so it cannot consume each pass's RPC budget. */
+    void rotateWorkerCleanupTarget(String targetKey) {
+        WorkerCleanTarget target = workerCleanTargets.remove(targetKey);
+        if (target != null) {
+            workerCleanTargets.put(targetKey, target);
+            version++;
         }
     }
 

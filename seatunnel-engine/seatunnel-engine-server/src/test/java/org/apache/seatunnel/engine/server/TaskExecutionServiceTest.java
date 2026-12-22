@@ -40,6 +40,9 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TestTask;
+import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
+import org.apache.seatunnel.engine.server.metrics.archive.TerminalStatusReporter;
+import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 
 import org.junit.jupiter.api.Assertions;
@@ -725,6 +728,90 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
 
         stop.set(true);
         taskExecutionService.cancelTaskGroup(location);
+    }
+
+    @Test
+    void rechecksSlotAfterPreparationAndDoesNotGateDeploymentOnTerminalCapacity() {
+        TaskExecutionService worker = server.getTaskExecutionService();
+        TerminalStatusReporter reporter = worker.getTerminalStatusReporter();
+        TaskGroupLocation location = newTaskGroupLocation();
+        AtomicBoolean stop = new AtomicBoolean(false);
+        TaskGroupImmutableInformation info =
+                new TaskGroupImmutableInformation(
+                        location.getJobId(),
+                        FLAKE_ID_GENERATOR.newId(),
+                        TaskGroupType.INTERMEDIATE_BLOCKING_QUEUE,
+                        location,
+                        "slot-recheck",
+                        Collections.singletonList(
+                                nodeEngine
+                                        .getSerializationService()
+                                        .toData(new TestTask(stop, 500, true))),
+                        Collections.singletonList(emptySet()),
+                        Collections.singletonList(emptySet()));
+        Data data = nodeEngine.getSerializationService().toData(info);
+        AtomicBoolean checked = new AtomicBoolean();
+        TaskDeployState rejected =
+                worker.deployTask(
+                        data,
+                        () -> {
+                            checked.set(true);
+                            throw new IllegalStateException("slot reassigned");
+                        });
+        Assertions.assertTrue(checked.get());
+        Assertions.assertFalse(rejected.isSuccess());
+        Assertions.assertThrows(
+                TaskGroupContextNotFoundException.class,
+                () -> worker.getActiveExecutionContext(location));
+        int reserved = 0;
+        try {
+            while (reporter.tryReserveExecution()) {
+                reserved++;
+            }
+            Assertions.assertTrue(reserved > 0);
+            Assertions.assertTrue(worker.deployTask(data).isSuccess());
+            Assertions.assertNotNull(worker.getActiveExecutionContext(location));
+        } finally {
+            for (int i = 0; i < reserved; i++) {
+                reporter.releaseExecution();
+            }
+            stop.set(true);
+            worker.cancelTaskGroup(location);
+        }
+    }
+
+    @Test
+    void finishedRunCannotPublishOverReplacementAndRequiresExactCleanup() {
+        TaskExecutionService worker = server.getTaskExecutionService();
+        TaskGroupLocation group = newTaskGroupLocation();
+        TaskLocation task = new TaskLocation(group, 1L, 0);
+        SeaTunnelTask finishedTask = Mockito.mock(SeaTunnelTask.class);
+        Mockito.when(finishedTask.getTaskLocation()).thenReturn(task);
+        Mockito.when(finishedTask.getMetricsContext()).thenReturn(new SeaTunnelMetricsContext());
+        TaskGroupContext old =
+                new TaskGroupContext(
+                        11L,
+                        new TaskGroupDefaultImpl(
+                                group, "finished", Collections.singletonList(finishedTask)),
+                        new ConcurrentHashMap<>(),
+                        new ConcurrentHashMap<>(),
+                        "old",
+                        1,
+                        "worker");
+        ConcurrentMap<TaskGroupLocation, TaskGroupContext> finished =
+                getField(worker, "finishedExecutionContexts");
+        finished.put(group, old);
+        try {
+            Assertions.assertFalse(worker.collectLocalMetricsMap().containsKey(task));
+            worker.notifyCleanTaskGroupContext(group);
+            Assertions.assertSame(old, finished.get(group));
+            worker.notifyCleanTaskGroupExecution(group, "new", 1, 11L, false);
+            Assertions.assertSame(old, finished.get(group));
+            worker.notifyCleanTaskGroupExecution(group, "old", 1, 11L, true);
+            Assertions.assertFalse(finished.containsKey(group));
+        } finally {
+            finished.remove(group, old);
+        }
     }
 
     @Test

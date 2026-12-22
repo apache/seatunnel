@@ -19,11 +19,15 @@ package org.apache.seatunnel.engine.server.metrics.archive;
 
 import org.apache.seatunnel.api.common.metrics.MetricNames;
 import org.apache.seatunnel.api.common.metrics.MetricTags;
+import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
+import org.apache.seatunnel.engine.checkpoint.storage.exception.CheckpointStorageException;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.AdditionalAnswers;
+import org.mockito.Mockito;
 
 import com.hazelcast.internal.metrics.MetricConsumer;
 import com.hazelcast.internal.metrics.MetricDescriptor;
@@ -40,6 +44,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -152,8 +161,21 @@ public class MetricsArchiveCoordinatorTest
 
         // Before D + skew (at 24_999 < 20_000 + 5_000): physical deletion denied, Receipt 1
         // compacted, Work kept; worker targets not yet freed with canFreeClaim=true.
+        AtomicBoolean liveSnapshotsRemoved = new AtomicBoolean();
+        Assertions.assertTrue(
+                coordinator
+                        .listCompactedWorkKeysForSweep(24_999L, 10)
+                        .contains(new PipelineWorkRecord.Key(runId, 1)));
         Assertions.assertFalse(
-                coordinator.reclaimPipelineWorkStep(runId, 1, 24_999L, true, 10, cleaner));
+                coordinator.reclaimPipelineWorkStep(
+                        runId,
+                        1,
+                        24_999L,
+                        true,
+                        10,
+                        cleaner,
+                        work -> liveSnapshotsRemoved.compareAndSet(false, true)));
+        Assertions.assertTrue(liveSnapshotsRemoved.get());
         ExecutionReceiptRecord r1Compacted =
                 (ExecutionReceiptRecord)
                         groupMap.get(new ExecutionReceiptRecord.Key(runId, loc, 1));
@@ -716,7 +738,15 @@ public class MetricsArchiveCoordinatorTest
         }
         Assertions.assertTrue(
                 freshCommitted, "Fresh PENDING_COMMIT run must not starve behind 80 expired runs");
-        // After expiring all 80 runs, candidate list before grace period should be EMPTY!
+        // READY without a projection acknowledgement is still sweepable on the next master.
+        Assertions.assertEquals(
+                Collections.singletonList(freshRunId),
+                coordinator.listCandidateRunIdsForSweep(now + 1_000L, 64));
+        RunArchiveRecord pendingProjection = coordinator.getRunArchive(freshRunId);
+        runMap.executeOnKey(
+                freshRunId,
+                RunArchiveEntryProcessor.markLegacyProjectionDone(
+                        pendingProjection.getJobCommitId()));
         Assertions.assertTrue(coordinator.listCandidateRunIdsForSweep(now + 1_000L, 64).isEmpty());
 
         // After grace window elapses, expired runs re-enter candidate list and are physically
@@ -735,6 +765,33 @@ public class MetricsArchiveCoordinatorTest
             Assertions.assertNull(pipeMap.get(new PipelineHistoryRecord.Key(expRunId, 1)));
         }
         Assertions.assertNotNull(runMap.get(freshRunId));
+    }
+
+    @Test
+    public void rejectedAttemptDoesNotStrandLaterPredecessors() {
+        MetricsArchiveCoordinator coordinator = newCoordinator("skipped-attempt", 100L, 512 * 1024);
+        String run = "attempt-gap";
+        TaskGroupLocation loc = new TaskGroupLocation(7502L, 1, 1);
+        coordinator.registerRun(run, 7502L, Collections.singletonList(1), 1L, null);
+        coordinator.authorizePipelineDispatch(run, 7502L, 1, 1L, Collections.singleton(loc), false);
+        Assertions.assertTrue(
+                coordinator.authorizeAndPrepareAttempt(
+                        run, 1, loc, 1L, 1, 101L, "a", 15000L, 10000L, true));
+        Assertions.assertTrue(
+                coordinator.replaceGroupExecutionWithHandover(
+                        run, 1, loc, 3L, 1, 101L, 3, 103L, "b", 16000L, 11000L));
+        Assertions.assertTrue(
+                coordinator.replaceGroupExecutionWithHandover(
+                        run, 1, loc, 4L, 3, 103L, 4, 104L, "c", 17000L, 12000L));
+        for (int pass = 0; pass < 5; pass++) {
+            coordinator.reclaimPipelineWorkStep(
+                    run, 1, 25000L, true, 4, (r, l, a, e, m, free) -> free);
+        }
+        PipelineWorkRecord remaining = coordinator.getPipelineWork(run, 1);
+        Assertions.assertEquals(4, remaining.getReclaimCursor(loc));
+        Assertions.assertEquals(1, remaining.getWorkerCleanTargets().size());
+        Assertions.assertFalse(
+                coordinator.canReauthorizeEmptyGroupAfterInitTimeout(run, 1, loc, 25000L, true));
     }
 
     @Test
@@ -813,11 +870,365 @@ public class MetricsArchiveCoordinatorTest
                         new ExecutionReceiptRecord.Key(runId, loc, 1),
                         ExecutionReceiptEntryProcessor.acceptSample(1001L, firstSample)));
 
+        // Keep running past D+skew. Only the current execution and its cleanup target may remain.
+        long safe = baseNow + 120_000L;
+        Assertions.assertTrue(
+                coordinator
+                        .listCompactedWorkKeysForSweep(safe, 32)
+                        .contains(new PipelineWorkRecord.Key(runId, 1)));
+        for (int pass = 0; pass < hops; pass++) {
+            coordinator.reclaimPipelineWorkStep(
+                    runId,
+                    1,
+                    safe,
+                    true,
+                    4,
+                    (run, location, attempt, execution, member, free) -> free && attempt <= hops);
+        }
+        PipelineWorkRecord work = coordinator.getPipelineWork(runId, 1);
+        Assertions.assertEquals(hops + 1, work.getReclaimCursor(loc));
+        Assertions.assertEquals(1, work.getWorkerCleanTargets().size());
+        Assertions.assertTrue(work.getWorkerCleanedTargets().isEmpty());
+        Assertions.assertNull(groupMap.get(new ExecutionReceiptRecord.Key(runId, loc, 1)));
+        Assertions.assertNotNull(
+                groupMap.get(new ExecutionReceiptRecord.Key(runId, loc, hops + 1)));
+        Assertions.assertEquals(
+                TaskStatusAckResponse.SampleAck.STALE_EXECUTION,
+                groupMap.executeOnKey(
+                        new ExecutionReceiptRecord.Key(runId, loc, 1),
+                        ExecutionReceiptEntryProcessor.acceptSample(1001L, firstSample)));
         // Final archive totals (hops + 1) * 10 = 210 exactly.
         PipelineHistoryRecord history =
                 coordinator.archivePipeline(runId, 1, "FINISHED", baseNow + 30_000L);
         Assertions.assertNotNull(history);
         Assertions.assertEquals(210L, decodeSinkWriteCount(history.getCompressedMetricsBlob()));
+    }
+
+    /**
+     * Pauses after planning, commits a handover on a separate thread, then reads the old receipt.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testArchiveRetriesWhenHandoverCompactsSelectedReceipt() throws Exception {
+        IMap<String, RunArchiveRecord> runs = instance.getMap("race_runs");
+        IMap<Object, Object> groups = instance.getMap("race_groups");
+        IMap<Object, Object> pipelines = instance.getMap("race_pipelines");
+        IMap<String, SavepointBaselineRecord> savepoints = instance.getMap("race_savepoints");
+        String runId = "handover-race";
+        TaskGroupLocation location = new TaskGroupLocation(7201L, 1, 1);
+        ExecutionReceiptRecord.Key first = new ExecutionReceiptRecord.Key(runId, location, 1);
+        MetricsArchiveCoordinator writer =
+                new MetricsArchiveCoordinator(runs, groups, pipelines, savepoints);
+        writer.registerRun(runId, 7201L, Collections.singletonList(1), 1L, null);
+        writer.authorizePipelineDispatch(
+                runId, 7201L, 1, 1L, Collections.singleton(location), false);
+        Assertions.assertTrue(
+                writer.authorizeAndPrepareAttempt(
+                        runId, 1, location, 1L, 1, 101L, "old", 20_000L, 10_000L, true));
+        groups.executeOnKey(
+                first,
+                ExecutionReceiptEntryProcessor.acceptSample(
+                        101L,
+                        buildCounterSummary("first", location, 600L, MetricsQuality.COMPLETE)));
+
+        CountDownLatch selected = new CountDownLatch(1);
+        CountDownLatch replaced = new CountDownLatch(1);
+        AtomicInteger reads = new AtomicInteger();
+        IMap<Object, Object> intercepted =
+                Mockito.mock(IMap.class, AdditionalAnswers.delegatesTo(groups));
+        Mockito.doAnswer(
+                        invocation -> {
+                            if (reads.incrementAndGet() == 2) {
+                                selected.countDown();
+                                Assertions.assertTrue(replaced.await(10, TimeUnit.SECONDS));
+                            }
+                            return groups.get(first);
+                        })
+                .when(intercepted)
+                .get(first);
+
+        MetricsArchiveCoordinator reader =
+                new MetricsArchiveCoordinator(runs, intercepted, pipelines, savepoints);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<PipelineHistoryRecord> stale =
+                    executor.submit(() -> reader.archivePipeline(runId, 1, "FINISHED", 15_000L));
+            Assertions.assertTrue(selected.await(10, TimeUnit.SECONDS));
+            Assertions.assertTrue(
+                    writer.replaceGroupExecutionWithHandover(
+                            runId, 1, location, 2L, 1, 101L, 2, 102L, "new", 25_000L, 12_000L));
+            groups.executeOnKey(
+                    new ExecutionReceiptRecord.Key(runId, location, 2),
+                    ExecutionReceiptEntryProcessor.acceptSample(
+                            102L,
+                            buildCounterSummary("second", location, 30L, MetricsQuality.COMPLETE)));
+            replaced.countDown();
+            Assertions.assertNull(stale.get(10, TimeUnit.SECONDS));
+            PipelineHistoryRecord result = writer.archivePipeline(runId, 1, "FINISHED", 15_000L);
+            Assertions.assertNotNull(result);
+            Assertions.assertEquals(
+                    630L,
+                    MetricsArchiveCoordinator.toJobMetrics(result).get(MetricNames.SINK_WRITE_COUNT)
+                            .stream()
+                            .mapToLong(m -> ((Number) m.value()).longValue())
+                            .sum());
+        } finally {
+            replaced.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    /** The ordinary history may expire while a Savepoint still needs its confirmed metrics. */
+    @Test
+    public void testExpiryFinishesPendingSavepointWorkWithoutPublishingHistory() {
+        IMap<String, RunArchiveRecord> runs = instance.getMap("expire_pending_runs");
+        IMap<Object, Object> groups = instance.getMap("expire_pending_groups");
+        IMap<Object, Object> pipelines = instance.getMap("expire_pending_pipelines");
+        IMap<String, SavepointBaselineRecord> savepoints =
+                instance.getMap("expire_pending_savepoints");
+        MetricsArchiveCoordinator coordinator =
+                new MetricsArchiveCoordinator(
+                        runs, groups, pipelines, savepoints, 100L, 512 * 1024);
+        String runId = "expire-pending";
+        TaskGroupLocation location = new TaskGroupLocation(7202L, 1, 1);
+        coordinator.registerRun(runId, 7202L, Collections.singletonList(1), 1L, null);
+        coordinator.authorizePipelineDispatch(
+                runId, 7202L, 1, 1L, Collections.singleton(location), true);
+        Assertions.assertTrue(
+                coordinator.authorizeAndPrepareAttempt(
+                        runId, 1, location, 1L, 1, 101L, "worker", 20_000L, 10_000L, true));
+        coordinator.markPipelineSavepointRequired(runId, 1, "sp-18");
+        groups.executeOnKey(
+                new ExecutionReceiptRecord.Key(runId, location, 1),
+                ExecutionReceiptEntryProcessor.acceptSample(
+                        101L,
+                        buildCounterSummary("saved", location, 600L, MetricsQuality.COMPLETE)));
+        coordinator.markJobTerminal(
+                runId, "SAVEPOINT_DONE", 12_000L, 100L, 1_000L, 2_000L, "sp-18");
+        Assertions.assertTrue(coordinator.expireRunIfNeeded(runId, 30_000L));
+        Assertions.assertEquals(
+                MetricsArchiveCoordinator.QueryStatus.EXPIRED,
+                coordinator.queryRunStatus(7202L, runId, 30_000L).getStatus());
+        Assertions.assertTrue(coordinator.getPipelineWork(runId, 1).isSavepointHandoverDone());
+        Assertions.assertNotNull(
+                coordinator
+                        .claimSavepointBaseline(7202L, "sp-18", 1, "resumed", 30_000L)
+                        .getRecord());
+        Assertions.assertTrue(
+                coordinator.reclaimPipelineWorkStep(
+                        runId,
+                        1,
+                        30_000L,
+                        true,
+                        10,
+                        (r, l, seq, execution, member, eligible) -> eligible));
+        Assertions.assertNull(coordinator.getPipelineWork(runId, 1));
+    }
+
+    /** A transient metadata read failure leaves a disposal obligation for the next sweep. */
+    @Test
+    public void testSavepointDisposalIsReplayedAfterStorageFailure() throws Exception {
+        MetricsArchiveCoordinator coordinator = newCoordinator("disposal-retry", 100, 512 * 1024);
+        coordinator.storeSavepointBaseline(
+                7203L,
+                "source",
+                "sp-19",
+                1,
+                new byte[0],
+                MetricsQuality.NOT_APPLICABLE,
+                null,
+                1000L,
+                0L);
+        coordinator.requestSavepointBaselineDisposal(
+                7203L, 1, Collections.singleton("19"), "shared");
+        CheckpointStorage storage = Mockito.mock(CheckpointStorage.class);
+        Mockito.when(storage.mayContainCheckpoint("7203", "1", "19"))
+                .thenThrow(new CheckpointStorageException("temporary outage"))
+                .thenReturn(false);
+        coordinator.reclaimDisposedSavepointBaselines("other", storage, 1);
+        Mockito.verifyNoInteractions(storage);
+        coordinator.reclaimDisposedSavepointBaselines("shared", storage, 8);
+        coordinator.reclaimDisposedSavepointBaselines("shared", storage, 8);
+        Assertions.assertEquals(
+                SavepointBaselineEntryProcessor.Outcome.ABSENT,
+                coordinator
+                        .claimSavepointBaseline(7203L, "sp-19", 1, "recovery", 2000L)
+                        .getOutcome());
+    }
+
+    /** Checkpoint deletion may get ahead of the source's late-sample archive publication. */
+    @Test
+    public void testDisposalMarkerSurvivesMissingSourceBaseline() throws Exception {
+        MetricsArchiveCoordinator coordinator =
+                newCoordinator("dispose-before-publish", 100L, 512 * 1024);
+        long jobId = 7204L;
+        String runId = "dispose-before-publish";
+        TaskGroupLocation location = new TaskGroupLocation(jobId, 1, 1);
+        coordinator.registerRun(runId, jobId, Collections.singletonList(1), 1L, null);
+        coordinator.authorizePipelineDispatch(
+                runId, jobId, 1, 1L, Collections.singleton(location), true);
+        coordinator.markPipelineSavepointRequired(runId, 1, "sp-20", "shared");
+        Assertions.assertTrue(
+                coordinator.authorizeAndPrepareAttempt(
+                        runId, 1, location, 1L, 1, 101L, "worker", 20_000L, 10_000L, true));
+        coordinator.requestSavepointBaselineDisposal(jobId, null, null, "shared");
+        CheckpointStorage storage = Mockito.mock(CheckpointStorage.class);
+        Mockito.when(storage.mayContainCheckpoint("7204", "1", "20")).thenReturn(false);
+        coordinator.reclaimDisposedSavepointBaselines("shared", storage, 8);
+        Mockito.verifyNoInteractions(storage);
+        Assertions.assertEquals(
+                SavepointBaselineEntryProcessor.Outcome.ABSENT,
+                coordinator
+                        .claimSavepointBaseline(jobId, "sp-20", 1, "recovery", 20_000L)
+                        .getOutcome());
+        coordinator.markJobTerminal(runId, "CANCELED", 15_000L, 500L, 1_000L, 2_000L, "sp-20");
+        Assertions.assertTrue(coordinator.expireRunIfNeeded(runId, 30_000L));
+        coordinator.reclaimDisposedSavepointBaselines("shared", storage, 8);
+        Assertions.assertEquals(
+                SavepointBaselineEntryProcessor.Outcome.ABSENT,
+                coordinator
+                        .claimSavepointBaseline(jobId, "sp-20", 1, "recovery", 30_000L)
+                        .getOutcome());
+    }
+
+    @Test
+    public void failedResumeReleasesOnlyClaimsWithoutDispatch() {
+        MetricsArchiveCoordinator coordinator = newCoordinator("claim-failure", 100, 512 * 1024);
+        for (int pid = 1; pid <= 2; pid++) {
+            String run = "failed-" + pid;
+            coordinator.storeSavepointBaseline(
+                    7210L,
+                    "source",
+                    "sp-45",
+                    pid,
+                    new byte[0],
+                    MetricsQuality.NOT_APPLICABLE,
+                    null,
+                    1000L,
+                    0L);
+            coordinator.registerRun(run, 7210L, Collections.singletonList(pid), 1L, null);
+            Assertions.assertEquals(
+                    SavepointBaselineEntryProcessor.Outcome.APPLIED,
+                    coordinator
+                            .claimSavepointBaseline(7210L, "sp-45", pid, run, 1100L)
+                            .getOutcome());
+            if (pid == 2) {
+                coordinator.authorizePipelineDispatch(
+                        run,
+                        7210L,
+                        pid,
+                        1L,
+                        Collections.singleton(new TaskGroupLocation(7210L, pid, 1)),
+                        false);
+            }
+            coordinator.markJobTerminal(run, "FAILED", 1200L, 100L, 500L, 1000L, null);
+            Assertions.assertEquals(
+                    pid == 1
+                            ? SavepointBaselineEntryProcessor.Outcome.APPLIED
+                            : SavepointBaselineEntryProcessor.Outcome.ALREADY_CLAIMED_BY_OTHER,
+                    coordinator
+                            .claimSavepointBaseline(7210L, "sp-45", pid, "next", 1300L)
+                            .getOutcome());
+        }
+    }
+
+    @Test
+    public void anotherLocalMasterCannotDisposeAnExistingSavepoint() throws Exception {
+        MetricsArchiveCoordinator coordinator = newCoordinator("local-authority", 100, 512 * 1024);
+        coordinator.storeSavepointBaseline(
+                7211L,
+                "source",
+                "sp-22",
+                1,
+                new byte[0],
+                MetricsQuality.NOT_APPLICABLE,
+                null,
+                1000L,
+                0L);
+        coordinator.requestSavepointBaselineDisposal(
+                7211L, 1, Collections.singleton("22"), "nodeA");
+        // An interrupted registration may also leave a baseline without a local owner.
+        coordinator.storeSavepointBaseline(
+                7211L,
+                "unmarked",
+                "sp-23",
+                1,
+                new byte[0],
+                MetricsQuality.NOT_APPLICABLE,
+                null,
+                1000L,
+                0L);
+        coordinator.requestSavepointBaselineDisposal(7211L, null, null, "nodeB");
+        CheckpointStorage storage = Mockito.mock(CheckpointStorage.class);
+        coordinator.reclaimDisposedSavepointBaselines("nodeB", storage, 8);
+        Mockito.verifyNoInteractions(storage);
+        Assertions.assertEquals(
+                SavepointBaselineEntryProcessor.Outcome.APPLIED,
+                coordinator.claimSavepointBaseline(7211L, "sp-23", 1, "live", 2000L).getOutcome());
+        Mockito.when(storage.mayContainCheckpoint("7211", "1", "22")).thenReturn(true, false);
+        coordinator.reclaimDisposedSavepointBaselines("nodeA", storage, 8);
+        Assertions.assertEquals(
+                SavepointBaselineEntryProcessor.Outcome.APPLIED,
+                coordinator.claimSavepointBaseline(7211L, "sp-22", 1, "live", 2000L).getOutcome());
+        coordinator.reclaimDisposedSavepointBaselines("nodeA", storage, 8);
+        Assertions.assertEquals(
+                SavepointBaselineEntryProcessor.Outcome.ALREADY_APPLIED,
+                coordinator.claimSavepointBaseline(7211L, "sp-22", 1, "live", 2100L).getOutcome());
+    }
+
+    /** Canceling a pending resume cannot consume a Savepoint it never used for dispatch. */
+    @Test
+    public void testCanceledPendingRunDoesNotConsumeSavepointBaseline() {
+        MetricsArchiveCoordinator coordinator = newCoordinator("claim-cancel", 100, 512 * 1024);
+        coordinator.storeSavepointBaseline(
+                7205L,
+                "source",
+                "sp-21",
+                1,
+                new byte[0],
+                MetricsQuality.NOT_APPLICABLE,
+                null,
+                1000L,
+                0L);
+        coordinator.registerRun("canceled-pending", 7205L, Collections.singletonList(1), 1L, null);
+        Assertions.assertEquals(
+                SavepointBaselineEntryProcessor.Outcome.APPLIED,
+                coordinator
+                        .claimSavepointBaseline(7205L, "sp-21", 1, "canceled-pending", 1100L)
+                        .getOutcome());
+        coordinator.markJobTerminal("canceled-pending", "CANCELED", 1200L, 100L, 500L, 1000L, null);
+        Assertions.assertEquals(
+                SavepointBaselineEntryProcessor.Outcome.APPLIED,
+                coordinator
+                        .claimSavepointBaseline(7205L, "sp-21", 1, "resumed", 1300L)
+                        .getOutcome());
+    }
+
+    /**
+     * An expired run still owns the terminal checkpoint deletion retry until it is acknowledged.
+     */
+    @Test
+    public void testExpiredRunRetainsPendingCheckpointDeletion() {
+        IMap<String, RunArchiveRecord> runs = instance.getMap("disposal_retry_run_expiry");
+        MetricsArchiveCoordinator coordinator =
+                new MetricsArchiveCoordinator(
+                        runs,
+                        instance.getMap("disposal_retry_group_expiry"),
+                        instance.getMap("disposal_retry_pipeline_expiry"),
+                        instance.getMap("disposal_retry_savepoint_expiry"),
+                        100L,
+                        512 * 1024);
+        String runId = "disposal-retry-run";
+        coordinator.registerRun(runId, 7206L, Collections.singletonList(1), 1L, null);
+        coordinator.markJobTerminal(runId, "FINISHED", 1000L, 100L, 500L, 1000L, null);
+        runs.executeOnKey(runId, RunArchiveEntryProcessor.setCheckpointDisposal("shared"));
+        Assertions.assertTrue(coordinator.expireRunIfNeeded(runId, 3000L));
+        long afterGrace = 4000L + MetricsArchiveCoordinator.DEFAULT_EXPIRED_MARKER_GRACE_MS;
+        Assertions.assertFalse(coordinator.reclaimExpiredRunIfReady(runId, afterGrace));
+        Assertions.assertTrue(
+                coordinator.listCandidateRunIdsForSweep(afterGrace, 8).contains(runId));
+        runs.executeOnKey(runId, RunArchiveEntryProcessor.setCheckpointDisposal(null));
+        Assertions.assertTrue(coordinator.reclaimExpiredRunIfReady(runId, afterGrace));
     }
 
     private static TerminalMetricsSummary buildCounterSummary(

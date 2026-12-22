@@ -119,7 +119,20 @@ public class PipelineWorkEntryProcessor
             long executionId,
             long deadlineMs,
             String targetMemberUuid) {
+        return recordAuthorizedAttempt(
+                location, attemptSeq, executionId, deadlineMs, targetMemberUuid, 0L);
+    }
+
+    /** Fences a first-initialization retry against changes in the previously examined Work. */
+    public static PipelineWorkEntryProcessor recordAuthorizedAttempt(
+            TaskGroupLocation location,
+            int attemptSeq,
+            long executionId,
+            long deadlineMs,
+            String targetMemberUuid,
+            long expectedVersion) {
         PipelineWorkEntryProcessor p = new PipelineWorkEntryProcessor();
+        p.expectedVersion = expectedVersion;
         p.action = Action.RECORD_AUTHORIZED_ATTEMPT;
         p.location = location;
         p.attemptSeq = attemptSeq;
@@ -173,10 +186,33 @@ public class PipelineWorkEntryProcessor
         return p;
     }
 
+    /** A new authorization changes the version and invalidates the missing-target proof. */
+    static PipelineWorkEntryProcessor skipUnissued(
+            TaskGroupLocation location, int cursor, long version) {
+        PipelineWorkEntryProcessor p = advanceReclaimCursor(location, cursor, cursor + 1);
+        p.expectedVersion = version;
+        return p;
+    }
+
+    /** Advance and retire the worker target in one partition mutation. */
+    static PipelineWorkEntryProcessor retirePredecessor(
+            String key, TaskGroupLocation location, int seq) {
+        PipelineWorkEntryProcessor p = advanceReclaimCursor(location, seq, seq + 1);
+        p.targetKey = key;
+        return p;
+    }
+
     public static PipelineWorkEntryProcessor markWorkerTargetCleaned(String targetKey) {
+        return recordWorkerCleanupAttempt(targetKey, true);
+    }
+
+    /** Records success or advances a retrying target to the back of the work item's order. */
+    public static PipelineWorkEntryProcessor recordWorkerCleanupAttempt(
+            String targetKey, boolean targetCleaned) {
         PipelineWorkEntryProcessor p = new PipelineWorkEntryProcessor();
         p.action = Action.MARK_WORKER_TARGET_CLEANED;
         p.targetKey = targetKey;
+        p.dispatchAuthorized = targetCleaned;
         return p;
     }
 
@@ -240,6 +276,20 @@ public class PipelineWorkEntryProcessor
                 }
                 if (existing.isCreateEligibilityClosed()) {
                     return Outcome.CREATE_CLOSED;
+                }
+                if (expectedVersion > 0L && existing.getVersion() != expectedVersion) {
+                    return Outcome.VERSION_MISMATCH;
+                }
+                if (attemptSeq < existing.getReclaimCursor(location)
+                        || (attemptSeq <= existing.getMaxAttemptSeq(location)
+                                && existing.getWorkerCleanTargets().values().stream()
+                                        .anyMatch(
+                                                t ->
+                                                        t.getLocation().equals(location)
+                                                                && t.getAttemptSeq() == attemptSeq
+                                                                && t.getExecutionId()
+                                                                        != executionId))) {
+                    return Outcome.CONFLICT;
                 }
                 PipelineWorkRecord recorded = existing.copy();
                 recorded.recordAuthorizedAttempt(
@@ -308,7 +358,21 @@ public class PipelineWorkEntryProcessor
                 if (currentCursor != expectedCursor) {
                     return Outcome.VERSION_MISMATCH;
                 }
+                if (expectedVersion > 0L && existing.getVersion() != expectedVersion) {
+                    return Outcome.VERSION_MISMATCH;
+                }
                 PipelineWorkRecord advanced = existing.copy();
+                if (targetKey != null) {
+                    PipelineWorkRecord.WorkerCleanTarget target =
+                            existing.getWorkerCleanTargets().get(targetKey);
+                    if (target == null
+                            || target.getAttemptSeq() != expectedCursor
+                            || !location.equals(target.getLocation())
+                            || expectedCursor >= existing.getMaxAttemptSeq(location)) {
+                        return Outcome.CONFLICT;
+                    }
+                    advanced.retirePredecessor(targetKey);
+                }
                 advanced.advanceReclaimCursor(location, newCursor);
                 entry.setValue(advanced);
                 return Outcome.APPLIED;
@@ -321,7 +385,11 @@ public class PipelineWorkEntryProcessor
                     return Outcome.ALREADY_APPLIED;
                 }
                 PipelineWorkRecord cleaned = existing.copy();
-                cleaned.markWorkerTargetCleaned(targetKey);
+                if (dispatchAuthorized) {
+                    cleaned.markWorkerTargetCleaned(targetKey);
+                } else {
+                    cleaned.rotateWorkerCleanupTarget(targetKey);
+                }
                 entry.setValue(cleaned);
                 return Outcome.APPLIED;
 

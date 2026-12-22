@@ -83,6 +83,23 @@ public class GroupStateEntryProcessor
     private transient long resolvedNowMs;
     private transient boolean mutated;
 
+    /** Rechecks old creation eligibility on the same partition that will create the Group. */
+    public static GroupStateEntryProcessor initAfterDeadline(
+            long ownerEpoch,
+            int attemptSeq,
+            long executionId,
+            String memberUuid,
+            long deadlineMs,
+            long nowMs,
+            long previousDeadlineMs,
+            long clockSkewMarginMs) {
+        GroupStateEntryProcessor processor =
+                initFirst(ownerEpoch, attemptSeq, executionId, memberUuid, deadlineMs, nowMs);
+        processor.toDeadlineMs = previousDeadlineMs;
+        processor.clockSkewMarginMs = clockSkewMarginMs;
+        return processor;
+    }
+
     /** Default constructor required by Hazelcast serialization. */
     public GroupStateEntryProcessor() {}
 
@@ -269,6 +286,9 @@ public class GroupStateEntryProcessor
                         return Outcome.ALREADY_APPLIED;
                     }
                     return Outcome.CONFLICT;
+                }
+                if (toDeadlineMs > 0L && resolvedNowMs < toDeadlineMs + clockSkewMarginMs) {
+                    return Outcome.DEADLINE_NOT_ELAPSED;
                 }
                 if (deadlineMs > 0L && resolvedNowMs > deadlineMs) {
                     return Outcome.EXPIRED_DEADLINE;

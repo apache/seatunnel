@@ -82,8 +82,11 @@ import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
 import org.apache.seatunnel.engine.server.metrics.archive.MetricsArchiveCoordinator;
 import org.apache.seatunnel.engine.server.metrics.archive.PipelineHistoryRecord;
+import org.apache.seatunnel.engine.server.metrics.archive.RunArchiveEntryProcessor;
 import org.apache.seatunnel.engine.server.metrics.archive.RunArchiveRecord;
+import org.apache.seatunnel.engine.server.metrics.archive.SavepointBaselineEntryProcessor;
 import org.apache.seatunnel.engine.server.metrics.archive.TaskStatusAckResponse;
+import org.apache.seatunnel.engine.server.metrics.archive.TerminalMetricsSummary;
 import org.apache.seatunnel.engine.server.resourcemanager.AbstractResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
@@ -145,6 +148,9 @@ public class JobMaster {
     private final ResourceManager resourceManager;
 
     private final JobHistoryService jobHistoryService;
+
+    /** The pending scheduler may retry the same run before resource allocation. */
+    private volatile boolean savepointMetricsPrepared;
 
     private CheckpointManager checkpointManager;
 
@@ -391,9 +397,6 @@ public class JobMaster {
             this.initCheckPointManager(restart);
         } catch (Exception e) {
             initException = e;
-        }
-        if (initException == null && !restart && jobImmutableInformation.isRestoreJob()) {
-            claimAndAttachSavepointBaselines();
         }
         this.initStateFuture();
         if (initException != null) {
@@ -1046,14 +1049,19 @@ public class JobMaster {
         return local;
     }
 
+    /** Existing callers that own the current slot may release it by location. */
     public void releaseTaskGroupResource(
-            PipelineLocation pipelineLocation, TaskGroupLocation taskGroupLocation) {
-        Map<TaskGroupLocation, SlotProfile> taskGroupLocationSlotProfileMap =
-                ownedSlotProfilesIMap.get(pipelineLocation);
-        if (taskGroupLocationSlotProfileMap == null) {
-            return;
-        }
-        SlotProfile taskGroupSlotProfile = taskGroupLocationSlotProfileMap.get(taskGroupLocation);
+            PipelineLocation pipelineLocation, TaskGroupLocation location) {
+        releaseTaskGroupResource(pipelineLocation, location, getOwnedSlotProfiles(location));
+    }
+
+    /**
+     * Release the accepted attempt's original allocation. Worker checks its sequence atomically.
+     */
+    public void releaseTaskGroupResource(
+            PipelineLocation pipelineLocation,
+            TaskGroupLocation taskGroupLocation,
+            SlotProfile taskGroupSlotProfile) {
         if (taskGroupSlotProfile == null) {
             return;
         }
@@ -1134,12 +1142,20 @@ public class JobMaster {
     }
 
     public void cleanJob() {
-        checkpointManager.clearCheckpointIfNeed(physicalPlan.getJobStatus());
         jobHistoryService.storeJobInfo(jobImmutableInformation.getJobId(), getJobDAGInfo());
         jobHistoryService.storeFinishedJobState(this);
-        finalizeRunMetricsArchive();
+        boolean terminalRecorded = finalizeRunMetricsArchive();
         // The job cannot allocate again, so drop its job-scoped allocation bookkeeping.
         resourceManager.resetSlotAllocationState(jobImmutableInformation.getJobId());
+        boolean checkpointDisposalRecorded =
+                checkpointManager.clearCheckpointOrRecordDisposal(physicalPlan.getJobStatus());
+        if ((!terminalRecorded || !checkpointDisposalRecorded)
+                && seaTunnelServer.getCoordinatorService() != null) {
+            seaTunnelServer
+                    .getCoordinatorService()
+                    .retryTerminalJobCleanup(jobId, jobRunId, initializationTimestamp);
+            return;
+        }
         scheduleRemoveJobStateMaps();
     }
 
@@ -1244,11 +1260,16 @@ public class JobMaster {
                                 });
                     }
                 });
-        return getCurrJobMetrics(taskGroupLocationSlotProfileMap);
+        return collectJobMetrics(taskGroupLocationSlotProfileMap, jobRunId);
     }
 
     public List<RawJobMetrics> getCurrJobMetrics(
             Map<TaskGroupLocation, Address> taskGroupLocationSlotProfileMap) {
+        return collectJobMetrics(taskGroupLocationSlotProfileMap, null);
+    }
+
+    private List<RawJobMetrics> collectJobMetrics(
+            Map<TaskGroupLocation, Address> taskGroupLocationSlotProfileMap, String expectedRun) {
         Map<Address, List<TaskGroupLocation>> taskGroupLocationMap = new HashMap<>();
 
         for (Map.Entry<TaskGroupLocation, Address> entry :
@@ -1258,19 +1279,28 @@ public class JobMaster {
                     .add(entry.getKey());
         }
         List<RawJobMetrics> metrics = new ArrayList<>();
+        Map<TaskGroupLocation, TerminalMetricsSummary> observations = new HashMap<>();
         taskGroupLocationMap.forEach(
                 (address, taskGroupLocations) -> {
                     try {
                         if (nodeEngine.getClusterService().getMember(address) != null) {
-                            RawJobMetrics rawJobMetrics =
-                                    (RawJobMetrics)
-                                            NodeEngineUtil.sendOperationToMemberNode(
-                                                            nodeEngine,
-                                                            new GetTaskGroupMetricsOperation(
-                                                                    taskGroupLocations),
-                                                            address)
-                                                    .get();
-                            metrics.add(rawJobMetrics);
+                            Object response =
+                                    NodeEngineUtil.sendOperationToMemberNode(
+                                                    nodeEngine,
+                                                    new GetTaskGroupMetricsOperation(
+                                                            taskGroupLocations, expectedRun),
+                                                    address)
+                                            .get();
+                            if (response instanceof RawJobMetrics) {
+                                metrics.add((RawJobMetrics) response);
+                            } else if (response instanceof Map && expectedRun != null) {
+                                ((Map<?, ?>) response)
+                                        .forEach(
+                                                (location, summary) ->
+                                                        observations.put(
+                                                                (TaskGroupLocation) location,
+                                                                (TerminalMetricsSummary) summary));
+                            }
                         }
                     }
                     // HazelcastInstanceNotActiveException. It means that the node is
@@ -1285,6 +1315,12 @@ public class JobMaster {
                         throw new SeaTunnelEngineException(ExceptionUtils.getMessage(e));
                     }
                 });
+        if (!observations.isEmpty()) {
+            MetricsArchiveCoordinator archive = resolveMetricsArchiveCoordinator();
+            if (archive != null) {
+                metrics.addAll(archive.recordEndObservations(expectedRun, observations));
+            }
+        }
         return metrics;
     }
 
@@ -1296,7 +1332,14 @@ public class JobMaster {
         PipelineHistoryRecord archived = archivePipelineMetricsForRun(pipelineLocation);
         JobMetrics archivedJobMetrics = MetricsArchiveCoordinator.toJobMetrics(archived);
         JobMetrics effectiveMetrics =
-                archivedJobMetrics != null ? jobMetrics.merge(archivedJobMetrics) : jobMetrics;
+                archivedJobMetrics != null
+                        ? MetricsArchiveCoordinator.projectHistory(
+                                jobMetrics,
+                                archivedJobMetrics,
+                                Collections.singletonMap(
+                                        String.valueOf(pipelineLocation.getPipelineId()),
+                                        archived.getQuality()))
+                        : jobMetrics;
         long currentJobId = this.getJobImmutableInformation().getJobId();
         synchronized (metricsLock) {
             jobHistoryService.storeRunMetricsIfLatest(
@@ -1345,6 +1388,19 @@ public class JobMaster {
         }
     }
 
+    /** Indicates whether the pending scheduler needs to prepare Savepoint inheritance. */
+    public boolean needsSavepointMetricsPreparation() {
+        return !savepointMetricsPrepared && jobImmutableInformation.isStartWithSavePoint();
+    }
+
+    /** Resolves a pending inheritance without aborting submission or a master takeover. */
+    public void prepareSavepointMetrics() {
+        if (needsSavepointMetricsPreparation()) {
+            claimAndAttachSavepointBaselines();
+            savepointMetricsPrepared = true;
+        }
+    }
+
     private void claimAndAttachSavepointBaselines() {
         MetricsArchiveCoordinator archiveCoordinator = resolveMetricsArchiveCoordinator();
         if (archiveCoordinator == null
@@ -1355,6 +1411,10 @@ public class JobMaster {
         }
         long now = System.currentTimeMillis();
         for (SubPlan subPlan : physicalPlan.getPipelineList()) {
+            RunArchiveRecord current = archiveCoordinator.getRunArchive(jobRunId);
+            if (current != null && current.isDispatchClosed()) {
+                return;
+            }
             int pipelineId = subPlan.getPipelineLocation().getPipelineId();
             String restoredSavepointId =
                     checkpointManager.getRestoredPipelineSavepointId(pipelineId);
@@ -1365,6 +1425,18 @@ public class JobMaster {
                 MetricsArchiveCoordinator.SavepointClaimResult claim =
                         archiveCoordinator.claimSavepointBaseline(
                                 jobId, restoredSavepointId, pipelineId, jobRunId, now);
+                if (claim.getOutcome() == SavepointBaselineEntryProcessor.Outcome.ABSENT
+                        && archiveCoordinator.isSavepointBaselinePending(
+                                jobId, pipelineId, restoredSavepointId)) {
+                    throw new IllegalStateException(
+                            "Source savepoint metrics are still being archived");
+                }
+                if (claim.getOutcome() == SavepointBaselineEntryProcessor.Outcome.ABSENT) {
+                    // The source may have completed between the first claim and the Work lookup.
+                    claim =
+                            archiveCoordinator.claimSavepointBaseline(
+                                    jobId, restoredSavepointId, pipelineId, jobRunId, now);
+                }
                 if (claim.getRecord() != null) {
                     Set<TaskGroupLocation> expectedGroups = collectExpectedGroups(subPlan);
                     archiveCoordinator.attachInheritedSavepointBaseline(
@@ -1378,6 +1450,8 @@ public class JobMaster {
                                 pipelineId,
                                 restoredSavepointId,
                                 ExceptionUtils.getMessage(e)));
+                throw new SeaTunnelEngineException(
+                        "Could not restore savepoint metrics for job " + jobId, e);
             }
         }
     }
@@ -1405,7 +1479,11 @@ public class JobMaster {
         int pipelineId = pipelineLocation.getPipelineId();
         String savepointId = checkpointManager.getPipelineSavepointId(pipelineId);
         if (savepointId != null) {
-            archiveCoordinator.markPipelineSavepointRequired(jobRunId, pipelineId, savepointId);
+            archiveCoordinator.markPipelineSavepointRequired(
+                    jobRunId,
+                    pipelineId,
+                    savepointId,
+                    checkpointManager.getCheckpointMetadataAuthority());
         }
     }
 
@@ -1432,11 +1510,12 @@ public class JobMaster {
         }
     }
 
-    private void finalizeRunMetricsArchive() {
+    private boolean finalizeRunMetricsArchive() {
         MetricsArchiveCoordinator archiveCoordinator = resolveMetricsArchiveCoordinator();
         if (jobRunId == null || archiveCoordinator == null) {
-            return;
+            return jobRunId == null;
         }
+        boolean recorded = false;
         try {
             long now = System.currentTimeMillis();
             JobStatus status =
@@ -1461,19 +1540,31 @@ public class JobMaster {
                             if (runSavepointId == null) {
                                 runSavepointId = spId;
                             }
-                            archiveCoordinator.markPipelineSavepointRequired(jobRunId, pid, spId);
+                            archiveCoordinator.markPipelineSavepointRequired(
+                                    jobRunId,
+                                    pid,
+                                    spId,
+                                    checkpointManager.getCheckpointMetadataAuthority());
                         }
                     }
                 }
             }
-            archiveCoordinator.markJobTerminal(
-                    jobRunId,
-                    status.name(),
-                    now,
-                    TimeUnit.SECONDS.toMillis(60),
-                    TimeUnit.MINUTES.toMillis(10),
-                    retentionMs,
-                    runSavepointId);
+            RunArchiveEntryProcessor.Outcome outcome =
+                    archiveCoordinator.markJobTerminal(
+                            jobRunId,
+                            status.name(),
+                            now,
+                            TimeUnit.SECONDS.toMillis(60),
+                            TimeUnit.MINUTES.toMillis(10),
+                            retentionMs,
+                            runSavepointId);
+            recorded =
+                    outcome == RunArchiveEntryProcessor.Outcome.APPLIED
+                            || outcome == RunArchiveEntryProcessor.Outcome.ALREADY_APPLIED
+                            || outcome == RunArchiveEntryProcessor.Outcome.EXPIRED;
+            if (!recorded) {
+                return false;
+            }
             if (physicalPlan != null) {
                 for (SubPlan subPlan : physicalPlan.getPipelineList()) {
                     archiveCoordinator.archivePipeline(
@@ -1484,22 +1575,15 @@ public class JobMaster {
                 }
             }
             RunArchiveRecord committed = archiveCoordinator.tryPublishJobCommit(jobRunId, now);
-            if (committed != null && committed.getStatus() == RunArchiveRecord.Status.READY) {
-                JobMetrics fullMetrics =
-                        archiveCoordinator.buildFullJobMetricsForCommittedRun(jobRunId);
-                if (fullMetrics != null) {
-                    synchronized (metricsLock) {
-                        jobHistoryService.storeRunMetricsIfLatest(
-                                jobId, jobRunId, initializationTimestamp, fullMetrics, true);
-                    }
-                }
-            }
+            seaTunnelServer.getCoordinatorService().syncCommittedRunToJobHistory(committed);
         } catch (Exception e) {
             LOGGER.warning(
                     String.format(
                             "Failed to finalize job metrics archive for runId=%s, jobId=%s: %s",
                             jobRunId, jobId, ExceptionUtils.getMessage(e)));
         }
+        // Once marked terminal the archive sweep owns retries. Until then preserve JobInfo.
+        return recorded;
     }
 
     public void enqueuePipelineCleanupIfNeeded(
@@ -1577,7 +1661,11 @@ public class JobMaster {
                         && !checkpointManager.isPipelineSavePointEnd(pipelineLocation))
                 || pipelineStatus.equals(PipelineStatus.CANCELED)) {
 
-            removePipelineMetrics(pipelineLocation);
+            // The archive sweep owns scoped snapshots. A legacy cleanup may overlap a new run.
+            CoordinatorService coordinator = seaTunnelServer.getCoordinatorService();
+            if (coordinator != null) {
+                coordinator.cleanupPipelineMetrics(pipelineLocation, null);
+            }
         }
     }
 
@@ -1691,12 +1779,16 @@ public class JobMaster {
             }
             for (PhysicalVertex task : pipeline.getPhysicalVertexList()) {
                 if (task.getTaskGroupLocation().equals(targetLocation)) {
+                    // The transition may synchronously wake a replacement. Never re-read its slot.
+                    SlotProfile allocation = getOwnedSlotProfiles(targetLocation);
                     TaskStatusAckResponse.StateAck ack =
                             task.applyTerminalStateFromExecutionService(taskExecutionState);
                     if (ack == TaskStatusAckResponse.StateAck.APPLIED
                             && taskExecutionState.getExecutionState().isEndState()) {
                         releaseTaskGroupResource(
-                                pipeline.getPipelineLocation(), task.getTaskGroupLocation());
+                                pipeline.getPipelineLocation(),
+                                task.getTaskGroupLocation(),
+                                allocation);
                     }
                     return ack;
                 }

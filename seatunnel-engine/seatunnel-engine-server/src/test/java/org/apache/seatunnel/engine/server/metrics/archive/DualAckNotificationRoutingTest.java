@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server.metrics.archive;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
+import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
@@ -31,6 +32,7 @@ import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupDefaultImpl;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 
 import org.junit.jupiter.api.Assertions;
@@ -43,7 +45,9 @@ import com.hazelcast.map.IMap;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -159,7 +163,11 @@ public class DualAckNotificationRoutingTest
         Mockito.when(physicalPlan.getPipelineList()).thenReturn(Collections.singletonList(subPlan));
         setField(jobMaster, "physicalPlan", physicalPlan);
         setField(jobMaster, "jobId", jobId);
-        Mockito.doNothing().when(jobMaster).releaseTaskGroupResource(Mockito.any(), Mockito.any());
+        SlotProfile allocation = Mockito.mock(SlotProfile.class);
+        Mockito.doReturn(allocation).when(jobMaster).getOwnedSlotProfiles(location);
+        Mockito.doNothing()
+                .when(jobMaster)
+                .releaseTaskGroupResource(Mockito.any(), Mockito.any(), Mockito.any());
 
         // Late terminal report from attempt 1 (executionId=attempt1) must be STALE_EXECUTION and
         // must NOT transition attempt 2 or release attempt 2's slot.
@@ -177,7 +185,7 @@ public class DualAckNotificationRoutingTest
         Assertions.assertEquals(TaskStatusAckResponse.StateAck.STALE_EXECUTION, staleAck);
         Assertions.assertEquals(ExecutionState.RUNNING, vertex.getExecutionState());
         Mockito.verify(jobMaster, Mockito.never())
-                .releaseTaskGroupResource(pipelineLocation, location);
+                .releaseTaskGroupResource(pipelineLocation, location, allocation);
 
         // Active attempt 2 report is APPLIED and releases the slot exactly once.
         TaskStatusAckResponse.StateAck activeAck =
@@ -194,7 +202,7 @@ public class DualAckNotificationRoutingTest
         Assertions.assertEquals(TaskStatusAckResponse.StateAck.APPLIED, activeAck);
         Assertions.assertEquals(ExecutionState.FINISHED, vertex.getExecutionState());
         Mockito.verify(jobMaster, Mockito.times(1))
-                .releaseTaskGroupResource(pipelineLocation, location);
+                .releaseTaskGroupResource(pipelineLocation, location, allocation);
 
         // Duplicate delivery of attempt 2 returns ALREADY_APPLIED without double-releasing slot.
         TaskStatusAckResponse.StateAck dupAck =
@@ -210,7 +218,7 @@ public class DualAckNotificationRoutingTest
                                 null));
         Assertions.assertEquals(TaskStatusAckResponse.StateAck.ALREADY_APPLIED, dupAck);
         Mockito.verify(jobMaster, Mockito.times(1))
-                .releaseTaskGroupResource(pipelineLocation, location);
+                .releaseTaskGroupResource(pipelineLocation, location, allocation);
     }
 
     @Test
@@ -226,6 +234,7 @@ public class DualAckNotificationRoutingTest
 
         // Populate distributed archive state as if old master ran attempt 1 (101) -> attempt 2
         // (102) and then failed over while attempt 2 is RUNNING.
+        instance.getMap(Constant.IMAP_RUNNING_JOB_INFO).put(jobId, new JobInfo(now, null, runId));
         archiveCoordinator.registerRun(runId, jobId, Collections.singletonList(1), 1L, null);
         archiveCoordinator.authorizePipelineDispatch(
                 runId, jobId, 1, 1L, Collections.singleton(location), false);
@@ -291,7 +300,11 @@ public class DualAckNotificationRoutingTest
         PhysicalPlan physicalPlan = Mockito.mock(PhysicalPlan.class);
         Mockito.when(physicalPlan.getPipelineList()).thenReturn(Collections.singletonList(subPlan));
         setField(newMaster, "physicalPlan", physicalPlan);
-        Mockito.doNothing().when(newMaster).releaseTaskGroupResource(Mockito.any(), Mockito.any());
+        SlotProfile allocation = Mockito.mock(SlotProfile.class);
+        Mockito.doReturn(allocation).when(newMaster).getOwnedSlotProfiles(location);
+        Mockito.doNothing()
+                .when(newMaster)
+                .releaseTaskGroupResource(Mockito.any(), Mockito.any(), Mockito.any());
         rebuiltVertex.setJobMaster(newMaster);
         rebuiltVertex.startPhysicalVertex();
 
@@ -313,7 +326,7 @@ public class DualAckNotificationRoutingTest
         Assertions.assertEquals(2, rebuiltVertex.getCurrentAttemptSeq());
         Assertions.assertEquals(Long.valueOf(102L), rebuiltVertex.getCurrentExecutionId());
         Mockito.verify(newMaster, Mockito.never())
-                .releaseTaskGroupResource(pipelineLocation, location);
+                .releaseTaskGroupResource(pipelineLocation, location, allocation);
 
         // If runningJobStateIMap cannot commit the transition (e.g. missing key during transient
         // state), tryUpdateTaskState returns false -> RETRY_LATER and slot is NOT released.
@@ -331,7 +344,7 @@ public class DualAckNotificationRoutingTest
                                 null));
         Assertions.assertEquals(TaskStatusAckResponse.StateAck.RETRY_LATER, retryAck);
         Mockito.verify(newMaster, Mockito.never())
-                .releaseTaskGroupResource(pipelineLocation, location);
+                .releaseTaskGroupResource(pipelineLocation, location, allocation);
 
         // Restore RUNNING -> active 102 fails -> APPLIED and releases slot once.
         stateMap.put(location, ExecutionState.RUNNING);
@@ -349,7 +362,7 @@ public class DualAckNotificationRoutingTest
                                 null));
         Assertions.assertEquals(TaskStatusAckResponse.StateAck.APPLIED, active102);
         Mockito.verify(newMaster, Mockito.times(1))
-                .releaseTaskGroupResource(pipelineLocation, location);
+                .releaseTaskGroupResource(pipelineLocation, location, allocation);
 
         // Subsequent redeploy on the new master MUST advance attemptSeq to 3 (not restart from 1).
         rebuiltVertex.reset();
@@ -516,6 +529,71 @@ public class DualAckNotificationRoutingTest
         }
     }
 
+    /** Pending metrics cannot prevent the next completed execution from delivering its state. */
+    @Test
+    public void testStateAdmissionIsReleasedWhileMetricsRetry() throws Exception {
+        TaskGroupLocation first = new TaskGroupLocation(9410L, 1, 1);
+        TaskGroupLocation second = new TaskGroupLocation(9410L, 1, 2);
+        CountDownLatch firstStateSettled = new CountDownLatch(1);
+        CountDownLatch secondStateDelivered = new CountDownLatch(1);
+        TerminalStatusReporter reporter =
+                new TerminalStatusReporter(
+                        "bounded-state",
+                        (location, state, stateDone, sampleDone) -> {
+                            if (location.equals(second)) {
+                                secondStateDelivered.countDown();
+                            }
+                            return new TaskStatusAckResponse(
+                                    TaskStatusAckResponse.StateAck.APPLIED,
+                                    location.equals(first)
+                                            ? TaskStatusAckResponse.SampleAck.RETRY_LATER
+                                            : TaskStatusAckResponse.SampleAck.ALREADY_RECORDED,
+                                    null);
+                        },
+                        1,
+                        64 * 1024,
+                        25,
+                        100);
+        try {
+            Assertions.assertTrue(reporter.tryReserveExecution());
+            Assertions.assertFalse(reporter.tryReserveExecution());
+            reporter.submit(
+                    first,
+                    new TaskExecutionState(
+                            first,
+                            ExecutionState.FINISHED,
+                            (String) null,
+                            "run",
+                            1,
+                            101L,
+                            "worker",
+                            buildDummySummary("first", new byte[8])),
+                    null,
+                    () -> {
+                        reporter.releaseExecution();
+                        firstStateSettled.countDown();
+                    });
+            Assertions.assertTrue(firstStateSettled.await(5, TimeUnit.SECONDS));
+            Assertions.assertTrue(reporter.tryReserveExecution());
+            reporter.submit(
+                    second,
+                    new TaskExecutionState(
+                            second,
+                            ExecutionState.FINISHED,
+                            (String) null,
+                            "run",
+                            1,
+                            102L,
+                            "worker",
+                            null),
+                    null,
+                    reporter::releaseExecution);
+            Assertions.assertTrue(secondStateDelivered.await(5, TimeUnit.SECONDS));
+        } finally {
+            reporter.shutdown();
+        }
+    }
+
     @Test
     public void testTerminalStatusReporterPrioritizesStateWhenSampleBudgetExceeded()
             throws Exception {
@@ -667,6 +745,62 @@ public class DualAckNotificationRoutingTest
             Assertions.assertEquals(0L, reporter.getPendingSampleBytes());
         } finally {
             pool.shutdownNow();
+            reporter.shutdown();
+        }
+    }
+
+    @Test
+    public void disconnectedWorkerDefersOnlyStatesOfOutstandingClaims() throws Exception {
+        WorkerDeploymentClaimRegistry claims = new WorkerDeploymentClaimRegistry("worker");
+        CountDownLatch unblock = new CountDownLatch(1);
+        CountDownLatch drained = new CountDownLatch(1);
+        Set<Long> delivered = ConcurrentHashMap.newKeySet();
+        TerminalStatusReporter reporter =
+                new TerminalStatusReporter(
+                        "claims",
+                        (loc, state, stateDone, sampleDone) -> {
+                            if (!unblock.await(3, TimeUnit.SECONDS)) {
+                                throw new IllegalStateException("offline");
+                            }
+                            delivered.add(state.getExecutionId());
+                            if (state.getExecutionId() == 3L
+                                    && state.getTerminalMetricsSummary() == null) {
+                                drained.countDown();
+                            }
+                            return new TaskStatusAckResponse(
+                                    TaskStatusAckResponse.StateAck.APPLIED,
+                                    TaskStatusAckResponse.SampleAck.ALREADY_RECORDED,
+                                    null);
+                        },
+                        1,
+                        4096,
+                        25,
+                        100);
+        try {
+            for (int i = 1; i <= 3; i++) {
+                TaskGroupLocation loc = new TaskGroupLocation(9415L, 1, i);
+                claims.tryClaim("run", loc, 1, i, "worker");
+                claims.markExited("run", loc, 1, i);
+                reporter.submitClaimed(
+                        new TaskExecutionState(
+                                loc,
+                                ExecutionState.FINISHED,
+                                (String) null,
+                                "run",
+                                1,
+                                (long) i,
+                                "worker",
+                                buildDummySummary("sample-" + i, new byte[8])),
+                        claims);
+            }
+            Assertions.assertEquals(1, reporter.getPendingCount());
+            Assertions.assertEquals(0, reporter.getOverflowCount());
+            claims.closeClaim("run", new TaskGroupLocation(9415L, 1, 2), 1, 2L, true);
+            unblock.countDown();
+            Assertions.assertTrue(drained.await(5, TimeUnit.SECONDS));
+            Assertions.assertEquals(new HashSet<>(Arrays.asList(1L, 3L)), delivered);
+        } finally {
+            unblock.countDown();
             reporter.shutdown();
         }
     }

@@ -118,4 +118,27 @@ public interface CheckpointStorage {
 
     void deleteCheckpoint(String jobId, String pipelineId, List<String> checkpointIdList)
             throws CheckpointStorageException;
+
+    /**
+     * Confirms a job-wide deletion. Legacy providers may rely on a successful delete call.
+     * Providers that report deletion errors through logs should verify their metadata here.
+     */
+    default boolean isJobCheckpointDeletionConfirmed(String jobId)
+            throws CheckpointStorageException {
+        return true;
+    }
+
+    /** Whether another cluster member can verify the same checkpoint storage namespace. */
+    default boolean hasSharedCheckpointMetadata() {
+        return false;
+    }
+
+    /**
+     * Checks checkpoint metadata without loading its payload after an explicit disposal. Providers
+     * that cannot prove absence conservatively keep the associated metrics baseline.
+     */
+    default boolean mayContainCheckpoint(String jobId, String pipelineId, String checkpointId)
+            throws CheckpointStorageException {
+        return true;
+    }
 }

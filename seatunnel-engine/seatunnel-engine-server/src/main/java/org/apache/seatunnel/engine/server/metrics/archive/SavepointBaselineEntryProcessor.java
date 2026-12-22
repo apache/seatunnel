@@ -42,7 +42,9 @@ public class SavepointBaselineEntryProcessor
     public enum Action {
         STORE_BASELINE,
         CLAIM_INHERITANCE,
-        DISPOSE
+        DISPOSE,
+        REQUEST_DISPOSAL,
+        RELEASE_UNDISPATCHED_CLAIM
     }
 
     /** Result codes returned by savepoint baseline transitions. */
@@ -132,12 +134,36 @@ public class SavepointBaselineEntryProcessor
         return p;
     }
 
+    /**
+     * Records disposal before touching checkpoint storage so an uncertain result can be retried.
+     */
+    public static SavepointBaselineEntryProcessor requestDisposal(
+            String authority, long jobId, String sourceRunId, String savepointId) {
+        SavepointBaselineEntryProcessor processor = new SavepointBaselineEntryProcessor();
+        processor.action = Action.REQUEST_DISPOSAL;
+        processor.targetJobRunId = authority;
+        processor.jobId = jobId;
+        processor.sourceJobRunId = sourceRunId;
+        processor.savepointId = savepointId;
+        return processor;
+    }
+
+    /**
+     * Releases only the claim of a canceled or failed run which never obtained dispatch authority.
+     */
+    public static SavepointBaselineEntryProcessor releaseUndispatchedClaim(String canceledRunId) {
+        SavepointBaselineEntryProcessor processor = new SavepointBaselineEntryProcessor();
+        processor.action = Action.RELEASE_UNDISPATCHED_CLAIM;
+        processor.targetJobRunId = canceledRunId;
+        return processor;
+    }
+
     @Override
     public Outcome process(Map.Entry<String, SavepointBaselineRecord> entry) {
         SavepointBaselineRecord existing = entry.getValue();
         switch (action) {
             case STORE_BASELINE:
-                if (existing != null) {
+                if (existing != null && !existing.isDisposalOnly()) {
                     if (Objects.equals(existing.getSourceJobRunId(), sourceJobRunId)
                             && Objects.equals(existing.getSavepointId(), savepointId)
                             && Arrays.equals(
@@ -148,7 +174,11 @@ public class SavepointBaselineEntryProcessor
                     }
                     return Outcome.CONFLICT;
                 }
-                entry.setValue(
+                if (existing != null
+                        && !Objects.equals(existing.getSourceJobRunId(), sourceJobRunId)) {
+                    return Outcome.CONFLICT;
+                }
+                SavepointBaselineRecord stored =
                         new SavepointBaselineRecord(
                                 entry.getKey(),
                                 jobId,
@@ -158,11 +188,15 @@ public class SavepointBaselineEntryProcessor
                                 quality,
                                 degradationReason,
                                 nowMs,
-                                expireAtMs));
+                                expireAtMs);
+                if (existing != null) {
+                    stored.requestDisposal(existing.getDisposalAuthority());
+                }
+                entry.setValue(stored);
                 return Outcome.APPLIED;
 
             case CLAIM_INHERITANCE:
-                if (existing == null) {
+                if (existing == null || existing.isDisposalOnly()) {
                     return Outcome.ABSENT;
                 }
                 if (existing.getExpireAtMs() > 0L && nowMs >= existing.getExpireAtMs()) {
@@ -177,6 +211,39 @@ public class SavepointBaselineEntryProcessor
                 SavepointBaselineRecord claimed = existing.copy();
                 claimed.markInheritedBy(targetJobRunId);
                 entry.setValue(claimed);
+                return Outcome.APPLIED;
+
+            case RELEASE_UNDISPATCHED_CLAIM:
+                if (existing == null
+                        || !Objects.equals(existing.getInheritedByJobRunId(), targetJobRunId)) {
+                    return Outcome.ALREADY_APPLIED;
+                }
+                SavepointBaselineRecord released = existing.copy();
+                released.clearInheritance();
+                entry.setValue(released);
+                return Outcome.APPLIED;
+
+            case REQUEST_DISPOSAL:
+                if (existing == null) {
+                    if (sourceJobRunId == null || savepointId == null) {
+                        return Outcome.ABSENT;
+                    }
+                    entry.setValue(
+                            SavepointBaselineRecord.pendingDisposal(
+                                    entry.getKey(),
+                                    jobId,
+                                    sourceJobRunId,
+                                    savepointId,
+                                    targetJobRunId));
+                    return Outcome.APPLIED;
+                }
+                // A new master cannot prove that a savepoint on the old local disk was deleted.
+                if (existing.getDisposalAuthority() != null) {
+                    return Outcome.ALREADY_APPLIED;
+                }
+                SavepointBaselineRecord requested = existing.copy();
+                requested.requestDisposal(targetJobRunId);
+                entry.setValue(requested);
                 return Outcome.APPLIED;
 
             case DISPOSE:

@@ -23,12 +23,10 @@ import com.hazelcast.internal.nio.IOUtil;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
-import lombok.AllArgsConstructor;
 import lombok.Data;
 
 import java.io.IOException;
 
-@AllArgsConstructor
 @Data
 public class JobInfo implements IdentifiedDataSerializable {
     private Long initializationTimestamp;
@@ -41,7 +39,25 @@ public class JobInfo implements IdentifiedDataSerializable {
      */
     private String jobRunId;
 
+    /** A factory-only flag so legacy type 4 consumes exactly its original byte layout. */
+    private transient boolean readRunId;
+
     public JobInfo() {}
+
+    /** Creates the reader for the new, run-scoped wire format. */
+    public JobInfo(boolean readRunId) {
+        this.readRunId = readRunId;
+    }
+
+    /** Creates job metadata with a persisted run identifier. */
+    public JobInfo(
+            Long initializationTimestamp,
+            com.hazelcast.internal.serialization.Data jobImmutableInformation,
+            String jobRunId) {
+        this.initializationTimestamp = initializationTimestamp;
+        this.jobImmutableInformation = jobImmutableInformation;
+        this.jobRunId = jobRunId;
+    }
 
     /**
      * Creates a job info record without an explicit run identifier.
@@ -62,20 +78,24 @@ public class JobInfo implements IdentifiedDataSerializable {
 
     @Override
     public int getClassId() {
-        return JobDataSerializerHook.JOB_INFO;
+        return jobRunId == null
+                ? JobDataSerializerHook.JOB_INFO
+                : JobDataSerializerHook.RUN_SCOPED_JOB_INFO;
     }
 
     @Override
     public void writeData(ObjectDataOutput out) throws IOException {
         out.writeLong(initializationTimestamp);
         IOUtil.writeData(out, jobImmutableInformation);
-        out.writeString(jobRunId);
+        if (jobRunId != null) {
+            out.writeString(jobRunId);
+        }
     }
 
     @Override
     public void readData(ObjectDataInput in) throws IOException {
         initializationTimestamp = in.readLong();
         jobImmutableInformation = IOUtil.readData(in);
-        jobRunId = in.readString();
+        jobRunId = readRunId ? in.readString() : null;
     }
 }

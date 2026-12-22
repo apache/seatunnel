@@ -18,11 +18,14 @@
 package org.apache.seatunnel.engine.server.metrics.archive;
 
 import org.apache.seatunnel.engine.server.execution.TaskDeployState;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 
+import java.util.LinkedHashMap;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.function.Supplier;
 
 /**
  * Worker-local idempotency registry ensuring that the same dispatch identity is launched at most
@@ -134,7 +137,14 @@ public class WorkerDeploymentClaimRegistry {
         }
     }
 
-    private final String localMemberUuid;
+    /** Reads the current member incarnation at the serialized claim boundary. */
+    private final Supplier<String> currentMemberUuid;
+
+    private String localMemberUuid;
+    // An overflow obligation is owned by an existing claim. Retiring that exact execution
+    // also retires any unsent state, including after master takeover or local member reset.
+    private final LinkedHashMap<ClaimKey, TaskExecutionState> deferredStates =
+            new LinkedHashMap<>();
     private final ConcurrentMap<ClaimKey, ClaimEntry> claims = new ConcurrentHashMap<>();
 
     /**
@@ -143,7 +153,12 @@ public class WorkerDeploymentClaimRegistry {
      * @param localMemberUuid current member UUID; restarts produce a new UUID
      */
     public WorkerDeploymentClaimRegistry(String localMemberUuid) {
-        this.localMemberUuid = localMemberUuid;
+        this(() -> localMemberUuid);
+    }
+
+    /** Binds production claims to the live Hazelcast member identity. */
+    public WorkerDeploymentClaimRegistry(Supplier<String> currentMemberUuid) {
+        this.currentMemberUuid = currentMemberUuid;
     }
 
     /**
@@ -157,15 +172,19 @@ public class WorkerDeploymentClaimRegistry {
      * @param targetMemberUuid expected worker member UUID, or {@code null} for legacy callers
      * @return claim decision indicating whether the caller may proceed
      */
-    public ClaimDecision tryClaim(
+    public synchronized ClaimDecision tryClaim(
             String jobRunId,
             TaskGroupLocation location,
             int attemptSeq,
             long executionId,
             String targetMemberUuid) {
-        if (targetMemberUuid != null
-                && localMemberUuid != null
-                && !Objects.equals(localMemberUuid, targetMemberUuid)) {
+        String currentUuid = currentMemberUuid.get();
+        if (!Objects.equals(localMemberUuid, currentUuid)) {
+            claims.clear();
+            deferredStates.clear();
+            localMemberUuid = currentUuid;
+        }
+        if (targetMemberUuid != null && !Objects.equals(localMemberUuid, targetMemberUuid)) {
             return new ClaimDecision(ClaimAction.MEMBER_MISMATCH, null);
         }
         if (jobRunId == null || location == null || attemptSeq <= 0) {
@@ -222,7 +241,7 @@ public class WorkerDeploymentClaimRegistry {
      * @param attemptSeq attempt sequence
      * @param executionId execution ID
      */
-    public void markExited(
+    public synchronized void markExited(
             String jobRunId, TaskGroupLocation location, int attemptSeq, long executionId) {
         if (jobRunId == null || location == null || attemptSeq <= 0) {
             return;
@@ -243,7 +262,7 @@ public class WorkerDeploymentClaimRegistry {
      * @param executionId execution ID
      * @param releaseMemory {@code true} to remove the entry after launch eligibility is expired
      */
-    public void closeClaim(
+    public synchronized void closeClaim(
             String jobRunId,
             TaskGroupLocation location,
             int attemptSeq,
@@ -253,6 +272,7 @@ public class WorkerDeploymentClaimRegistry {
             return;
         }
         ClaimKey key = new ClaimKey(jobRunId, location, attemptSeq, executionId);
+        deferredStates.remove(key);
         if (releaseMemory) {
             claims.remove(key);
         } else {
@@ -261,6 +281,29 @@ public class WorkerDeploymentClaimRegistry {
                 entry.state = EntryState.CLOSED;
             }
         }
+    }
+
+    /**
+     * Bound state-only backlog by the outstanding execution claims, with no per-item retry task.
+     */
+    synchronized void deferState(TaskExecutionState state) {
+        ClaimKey key =
+                new ClaimKey(
+                        state.getJobRunId(),
+                        state.getTaskGroupLocation(),
+                        state.getAttemptSeq(),
+                        state.getExecutionId());
+        ClaimEntry entry = claims.get(key);
+        if (entry != null && entry.state != EntryState.CLOSED) {
+            deferredStates.putIfAbsent(key, state.withoutTerminalMetricsSummary());
+        }
+    }
+
+    synchronized TaskExecutionState pollDeferredState() {
+        if (deferredStates.isEmpty()) {
+            return null;
+        }
+        return deferredStates.remove(deferredStates.keySet().iterator().next());
     }
 
     /**

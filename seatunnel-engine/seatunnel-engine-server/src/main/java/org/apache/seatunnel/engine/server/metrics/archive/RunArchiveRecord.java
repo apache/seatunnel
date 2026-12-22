@@ -71,6 +71,12 @@ public class RunArchiveRecord implements IdentifiedDataSerializable, Serializabl
     private long expiredAtMs;
     private long version;
 
+    /** Remains false between publishing READY and settling the compatible history write. */
+    private boolean legacyProjectionDone;
+
+    /** Terminal checkpoint deletion remains replayable independently of caller cleanup. */
+    private String checkpointDisposalAuthority;
+
     /** Default constructor required by Hazelcast serialization. */
     public RunArchiveRecord() {}
 
@@ -132,11 +138,20 @@ public class RunArchiveRecord implements IdentifiedDataSerializable, Serializabl
         copy.expiredCleanupDone = this.expiredCleanupDone;
         copy.expiredAtMs = this.expiredAtMs;
         copy.version = this.version;
+        copy.legacyProjectionDone = this.legacyProjectionDone;
+        copy.checkpointDisposalAuthority = this.checkpointDisposalAuthority;
         return copy;
     }
 
     public String getJobRunId() {
         return jobRunId;
+    }
+
+    /** A candidate only. The current JobInfo must also be absent or owned by another run. */
+    public boolean isUndispatched() {
+        return status == Status.ACTIVE
+                && !dispatchClosed
+                && !authorizedPipelines.containsValue(Boolean.TRUE);
     }
 
     public long getJobId() {
@@ -205,6 +220,28 @@ public class RunArchiveRecord implements IdentifiedDataSerializable, Serializabl
 
     public long getExpiredAtMs() {
         return expiredAtMs;
+    }
+
+    public String getCheckpointDisposalAuthority() {
+        return checkpointDisposalAuthority;
+    }
+
+    public boolean isCheckpointDisposalPending() {
+        return checkpointDisposalAuthority != null;
+    }
+
+    void setCheckpointDisposalAuthority(String authority) {
+        this.checkpointDisposalAuthority = authority;
+        version++;
+    }
+
+    public boolean isLegacyProjectionDone() {
+        return legacyProjectionDone;
+    }
+
+    void markLegacyProjectionDone() {
+        legacyProjectionDone = true;
+        version++;
     }
 
     public long getVersion() {
@@ -298,6 +335,8 @@ public class RunArchiveRecord implements IdentifiedDataSerializable, Serializabl
         out.writeBoolean(expiredCleanupDone);
         out.writeLong(expiredAtMs);
         out.writeLong(version);
+        out.writeBoolean(legacyProjectionDone);
+        out.writeString(checkpointDisposalAuthority);
     }
 
     @Override
@@ -329,5 +368,7 @@ public class RunArchiveRecord implements IdentifiedDataSerializable, Serializabl
         this.expiredCleanupDone = in.readBoolean();
         this.expiredAtMs = in.readLong();
         this.version = in.readLong();
+        this.legacyProjectionDone = in.readBoolean();
+        this.checkpointDisposalAuthority = in.readString();
     }
 }

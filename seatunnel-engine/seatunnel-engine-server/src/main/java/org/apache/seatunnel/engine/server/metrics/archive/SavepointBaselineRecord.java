@@ -51,6 +51,12 @@ public class SavepointBaselineRecord implements IdentifiedDataSerializable, Seri
     private String inheritedByJobRunId;
     private long version;
 
+    /** Identifies the shared storage or local member that can verify a requested disposal. */
+    private String disposalAuthority;
+
+    /** A disposal can be recorded before the source run has published its baseline. */
+    private boolean disposalOnly;
+
     /** Default constructor required by Hazelcast serialization. */
     public SavepointBaselineRecord() {}
 
@@ -113,6 +119,8 @@ public class SavepointBaselineRecord implements IdentifiedDataSerializable, Seri
         copy.expireAtMs = this.expireAtMs;
         copy.inheritedByJobRunId = this.inheritedByJobRunId;
         copy.version = this.version;
+        copy.disposalAuthority = this.disposalAuthority;
+        copy.disposalOnly = this.disposalOnly;
         return copy;
     }
 
@@ -182,6 +190,35 @@ public class SavepointBaselineRecord implements IdentifiedDataSerializable, Seri
         return inheritedByJobRunId;
     }
 
+    public String getDisposalAuthority() {
+        return disposalAuthority;
+    }
+
+    public boolean isDisposalOnly() {
+        return disposalOnly;
+    }
+
+    /** Creates a retryable disposal record for an as-yet unpublished source baseline. */
+    static SavepointBaselineRecord pendingDisposal(
+            String key, long jobId, String sourceRunId, String savepointId, String authority) {
+        SavepointBaselineRecord record =
+                new SavepointBaselineRecord(
+                        key, jobId, sourceRunId, savepointId, null, null, null, 0L, 0L);
+        record.disposalOnly = true;
+        record.requestDisposal(authority);
+        return record;
+    }
+
+    void requestDisposal(String authority) {
+        this.disposalAuthority = authority;
+        this.version++;
+    }
+
+    void clearInheritance() {
+        inheritedByJobRunId = null;
+        version++;
+    }
+
     public long getVersion() {
         return version;
     }
@@ -214,6 +251,8 @@ public class SavepointBaselineRecord implements IdentifiedDataSerializable, Seri
         out.writeLong(expireAtMs);
         out.writeString(inheritedByJobRunId);
         out.writeLong(version);
+        out.writeString(disposalAuthority);
+        out.writeBoolean(disposalOnly);
     }
 
     @Override
@@ -230,5 +269,7 @@ public class SavepointBaselineRecord implements IdentifiedDataSerializable, Seri
         this.expireAtMs = in.readLong();
         this.inheritedByJobRunId = in.readString();
         this.version = in.readLong();
+        this.disposalAuthority = in.readString();
+        this.disposalOnly = in.readBoolean();
     }
 }

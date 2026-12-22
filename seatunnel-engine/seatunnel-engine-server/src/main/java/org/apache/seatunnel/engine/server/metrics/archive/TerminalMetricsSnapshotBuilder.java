@@ -21,6 +21,7 @@ import org.apache.seatunnel.api.common.metrics.MetricNames;
 import org.apache.seatunnel.api.common.metrics.MetricTags;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.execution.Task;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroup;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
@@ -123,7 +124,7 @@ public final class TerminalMetricsSnapshotBuilder {
         List<CapturedMeasurement> detailEntries = new ArrayList<>();
         int[] droppedBeforeEncode = new int[] {0};
 
-        MetricsCollectionContext collector =
+        BoundedCollectionContext collector =
                 new BoundedCollectionContext(
                         memberPrefixFn, coreEntries, detailEntries, droppedBeforeEncode);
 
@@ -135,6 +136,14 @@ public final class TerminalMetricsSnapshotBuilder {
             MetricDescriptor taskDescriptor =
                     baseDescriptor.copy().withTag(TASK_ID, String.valueOf(task.getTaskID()));
             try {
+                collector.execution =
+                        jobRunId == null
+                                        || (attemptSeq == 1
+                                                && jobRunId.startsWith(
+                                                        TaskExecutionContext
+                                                                .LEGACY_RECOVERY_PREFIX))
+                                ? null
+                                : task.getExecutionContext();
                 task.provideDynamicMetrics(taskDescriptor, collector);
             } catch (Throwable t) {
                 log.warn(
@@ -150,6 +159,10 @@ public final class TerminalMetricsSnapshotBuilder {
             }
         }
 
+        if (collector.counterReset) {
+            closeFailed = true;
+            closeFailureDetail = appendReason(closeFailureDetail, "counter_reset");
+        }
         if (coreEntries.isEmpty() && detailEntries.isEmpty()) {
             MetricsQuality quality;
             String reason = closeFailureDetail;
@@ -455,6 +468,9 @@ public final class TerminalMetricsSnapshotBuilder {
         private final List<CapturedMeasurement> coreEntries;
         private final List<CapturedMeasurement> detailEntries;
         private final int[] droppedBeforeEncode;
+        // The collector is local to one snapshot and visits tasks sequentially.
+        private TaskExecutionContext execution;
+        private boolean counterReset;
 
         private BoundedCollectionContext(
                 UnaryOperator<MetricDescriptor> memberPrefixFn,
@@ -509,6 +525,18 @@ public final class TerminalMetricsSnapshotBuilder {
         }
 
         private void record(String name, CapturedMeasurement entry) {
+            if (!entry.isDouble
+                    && execution != null
+                    && MetricsArchiveCoordinator.isAdditiveMetric(name)) {
+                long initial = execution.getInitialCounter(name);
+                if (entry.longValue < initial) {
+                    counterReset = true;
+                    return;
+                }
+                if (initial != 0) {
+                    entry = new CapturedMeasurement(entry.descriptor, entry.longValue - initial);
+                }
+            }
             if (isCoreMetric(name)) {
                 if (coreEntries.size() < MAX_CAPTURED_ENTRIES_BEFORE_TRUNCATION) {
                     coreEntries.add(entry);

@@ -49,7 +49,9 @@ public class RunArchiveEntryProcessor
         PUBLISH_JOB_COMMIT,
         MARK_EXPIRED,
         MARK_EXPIRED_CLEANUP_DONE,
-        DELETE_IF_EXPIRED
+        DELETE_IF_EXPIRED,
+        MARK_LEGACY_PROJECTION_DONE,
+        SET_CHECKPOINT_DISPOSAL
     }
 
     /** Result codes returned by run manifest transitions. */
@@ -218,6 +220,30 @@ public class RunArchiveEntryProcessor
         return p;
     }
 
+    /** Settles only the projection of the exact published job commit. */
+    public static RunArchiveEntryProcessor markLegacyProjectionDone(String jobCommitId) {
+        RunArchiveEntryProcessor processor = new RunArchiveEntryProcessor();
+        processor.action = Action.MARK_LEGACY_PROJECTION_DONE;
+        processor.jobCommitId = jobCommitId;
+        return processor;
+    }
+
+    /** Persists the storage authority for retry, or clears it when disposal is settled. */
+    public static RunArchiveEntryProcessor setCheckpointDisposal(String authority) {
+        RunArchiveEntryProcessor processor = new RunArchiveEntryProcessor();
+        processor.action = Action.SET_CHECKPOINT_DISPOSAL;
+        processor.savepointId = authority;
+        return processor;
+    }
+
+    /** Close only a failed registration that still has no dispatch authorization. */
+    public static RunArchiveEntryProcessor abortRegistration(long version, long now) {
+        RunArchiveEntryProcessor p =
+                markTerminal("FAILED", now, now + 1, now + 2, now + 3, now + 3, null);
+        p.expectedVersion = version;
+        return p;
+    }
+
     @Override
     public Outcome process(Map.Entry<String, RunArchiveRecord> entry) {
         RunArchiveRecord existing = entry.getValue();
@@ -273,6 +299,11 @@ public class RunArchiveEntryProcessor
                     // Replays never extend already frozen deadlines.
                     return Outcome.ALREADY_APPLIED;
                 }
+                if (expectedVersion > 0L
+                        && (existing.getVersion() != expectedVersion
+                                || !existing.isUndispatched())) {
+                    return Outcome.VERSION_MISMATCH;
+                }
                 RunArchiveRecord terminal = existing.copy();
                 terminal.markTerminal(
                         terminalJobStatus,
@@ -310,6 +341,37 @@ public class RunArchiveEntryProcessor
                 RunArchiveRecord ready = existing.copy();
                 ready.publishJobCommit(jobCommitId, nextActionAtMs);
                 entry.setValue(ready);
+                return Outcome.APPLIED;
+
+            case MARK_LEGACY_PROJECTION_DONE:
+                if (existing == null) {
+                    return Outcome.ABSENT;
+                }
+                if (existing.getStatus() != RunArchiveRecord.Status.READY
+                        || !Objects.equals(existing.getJobCommitId(), jobCommitId)) {
+                    return Outcome.CONFLICT;
+                }
+                if (existing.isLegacyProjectionDone()) {
+                    return Outcome.ALREADY_APPLIED;
+                }
+                RunArchiveRecord projected = existing.copy();
+                projected.markLegacyProjectionDone();
+                entry.setValue(projected);
+                return Outcome.APPLIED;
+
+            case SET_CHECKPOINT_DISPOSAL:
+                if (existing == null) {
+                    return Outcome.ABSENT;
+                }
+                if (existing.getStatus() == RunArchiveRecord.Status.ACTIVE) {
+                    return Outcome.CONFLICT;
+                }
+                if (Objects.equals(existing.getCheckpointDisposalAuthority(), savepointId)) {
+                    return Outcome.ALREADY_APPLIED;
+                }
+                RunArchiveRecord disposal = existing.copy();
+                disposal.setCheckpointDisposalAuthority(savepointId);
+                entry.setValue(disposal);
                 return Outcome.APPLIED;
 
             case MARK_EXPIRED:

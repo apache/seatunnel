@@ -147,15 +147,9 @@ public class PhysicalVertex {
 
     private volatile Long currentExecutionId;
 
-    private volatile int previousAttemptSeq;
-
-    private volatile Long previousExecutionId;
-
     private volatile String currentMemberUuid;
 
     private volatile long currentInitDeadlineMs;
-
-    private volatile boolean currentAttemptActivated;
 
     private volatile int lastRevokedAttemptSeq;
 
@@ -306,7 +300,9 @@ public class PhysicalVertex {
                     return server.getSlotService()
                             .getSlotContext(slotProfile)
                             .getTaskExecutionService()
-                            .deployTask(taskGroupImmutableInformation);
+                            .deployTask(
+                                    taskGroupImmutableInformation,
+                                    () -> server.getSlotService().getSlotContext(slotProfile));
                 });
     }
 
@@ -377,7 +373,21 @@ public class PhysicalVertex {
     private TaskDeployState deployInternal(
             SlotProfile slotProfile,
             Function<TaskGroupImmutableInformation, TaskDeployState> taskGroupConsumer) {
+        if (!identityRestored
+                && getEffectiveJobRunId() != null
+                && resolveMetricsArchiveCoordinator() != null
+                && !restoreExecutionIdentityFromArchive()) {
+            return TaskDeployState.failed(
+                    new TaskGroupDeployException(
+                            "Execution identity is pending recovery for " + taskFullName));
+        }
         String targetMemberUuid = resolveMemberUuid(slotProfile);
+        // A real assignment requires an exact cleanup target before issuing an authorization.
+        if (slotProfile != null && targetMemberUuid == null && getEffectiveJobRunId() != null) {
+            return TaskDeployState.failed(
+                    new TaskGroupDeployException(
+                            "Assigned worker left before deployment of " + taskFullName));
+        }
         TaskGroupImmutableInformation taskGroupImmutableInformation =
                 createTaskGroupImmutableInformation(targetMemberUuid);
         TaskDeployState preCreateFailure =
@@ -448,6 +458,8 @@ public class PhysicalVertex {
                 || info.getAttemptSeq() <= 0
                 || nodeEngine == null
                 || nodeEngine.getHazelcastInstance() == null) {
+
+            this.identityRestored = true;
             return null;
         }
         MetricsArchiveCoordinator archiveCoordinator = resolveMetricsArchiveCoordinator();
@@ -489,18 +501,34 @@ public class PhysicalVertex {
                 log.warn(msg);
                 return TaskDeployState.failed(new TaskGroupDeployException(msg));
             }
+            GroupStateRecord recordedGroup =
+                    archiveCoordinator.getGroupState(
+                            info.getJobRunId(), info.getTaskGroupLocation());
+            if (recordedGroup != null
+                    && recordedGroup.getPhase() == GroupStateRecord.Phase.REPLACING) {
+                recordedGroup =
+                        archiveCoordinator.resumeReplacingGroup(
+                                info.getJobRunId(), info.getTaskGroupLocation(), recordedGroup);
+                if (recordedGroup == null
+                        || recordedGroup.getPhase() == GroupStateRecord.Phase.REPLACING) {
+                    return TaskDeployState.failed(
+                            new TaskGroupDeployException(
+                                    "Previous task-group handover is still pending for "
+                                            + taskFullName));
+                }
+            }
             boolean prepared;
-            if (previousAttemptSeq > 0
-                    && previousExecutionId != null
-                    && info.getAttemptSeq() > previousAttemptSeq) {
+            if (recordedGroup != null
+                    && recordedGroup.getPhase() == GroupStateRecord.Phase.ACTIVE
+                    && info.getAttemptSeq() > recordedGroup.getCurrentAttemptSeq()) {
                 prepared =
                         archiveCoordinator.replaceGroupExecutionWithHandover(
                                 info.getJobRunId(),
                                 pipelineId,
                                 info.getTaskGroupLocation(),
                                 info.getAttemptSeq(),
-                                previousAttemptSeq,
-                                previousExecutionId,
+                                recordedGroup.getCurrentAttemptSeq(),
+                                recordedGroup.getCurrentExecutionId(),
                                 info.getAttemptSeq(),
                                 info.getExecutionId(),
                                 info.getTargetMemberUuid(),
@@ -509,20 +537,18 @@ public class PhysicalVertex {
             } else {
                 PipelineWorkRecord existingWork =
                         archiveCoordinator.getPipelineWork(info.getJobRunId(), pipelineId);
-                GroupStateRecord existingGroup =
-                        archiveCoordinator.getGroupState(
-                                info.getJobRunId(), info.getTaskGroupLocation());
-                if (existingGroup == null
+                if (recordedGroup == null
                         && existingWork != null
                         && existingWork.getMaxAttemptSeq(info.getTaskGroupLocation()) > 0
                         && !archiveCoordinator.canReauthorizeEmptyGroupAfterInitTimeout(
                                 info.getJobRunId(),
                                 pipelineId,
                                 info.getTaskGroupLocation(),
-                                System.currentTimeMillis(),
-                                true,
-                                false,
-                                true)) {
+                                nodeEngine.getClusterService().getClusterTime(),
+                                jobMaster
+                                        .getSeaTunnelServer()
+                                        .getCoordinatorService()
+                                        .isArchiveClockAndPartitionsTrusted())) {
                     String msg =
                             String.format(
                                     "Empty-group re-authorization guard rejected %s (runId=%s, attemptSeq=%d)",
@@ -543,10 +569,11 @@ public class PhysicalVertex {
                                 info.getTargetMemberUuid(),
                                 info.getInitDeadlineMs(),
                                 0L,
-                                true);
+                                true,
+                                recordedGroup == null ? existingWork : null);
             }
             if (prepared) {
-                this.currentAttemptActivated = true;
+
                 this.identityRestored = true;
                 return null;
             }
@@ -579,7 +606,7 @@ public class PhysicalVertex {
                                         0L));
         if (result == ExecutionReceiptEntryProcessor.InitResult.CREATED
                 || result == ExecutionReceiptEntryProcessor.InitResult.ALREADY_EXISTS) {
-            this.currentAttemptActivated = true;
+
             this.identityRestored = true;
             return null;
         }
@@ -850,10 +877,6 @@ public class PhysicalVertex {
             }
             this.currExecutionState = ExecutionState.CREATED;
             if (this.currentAttemptSeq > 0 && this.currentExecutionId != null) {
-                if (this.currentAttemptActivated) {
-                    this.previousAttemptSeq = this.currentAttemptSeq;
-                    this.previousExecutionId = this.currentExecutionId;
-                }
                 if (this.currentAttemptSeq >= this.lastRevokedAttemptSeq) {
                     this.lastRevokedAttemptSeq = this.currentAttemptSeq;
                     this.lastRevokedExecutionId = this.currentExecutionId;
@@ -862,7 +885,7 @@ public class PhysicalVertex {
             this.currentExecutionId = null;
             this.currentMemberUuid = null;
             this.currentInitDeadlineMs = 0L;
-            this.currentAttemptActivated = false;
+
             this.identityRestored = true;
             log.info(String.format("%s turn to state %s.", taskFullName, ExecutionState.CREATED));
         }
@@ -885,6 +908,14 @@ public class PhysicalVertex {
         try {
             GroupStateRecord group =
                     archiveCoordinator.getGroupState(effectiveRunId, taskGroupLocation);
+            if (group != null && group.getPhase() == GroupStateRecord.Phase.REPLACING) {
+                group =
+                        archiveCoordinator.resumeReplacingGroup(
+                                effectiveRunId, taskGroupLocation, group);
+                if (group == null || group.getPhase() == GroupStateRecord.Phase.REPLACING) {
+                    return false;
+                }
+            }
             PipelineWorkRecord work =
                     archiveCoordinator.getPipelineWork(
                             effectiveRunId, taskGroupLocation.getPipelineId());
@@ -894,24 +925,12 @@ public class PhysicalVertex {
             }
             if (group != null) {
                 maxKnownSeq = Math.max(maxKnownSeq, group.getCurrentAttemptSeq());
-                if (group.getPhase() == GroupStateRecord.Phase.REPLACING) {
-                    maxKnownSeq = Math.max(maxKnownSeq, group.getPendingReplaceToAttemptSeq());
-                    this.previousAttemptSeq = group.getCurrentAttemptSeq();
-                    this.previousExecutionId = group.getCurrentExecutionId();
-                    this.currentAttemptSeq = group.getPendingReplaceToAttemptSeq();
-                    this.currentExecutionId = group.getPendingReplaceToExecutionId();
-                    this.currentMemberUuid = group.getPendingReplaceTargetMemberUuid();
-                    this.currentInitDeadlineMs = group.getPendingReplaceDeadlineMs();
-                    this.currentAttemptActivated = true;
-                    this.lastRevokedAttemptSeq =
-                            Math.max(this.lastRevokedAttemptSeq, group.getCurrentAttemptSeq());
-                    this.lastRevokedExecutionId = group.getCurrentExecutionId();
-                } else if (group.getPhase() == GroupStateRecord.Phase.ACTIVE) {
+                if (group.getPhase() == GroupStateRecord.Phase.ACTIVE) {
                     this.currentAttemptSeq = group.getCurrentAttemptSeq();
                     this.currentExecutionId = group.getCurrentExecutionId();
                     this.currentMemberUuid = group.getTargetMemberUuid();
                     this.currentInitDeadlineMs = group.getCreateDeadlineMs();
-                    this.currentAttemptActivated = true;
+
                     if (group.getLastHandedOverAttemptSeq() > 0) {
                         this.lastRevokedAttemptSeq =
                                 Math.max(

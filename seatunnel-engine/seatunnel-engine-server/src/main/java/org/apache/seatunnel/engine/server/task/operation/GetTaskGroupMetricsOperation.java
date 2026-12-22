@@ -17,9 +17,11 @@
 
 package org.apache.seatunnel.engine.server.task.operation;
 
-import org.apache.seatunnel.api.common.metrics.RawJobMetrics;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsCollector;
+import org.apache.seatunnel.engine.server.metrics.archive.TerminalMetricsSummary;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 
 import com.hazelcast.cluster.Address;
@@ -32,17 +34,28 @@ import com.hazelcast.spi.impl.operationservice.Operation;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 public class GetTaskGroupMetricsOperation extends Operation implements IdentifiedDataSerializable {
 
     private List<TaskGroupLocation> taskGroupLocations;
-    private RawJobMetrics response;
+    private Object response;
+    /** Only the terminal history path requires execution ownership. */
+    private String expectedRun;
 
     public GetTaskGroupMetricsOperation() {}
 
     public GetTaskGroupMetricsOperation(List<TaskGroupLocation> taskGroupLocations) {
+        this(taskGroupLocations, null);
+    }
+
+    /** Reject stale worker contexts when collecting observations for a terminal projection. */
+    public GetTaskGroupMetricsOperation(
+            List<TaskGroupLocation> taskGroupLocations, String expectedRun) {
         this.taskGroupLocations = taskGroupLocations;
+        this.expectedRun = expectedRun;
     }
 
     @Override
@@ -63,6 +76,19 @@ public class GetTaskGroupMetricsOperation extends Operation implements Identifie
                             + masterAddress);
         }
 
+        if (expectedRun != null) {
+            SeaTunnelServer server = nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
+            TaskExecutionService service = server.getTaskExecutionService();
+            Map<TaskGroupLocation, TerminalMetricsSummary> observations = new HashMap<>();
+            for (TaskGroupLocation location : taskGroupLocations) {
+                TerminalMetricsSummary observed = service.observeRunMetrics(location, expectedRun);
+                if (observed != null) {
+                    observations.put(location, observed);
+                }
+            }
+            response = observations;
+            return;
+        }
         JobMetricsCollector metricsRenderer =
                 new JobMetricsCollector(taskGroupLocations, nodeEngine.getLocalMember(), logger);
         nodeEngine.getMetricsRegistry().collect(metricsRenderer);
@@ -72,6 +98,7 @@ public class GetTaskGroupMetricsOperation extends Operation implements Identifie
     @Override
     protected void writeInternal(ObjectDataOutput out) throws IOException {
         super.writeInternal(out);
+        out.writeString(expectedRun);
         out.writeInt(taskGroupLocations.size());
         for (TaskGroupLocation taskGroupLocation : taskGroupLocations) {
             out.writeObject(taskGroupLocation);
@@ -81,6 +108,7 @@ public class GetTaskGroupMetricsOperation extends Operation implements Identifie
     @Override
     protected void readInternal(ObjectDataInput in) throws IOException {
         super.readInternal(in);
+        expectedRun = in.readString();
         int size = in.readInt();
         this.taskGroupLocations = new ArrayList<>(size);
         for (int i = 0; i < size; i++) {

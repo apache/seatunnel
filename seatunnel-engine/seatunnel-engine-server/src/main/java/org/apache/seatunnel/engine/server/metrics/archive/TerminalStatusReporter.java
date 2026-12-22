@@ -29,6 +29,7 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
@@ -73,6 +74,10 @@ public class TerminalStatusReporter {
     private final ScheduledExecutorService scheduler;
     private final long maxPendingBytes;
     private final int maxPendingItems;
+
+    /** Only terminal states being delivered reserve capacity. Running tasks consume no permit. */
+    private final Semaphore executionPermits;
+
     private final long initialBackoffMs;
     private final long maxBackoffMs;
     private final AtomicBoolean running = new AtomicBoolean(true);
@@ -102,6 +107,7 @@ public class TerminalStatusReporter {
             long maxBackoffMs) {
         this.sender = sender;
         this.maxPendingItems = Math.max(1, maxPendingItems);
+        this.executionPermits = new Semaphore(this.maxPendingItems);
         this.maxPendingBytes = Math.max(1024L, maxPendingBytes);
         this.initialBackoffMs = Math.max(1L, initialBackoffMs);
         this.maxBackoffMs = Math.max(this.initialBackoffMs, maxBackoffMs);
@@ -120,11 +126,63 @@ public class TerminalStatusReporter {
      */
     public void submit(
             TaskGroupLocation location, TaskExecutionState state, Runnable onSampleSettled) {
+        submit(location, state, onSampleSettled, null);
+    }
+
+    /**
+     * A saturated reporter defers one state per live execution claim. Enqueue before retrying
+     * admission so a concurrent acknowledgement cannot leave the last waiter stranded.
+     */
+    public void submitClaimed(TaskExecutionState state, WorkerDeploymentClaimRegistry claims) {
+        if (tryReserveExecution()) {
+            submit(state.getTaskGroupLocation(), state, null, () -> settled(claims));
+        } else {
+            claims.deferState(state);
+            drainClaims(claims);
+        }
+    }
+
+    private void settled(WorkerDeploymentClaimRegistry claims) {
+        releaseExecution();
+        drainClaims(claims);
+    }
+
+    private void drainClaims(WorkerDeploymentClaimRegistry claims) {
+        synchronized (claims) {
+            while (tryReserveExecution()) {
+                TaskExecutionState next = claims.pollDeferredState();
+                if (next == null) {
+                    releaseExecution();
+                    return;
+                }
+                submit(next.getTaskGroupLocation(), next, null, () -> settled(claims));
+            }
+        }
+    }
+
+    /** Reserve a bounded active state notification, independently of sample bytes. */
+    public boolean tryReserveExecution() {
+        return running.get() && executionPermits.tryAcquire();
+    }
+
+    /** Release delivery capacity when the business state settles. */
+    public void releaseExecution() {
+        executionPermits.release();
+    }
+
+    /** The settlement callback releases the state permit even if sample delivery retries. */
+    public void submit(
+            TaskGroupLocation location,
+            TaskExecutionState state,
+            Runnable onSampleSettled,
+            Runnable onDeliverySettled) {
         if (!running.get() || location == null || state == null) {
+            settle(onDeliverySettled);
             return;
         }
         String key = notificationKey(location, state);
         if (activeNotifications.containsKey(key) || overflowMap.containsKey(key)) {
+            settle(onDeliverySettled);
             return;
         }
 
@@ -132,12 +190,14 @@ public class TerminalStatusReporter {
             // Active retry queue is full: drop sample payload to respect memory ceiling and queue
             // lightweight state-only obligation until active slots free up.
             TaskExecutionState stateOnly = state.withoutTerminalMetricsSummary();
-            OverflowState overflow = new OverflowState(key, location, stateOnly);
+            OverflowState overflow = new OverflowState(key, location, stateOnly, onDeliverySettled);
             if (overflowMap.putIfAbsent(key, overflow) == null) {
                 overflowQueue.offer(key);
                 if (onSampleSettled != null) {
                     safeRun(onSampleSettled);
                 }
+            } else {
+                settle(onDeliverySettled);
             }
             drainOverflowIfCapacityAvailable();
             return;
@@ -171,11 +231,13 @@ public class TerminalStatusReporter {
                         reservedBytes,
                         false,
                         sampleDelivered,
-                        onSampleSettled);
+                        onSampleSettled,
+                        onDeliverySettled);
         PendingNotification previous = activeNotifications.putIfAbsent(key, pending);
         if (previous != null) {
             releaseReservedBytes(reservedBytes);
             releaseActiveSlot();
+            settle(onDeliverySettled);
             return;
         }
         if (sampleDelivered && onSampleSettled != null) {
@@ -188,6 +250,7 @@ public class TerminalStatusReporter {
                 releaseReservedBytes(pending.sampleBytes);
                 pending.sampleBytes = 0;
                 releaseActiveSlot();
+                settlePendingState(pending);
             }
             if (running.get()) {
                 log.warn(
@@ -282,9 +345,17 @@ public class TerminalStatusReporter {
             }
             PendingNotification pending =
                     new PendingNotification(
-                            overflow.key, overflow.location, overflow.state, 0, false, true, null);
+                            overflow.key,
+                            overflow.location,
+                            overflow.state,
+                            0,
+                            false,
+                            true,
+                            null,
+                            overflow.onDeliverySettled);
             if (activeNotifications.putIfAbsent(overflow.key, pending) != null) {
                 releaseActiveSlot();
+                settle(overflow.onDeliverySettled);
                 continue;
             }
             try {
@@ -292,6 +363,7 @@ public class TerminalStatusReporter {
             } catch (RuntimeException rejected) {
                 if (activeNotifications.remove(overflow.key, pending)) {
                     releaseActiveSlot();
+                    settlePendingState(pending);
                 }
                 return;
             }
@@ -352,6 +424,13 @@ public class TerminalStatusReporter {
             }
             releaseSample(pending);
         }
+        if (pending.stateDelivered) {
+            settlePendingState(pending);
+            if (!pending.sampleDelivered && !overflowQueue.isEmpty()) {
+                // Use the existing backup fallback to give pending business states a retry slot.
+                releaseSample(pending);
+            }
+        }
         if (pending.stateDelivered && pending.sampleDelivered) {
             complete(pending);
         } else {
@@ -366,7 +445,8 @@ public class TerminalStatusReporter {
                 pending.state.getJobRunId(),
                 cause);
         pending.stateDelivered = true;
-        if (pending.state.getJobRunId() == null) {
+        settlePendingState(pending);
+        if (pending.state.getJobRunId() == null || !overflowQueue.isEmpty()) {
             releaseSample(pending);
         }
         if (pending.stateDelivered && pending.sampleDelivered) {
@@ -394,6 +474,7 @@ public class TerminalStatusReporter {
     private void complete(PendingNotification pending) {
         if (activeNotifications.remove(pending.key, pending)) {
             releaseActiveSlot();
+            settlePendingState(pending);
             drainOverflowIfCapacityAvailable();
         }
     }
@@ -435,6 +516,18 @@ public class TerminalStatusReporter {
         return run + ":" + location + ":" + state.getAttemptSeq() + ":" + exec;
     }
 
+    private static void settlePendingState(PendingNotification pending) {
+        if (pending.stateSettled.compareAndSet(false, true)) {
+            settle(pending.onDeliverySettled);
+        }
+    }
+
+    private static void settle(Runnable callback) {
+        if (callback != null) {
+            safeRun(callback);
+        }
+    }
+
     private static void safeRun(Runnable callback) {
         try {
             callback.run();
@@ -447,11 +540,17 @@ public class TerminalStatusReporter {
         private final String key;
         private final TaskGroupLocation location;
         private final TaskExecutionState state;
+        private final Runnable onDeliverySettled;
 
-        private OverflowState(String key, TaskGroupLocation location, TaskExecutionState state) {
+        private OverflowState(
+                String key,
+                TaskGroupLocation location,
+                TaskExecutionState state,
+                Runnable onDeliverySettled) {
             this.key = key;
             this.location = location;
             this.state = state;
+            this.onDeliverySettled = onDeliverySettled;
         }
     }
 
@@ -463,7 +562,9 @@ public class TerminalStatusReporter {
         private volatile boolean stateDelivered;
         private volatile boolean sampleDelivered;
         private final Runnable onSampleSettled;
+        private final Runnable onDeliverySettled;
         private final AtomicInteger attempts = new AtomicInteger(0);
+        private final AtomicBoolean stateSettled = new AtomicBoolean(false);
 
         private PendingNotification(
                 String key,
@@ -472,7 +573,8 @@ public class TerminalStatusReporter {
                 int sampleBytes,
                 boolean stateDelivered,
                 boolean sampleDelivered,
-                Runnable onSampleSettled) {
+                Runnable onSampleSettled,
+                Runnable onDeliverySettled) {
             this.key = key;
             this.location = location;
             this.state = state;
@@ -480,6 +582,7 @@ public class TerminalStatusReporter {
             this.stateDelivered = stateDelivered;
             this.sampleDelivered = sampleDelivered;
             this.onSampleSettled = onSampleSettled;
+            this.onDeliverySettled = onDeliverySettled;
         }
     }
 

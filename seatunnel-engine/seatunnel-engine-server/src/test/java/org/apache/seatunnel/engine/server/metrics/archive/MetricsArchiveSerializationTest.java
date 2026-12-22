@@ -19,22 +19,28 @@ package org.apache.seatunnel.engine.server.metrics.archive;
 
 import org.apache.seatunnel.api.common.metrics.JobMetrics;
 import org.apache.seatunnel.engine.core.job.JobInfo;
+import org.apache.seatunnel.engine.core.serializable.JobDataSerializerHook;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.master.JobHistoryService;
+import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.CleanTaskGroupContextOperation;
 import org.apache.seatunnel.engine.server.task.operation.NotifyTaskStatusOperation;
+import org.apache.seatunnel.engine.server.task.operation.ReportMetricsOperation;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import com.hazelcast.internal.nio.IOUtil;
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.internal.serialization.InternalSerializationService;
 import com.hazelcast.internal.serialization.impl.DefaultSerializationServiceBuilder;
+import com.hazelcast.nio.ObjectDataOutput;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 
@@ -281,6 +287,39 @@ public class MetricsArchiveSerializationTest {
                         serializationService,
                         new JobHistoryService.MetricsHistoryEntryProcessor(
                                 JobMetrics.empty(), false)));
+    }
+
+    /** Decodes the actual two-field layout emitted by the release JobInfo writer. */
+    @Test
+    public void testLegacyJobInfoAndRestoreBudgetKeepTheirWireIds() {
+        InternalSerializationService service = new DefaultSerializationServiceBuilder().build();
+        Data payload = service.toData("previous-release");
+        JobInfo legacy =
+                new JobInfo() {
+                    @Override
+                    public int getClassId() {
+                        return 4;
+                    }
+
+                    @Override
+                    public void writeData(ObjectDataOutput out) throws IOException {
+                        out.writeLong(1234L);
+                        IOUtil.writeData(out, payload);
+                    }
+                };
+        JobInfo decoded = service.toObject(service.toData(legacy));
+        Assertions.assertEquals(1234L, decoded.getInitializationTimestamp());
+        Assertions.assertEquals(payload, decoded.getJobImmutableInformation());
+        Assertions.assertNull(decoded.getJobRunId());
+        Assertions.assertEquals(JobDataSerializerHook.JOB_INFO, decoded.getClassId());
+        Assertions.assertTrue(
+                new TaskDataSerializerHook().createFactory().create(28)
+                        instanceof ReportMetricsOperation);
+        Assertions.assertTrue(
+                new TaskDataSerializerHook()
+                                .createFactory()
+                                .create(TaskDataSerializerHook.TASK_STATUS_ACK_RESPONSE)
+                        instanceof TaskStatusAckResponse);
     }
 
     @SuppressWarnings("unchecked")

@@ -31,6 +31,8 @@ import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.common.utils.SeaTunnelException;
 import org.apache.seatunnel.common.utils.StringFormatUtils;
+import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
+import org.apache.seatunnel.engine.checkpoint.storage.exception.CheckpointStorageException;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.JobConfig;
@@ -69,6 +71,7 @@ import org.apache.seatunnel.engine.server.event.JobEventProcessor;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.PendingJobInfo;
 import org.apache.seatunnel.engine.server.execution.PendingSourceState;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobHistoryService;
@@ -79,7 +82,9 @@ import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
 import org.apache.seatunnel.engine.server.metrics.archive.ExecutionReceiptEntryProcessor;
 import org.apache.seatunnel.engine.server.metrics.archive.ExecutionReceiptRecord;
 import org.apache.seatunnel.engine.server.metrics.archive.MetricsArchiveCoordinator;
+import org.apache.seatunnel.engine.server.metrics.archive.MetricsQuality;
 import org.apache.seatunnel.engine.server.metrics.archive.PipelineWorkRecord;
+import org.apache.seatunnel.engine.server.metrics.archive.RunArchiveEntryProcessor;
 import org.apache.seatunnel.engine.server.metrics.archive.RunArchiveRecord;
 import org.apache.seatunnel.engine.server.metrics.archive.SavepointBaselineRecord;
 import org.apache.seatunnel.engine.server.metrics.archive.TaskStatusAckResponse;
@@ -245,9 +250,14 @@ public class CoordinatorService {
 
     private volatile MetricsArchiveCoordinator metricsArchiveCoordinator;
 
+    /** Limits terminal checkpoint storage retries to one in flight on this master. */
+    private final AtomicBoolean checkpointDisposalInFlight = new AtomicBoolean();
+
     private static final int MAX_ARCHIVE_RUNS_PER_SWEEP = 64;
     private static final int MAX_ARCHIVE_WORKS_PER_SWEEP = 64;
     private static final int MAX_RECEIPT_STEPS_PER_WORK = 32;
+    private static final long ARCHIVE_WORKER_RPC_TIMEOUT_MS = 500L;
+    private static final long ARCHIVE_CLEANUP_BUDGET_MS = 1000L;
     private static final long DEFAULT_WAIT_BUDGET_MS = TimeUnit.SECONDS.toMillis(60);
     private static final long DEFAULT_WEB_WINDOW_MS = TimeUnit.MINUTES.toMillis(10);
     private static final long MIN_ENGINE_RETENTION_MS = TimeUnit.MINUTES.toMillis(30);
@@ -429,6 +439,13 @@ public class CoordinatorService {
         }
     }
 
+    // Serialize epoch validation and reservation release with coordinator step-down.
+    private synchronized void releasePreparedJob(PendingJobInfo info, long epoch) {
+        if (isPendingJobSchedulerCurrent(epoch)) {
+            releasePendingJobInfo(info);
+        }
+    }
+
     /**
      * Releases a previously reserved pending job and wakes any other scheduler thread that may be
      * blocked inside reservePendingJobInfo waiting for a non-empty queue. Idempotent: safe to call
@@ -479,6 +496,33 @@ public class CoordinatorService {
                 String.format(
                         "Start calculating whether pending task resources are enough: %s", jobId));
 
+        if (jobMaster.needsSavepointMetricsPreparation()) {
+            try {
+                executorService.execute(
+                        () -> {
+                            try {
+                                if (isPendingJobSchedulerCurrent(scheduleEpoch)
+                                        && pendingJobQueue.getById(jobId) == pendingJobInfo) {
+                                    jobMaster.prepareSavepointMetrics();
+                                }
+                            } catch (Exception failure) {
+                                logger.warning(
+                                        "Failed to prepare savepoint metrics for job " + jobId,
+                                        failure);
+                                masterActiveListener.schedule(
+                                        () -> releasePreparedJob(pendingJobInfo, scheduleEpoch),
+                                        3L,
+                                        TimeUnit.SECONDS);
+                                return;
+                            }
+                            releasePreparedJob(pendingJobInfo, scheduleEpoch);
+                        });
+            } catch (RuntimeException failure) {
+                releasePreparedJob(pendingJobInfo, scheduleEpoch);
+                throw failure;
+            }
+            return;
+        }
         boolean preApplyResources;
         schedulingJobMasters.add(jobMaster);
         try {
@@ -814,10 +858,6 @@ public class CoordinatorService {
             updated.setLastAttemptTimeMillis(now);
             updated.setAttemptCount(record.getAttemptCount() + 1);
 
-            if (!updated.isMetricsImapCleaned() && cleanupPipelineMetrics(pipelineLocation)) {
-                updated.setMetricsImapCleaned(true);
-            }
-
             Map<TaskGroupLocation, Address> taskGroups = updated.getTaskGroups();
             if (taskGroups != null && !taskGroups.isEmpty()) {
                 for (Map.Entry<TaskGroupLocation, Address> taskGroup : taskGroups.entrySet()) {
@@ -851,6 +891,15 @@ public class CoordinatorService {
                                 e);
                     }
                 }
+            }
+
+            // Legacy snapshots can be released while an unavailable worker is retried. Repeat
+            // the removal on its final acknowledgement to catch any intervening reports.
+            boolean workersCleaned =
+                    taskGroups != null
+                            && updated.getCleanedTaskGroups().containsAll(taskGroups.keySet());
+            if (!updated.isMetricsImapCleaned() || workersCleaned) {
+                updated.setMetricsImapCleaned(cleanupPipelineMetrics(pipelineLocation, null));
             }
 
             boolean replaced = pendingCleanupIMap.replace(pipelineLocation, record, updated);
@@ -1044,9 +1093,9 @@ public class CoordinatorService {
         keys.forEach(map::remove);
     }
 
-    private boolean cleanupPipelineMetrics(PipelineLocation pipelineLocation) {
+    public boolean cleanupPipelineMetrics(PipelineLocation pipelineLocation, String ownerRunId) {
         try {
-            seaTunnelServer.removeMetrics(pipelineLocation);
+            getMetricsSnapshotStateStore().removePipeline(pipelineLocation, ownerRunId);
             return true;
         } catch (Exception e) {
             logger.warning(
@@ -1213,13 +1262,17 @@ public class CoordinatorService {
             return;
         }
 
-        String restoredJobRunId =
-                jobInfo.getJobRunId() != null
-                        ? jobInfo.getJobRunId()
-                        : UUID.randomUUID().toString();
-        if (jobHistoryService != null) {
-            jobHistoryService.registerActiveRunOwner(
-                    jobId, restoredJobRunId, jobInfo.getInitializationTimestamp());
+        String restoredJobRunId = jobInfo.getJobRunId();
+        if (restoredJobRunId == null) {
+            restoredJobRunId = TaskExecutionContext.LEGACY_RECOVERY_PREFIX + UUID.randomUUID();
+            JobInfo identified =
+                    new JobInfo(
+                            jobInfo.getInitializationTimestamp(),
+                            jobInfo.getJobImmutableInformation(),
+                            restoredJobRunId);
+            if (!runningJobInfoIMap.replace(jobId, jobInfo, identified)) {
+                return;
+            }
         }
         JobMaster jobMaster =
                 new JobMaster(
@@ -1243,6 +1296,10 @@ public class CoordinatorService {
             throw new SeaTunnelEngineException(String.format("Job id %s init failed", jobId), e);
         }
 
+        if (jobHistoryService != null) {
+            jobHistoryService.registerActiveRunOwner(
+                    jobId, restoredJobRunId, jobInfo.getInitializationTimestamp());
+        }
         PendingJobInfo pendingJobInfo = new PendingJobInfo(PendingSourceState.RESTORE, jobMaster);
         try {
             pendingJobQueue.put(pendingJobInfo);
@@ -1259,9 +1316,14 @@ public class CoordinatorService {
 
     private void cleanupTerminalZombieJob(long jobId, JobInfo jobInfo, JobStatus finalStatus) {
         JobImmutableInformation jobImmutableInformation = restoreJobImmutableInformation(jobInfo);
-        cleanupTerminalZombieCheckpointIfNecessary(jobId, jobImmutableInformation, finalStatus);
         persistTerminalZombieHistoryIfNecessary(jobId, jobImmutableInformation, finalStatus);
         handoverTerminalZombieMetricsArchive(jobInfo, finalStatus);
+        if (!cleanupTerminalZombieCheckpointIfNecessary(
+                jobId, jobInfo.getJobRunId(), jobImmutableInformation, finalStatus)) {
+            retryTerminalJobCleanup(
+                    jobId, jobInfo.getJobRunId(), jobInfo.getInitializationTimestamp());
+            return;
+        }
         cleanupPendingJobStateMaps(createTerminalZombieCleanupRecord(jobId, jobInfo, finalStatus));
         runningJobInfoIMap.remove(jobId);
     }
@@ -1561,10 +1623,10 @@ public class CoordinatorService {
                                 new JobInfo(
                                         initializationTimestamp, jobImmutableInformation, jobRunId);
                         runningJobInfoIMap.put(jobId, submittedJobInfo);
-                        getJobHistoryService()
-                                .registerActiveRunOwner(jobId, jobRunId, initializationTimestamp);
                         jobMaster.init(initializationTimestamp, false);
                         registerJobRunArchiveManifest(jobMaster);
+                        getJobHistoryService()
+                                .registerActiveRunOwner(jobId, jobRunId, initializationTimestamp);
                         // Initialize the JobMaster and add it to the pendingJobQueue, ensuring that
                         // calling the getJobMaster method does not return NULL when the
                         // jobSubmitFuture is still running.
@@ -2063,11 +2125,15 @@ public class CoordinatorService {
         return nodeEngine.getSerializationService().toObject(jobInfo.getJobImmutableInformation());
     }
 
-    private void cleanupTerminalZombieCheckpointIfNecessary(
-            long jobId, JobImmutableInformation jobImmutableInformation, JobStatus finalStatus) {
+    private boolean cleanupTerminalZombieCheckpointIfNecessary(
+            long jobId,
+            String jobRunId,
+            JobImmutableInformation jobImmutableInformation,
+            JobStatus finalStatus) {
         if (finalStatus != JobStatus.FINISHED && finalStatus != JobStatus.CANCELED) {
-            return;
+            return true;
         }
+        boolean recorded = true;
         if (isCheckpointEnabled(jobImmutableInformation.getJobConfig())
                 && seaTunnelServer.getCheckpointService() != null) {
             if (finalStatus == JobStatus.CANCELED
@@ -2077,14 +2143,189 @@ public class CoordinatorService {
                                 "Job %d has retain-after-job-cancelled enabled, retaining checkpoint data",
                                 jobId));
             } else {
-                seaTunnelServer
-                        .getCheckpointService()
-                        .getCheckpointStorage()
-                        .deleteCheckpoint(jobId + "");
+                recorded =
+                        disposeTerminalJobCheckpoints(
+                                jobId,
+                                jobRunId,
+                                seaTunnelServer.getCheckpointService().getCheckpointStorage());
             }
         }
         if (seaTunnelServer.getCheckpointMonitorService() != null) {
             seaTunnelServer.getCheckpointMonitorService().cleanupJob(jobId);
+        }
+        return recorded;
+    }
+
+    /** Record the disposal before deleting checkpoints for this run. */
+    public boolean disposeTerminalJobCheckpoints(
+            long jobId, String jobRunId, CheckpointStorage storage) {
+        boolean persisted = false;
+        try {
+            if (jobRunId == null || metricsRunArchiveIMap == null) {
+                return deleteConfirmedTerminalCheckpoints(jobId, storage);
+            }
+            String authority = checkpointMetadataAuthority(storage);
+            RunArchiveEntryProcessor.Outcome recorded =
+                    metricsRunArchiveIMap.executeOnKey(
+                            jobRunId, RunArchiveEntryProcessor.setCheckpointDisposal(authority));
+            if (recorded == RunArchiveEntryProcessor.Outcome.ABSENT) {
+                return deleteConfirmedTerminalCheckpoints(jobId, storage);
+            }
+            persisted =
+                    recorded == RunArchiveEntryProcessor.Outcome.APPLIED
+                            || recorded == RunArchiveEntryProcessor.Outcome.ALREADY_APPLIED;
+            if (persisted) {
+                tryDisposeTerminalJobCheckpoints(jobId, jobRunId, storage);
+            }
+        } catch (RuntimeException e) {
+            logger.warning("Unable to retire terminal checkpoints for job " + jobId, e);
+        }
+        return persisted;
+    }
+
+    private boolean deleteConfirmedTerminalCheckpoints(long jobId, CheckpointStorage storage) {
+        if (!requestSavepointMetricsDisposal(jobId, null, null, storage)) {
+            return false;
+        }
+        storage.deleteCheckpoint(String.valueOf(jobId));
+        try {
+            return storage.isJobCheckpointDeletionConfirmed(String.valueOf(jobId));
+        } catch (CheckpointStorageException e) {
+            logger.warning("Unable to confirm terminal checkpoint deletion for job " + jobId, e);
+            return false;
+        }
+    }
+
+    private void tryDisposeTerminalJobCheckpoints(
+            long jobId, String jobRunId, CheckpointStorage storage) {
+        if (!runningJobInfoIMap.tryLock(jobId)) {
+            return;
+        }
+        try {
+            JobInfo current = runningJobInfoIMap.get(jobId);
+            boolean ownsCheckpoints =
+                    current == null
+                            ? jobHistoryService.isLatestMetricsRun(jobId, jobRunId)
+                            : jobRunId.equals(current.getJobRunId());
+            if (ownsCheckpoints && !deleteConfirmedTerminalCheckpoints(jobId, storage)) {
+                return;
+            }
+            metricsRunArchiveIMap.executeOnKey(
+                    jobRunId, RunArchiveEntryProcessor.setCheckpointDisposal(null));
+        } finally {
+            runningJobInfoIMap.unlock(jobId);
+        }
+    }
+
+    private void scheduleCheckpointDisposalRetry(RunArchiveRecord run) {
+        if (!run.isCheckpointDisposalPending() || seaTunnelServer.getCheckpointService() == null) {
+            return;
+        }
+        CheckpointStorage storage = seaTunnelServer.getCheckpointService().getCheckpointStorage();
+        if (storage == null
+                || !checkpointMetadataAuthority(storage)
+                        .equals(run.getCheckpointDisposalAuthority())
+                || !checkpointDisposalInFlight.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            executorService.execute(
+                    () -> {
+                        try {
+                            if (isActive
+                                    && seaTunnelServer.isMasterNode()
+                                    && !isMasterRestoring()) {
+                                tryDisposeTerminalJobCheckpoints(
+                                        run.getJobId(), run.getJobRunId(), storage);
+                            }
+                        } catch (RuntimeException e) {
+                            logger.warning(
+                                    "Unable to retry checkpoint disposal for run "
+                                            + run.getJobRunId(),
+                                    e);
+                        } finally {
+                            checkpointDisposalInFlight.set(false);
+                        }
+                    });
+        } catch (RuntimeException e) {
+            checkpointDisposalInFlight.set(false);
+            throw e;
+        }
+    }
+
+    /** Checkpoint retention owns disposal decisions. The archive sweep confirms the deletion. */
+    public boolean requestSavepointMetricsDisposal(
+            long jobId, Integer pipelineId, Set<String> checkpointIds, CheckpointStorage storage) {
+        if (metricsArchiveCoordinator != null) {
+            try {
+                metricsArchiveCoordinator.requestSavepointBaselineDisposal(
+                        jobId, pipelineId, checkpointIds, checkpointMetadataAuthority(storage));
+            } catch (RuntimeException e) {
+                logger.warning("Defer checkpoint disposal for job " + jobId, e);
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private String checkpointMetadataAuthority(CheckpointStorage storage) {
+        return storage.hasSharedCheckpointMetadata()
+                ? "shared"
+                : nodeEngine.getThisAddress().toString();
+    }
+
+    /**
+     * Retains an exact terminal JobInfo as the retry source until the archive has the obligation.
+     */
+    public void retryTerminalJobCleanup(long jobId, String jobRunId, long initializationTimestamp) {
+        masterActiveListener.schedule(
+                () -> {
+                    if (!isActive || !seaTunnelServer.isMasterNode()) {
+                        return;
+                    }
+                    try {
+                        executorService.execute(
+                                () ->
+                                        retryCurrentTerminalJob(
+                                                jobId, jobRunId, initializationTimestamp));
+                    } catch (RuntimeException busy) {
+                        if (isActive && !masterActiveListener.isShutdown()) {
+                            retryTerminalJobCleanup(jobId, jobRunId, initializationTimestamp);
+                        }
+                    }
+                },
+                METRICS_ARCHIVE_SWEEP_INTERVAL_SECONDS,
+                TimeUnit.SECONDS);
+    }
+
+    private void retryCurrentTerminalJob(
+            long jobId, String jobRunId, long initializationTimestamp) {
+        if (!isActive || !seaTunnelServer.isMasterNode()) {
+            return;
+        }
+        try {
+            if (!runningJobInfoIMap.tryLock(jobId)) {
+                retryTerminalJobCleanup(jobId, jobRunId, initializationTimestamp);
+                return;
+            }
+            try {
+                JobInfo current = runningJobInfoIMap.get(jobId);
+                Object jobState = runningJobStateIMap.get(jobId);
+                if (current != null
+                        && Objects.equals(current.getJobRunId(), jobRunId)
+                        && current.getInitializationTimestamp() == initializationTimestamp
+                        && jobState instanceof JobStatus
+                        && ((JobStatus) jobState).isEndState()) {
+                    cleanupTerminalZombieJob(jobId, current, (JobStatus) jobState);
+                }
+            } finally {
+                runningJobInfoIMap.unlock(jobId);
+            }
+        } catch (RuntimeException error) {
+            logger.warning("Terminal cleanup retry failed for job " + jobId, error);
+            if (isActive && !masterActiveListener.isShutdown()) {
+                retryTerminalJobCleanup(jobId, jobRunId, initializationTimestamp);
+            }
         }
     }
 
@@ -2328,6 +2569,21 @@ public class CoordinatorService {
                 && !restoreAllJobFromMasterNodeSwitchFuture.isDone();
     }
 
+    /**
+     * Creation retry and destructive cleanup require a stable master view and bounded clock skew.
+     */
+    public boolean isArchiveClockAndPartitionsTrusted() {
+        if (!isActive || !seaTunnelServer.isMasterNode() || isMasterRestoring()) {
+            return false;
+        }
+        long clusterTime = nodeEngine.getClusterService().getClusterTime();
+        long wallTime = System.currentTimeMillis();
+        long skewLimit = MetricsArchiveCoordinator.DEFAULT_CLOCK_SKEW_MARGIN_MS;
+        return clusterTime >= wallTime - skewLimit
+                && clusterTime <= wallTime + skewLimit
+                && nodeEngine.getHazelcastInstance().getPartitionService().isClusterSafe();
+    }
+
     private IMap<Object, Object> getMetricsGroupStateIMap() {
         if (metricsGroupStateIMap == null
                 && nodeEngine != null
@@ -2453,29 +2709,45 @@ public class CoordinatorService {
      * expected pipelines have committed, guarded by active run ownership so stale runs cannot
      * overwrite a newer savepoint-resumed run sharing the same {@code jobId}.
      */
-    private void syncCommittedRunToJobHistory(RunArchiveRecord committed) {
+    /** Retries an outstanding READY commit on direct completion and after takeover. */
+    public void syncCommittedRunToJobHistory(RunArchiveRecord committed) {
         if (committed == null
                 || committed.getStatus() != RunArchiveRecord.Status.READY
+                || committed.isLegacyProjectionDone()
+                || (committed.getEngineExpireAtMs() > 0L
+                        && System.currentTimeMillis() >= committed.getEngineExpireAtMs())
                 || jobHistoryService == null
                 || metricsArchiveCoordinator == null) {
             return;
         }
+        Map<String, MetricsQuality> qualities = new HashMap<>();
         JobMetrics fullMetrics =
                 metricsArchiveCoordinator.buildFullJobMetricsForCommittedRun(
-                        committed.getJobRunId());
+                        committed.getJobRunId(), qualities);
         if (fullMetrics != null) {
-            long epoch =
-                    committed.getTerminalAtMs() > 0L
-                            ? committed.getTerminalAtMs()
-                            : System.currentTimeMillis();
-            jobHistoryService.storeRunMetricsIfLatest(
-                    committed.getJobId(), committed.getJobRunId(), epoch, fullMetrics, true);
+            JobHistoryService.ProjectionOutcome outcome =
+                    jobHistoryService.projectRunMetrics(
+                            committed.getJobId(),
+                            committed.getJobRunId(),
+                            fullMetrics,
+                            true,
+                            qualities);
+            if (outcome == JobHistoryService.ProjectionOutcome.RETRY) {
+                return;
+            }
+            metricsRunArchiveIMap.executeOnKey(
+                    committed.getJobRunId(),
+                    RunArchiveEntryProcessor.markLegacyProjectionDone(committed.getJobCommitId()));
         }
     }
 
-    private MetricsArchiveCoordinator.WorkerContextCleaner createWorkerContextCleaner() {
+    private MetricsArchiveCoordinator.WorkerContextCleaner createWorkerContextCleaner(
+            long deadlineNanos) {
         return (jobRunId, location, attemptSeq, executionId, targetMemberUuid, canFreeClaim) -> {
-            if (nodeEngine == null || nodeEngine.getClusterService() == null) {
+            long remainingNanos = deadlineNanos - System.nanoTime();
+            if (remainingNanos <= 0
+                    || nodeEngine == null
+                    || nodeEngine.getClusterService() == null) {
                 return false;
             }
             if (targetMemberUuid == null || targetMemberUuid.isEmpty()) {
@@ -2503,7 +2775,12 @@ public class CoordinatorService {
                                                 executionId,
                                                 canFreeClaim),
                                         targetMember.getAddress())
-                                .get(10, TimeUnit.SECONDS);
+                                .get(
+                                        Math.min(
+                                                remainingNanos,
+                                                TimeUnit.MILLISECONDS.toNanos(
+                                                        ARCHIVE_WORKER_RPC_TIMEOUT_MS)),
+                                        TimeUnit.NANOSECONDS);
                 return Boolean.TRUE.equals(result);
             } catch (HazelcastInstanceNotActiveException e) {
                 logger.warning(
@@ -2545,9 +2822,27 @@ public class CoordinatorService {
                 if (run == null) {
                     continue;
                 }
+                if (run.isUndispatched()) {
+                    // JobInfo precedes registerRun and survives queuing and master takeover.
+                    JobInfo owner = runningJobInfoIMap.get(run.getJobId());
+                    if ((owner == null
+                                    || (owner.getJobRunId() != null
+                                            && !runId.equals(owner.getJobRunId())))
+                            && isActive
+                            && seaTunnelServer.isMasterNode()
+                            && !isMasterRestoring()) {
+                        metricsRunArchiveIMap.executeOnKey(
+                                runId,
+                                RunArchiveEntryProcessor.abortRegistration(
+                                        run.getVersion(), nowMs));
+                    }
+                    continue;
+                }
+                scheduleCheckpointDisposalRetry(run);
                 if (run.getStatus() == RunArchiveRecord.Status.EXPIRED) {
                     if (run.isExpiredCleanupDone()) {
-                        archiveCoordinator.reclaimExpiredRunIfReady(runId, nowMs);
+                        archiveCoordinator.reclaimExpiredRunIfReady(
+                                runId, nowMs, jobHistoryService::releaseRunOwner);
                     } else {
                         archiveCoordinator.expireRunIfNeeded(runId, nowMs);
                     }
@@ -2565,21 +2860,46 @@ public class CoordinatorService {
                     RunArchiveRecord committed =
                             archiveCoordinator.tryPublishJobCommit(run.getJobRunId(), nowMs);
                     syncCommittedRunToJobHistory(committed);
+                } else if (run.getStatus() == RunArchiveRecord.Status.READY) {
+                    syncCommittedRunToJobHistory(run);
                 }
             }
 
-            MetricsArchiveCoordinator.WorkerContextCleaner cleaner = createWorkerContextCleaner();
+            long deadlineNanos =
+                    System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(ARCHIVE_CLEANUP_BUDGET_MS);
+            MetricsArchiveCoordinator.WorkerContextCleaner cleaner =
+                    createWorkerContextCleaner(deadlineNanos);
             List<PipelineWorkRecord.Key> compactedWorkKeys =
                     archiveCoordinator.listCompactedWorkKeysForSweep(
                             nowMs, MAX_ARCHIVE_WORKS_PER_SWEEP);
+            boolean trusted = !compactedWorkKeys.isEmpty() && isArchiveClockAndPartitionsTrusted();
+            long safeNowMs =
+                    trusted
+                            ? Math.min(nowMs, nodeEngine.getClusterService().getClusterTime())
+                            : nowMs;
             for (PipelineWorkRecord.Key workKey : compactedWorkKeys) {
                 archiveCoordinator.reclaimPipelineWorkStep(
                         workKey.getJobRunId(),
                         workKey.getPipelineId(),
-                        nowMs,
-                        true,
+                        safeNowMs,
+                        trusted,
                         MAX_RECEIPT_STEPS_PER_WORK,
-                        cleaner);
+                        cleaner,
+                        w ->
+                                cleanupPipelineMetrics(
+                                        new PipelineLocation(w.getJobId(), w.getPipelineId()),
+                                        w.getJobRunId()));
+            }
+            if (seaTunnelServer.getCheckpointService() != null) {
+                CheckpointStorage storage =
+                        seaTunnelServer.getCheckpointService().getCheckpointStorage();
+                if (storage != null
+                        && isActive
+                        && seaTunnelServer.isMasterNode()
+                        && !isMasterRestoring()) {
+                    archiveCoordinator.reclaimDisposedSavepointBaselines(
+                            checkpointMetadataAuthority(storage), storage, 8);
+                }
             }
         } catch (HazelcastInstanceNotActiveException e) {
             logger.warning(

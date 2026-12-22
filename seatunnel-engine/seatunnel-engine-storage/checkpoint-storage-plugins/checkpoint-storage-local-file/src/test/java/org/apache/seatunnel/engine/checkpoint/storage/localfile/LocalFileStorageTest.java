@@ -40,6 +40,33 @@ public class LocalFileStorageTest {
     private static LocalFileStorage STORAGE = new LocalFileStorage(null);
     private static final String JOB_ID = "chris";
 
+    @Test
+    void confirmsCheckpointDeletionOnlyAfterTheLastPipelineIsGone()
+            throws CheckpointStorageException {
+        String job = java.util.UUID.randomUUID().toString();
+        try {
+            for (int pipeline = 1; pipeline <= 2; pipeline++) {
+                STORAGE.storeCheckPoint(
+                        PipelineState.builder()
+                                .jobId(job)
+                                .pipelineId(pipeline)
+                                .checkpointId(7L)
+                                .states(new byte[0])
+                                .build());
+            }
+            Assertions.assertTrue(STORAGE.mayContainCheckpoint(job, "1", "7"));
+            Assertions.assertFalse(STORAGE.mayContainCheckpoint(job, "1", "8"));
+            STORAGE.deleteCheckpoint(job, "1", "7");
+            Assertions.assertFalse(STORAGE.mayContainCheckpoint(job, "1", "7"));
+            Assertions.assertTrue(STORAGE.mayContainCheckpoint(job, "2", "7"));
+            Assertions.assertFalse(STORAGE.isJobCheckpointDeletionConfirmed(job));
+            STORAGE.deleteCheckpoint(job);
+            Assertions.assertTrue(STORAGE.isJobCheckpointDeletionConfirmed(job));
+        } finally {
+            STORAGE.deleteCheckpoint(job);
+        }
+    }
+
     @BeforeAll
     public static void setup() throws CheckpointStorageException {
         PipelineState pipelineState =

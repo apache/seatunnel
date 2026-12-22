@@ -61,6 +61,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Tests for worker-side deployment claim idempotency, bounded terminal snapshot freezing (including
@@ -69,6 +70,24 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public class WorkerLifecycleAndClaimTest
         extends AbstractSeaTunnelServerTest<WorkerLifecycleAndClaimTest> {
+
+    /** A member reset rotates claims without requiring the worker service to restart. */
+    @Test
+    public void testClaimRegistryUsesLiveMemberIncarnation() {
+        AtomicReference<String> uuid = new AtomicReference<>("old");
+        WorkerDeploymentClaimRegistry registry = new WorkerDeploymentClaimRegistry(uuid::get);
+        TaskGroupLocation loc = new TaskGroupLocation(11L, 1, 1);
+        Assertions.assertEquals(
+                WorkerDeploymentClaimRegistry.ClaimAction.PROCEED,
+                registry.tryClaim("run", loc, 1, 101L, "old").getAction());
+        uuid.set("new");
+        Assertions.assertEquals(
+                WorkerDeploymentClaimRegistry.ClaimAction.MEMBER_MISMATCH,
+                registry.tryClaim("run", loc, 1, 101L, "old").getAction());
+        Assertions.assertEquals(
+                WorkerDeploymentClaimRegistry.ClaimAction.PROCEED,
+                registry.tryClaim("run", loc, 2, 102L, "new").getAction());
+    }
 
     @Test
     public void testWorkerDeploymentClaimRegistryEnforcesAtMostOnceLaunch() {
@@ -327,6 +346,12 @@ public class WorkerLifecycleAndClaimTest
                         .get(15, TimeUnit.SECONDS);
         Assertions.assertEquals(ExecutionState.FINISHED, finished.getExecutionState());
 
+        executionService.notifyCleanTaskGroupContext(loc);
+        Assertions.assertEquals(
+                "run-clean-1", executionService.getExecutionContext(loc).getJobRunId());
+        Assertions.assertTrue(
+                executionService.notifyCleanTaskGroupExecution(loc, "old-run", 1, 700L, true));
+        Assertions.assertEquals(701L, executionService.getExecutionContext(loc).getExecutionId());
         // Mismatched executionId must return true (nothing matching) without wiping active claim
         // for 701.
         Assertions.assertTrue(

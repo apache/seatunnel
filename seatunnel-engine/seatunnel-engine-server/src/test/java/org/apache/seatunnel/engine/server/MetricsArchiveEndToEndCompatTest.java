@@ -25,18 +25,23 @@ import org.apache.seatunnel.api.common.metrics.RawJobMetrics;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
+import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskDeployState;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupDefaultImpl;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobHistoryService;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
+import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
+import org.apache.seatunnel.engine.server.metrics.archive.ExecutionReceiptEntryProcessor;
 import org.apache.seatunnel.engine.server.metrics.archive.ExecutionReceiptRecord;
 import org.apache.seatunnel.engine.server.metrics.archive.GroupStateEntryProcessor;
 import org.apache.seatunnel.engine.server.metrics.archive.GroupStateRecord;
@@ -47,20 +52,29 @@ import org.apache.seatunnel.engine.server.metrics.archive.RunArchiveRecord;
 import org.apache.seatunnel.engine.server.metrics.archive.TaskStatusAckResponse;
 import org.apache.seatunnel.engine.server.metrics.archive.TerminalMetricsSnapshotBuilder;
 import org.apache.seatunnel.engine.server.metrics.archive.TerminalMetricsSummary;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.task.CoordinatorTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.AdditionalAnswers;
 import org.mockito.Mockito;
 
+import com.hazelcast.cluster.Address;
 import com.hazelcast.flakeidgen.FlakeIdGenerator;
 import com.hazelcast.internal.metrics.MetricDescriptor;
 import com.hazelcast.internal.metrics.ProbeUnit;
 import com.hazelcast.internal.metrics.impl.DefaultMetricDescriptorSupplier;
 import com.hazelcast.internal.metrics.impl.MetricsCompressor;
 import com.hazelcast.map.IMap;
+import com.hazelcast.spi.impl.NodeEngineImpl;
 
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -80,6 +94,13 @@ import java.util.stream.Collectors;
 public class MetricsArchiveEndToEndCompatTest
         extends AbstractSeaTunnelServerTest<MetricsArchiveEndToEndCompatTest> {
 
+    private void registerRunOwner(
+            JobHistoryService history, long jobId, String runId, long submittedAt) {
+        IMap<Long, JobInfo> runningJobs = instance.getMap(Constant.IMAP_RUNNING_JOB_INFO);
+        runningJobs.put(jobId, new JobInfo(submittedAt, null, runId));
+        history.registerActiveRunOwner(jobId, runId, submittedAt);
+    }
+
     @Test
     public void testCrossWorkerRedeployHandoverThroughPhysicalVertexMirrorsIntoLegacyJobMetrics()
             throws Exception {
@@ -92,6 +113,7 @@ public class MetricsArchiveEndToEndCompatTest
         TaskGroupLocation loc = new TaskGroupLocation(jobId, 1, 1);
         PipelineLocation pipelineLoc = new PipelineLocation(jobId, 1);
 
+        registerRunOwner(historyService, jobId, runId, System.currentTimeMillis());
         archiveCoordinator.registerRun(runId, jobId, Collections.singletonList(1), 1L, null);
 
         IMap<Object, Object> stateMap = instance.getMap("test_e2e_pv_state_" + jobId);
@@ -137,6 +159,18 @@ public class MetricsArchiveEndToEndCompatTest
         vertex.setJobMaster(jobMaster);
         vertex.startPhysicalVertex();
 
+        // Losing the assigned member before deployment must leave no untargeted receipt.
+        SlotProfile departed = Mockito.mock(SlotProfile.class);
+        Mockito.when(departed.getWorker()).thenReturn(new Address("127.0.0.1", 1));
+        TaskDeployState refused =
+                vertex.deployWithConsumer(
+                        departed,
+                        info -> {
+                            throw new AssertionError("must not dispatch to a departed member");
+                        });
+        Assertions.assertFalse(refused.isSuccess());
+        Assertions.assertNull(archiveCoordinator.getGroupState(runId, loc));
+        Assertions.assertEquals(0, vertex.getCurrentAttemptSeq());
         AtomicReference<TaskGroupImmutableInformation> info1Ref = new AtomicReference<>();
         TaskDeployState deploy1 =
                 vertex.deployWithConsumer(
@@ -247,7 +281,7 @@ public class MetricsArchiveEndToEndCompatTest
         TaskGroupLocation loc = new TaskGroupLocation(jobId, 1, 1);
         long t0 = System.currentTimeMillis();
 
-        historyService.registerActiveRunOwner(jobId, runId, t0);
+        registerRunOwner(historyService, jobId, runId, t0);
         archiveCoordinator.registerRun(runId, jobId, Collections.singletonList(1), 1L, null);
         archiveCoordinator.authorizePipelineDispatch(
                 runId, jobId, 1, 1L, Collections.singleton(loc), false);
@@ -344,7 +378,7 @@ public class MetricsArchiveEndToEndCompatTest
         TaskGroupLocation loc = new TaskGroupLocation(jobId, 1, 1);
         long t0 = System.currentTimeMillis();
 
-        historyService.registerActiveRunOwner(jobId, runId, t0);
+        registerRunOwner(historyService, jobId, runId, t0);
         archiveCoordinator.registerRun(runId, jobId, Collections.singletonList(1), 1L, null);
         archiveCoordinator.authorizePipelineDispatch(
                 runId, jobId, 1, 1L, Collections.singleton(loc), false);
@@ -417,7 +451,7 @@ public class MetricsArchiveEndToEndCompatTest
         String runId = "run-e2e-periodic-backup";
         TaskGroupLocation loc = new TaskGroupLocation(jobId, 1, 1);
         long t0 = System.currentTimeMillis();
-
+        registerRunOwner(coordinator.getJobHistoryService(), jobId, runId, t0);
         archiveCoordinator.registerRun(runId, jobId, Collections.singletonList(1), 1L, null);
         archiveCoordinator.authorizePipelineDispatch(
                 runId, jobId, 1, 1L, Collections.singleton(loc), false);
@@ -524,7 +558,7 @@ public class MetricsArchiveEndToEndCompatTest
                                                         MetricsQuality.COMPLETE)
                                                 .getCompressedMetricsBlob())));
 
-        historyService.registerActiveRunOwner(jobId, "run-1", 1_000L);
+        registerRunOwner(historyService, jobId, "run-1", 1_000L);
 
         // Concurrent P1 and P2 writes into JobHistoryService MUST NOT lose either pipeline's
         // metrics.
@@ -564,7 +598,7 @@ public class MetricsArchiveEndToEndCompatTest
         Assertions.assertEquals(Long.valueOf(222L), byPipeline.get("2"));
 
         // Savepoint re-submission registers new run-2 under the SAME jobId.
-        historyService.registerActiveRunOwner(jobId, "run-2", 2_000L);
+        registerRunOwner(historyService, jobId, "run-2", 500L);
         JobMetrics run2Metrics =
                 JobMetricsUtil.toJobMetrics(
                         Collections.singletonList(
@@ -587,6 +621,302 @@ public class MetricsArchiveEndToEndCompatTest
                 historyService.getJobMetrics(jobId).get(MetricNames.SINK_WRITE_COUNT);
         Assertions.assertEquals(1, afterStaleAttempt.size());
         Assertions.assertEquals(555L, ((Number) afterStaleAttempt.get(0).value()).longValue());
+    }
+
+    @Test
+    public void recoveredCountersContributeOnlyNewRowsToBackupAndTerminal() throws Exception {
+        for (long inherited : new long[] {600, 580, 0}) {
+            TaskGroupLocation group = new TaskGroupLocation(9600L + inherited, 1, 1);
+            TaskLocation location = new TaskLocation(group, 1L, 0);
+            String name = MetricNames.SINK_WRITE_COUNT;
+            if (inherited > 0) {
+                SeaTunnelMetricsContext old = new SeaTunnelMetricsContext();
+                old.counter(name).inc(inherited);
+                old.counter(name + "#orders").inc(inherited);
+                server.getEngineContext()
+                        .getStateStores()
+                        .metricsSnapshotStore()
+                        .put(location, old);
+            }
+            CoordinatorTask task =
+                    Mockito.mock(
+                            CoordinatorTask.class,
+                            Mockito.withSettings()
+                                    .useConstructor(group.getJobId(), location)
+                                    .defaultAnswer(Mockito.CALLS_REAL_METHODS));
+            task.setTaskExecutionContext(
+                    new TaskExecutionContext(
+                            task,
+                            (NodeEngineImpl) nodeEngine,
+                            server.getEngineContext(),
+                            server.getTaskExecutionService()));
+            task.init();
+            task.getMetricsContext().counter(name).inc(30);
+            task.getMetricsContext().counter(name + "#orders").inc(30);
+            TaskGroupDefaultImpl tasks =
+                    new TaskGroupDefaultImpl(group, "restored", Collections.singletonList(task));
+            TerminalMetricsSummary backup =
+                    TerminalMetricsSnapshotBuilder.buildBackup(
+                            "run", 2, 902L, tasks, null, 1, 100, 65536);
+            TerminalMetricsSummary terminal =
+                    TerminalMetricsSnapshotBuilder.build(
+                            "run", 2, 902L, tasks, null, 2, 200, false, null, 65536);
+            Assertions.assertEquals(
+                    inherited + 30, task.getMetricsContext().counter(name).getCount());
+            for (TerminalMetricsSummary summary : Arrays.asList(backup, terminal)) {
+                JobMetrics measured =
+                        JobMetricsUtil.toJobMetrics(
+                                Collections.singletonList(
+                                        RawJobMetrics.of(summary.getCompressedMetricsBlob())));
+                Assertions.assertEquals(30L, measured.get(name).get(0).value());
+                Assertions.assertEquals(30L, measured.get(name + "#orders").get(0).value());
+            }
+        }
+    }
+
+    @Test
+    public void emptyCommittedArchivePreservesOnlyItsOwnObservations() {
+        CoordinatorService coordinator = server.getCoordinatorService();
+        MetricsArchiveCoordinator archive = coordinator.getMetricsArchiveCoordinator();
+        JobHistoryService history = coordinator.getJobHistoryService();
+        long jobId = 9511L;
+        long now = System.currentTimeMillis();
+        TaskGroupLocation loc = new TaskGroupLocation(jobId, 1, 1);
+        for (String run : new String[] {"first", "second"}) {
+            registerRunOwner(history, jobId, run, now);
+            archive.registerRun(run, jobId, Collections.singletonList(1), 1L, null);
+            archive.authorizePipelineDispatch(run, jobId, 1, 1L, Collections.singleton(loc), false);
+            if ("first".equals(run)) {
+                TerminalMetricsSummary observed =
+                        buildTaggedSummary(
+                                "observed", loc, "worker", "host", 987L, MetricsQuality.COMPLETE);
+                history.projectRunMetrics(
+                        jobId,
+                        run,
+                        JobMetricsUtil.toJobMetrics(
+                                Collections.singletonList(
+                                        RawJobMetrics.of(observed.getCompressedMetricsBlob()))),
+                        false);
+            }
+            archive.markJobTerminal(run, "CANCELED", now, 1000L, 120000L, 300000L, null);
+            archive.archivePipeline(run, 1, "CANCELED", now + 61000);
+            RunArchiveRecord committed = archive.tryPublishJobCommit(run, now + 61000);
+            Assertions.assertEquals(RunArchiveRecord.Status.READY, committed.getStatus());
+            coordinator.syncCommittedRunToJobHistory(committed);
+            List<Measurement> values =
+                    history.getJobMetrics(jobId).get(MetricNames.SINK_WRITE_COUNT);
+            if ("first".equals(run)) {
+                Assertions.assertEquals(1, values.size());
+                Assertions.assertEquals(987L, values.get(0).value());
+            } else {
+                Assertions.assertTrue(values.isEmpty());
+            }
+        }
+    }
+
+    @Test
+    public void committedBackupCannotRegressAnObservedTerminalCount() {
+        CoordinatorService coordinator = server.getCoordinatorService();
+        MetricsArchiveCoordinator archive = coordinator.getMetricsArchiveCoordinator();
+        JobHistoryService history = coordinator.getJobHistoryService();
+        long jobId = 9512L;
+        long now = System.currentTimeMillis();
+        TaskGroupLocation loc = new TaskGroupLocation(jobId, 1, 1);
+        String run = "observed-newer-than-backup";
+        registerRunOwner(history, jobId, run, now);
+        archive.registerRun(run, jobId, Collections.singletonList(1), 1L, null);
+        archive.authorizePipelineDispatch(run, jobId, 1, 1L, Collections.singleton(loc), false);
+        Assertions.assertTrue(
+                archive.authorizeAndPrepareAttempt(
+                        run, 1, loc, 1, 1, 901L, "w", now + 60000, now, true));
+        TerminalMetricsSummary backup =
+                buildTaggedSummary("backup", loc, "w", "host", 980L, MetricsQuality.BACKUP);
+        instance.getMap(Constant.IMAP_METRICS_GROUP_STATE)
+                .executeOnKey(
+                        new GroupStateRecord.Key(run, loc),
+                        GroupStateEntryProcessor.updateBackup(1, 901L, 1, backup));
+        TerminalMetricsSummary observed =
+                buildTaggedSummary("observed", loc, "w", "host", 987L, MetricsQuality.COMPLETE);
+        history.projectRunMetrics(
+                jobId,
+                run,
+                JobMetricsUtil.toJobMetrics(
+                        Collections.singletonList(
+                                RawJobMetrics.of(observed.getCompressedMetricsBlob()))),
+                false);
+        registerRunOwner(history, jobId, run, now);
+        archive.markJobTerminal(run, "CANCELED", now, 1000L, 120000L, 300000L, null);
+        PipelineHistoryRecord decided = archive.archivePipeline(run, 1, "CANCELED", now + 61000);
+        Assertions.assertEquals(MetricsQuality.BACKUP, decided.getQuality());
+        coordinator.syncCommittedRunToJobHistory(archive.tryPublishJobCommit(run, now + 61000));
+        Assertions.assertEquals(
+                987L,
+                history.getJobMetrics(jobId).get(MetricNames.SINK_WRITE_COUNT).get(0).value());
+    }
+
+    @Test
+    public void pipelineTotalReplacesTaskDetailsAndExplicitZeroWins() {
+        String name = MetricNames.SINK_WRITE_COUNT;
+        HashMap<String, String> tags = new HashMap<>();
+        tags.put(MetricTags.PIPELINE_ID, "1");
+        Measurement total = Measurement.of(name, 300L, 1L, new HashMap<>(tags));
+        tags.put(MetricTags.TASK_ID, "1");
+        Measurement first = Measurement.of(name, 100L, 1L, new HashMap<>(tags));
+        tags.put(MetricTags.TASK_ID, "2");
+        Measurement second = Measurement.of(name, 200L, 1L, tags);
+        JobMetrics observed =
+                JobMetrics.of(Collections.singletonMap(name, Arrays.asList(first, second)));
+        JobMetrics compact =
+                JobMetrics.of(Collections.singletonMap(name, Collections.singletonList(total)));
+        JobMetrics result =
+                MetricsArchiveCoordinator.projectHistory(
+                        observed, compact, Collections.singletonMap("1", MetricsQuality.PARTIAL));
+        Assertions.assertEquals(Collections.singletonList(total), result.get(name));
+        JobMetrics zero =
+                JobMetrics.of(
+                        Collections.singletonMap(
+                                name,
+                                Collections.singletonList(Measurement.of(name, 0L, 2L, tags))));
+        JobMetrics finished =
+                MetricsArchiveCoordinator.projectHistory(
+                        observed, zero, Collections.singletonMap("1", MetricsQuality.COMPLETE));
+        Assertions.assertEquals(
+                100L,
+                finished.get(name).stream().mapToLong(m -> ((Number) m.value()).longValue()).sum());
+    }
+
+    @Test
+    public void endObservationUpdatesOnlyTheActiveBackupBeforeMixedCommit() {
+        MetricsArchiveCoordinator archive =
+                server.getCoordinatorService().getMetricsArchiveCoordinator();
+        long now = System.currentTimeMillis();
+        String run = "mixed-end";
+        TaskGroupLocation first = new TaskGroupLocation(9513L, 1, 1);
+        TaskGroupLocation other = new TaskGroupLocation(9513L, 1, 2);
+        registerRunOwner(server.getCoordinatorService().getJobHistoryService(), 9513L, run, now);
+        archive.registerRun(run, 9513L, Collections.singletonList(1), 1L, null);
+        archive.authorizePipelineDispatch(
+                run, 9513L, 1, 1L, new HashSet<>(Arrays.asList(first, other)), false);
+        for (TaskGroupLocation loc : Arrays.asList(first, other)) {
+            Assertions.assertTrue(
+                    archive.authorizeAndPrepareAttempt(
+                            run, 1, loc, 1, 1, 901L, "w", now + 60000, now, true));
+        }
+        IMap<Object, Object> groups = instance.getMap(Constant.IMAP_METRICS_GROUP_STATE);
+        groups.executeOnKey(
+                new GroupStateRecord.Key(run, first),
+                GroupStateEntryProcessor.updateBackup(
+                        1,
+                        901L,
+                        1,
+                        buildTaggedSummary(
+                                "base", first, "w", "host", 600L, MetricsQuality.BACKUP)));
+        Assertions.assertTrue(
+                archive.replaceGroupExecutionWithHandover(
+                        run, 1, first, 2, 1, 901L, 2, 902L, "b", now + 60000, now));
+        TerminalMetricsSummary stale =
+                buildTaggedSummary(
+                        TerminalMetricsSnapshotBuilder.buildSampleId(run, first, 1, 901L),
+                        first,
+                        "w",
+                        "host",
+                        999L,
+                        MetricsQuality.BACKUP);
+        Assertions.assertTrue(
+                archive.recordEndObservations(run, Collections.singletonMap(first, stale))
+                        .isEmpty());
+        TerminalMetricsSummary current =
+                buildTaggedSummary(
+                        TerminalMetricsSnapshotBuilder.buildSampleId(run, first, 2, 902L),
+                        first,
+                        "b",
+                        "host2",
+                        30L,
+                        MetricsQuality.BACKUP);
+        JobMetrics observed =
+                JobMetricsUtil.toJobMetrics(
+                        archive.recordEndObservations(
+                                run, Collections.singletonMap(first, current)));
+        Assertions.assertEquals(630L, observed.get(MetricNames.SINK_WRITE_COUNT).get(0).value());
+        groups.executeOnKey(
+                new ExecutionReceiptRecord.Key(run, other, 1),
+                ExecutionReceiptEntryProcessor.acceptSample(
+                        901L,
+                        buildTaggedSummary(
+                                "other", other, "w", "host", 10L, MetricsQuality.COMPLETE)));
+        archive.markJobTerminal(run, "FINISHED", now, 1000L, 120000L, 300000L, null);
+        PipelineHistoryRecord decided = archive.archivePipeline(run, 1, "FINISHED", now + 61000);
+        Assertions.assertEquals(MetricsQuality.PARTIAL, decided.getQuality());
+        Assertions.assertEquals(
+                640L,
+                MetricsArchiveCoordinator.toJobMetrics(decided).get(MetricNames.SINK_WRITE_COUNT)
+                        .stream()
+                        .mapToLong(m -> ((Number) m.value()).longValue())
+                        .sum());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void oneUnavailableGroupDoesNotAbortPipelineEndObservations() {
+        String run = "backup-write-failure";
+        TaskGroupLocation first = new TaskGroupLocation(9514L, 1, 1);
+        TaskGroupLocation second = new TaskGroupLocation(9514L, 1, 2);
+        IMap<Object, Object> groups = instance.getMap("fallible-groups");
+        IMap<Object, Object> failing =
+                Mockito.mock(IMap.class, AdditionalAnswers.delegatesTo(groups));
+        MetricsArchiveCoordinator archive =
+                new MetricsArchiveCoordinator(
+                        instance.getMap("fallible-run"),
+                        failing,
+                        instance.getMap("fallible-pipeline"),
+                        instance.getMap("fallible-savepoint"));
+        archive.registerRun(run, 9514L, Collections.singletonList(1), 1L, null);
+        archive.authorizePipelineDispatch(
+                run, 9514L, 1, 1L, new HashSet<>(Arrays.asList(first, second)), false);
+        Map<TaskGroupLocation, TerminalMetricsSummary> observations = new LinkedHashMap<>();
+        for (TaskGroupLocation loc : Arrays.asList(first, second)) {
+            Assertions.assertTrue(
+                    archive.authorizeAndPrepareAttempt(
+                            run, 1, loc, 1, 1, 901L, "w", 20000L, 10000L, true));
+            observations.put(
+                    loc,
+                    buildTaggedSummary(
+                            TerminalMetricsSnapshotBuilder.buildSampleId(run, loc, 1, 901L),
+                            loc,
+                            "w",
+                            "host",
+                            10L,
+                            MetricsQuality.BACKUP));
+        }
+        Mockito.doThrow(new IllegalStateException("backup update unavailable"))
+                .when(failing)
+                .executeOnKey(
+                        Mockito.eq(new GroupStateRecord.Key(run, first)),
+                        Mockito.any(GroupStateEntryProcessor.class));
+        Assertions.assertEquals(1, archive.recordEndObservations(run, observations).size());
+        Assertions.assertNull(archive.getGroupState(run, first).getLatestBackupSummary());
+        Assertions.assertNotNull(archive.getGroupState(run, second).getLatestBackupSummary());
+    }
+
+    @Test
+    public void incompleteRegistrationIsReclaimedWithoutClosingLiveJobs() {
+        CoordinatorService coordinator = server.getCoordinatorService();
+        MetricsArchiveCoordinator archive = coordinator.getMetricsArchiveCoordinator();
+        long now = System.currentTimeMillis();
+        String orphan = "failed-registration";
+        String live = "queued-live";
+        long job = 9543L;
+        archive.registerRun(orphan, job, Arrays.asList(1, 2), 1L, null);
+        instance.getMap(Constant.IMAP_METRICS_PIPELINE_ARCHIVE)
+                .delete(new PipelineHistoryRecord.Key(orphan, 2));
+        registerRunOwner(coordinator.getJobHistoryService(), job, live, now);
+        archive.registerRun(live, job, Collections.singletonList(1), 1L, null);
+        coordinator.processMetricsArchiveBackgroundSweep(now);
+        Assertions.assertNotEquals(
+                RunArchiveRecord.Status.ACTIVE, archive.getRunArchive(orphan).getStatus());
+        Assertions.assertEquals(
+                RunArchiveRecord.Status.ACTIVE, archive.getRunArchive(live).getStatus());
+        Assertions.assertTrue(coordinator.getJobHistoryService().isLatestMetricsRun(job, live));
     }
 
     private static TerminalMetricsSummary buildTaggedSummary(
