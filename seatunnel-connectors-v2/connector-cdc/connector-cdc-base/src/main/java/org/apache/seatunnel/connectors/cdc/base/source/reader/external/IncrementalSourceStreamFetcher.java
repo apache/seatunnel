@@ -279,11 +279,15 @@ public class IncrementalSourceStreamFetcher implements Fetcher<SourceRecords, So
                 log.trace(
                         "The table {} is not support exactly-once, so ignore the watermark check",
                         tableId);
+                Offset tableStartupOffset =
+                        tableStartupOffsets == null ? null : tableStartupOffsets.get(tableId);
+                Offset effectiveStartWatermark =
+                        tableStartupOffset != null ? tableStartupOffset : splitStartWatermark;
                 log.debug(
-                        "Non-exactly-once boundary check: position={} vs splitStartWatermark={}",
+                        "Non-exactly-once boundary check: position={} vs effectiveStartWatermark={}",
                         position,
-                        splitStartWatermark);
-                return position.isAtOrAfter(splitStartWatermark);
+                        effectiveStartWatermark);
+                return position.isAtOrAfter(effectiveStartWatermark);
             }
             // check whether the pure binlog mode has been entered
             if (hasEnterPureBinlogPhase(tableId, position)) {

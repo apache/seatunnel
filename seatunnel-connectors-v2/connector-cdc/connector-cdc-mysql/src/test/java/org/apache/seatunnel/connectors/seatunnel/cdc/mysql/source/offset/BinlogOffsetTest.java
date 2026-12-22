@@ -121,4 +121,34 @@ public class BinlogOffsetTest {
         BinlogOffset regular = new BinlogOffset("mysql-bin.000001", 4L, 1L, 5L, 0L, GTID_SET_A, 1);
         Assertions.assertFalse(regular.isNeverStop());
     }
+
+    @Test
+    public void testCompareToWithTimestampOffsets() {
+        BinlogOffset tsEarlier = new BinlogOffset(1716076800L);
+        BinlogOffset tsSame = new BinlogOffset(1716076800L);
+        BinlogOffset tsLater = new BinlogOffset(1716076900L);
+        BinlogOffset concreteNoTs = new BinlogOffset("mysql-bin.000021", 4096L);
+        BinlogOffset concreteEarlierTs =
+                new BinlogOffset("mysql-bin.000020", 100L, 0L, 0L, 1716076700L, null, 0);
+        BinlogOffset concreteSameTs =
+                new BinlogOffset("mysql-bin.000021", 4096L, 0L, 0L, 1716076800L, null, 0);
+        BinlogOffset concreteLaterTs =
+                new BinlogOffset("mysql-bin.000021", 8192L, 0L, 0L, 1716076900L, null, 0);
+
+        Assertions.assertEquals(0, tsEarlier.compareTo(tsSame));
+        Assertions.assertTrue(tsEarlier.compareTo(tsLater) < 0);
+        Assertions.assertTrue(tsLater.compareTo(tsEarlier) > 0);
+
+        Assertions.assertTrue(tsEarlier.compareTo(concreteNoTs) < 0);
+        Assertions.assertTrue(concreteNoTs.compareTo(tsEarlier) > 0);
+
+        Assertions.assertTrue(tsEarlier.compareTo(concreteEarlierTs) > 0);
+        Assertions.assertTrue(concreteEarlierTs.compareTo(tsEarlier) < 0);
+
+        Assertions.assertTrue(tsEarlier.compareTo(concreteSameTs) < 0);
+        Assertions.assertTrue(concreteSameTs.compareTo(tsEarlier) > 0);
+
+        Assertions.assertTrue(tsEarlier.compareTo(concreteLaterTs) < 0);
+        Assertions.assertTrue(concreteLaterTs.compareTo(tsEarlier) > 0);
+    }
 }

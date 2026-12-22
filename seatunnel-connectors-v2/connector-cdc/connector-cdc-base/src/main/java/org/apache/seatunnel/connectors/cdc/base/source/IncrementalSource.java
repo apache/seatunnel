@@ -372,7 +372,10 @@ public abstract class IncrementalSource<T, C extends SourceConfig>
         } else {
             splitAssigner =
                     new IncrementalSplitAssigner<>(
-                            assignerContext, incrementalParallelism, offsetFactory);
+                            assignerContext,
+                            IncrementalSplitAssigner.resolveIncrementalParallelism(
+                                    enumeratorContext.currentParallelism(), incrementalParallelism),
+                            offsetFactory);
         }
 
         return new IncrementalSourceEnumerator(enumeratorContext, splitAssigner);
@@ -442,7 +445,8 @@ public abstract class IncrementalSource<T, C extends SourceConfig>
             splitAssigner =
                     new IncrementalSplitAssigner<>(
                             assignerContext,
-                            incrementalParallelism,
+                            IncrementalSplitAssigner.resolveIncrementalParallelism(
+                                    enumeratorContext.currentParallelism(), incrementalParallelism),
                             offsetFactory,
                             (IncrementalPhaseState) checkpointState);
         } else {

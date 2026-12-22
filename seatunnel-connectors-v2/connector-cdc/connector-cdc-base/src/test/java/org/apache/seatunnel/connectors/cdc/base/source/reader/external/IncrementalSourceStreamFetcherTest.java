@@ -665,6 +665,39 @@ public class IncrementalSourceStreamFetcherTest {
     }
 
     @Test
+    public void testShouldRespectRestoredTableStartupOffsetWhenNotExactlyOnce() {
+        TableId restoredTable = new TableId("testdb", "public", "restored_table");
+        TableId addedTable = new TableId("testdb", "public", "added_table");
+        IncrementalSplit split =
+                new IncrementalSplit(
+                        "incremental-split-0",
+                        Arrays.asList(restoredTable, addedTable),
+                        new TestOffset(100),
+                        null,
+                        Collections.emptyList(),
+                        null,
+                        Collections.emptyMap(),
+                        Collections.singletonMap(restoredTable, new TestOffset(200)));
+        FetchTask.Context taskContext = exactlyOnceTaskContext();
+        when(taskContext.isExactlyOnce()).thenReturn(false);
+
+        IncrementalSourceStreamFetcher fetcher = submitTask(taskContext, split);
+        try {
+            Assertions.assertFalse(
+                    fetcher.shouldEmit(createDataEventWithSource(restoredTable, 150)));
+            Assertions.assertFalse(
+                    fetcher.shouldEmit(createDataEventWithSource(restoredTable, 199)));
+            Assertions.assertTrue(
+                    fetcher.shouldEmit(createDataEventWithSource(restoredTable, 200)));
+            Assertions.assertFalse(fetcher.shouldEmit(createDataEventWithSource(addedTable, 99)));
+            Assertions.assertTrue(fetcher.shouldEmit(createDataEventWithSource(addedTable, 100)));
+            Assertions.assertTrue(fetcher.shouldEmit(createDataEventWithSource(addedTable, 150)));
+        } finally {
+            fetcher.close();
+        }
+    }
+
+    @Test
     public void testShouldNotEmitSnapshotRangeChangesBeforeRestoredTableOffset() {
         // The table was checkpointed at 200 before its split entered the pure incremental phase,
         // and is regrouped into a split that starts earlier.

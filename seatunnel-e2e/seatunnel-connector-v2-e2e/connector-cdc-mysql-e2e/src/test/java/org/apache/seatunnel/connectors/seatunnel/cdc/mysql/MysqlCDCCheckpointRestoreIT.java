@@ -19,6 +19,7 @@ package org.apache.seatunnel.connectors.seatunnel.cdc.mysql;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.options.ConnectorCommonOptions;
+import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
 import org.apache.seatunnel.api.source.SourceEvent;
@@ -26,8 +27,10 @@ import org.apache.seatunnel.api.source.SourceReader;
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import org.apache.seatunnel.api.table.factory.TableSourceFactoryContext;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.connectors.cdc.base.source.enumerator.state.HybridPendingSplitsState;
 import org.apache.seatunnel.connectors.cdc.base.source.enumerator.state.IncrementalPhaseState;
 import org.apache.seatunnel.connectors.cdc.base.source.enumerator.state.PendingSplitsState;
+import org.apache.seatunnel.connectors.cdc.base.source.event.CompletedSnapshotSplitsReportEvent;
 import org.apache.seatunnel.connectors.cdc.base.source.split.IncrementalSplit;
 import org.apache.seatunnel.connectors.cdc.base.source.split.SourceSplitBase;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.source.MySqlIncrementalSourceFactory;
@@ -49,6 +52,7 @@ import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestTemplate;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -76,6 +80,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -542,6 +547,329 @@ public class MysqlCDCCheckpointRestoreIT extends TestSuiteBase implements TestRe
             }
             enumerator.close();
         }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void testConsecutiveRestoresWithAddedTablePreserveIncrementalChanges() throws Exception {
+        String fullTableA = MYSQL_DATABASE + ".restore_consec_a";
+        String fullTableB = MYSQL_DATABASE + ".restore_consec_b";
+        try (Connection connection = getJdbcConnection();
+                Statement statement = connection.createStatement()) {
+            statement.execute("DROP TABLE IF EXISTS " + fullTableA);
+            statement.execute("DROP TABLE IF EXISTS " + fullTableB);
+            statement.execute("CREATE TABLE " + fullTableA + " (id INT PRIMARY KEY)");
+            statement.execute("CREATE TABLE " + fullTableB + " (id INT PRIMARY KEY)");
+            statement.execute("INSERT INTO " + fullTableA + " VALUES (1), (2), (3)");
+        }
+
+        List<String> emittedRecords = Collections.synchronizedList(new ArrayList<>());
+        Collector<SeaTunnelRow> collector = Mockito.mock(Collector.class);
+        Mockito.when(collector.getCheckpointLock()).thenReturn(emittedRecords);
+        Mockito.doAnswer(
+                        invocation -> {
+                            SeaTunnelRow row = invocation.getArgument(0);
+                            emittedRecords.add(row.getTableId() + ":" + row.getField(0));
+                            return null;
+                        })
+                .when(collector)
+                .collect(Mockito.any(SeaTunnelRow.class));
+
+        SeaTunnelSource<SeaTunnelRow, SourceSplitBase, PendingSplitsState> sourcePhase1 =
+                createInitialMySqlCdcSource(Collections.singletonList(fullTableA), "6656-6656");
+        Serializer<PendingSplitsState> enumSerializer = sourcePhase1.getEnumeratorStateSerializer();
+        Serializer<SourceSplitBase> splitSerializer = sourcePhase1.getSplitSerializer();
+        byte[] checkpoint1EnumBytes;
+        List<byte[]> checkpoint1SplitBytes;
+        SourceSplitEnumerator.Context<SourceSplitBase> enumCtx1 =
+                createSingleReaderEnumeratorContext();
+        SourceSplitEnumerator<SourceSplitBase, PendingSplitsState> enum1 =
+                sourcePhase1.createEnumerator(enumCtx1);
+        SourceReader<SeaTunnelRow, SourceSplitBase> reader1 =
+                createWiredSingleReader(sourcePhase1, enum1, enumCtx1, null);
+        try {
+            reader1.open();
+            enum1.open();
+            enum1.run();
+            awaitExpectedRecords(
+                    reader1,
+                    collector,
+                    emittedRecords,
+                    Arrays.asList(fullTableA + ":1", fullTableA + ":2", fullTableA + ":3"));
+            executeSql("INSERT INTO " + fullTableA + " VALUES (101)");
+            awaitExpectedRecords(
+                    reader1,
+                    collector,
+                    emittedRecords,
+                    Collections.singletonList(fullTableA + ":101"));
+
+            PendingSplitsState state1 = enum1.snapshotState(1L);
+            List<SourceSplitBase> readerSplits1 = reader1.snapshotState(1L);
+            Assertions.assertEquals(1, readerSplits1.size());
+            Assertions.assertTrue(readerSplits1.get(0).isIncrementalSplit());
+            checkpoint1EnumBytes = enumSerializer.serialize(state1);
+            checkpoint1SplitBytes = serializeSplits(splitSerializer, readerSplits1);
+        } finally {
+            reader1.close();
+            enum1.close();
+        }
+
+        // Write offline changes while stopped after C1: A:102 lies between C1 and B's snapshot.
+        try (Connection connection = getJdbcConnection();
+                Statement statement = connection.createStatement()) {
+            statement.execute("INSERT INTO " + fullTableA + " VALUES (102)");
+            statement.execute("INSERT INTO " + fullTableB + " VALUES (1), (2), (3), (4)");
+            statement.execute("ANALYZE TABLE " + fullTableB);
+        }
+
+        // Restore 1: add table B; take checkpoint C2 after B's first snapshot split reports while
+        // another snapshot split is still pending, so C2 queues A in remainingSplits.
+        List<String> bothTables = Arrays.asList(fullTableA, fullTableB);
+        SeaTunnelSource<SeaTunnelRow, SourceSplitBase, PendingSplitsState> sourcePhase2 =
+                createInitialMySqlCdcSource(bothTables, "6657-6657");
+        byte[] checkpoint2EnumBytes;
+        List<byte[]> checkpoint2SplitBytes;
+        SourceSplitEnumerator.Context<SourceSplitBase> enumCtx2 =
+                createSingleReaderEnumeratorContext();
+        SourceSplitEnumerator<SourceSplitBase, PendingSplitsState> enum2 =
+                sourcePhase2.restoreEnumerator(
+                        enumCtx2, enumSerializer.deserialize(checkpoint1EnumBytes));
+        AtomicBoolean pauseAfterFirstSnapshotReport = new AtomicBoolean(false);
+        SourceReader<SeaTunnelRow, SourceSplitBase> reader2 =
+                createWiredSingleReader(
+                        sourcePhase2, enum2, enumCtx2, pauseAfterFirstSnapshotReport);
+        try {
+            reader2.open();
+            enum2.open();
+            enum2.addSplitsBack(deserializeSplits(splitSerializer, checkpoint1SplitBytes), 0);
+            enum2.run();
+            Awaitility.await()
+                    .atMost(2, TimeUnit.MINUTES)
+                    .untilAsserted(
+                            () -> {
+                                reader2.pollNext(collector);
+                                Assertions.assertTrue(pauseAfterFirstSnapshotReport.get());
+                            });
+
+            PendingSplitsState state2 = enum2.snapshotState(2L);
+            HybridPendingSplitsState hybridState2 = (HybridPendingSplitsState) state2;
+            Assertions.assertFalse(hybridState2.getSnapshotPhaseState().isAssignerCompleted());
+            Assertions.assertEquals(
+                    1, hybridState2.getIncrementalPhaseState().getRemainingSplits().size());
+            Assertions.assertEquals(
+                    Collections.singleton(TableId.parse(fullTableA)),
+                    hybridState2.getIncrementalPhaseState().getAssignedTables());
+            List<SourceSplitBase> readerSplits2 = reader2.snapshotState(2L);
+            checkpoint2EnumBytes = enumSerializer.serialize(state2);
+            checkpoint2SplitBytes = serializeSplits(splitSerializer, readerSplits2);
+        } finally {
+            reader2.close();
+            enum2.close();
+        }
+
+        // B:0 falls inside B's already-completed first snapshot split range (-inf, 3), so it can
+        // only arrive via binlog replay after restore 2; B:201 falls in the pending second split.
+        executeSql("INSERT INTO " + fullTableA + " VALUES (103)");
+        executeSql("INSERT INTO " + fullTableB + " VALUES (0), (201)");
+
+        SeaTunnelSource<SeaTunnelRow, SourceSplitBase, PendingSplitsState> sourcePhase3 =
+                createInitialMySqlCdcSource(bothTables, "6658-6658");
+        SourceSplitEnumerator.Context<SourceSplitBase> enumCtx3 =
+                createSingleReaderEnumeratorContext();
+        SourceSplitEnumerator<SourceSplitBase, PendingSplitsState> enum3 =
+                sourcePhase3.restoreEnumerator(
+                        enumCtx3, enumSerializer.deserialize(checkpoint2EnumBytes));
+        SourceReader<SeaTunnelRow, SourceSplitBase> reader3 =
+                createWiredSingleReader(sourcePhase3, enum3, enumCtx3, null);
+        try {
+            reader3.open();
+            enum3.open();
+            enum3.addSplitsBack(deserializeSplits(splitSerializer, checkpoint2SplitBytes), 0);
+            enum3.run();
+
+            awaitExpectedRecords(
+                    reader3,
+                    collector,
+                    emittedRecords,
+                    Arrays.asList(
+                            fullTableB + ":0",
+                            fullTableB + ":1",
+                            fullTableB + ":2",
+                            fullTableB + ":3",
+                            fullTableB + ":4",
+                            fullTableA + ":102",
+                            fullTableA + ":103",
+                            fullTableB + ":201"));
+
+            executeSql("INSERT INTO " + fullTableA + " VALUES (104)");
+            executeSql("INSERT INTO " + fullTableB + " VALUES (202)");
+            executeSql("INSERT INTO " + fullTableA + " VALUES (105)");
+            executeSql("INSERT INTO " + fullTableB + " VALUES (203)");
+            executeSql("INSERT INTO " + fullTableA + " VALUES (999)");
+            executeSql("INSERT INTO " + fullTableB + " VALUES (999)");
+
+            awaitExpectedRecords(
+                    reader3,
+                    collector,
+                    emittedRecords,
+                    Arrays.asList(fullTableA + ":999", fullTableB + ":999"));
+
+            HybridPendingSplitsState state3 = (HybridPendingSplitsState) enum3.snapshotState(3L);
+            Assertions.assertTrue(state3.getIncrementalPhaseState().getRemainingSplits().isEmpty());
+
+            List<String> expectedA =
+                    Arrays.asList(1, 2, 3, 101, 102, 103, 104, 105, 999).stream()
+                            .map(id -> fullTableA + ":" + id)
+                            .sorted()
+                            .collect(Collectors.toList());
+            List<String> expectedB =
+                    Arrays.asList(0, 1, 2, 3, 4, 201, 202, 203, 999).stream()
+                            .map(id -> fullTableB + ":" + id)
+                            .sorted()
+                            .collect(Collectors.toList());
+            List<String> actualA =
+                    emittedRecords.stream()
+                            .filter(r -> r.startsWith(fullTableA + ":"))
+                            .sorted()
+                            .collect(Collectors.toList());
+            List<String> actualB =
+                    emittedRecords.stream()
+                            .filter(r -> r.startsWith(fullTableB + ":"))
+                            .sorted()
+                            .collect(Collectors.toList());
+            Assertions.assertEquals(expectedA, actualA);
+            Assertions.assertEquals(expectedB, actualB);
+        } finally {
+            reader3.close();
+            enum3.close();
+        }
+    }
+
+    private SeaTunnelSource<SeaTunnelRow, SourceSplitBase, PendingSplitsState>
+            createInitialMySqlCdcSource(List<String> capturedTables, String serverId) {
+        MySqlIncrementalSourceFactory sourceFactory = new MySqlIncrementalSourceFactory();
+        Map<String, Object> options = new HashMap<>();
+        options.put(ConnectorCommonOptions.PLUGIN_NAME.key(), sourceFactory.factoryIdentifier());
+        options.put("url", MYSQL_CONTAINER.getJdbcUrl());
+        options.put("username", MYSQL_USER_NAME);
+        options.put("password", MYSQL_USER_PASSWORD);
+        options.put("table-names", capturedTables);
+        options.put("server-id", serverId);
+        options.put("startup.mode", "initial");
+        options.put("stop.mode", "never");
+        options.put("exactly_once", true);
+        options.put("incremental.parallelism", 1);
+        options.put("snapshot.split.size", 2);
+        return sourceFactory
+                .<SeaTunnelRow, SourceSplitBase, PendingSplitsState>restoreSource(
+                        new TableSourceFactoryContext(
+                                ReadonlyConfig.fromMap(options), getClass().getClassLoader()),
+                        Collections.emptyList())
+                .createSource();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static SourceSplitEnumerator.Context<SourceSplitBase>
+            createSingleReaderEnumeratorContext() {
+        SourceSplitEnumerator.Context<SourceSplitBase> enumContext =
+                Mockito.mock(SourceSplitEnumerator.Context.class);
+        Mockito.when(enumContext.currentParallelism()).thenReturn(1);
+        Mockito.when(enumContext.registeredReaders()).thenReturn(Collections.singleton(0));
+        return enumContext;
+    }
+
+    private static SourceReader<SeaTunnelRow, SourceSplitBase> createWiredSingleReader(
+            SeaTunnelSource<SeaTunnelRow, SourceSplitBase, PendingSplitsState> source,
+            SourceSplitEnumerator<SourceSplitBase, PendingSplitsState> enumerator,
+            SourceSplitEnumerator.Context<SourceSplitBase> enumContext,
+            AtomicBoolean pauseAfterFirstSnapshotReport)
+            throws Exception {
+        SourceReader.Context readerContext =
+                Mockito.mock(SourceReader.Context.class, Mockito.RETURNS_DEEP_STUBS);
+        Mockito.when(readerContext.getIndexOfSubtask()).thenReturn(0);
+        Mockito.when(readerContext.getBoundedness()).thenReturn(source.getBoundedness());
+        Mockito.doAnswer(
+                        invocation -> {
+                            if (pauseAfterFirstSnapshotReport == null
+                                    || !pauseAfterFirstSnapshotReport.get()) {
+                                enumerator.handleSplitRequest(0);
+                            }
+                            return null;
+                        })
+                .when(readerContext)
+                .sendSplitRequest();
+        Mockito.doAnswer(
+                        invocation -> {
+                            SourceEvent event = invocation.getArgument(0);
+                            enumerator.handleSourceEvent(0, event);
+                            if (pauseAfterFirstSnapshotReport != null
+                                    && event instanceof CompletedSnapshotSplitsReportEvent) {
+                                pauseAfterFirstSnapshotReport.set(true);
+                            }
+                            return null;
+                        })
+                .when(readerContext)
+                .sendSourceEventToEnumerator(Mockito.any(SourceEvent.class));
+        SourceReader<SeaTunnelRow, SourceSplitBase> reader = source.createReader(readerContext);
+        Mockito.doAnswer(
+                        invocation -> {
+                            reader.addSplits(Collections.singletonList(invocation.getArgument(1)));
+                            return null;
+                        })
+                .when(enumContext)
+                .assignSplit(Mockito.anyInt(), Mockito.any(SourceSplitBase.class));
+        Mockito.doAnswer(
+                        invocation -> {
+                            reader.handleSourceEvent(invocation.getArgument(1));
+                            return null;
+                        })
+                .when(enumContext)
+                .sendEventToSourceReader(Mockito.anyInt(), Mockito.any(SourceEvent.class));
+        Mockito.doAnswer(
+                        invocation -> {
+                            reader.handleNoMoreSplits();
+                            return null;
+                        })
+                .when(enumContext)
+                .signalNoMoreSplits(Mockito.anyInt());
+        return reader;
+    }
+
+    private static void awaitExpectedRecords(
+            SourceReader<SeaTunnelRow, SourceSplitBase> reader,
+            Collector<SeaTunnelRow> collector,
+            List<String> emittedRecords,
+            List<String> requiredRecords) {
+        Awaitility.await()
+                .atMost(2, TimeUnit.MINUTES)
+                .untilAsserted(
+                        () -> {
+                            reader.pollNext(collector);
+                            for (String expected : requiredRecords) {
+                                Assertions.assertTrue(
+                                        emittedRecords.contains(expected),
+                                        "Missing " + expected + ", actual=" + emittedRecords);
+                            }
+                        });
+    }
+
+    private static List<byte[]> serializeSplits(
+            Serializer<SourceSplitBase> serializer, List<SourceSplitBase> splits) throws Exception {
+        List<byte[]> serialized = new ArrayList<>(splits.size());
+        for (SourceSplitBase split : splits) {
+            serialized.add(serializer.serialize(split));
+        }
+        return serialized;
+    }
+
+    private static List<SourceSplitBase> deserializeSplits(
+            Serializer<SourceSplitBase> serializer, List<byte[]> serializedSplits)
+            throws Exception {
+        List<SourceSplitBase> splits = new ArrayList<>(serializedSplits.size());
+        for (byte[] bytes : serializedSplits) {
+            splits.add(serializer.deserialize(bytes));
+        }
+        return splits;
     }
 
     private Connection getJdbcConnection() throws SQLException {

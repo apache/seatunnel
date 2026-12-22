@@ -196,6 +196,23 @@ public class BinlogOffset extends Offset {
             return 1;
         }
 
+        if (this.isTimestampOffset() || that.isTimestampOffset()) {
+            long timestamp = this.getTimestamp();
+            long targetTimestamp = that.getTimestamp();
+            if (timestamp != 0 && targetTimestamp != 0) {
+                int timestampCompare = Long.compare(timestamp, targetTimestamp);
+                if (timestampCompare != 0) {
+                    return timestampCompare;
+                }
+            }
+            if (this.isTimestampOffset() && that.isTimestampOffset()) {
+                return 0;
+            }
+            // A timestamp-only startup placeholder has not been resolved to a binlog file/position
+            // yet, so order it before a concrete position when timestamps are equal or absent.
+            return this.isTimestampOffset() ? -1 : 1;
+        }
+
         // Both offsets are missing GTIDs. Look at the servers ...
         long serverId = this.getServerId();
         long targetServerId = that.getServerId();
