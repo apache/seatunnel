@@ -215,7 +215,7 @@ public class DataValidatorTransform extends AbstractCatalogSupportMapTransform {
         SeaTunnelRowType rowType = inputCatalogTable.getTableSchema().toPhysicalRowDataType();
 
         for (DataValidatorTransformConfig.FieldValidationRule fieldRule : config.getFieldRules()) {
-            int fieldIndex = rowType.indexOf(fieldRule.getFieldName());
+            int fieldIndex = rowType.indexOf(fieldRule.getFieldName(), false);
             if (fieldIndex >= 0) {
                 validators.add(
                         new FieldValidator(
