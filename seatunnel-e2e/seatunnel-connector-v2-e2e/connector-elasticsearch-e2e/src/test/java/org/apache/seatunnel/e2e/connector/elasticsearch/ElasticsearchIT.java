@@ -536,6 +536,11 @@ public class ElasticsearchIT extends TestSuiteBase implements TestResource {
     @TestTemplate
     public void testElasticsearchWithPITSliceQueued(TestContainer container)
             throws IOException, InterruptedException {
+        // Clear previous results so stale documents cannot hide missing splits.
+        String targetIndex = "st_index_pit_slice_queued";
+        if (esRestClient.checkIndexExist(targetIndex)) {
+            esRestClient.dropIndex(targetIndex);
+        }
         Container.ExecResult execResult =
                 container.executeJob(
                         "/elasticsearch/elasticsearch_source_with_pit_slice_queued.conf");
@@ -549,7 +554,7 @@ public class ElasticsearchIT extends TestSuiteBase implements TestResource {
                         () ->
                                 Assertions.assertIterableEquals(
                                         mapTestDatasetForDSL(),
-                                        readSinkDataWithSchema("st_index_pit_slice_queued")));
+                                        readSinkDataWithSchema(targetIndex)));
     }
 
     @TestTemplate
