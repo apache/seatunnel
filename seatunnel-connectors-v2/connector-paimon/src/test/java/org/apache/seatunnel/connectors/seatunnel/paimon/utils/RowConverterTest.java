@@ -950,6 +950,84 @@ public class RowConverterTest {
         Assertions.assertTrue(actual.isNullAt(1));
     }
 
+    @Test
+    public void seaTunnelToPaimonReusesCachedFieldMappingAcrossRows() {
+        SeaTunnelRowType sourceBuyerType =
+                new SeaTunnelRowType(
+                        new String[] {"name", "id"},
+                        new SeaTunnelDataType<?>[] {BasicType.STRING_TYPE, BasicType.LONG_TYPE});
+        SeaTunnelRowType sourceType =
+                new SeaTunnelRowType(
+                        new String[] {"second_label", "buyer", "first_label", "order_id"},
+                        new SeaTunnelDataType<?>[] {
+                            BasicType.STRING_TYPE,
+                            sourceBuyerType,
+                            BasicType.STRING_TYPE,
+                            BasicType.LONG_TYPE
+                        });
+        RowType sinkBuyerType =
+                RowType.of(
+                        new DataType[] {DataTypes.BIGINT(), DataTypes.STRING()},
+                        new String[] {"id", "name"});
+        TableSchema sinkSchema =
+                tableSchema(
+                        RowType.of(
+                                new DataType[] {
+                                    DataTypes.BIGINT(),
+                                    DataTypes.STRING(),
+                                    DataTypes.STRING(),
+                                    sinkBuyerType
+                                },
+                                new String[] {"order_id", "first_label", "second_label", "buyer"}));
+
+        RowConverter.FieldMapping mapping =
+                RowConverter.resolveFieldMapping(sourceType, sinkSchema);
+
+        InternalRow first =
+                RowConverter.reconvert(
+                        new SeaTunnelRow(
+                                new Object[] {
+                                    "second-1",
+                                    new SeaTunnelRow(new Object[] {"Alice", 1001L}),
+                                    "first-1",
+                                    1L
+                                }),
+                        sourceType,
+                        sinkSchema,
+                        mapping);
+        InternalRow second =
+                RowConverter.reconvert(
+                        new SeaTunnelRow(new Object[] {"second-2", null, "first-2", 2L}),
+                        sourceType,
+                        sinkSchema,
+                        mapping);
+
+        Assertions.assertEquals(1L, first.getLong(0));
+        Assertions.assertEquals("first-1", first.getString(1).toString());
+        Assertions.assertEquals("second-1", first.getString(2).toString());
+        Assertions.assertEquals(1001L, first.getRow(3, 2).getLong(0));
+        Assertions.assertEquals("Alice", first.getRow(3, 2).getString(1).toString());
+
+        Assertions.assertEquals(2L, second.getLong(0));
+        Assertions.assertEquals("first-2", second.getString(1).toString());
+        Assertions.assertEquals("second-2", second.getString(2).toString());
+        Assertions.assertTrue(second.isNullAt(3));
+
+        // Aligned schemas with no nested ROW reuse the shared identity mapping
+        SeaTunnelRowType alignedType =
+                new SeaTunnelRowType(
+                        new String[] {"id", "name"},
+                        new SeaTunnelDataType<?>[] {BasicType.LONG_TYPE, BasicType.STRING_TYPE});
+        TableSchema alignedSinkSchema =
+                tableSchema(
+                        RowType.of(
+                                new DataType[] {DataTypes.BIGINT(), DataTypes.STRING()},
+                                new String[] {"id", "name"}));
+        Assertions.assertSame(
+                RowConverter.resolveFieldMapping(alignedType, alignedSinkSchema),
+                RowConverter.resolveFieldMapping(alignedType, alignedSinkSchema));
+    }
+
     private static SeaTunnelRowType nestedRowType(SeaTunnelDataType<?> buyerNameType) {
         SeaTunnelRowType buyerType =
                 new SeaTunnelRowType(

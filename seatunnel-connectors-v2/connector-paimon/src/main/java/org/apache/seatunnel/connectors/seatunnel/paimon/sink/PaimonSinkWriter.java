@@ -99,6 +99,8 @@ public class PaimonSinkWriter
 
     private TableSchema sinkPaimonTableSchema;
 
+    private RowConverter.FieldMapping fieldMapping;
+
     private final boolean dynamicBucket;
 
     private final PaimonBucketAssignerFactory paimonBucketAssignerFactory;
@@ -229,8 +231,13 @@ public class PaimonSinkWriter
 
     @Override
     public void write(SeaTunnelRow element) throws IOException {
+        if (fieldMapping == null) {
+            fieldMapping =
+                    RowConverter.resolveFieldMapping(seaTunnelRowType, sinkPaimonTableSchema);
+        }
         InternalRow rowData =
-                RowConverter.reconvert(element, seaTunnelRowType, sinkPaimonTableSchema);
+                RowConverter.reconvert(
+                        element, seaTunnelRowType, sinkPaimonTableSchema, fieldMapping);
         try {
             PaimonSecurityContext.runSecured(
                     () -> {
@@ -295,6 +302,7 @@ public class PaimonSinkWriter
             }
         }
         this.sinkPaimonTableSchema = this.paimonTable.schema();
+        this.fieldMapping = null;
         this.newTableWrite();
     }
 

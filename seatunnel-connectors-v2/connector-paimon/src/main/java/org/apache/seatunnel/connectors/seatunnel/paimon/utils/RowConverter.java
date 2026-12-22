@@ -387,13 +387,33 @@ public class RowConverter {
             SeaTunnelRow seaTunnelRow,
             SeaTunnelRowType seaTunnelRowType,
             TableSchema sinkTableSchema) {
-        return reconvert(seaTunnelRow, seaTunnelRowType, sinkTableSchema.fields());
+        return reconvert(seaTunnelRow, seaTunnelRowType, sinkTableSchema.fields(), null);
+    }
+
+    /**
+     * Convert SeaTunnel row {@link SeaTunnelRow} to Paimon row {@link InternalRow} using a
+     * precomputed {@link FieldMapping}.
+     *
+     * @param seaTunnelRow SeaTunnel row object
+     * @param seaTunnelRowType SeaTunnel row type
+     * @param sinkTableSchema Paimon table schema
+     * @param fieldMapping Precomputed source-to-sink field index mapping, or {@code null} to
+     *     resolve on demand
+     * @return Paimon row object
+     */
+    public static InternalRow reconvert(
+            SeaTunnelRow seaTunnelRow,
+            SeaTunnelRowType seaTunnelRowType,
+            TableSchema sinkTableSchema,
+            FieldMapping fieldMapping) {
+        return reconvert(seaTunnelRow, seaTunnelRowType, sinkTableSchema.fields(), fieldMapping);
     }
 
     private static InternalRow reconvert(
             SeaTunnelRow seaTunnelRow,
             SeaTunnelRowType seaTunnelRowType,
-            List<DataField> sinkFields) {
+            List<DataField> sinkFields,
+            FieldMapping fieldMapping) {
         int sourceTotalFields = seaTunnelRowType.getTotalFields();
         if (sourceTotalFields != sinkFields.size()) {
             throw CommonError.writeRowErrorWithFieldsCountNotMatch(
@@ -412,20 +432,16 @@ public class RowConverter {
         }
         binaryRow.setRowKind(rowKind);
         // Align upstream fields to sink fields by name when their column orders differ.
-        int[] sourceFieldIndices = resolveSourceFieldIndices(seaTunnelRowType, sinkFields);
+        FieldMapping resolvedMapping =
+                fieldMapping != null
+                        ? fieldMapping
+                        : resolveFieldMapping(seaTunnelRowType, sinkFields);
         SeaTunnelDataType<?>[] fieldTypes = seaTunnelRowType.getFieldTypes();
         for (int i = 0; i < fieldTypes.length; i++) {
-            // null means positions already match (fast path without per-row index array allocation)
-            int sourceIndex = sourceFieldIndices == null ? i : sourceFieldIndices[i];
+            int sourceIndex = resolvedMapping.sourceIndex(i);
             Object fieldValue = seaTunnelRow.getField(sourceIndex);
             // judge the field is or not equals null
             if (fieldValue == null) {
-                if (fieldTypes[sourceIndex] instanceof SeaTunnelRowType
-                        && sinkFields.get(i).type() instanceof RowType) {
-                    validateNestedRowFields(
-                            (SeaTunnelRowType) fieldTypes[sourceIndex],
-                            ((RowType) sinkFields.get(i).type()).getFields());
-                }
                 binaryWriter.setNullAt(i);
                 continue;
             }
@@ -537,7 +553,8 @@ public class RowConverter {
                             reconvert(
                                     (SeaTunnelRow) row,
                                     (SeaTunnelRowType) rowType,
-                                    paimonRowType.getFields());
+                                    paimonRowType.getFields(),
+                                    resolvedMapping.nestedMapping(i));
                     binaryWriter.writeRow(i, paimonRow, new InternalRowSerializer(paimonRowType));
                     break;
                 default:
@@ -602,7 +619,41 @@ public class RowConverter {
         return sourceIndices;
     }
 
-    private static void validateNestedRowFields(
+    /**
+     * Immutable precomputed mapping from sink field positions to source field positions, including
+     * nested {@code ROW} fields, so writers avoid rebuilding name lookup maps on every row.
+     */
+    public static final class FieldMapping {
+        private static final FieldMapping IDENTITY = new FieldMapping(null, null);
+
+        private final int[] sourceIndices;
+        private final FieldMapping[] nestedMappings;
+
+        private FieldMapping(int[] sourceIndices, FieldMapping[] nestedMappings) {
+            this.sourceIndices = sourceIndices;
+            this.nestedMappings = nestedMappings;
+        }
+
+        int sourceIndex(int sinkIndex) {
+            return sourceIndices == null ? sinkIndex : sourceIndices[sinkIndex];
+        }
+
+        FieldMapping nestedMapping(int sinkIndex) {
+            return nestedMappings == null ? null : nestedMappings[sinkIndex];
+        }
+    }
+
+    /**
+     * Precompute the immutable source-to-sink {@link FieldMapping} for {@code seaTunnelRowType} and
+     * {@code sinkTableSchema}. Nested {@code ROW} schemas are validated recursively here so a
+     * {@code null} parent {@code ROW} still enforces child field identity and count before writing.
+     */
+    public static FieldMapping resolveFieldMapping(
+            SeaTunnelRowType seaTunnelRowType, TableSchema sinkTableSchema) {
+        return resolveFieldMapping(seaTunnelRowType, sinkTableSchema.fields());
+    }
+
+    private static FieldMapping resolveFieldMapping(
             SeaTunnelRowType seaTunnelRowType, List<DataField> sinkFields) {
         int sourceTotalFields = seaTunnelRowType.getTotalFields();
         if (sourceTotalFields != sinkFields.size()) {
@@ -611,15 +662,24 @@ public class RowConverter {
         }
         int[] sourceFieldIndices = resolveSourceFieldIndices(seaTunnelRowType, sinkFields);
         SeaTunnelDataType<?>[] fieldTypes = seaTunnelRowType.getFieldTypes();
+        FieldMapping[] nestedMappings = null;
         for (int i = 0; i < fieldTypes.length; i++) {
             int sourceIndex = sourceFieldIndices == null ? i : sourceFieldIndices[i];
             if (fieldTypes[sourceIndex] instanceof SeaTunnelRowType
                     && sinkFields.get(i).type() instanceof RowType) {
-                validateNestedRowFields(
-                        (SeaTunnelRowType) fieldTypes[sourceIndex],
-                        ((RowType) sinkFields.get(i).type()).getFields());
+                if (nestedMappings == null) {
+                    nestedMappings = new FieldMapping[fieldTypes.length];
+                }
+                nestedMappings[i] =
+                        resolveFieldMapping(
+                                (SeaTunnelRowType) fieldTypes[sourceIndex],
+                                ((RowType) sinkFields.get(i).type()).getFields());
             }
         }
+        if (sourceFieldIndices == null && nestedMappings == null) {
+            return FieldMapping.IDENTITY;
+        }
+        return new FieldMapping(sourceFieldIndices, nestedMappings);
     }
 
     private static TableSchema extractNestedSchema(DataType nestedType) {

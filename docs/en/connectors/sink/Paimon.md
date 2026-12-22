@@ -181,6 +181,10 @@ CDC ingestion supports a limited number of schema changes. The currently support
   handler applies those updates and renames the column in the same step when the name
   differs).
 
+### Field Name Alignment
+
+When writing to an existing Paimon table whose column order differs from the upstream schema (for example, after column reordering by a transform or when the target table was pre-created out-of-band), the Paimon sink aligns upstream fields to target columns by **exact field name** (case-sensitive) instead of column position, including nested `ROW` fields. Both source and target schemas must still have the exact same field count, field names, and compatible types at every level (including when a nested `ROW` value is `null`); missing, extra, or type-incompatible fields are rejected.
+
 
 ## Examples
 
