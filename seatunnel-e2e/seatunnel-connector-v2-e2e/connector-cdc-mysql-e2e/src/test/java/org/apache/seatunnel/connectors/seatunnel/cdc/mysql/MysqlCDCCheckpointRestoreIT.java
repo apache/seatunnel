@@ -745,6 +745,261 @@ public class MysqlCDCCheckpointRestoreIT extends TestSuiteBase implements TestRe
         }
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void testTimestampModeRegroupingWithLongTransactionPreservesAddedTableEvents()
+            throws Exception {
+        String fullTableA = MYSQL_DATABASE + ".restore_ts_a";
+        String fullTableB = MYSQL_DATABASE + ".restore_ts_b";
+        try (Connection connection = getJdbcConnection();
+                Statement statement = connection.createStatement()) {
+            statement.execute("DROP TABLE IF EXISTS " + fullTableA);
+            statement.execute("DROP TABLE IF EXISTS " + fullTableB);
+            statement.execute("CREATE TABLE " + fullTableA + " (id INT PRIMARY KEY)");
+            statement.execute("CREATE TABLE " + fullTableB + " (id INT PRIMARY KEY)");
+        }
+
+        long targetTsSec;
+        long targetTsMs;
+        byte[] checkpoint1EnumBytes;
+        List<byte[]> checkpoint1SplitBytes;
+        byte[] checkpoint2EnumBytes;
+        List<byte[]> checkpoint2SplitBytes;
+        Serializer<PendingSplitsState> enumSerializer;
+        Serializer<SourceSplitBase> splitSerializer;
+
+        // Open a real uncommitted transaction on table A before targetTsSec so that when it commits
+        // after B:3, A:4 appears later in physical binlog order with a WRITE_ROWS timestamp < T.
+        try (Connection longTxConnection = getJdbcConnection();
+                Statement longTxStatement = longTxConnection.createStatement()) {
+            longTxConnection.setAutoCommit(false);
+            longTxStatement.execute("INSERT INTO " + fullTableA + " VALUES (4)");
+            long afterLongTxInsertSec = queryMySqlUnixTimestamp();
+
+            long nowSec = afterLongTxInsertSec;
+            while (nowSec < afterLongTxInsertSec + 2) {
+                Thread.sleep(200L);
+                nowSec = queryMySqlUnixTimestamp();
+            }
+            targetTsSec = nowSec;
+            targetTsMs = targetTsSec * 1000L;
+
+            executeSql("INSERT INTO " + fullTableB + " VALUES (1)");
+            executeSql("INSERT INTO " + fullTableA + " VALUES (2)");
+
+            // Phase 1: start table A in timestamp mode at targetTsMs and checkpoint after A:2.
+            List<String> phase1Records = Collections.synchronizedList(new ArrayList<>());
+            Collector<SeaTunnelRow> phase1Collector = createRecordingCollector(phase1Records);
+            SeaTunnelSource<SeaTunnelRow, SourceSplitBase, PendingSplitsState> sourcePhase1 =
+                    createTimestampMySqlCdcSource(
+                            Collections.singletonList(fullTableA), "6660-6660", targetTsMs);
+            enumSerializer = sourcePhase1.getEnumeratorStateSerializer();
+            splitSerializer = sourcePhase1.getSplitSerializer();
+            SourceSplitEnumerator.Context<SourceSplitBase> enumCtx1 =
+                    createSingleReaderEnumeratorContext();
+            SourceSplitEnumerator<SourceSplitBase, PendingSplitsState> enum1 =
+                    sourcePhase1.createEnumerator(enumCtx1);
+            SourceReader<SeaTunnelRow, SourceSplitBase> reader1 =
+                    createWiredSingleReader(sourcePhase1, enum1, enumCtx1, null);
+            try {
+                reader1.open();
+                enum1.open();
+                enum1.run();
+                awaitExpectedRecords(
+                        reader1,
+                        phase1Collector,
+                        phase1Records,
+                        Collections.singletonList(fullTableA + ":2"));
+                Assertions.assertEquals(
+                        Collections.singletonList(fullTableA + ":2"),
+                        new ArrayList<>(phase1Records));
+                PendingSplitsState state1 = enum1.snapshotState(1L);
+                List<SourceSplitBase> readerSplits1 = reader1.snapshotState(1L);
+                Assertions.assertEquals(1, readerSplits1.size());
+                checkpoint1EnumBytes = enumSerializer.serialize(state1);
+                checkpoint1SplitBytes = serializeSplits(splitSerializer, readerSplits1);
+            } finally {
+                reader1.close();
+                enum1.close();
+            }
+
+            // Commit B:3 and then the long-running A:4 transaction.
+            executeSql("INSERT INTO " + fullTableB + " VALUES (3)");
+            longTxConnection.commit();
+
+            // Phase 2: resume table A from its concrete offset, consume A:4 (ts < targetTsSec), and
+            // checkpoint A's split whose recorded binlog offset now has ts_sec < targetTsSec.
+            List<String> phase2Records = Collections.synchronizedList(new ArrayList<>());
+            Collector<SeaTunnelRow> phase2Collector = createRecordingCollector(phase2Records);
+            SeaTunnelSource<SeaTunnelRow, SourceSplitBase, PendingSplitsState> sourcePhase2 =
+                    createTimestampMySqlCdcSource(
+                            Collections.singletonList(fullTableA), "6661-6661", targetTsMs);
+            SourceSplitEnumerator.Context<SourceSplitBase> enumCtx2 =
+                    createSingleReaderEnumeratorContext();
+            SourceSplitEnumerator<SourceSplitBase, PendingSplitsState> enum2 =
+                    sourcePhase2.restoreEnumerator(
+                            enumCtx2, enumSerializer.deserialize(checkpoint1EnumBytes));
+            SourceReader<SeaTunnelRow, SourceSplitBase> reader2 =
+                    createWiredSingleReader(sourcePhase2, enum2, enumCtx2, null);
+            try {
+                reader2.open();
+                enum2.open();
+                enum2.addSplitsBack(deserializeSplits(splitSerializer, checkpoint1SplitBytes), 0);
+                enum2.run();
+                awaitExpectedRecords(
+                        reader2,
+                        phase2Collector,
+                        phase2Records,
+                        Collections.singletonList(fullTableA + ":4"));
+                Assertions.assertEquals(
+                        Collections.singletonList(fullTableA + ":4"),
+                        new ArrayList<>(phase2Records));
+                PendingSplitsState state2 = enum2.snapshotState(2L);
+                List<SourceSplitBase> readerSplits2 = reader2.snapshotState(2L);
+                Assertions.assertEquals(1, readerSplits2.size());
+                BinlogOffset tableACheckpointOffset =
+                        (BinlogOffset) readerSplits2.get(0).asIncrementalSplit().getStartupOffset();
+                Assertions.assertTrue(
+                        tableACheckpointOffset.getTimestamp() > 0
+                                && tableACheckpointOffset.getTimestamp() < targetTsSec,
+                        "Expected long-tx checkpoint offset timestamp < "
+                                + targetTsSec
+                                + ", actual="
+                                + tableACheckpointOffset);
+                checkpoint2EnumBytes = enumSerializer.serialize(state2);
+                checkpoint2SplitBytes = serializeSplits(splitSerializer, readerSplits2);
+            } finally {
+                reader2.close();
+                enum2.close();
+            }
+        }
+
+        // Checkpoint with A's returned split queued in remainingSplits before adding table B.
+        byte[] checkpoint3EnumBytes;
+        SeaTunnelSource<SeaTunnelRow, SourceSplitBase, PendingSplitsState> sourceQueue =
+                createTimestampMySqlCdcSource(
+                        Collections.singletonList(fullTableA), "6662-6662", targetTsMs);
+        SourceSplitEnumerator.Context<SourceSplitBase> enumCtxQueue =
+                createSingleReaderEnumeratorContext();
+        SourceSplitEnumerator<SourceSplitBase, PendingSplitsState> enumQueue =
+                sourceQueue.restoreEnumerator(
+                        enumCtxQueue, enumSerializer.deserialize(checkpoint2EnumBytes));
+        try {
+            enumQueue.open();
+            enumQueue.addSplitsBack(deserializeSplits(splitSerializer, checkpoint2SplitBytes), 0);
+            PendingSplitsState queuedState = enumQueue.snapshotState(3L);
+            IncrementalPhaseState queuedIncrementalState = (IncrementalPhaseState) queuedState;
+            Assertions.assertEquals(1, queuedIncrementalState.getRemainingSplits().size());
+            checkpoint3EnumBytes = enumSerializer.serialize(queuedState);
+        } finally {
+            enumQueue.close();
+        }
+
+        executeSql("INSERT INTO " + fullTableA + " VALUES (6)");
+        executeSql("INSERT INTO " + fullTableB + " VALUES (7)");
+        executeSql("INSERT INTO " + fullTableA + " VALUES (10)");
+
+        // Phase 3: restore with both table A and newly added table B; regrouping must keep the
+        // timestamp placeholder as shared start so B:1 and B:3 are not skipped while A keeps its
+        // concrete checkpoint fence.
+        List<String> phase3Records = Collections.synchronizedList(new ArrayList<>());
+        Collector<SeaTunnelRow> phase3Collector = createRecordingCollector(phase3Records);
+        SeaTunnelSource<SeaTunnelRow, SourceSplitBase, PendingSplitsState> sourcePhase3 =
+                createTimestampMySqlCdcSource(
+                        Arrays.asList(fullTableA, fullTableB), "6663-6663", targetTsMs);
+        SourceSplitEnumerator.Context<SourceSplitBase> enumCtx3 =
+                createSingleReaderEnumeratorContext();
+        SourceSplitEnumerator<SourceSplitBase, PendingSplitsState> enum3 =
+                sourcePhase3.restoreEnumerator(
+                        enumCtx3, enumSerializer.deserialize(checkpoint3EnumBytes));
+        SourceReader<SeaTunnelRow, SourceSplitBase> reader3 =
+                createWiredSingleReader(sourcePhase3, enum3, enumCtx3, null);
+        try {
+            reader3.open();
+            enum3.open();
+            enum3.run();
+            awaitExpectedRecords(
+                    reader3,
+                    phase3Collector,
+                    phase3Records,
+                    Arrays.asList(
+                            fullTableB + ":1",
+                            fullTableB + ":3",
+                            fullTableA + ":6",
+                            fullTableB + ":7",
+                            fullTableA + ":10"));
+
+            IncrementalPhaseState finalState = (IncrementalPhaseState) enum3.snapshotState(4L);
+            Assertions.assertTrue(finalState.getRemainingSplits().isEmpty());
+
+            List<String> actualA =
+                    phase3Records.stream()
+                            .filter(r -> r.startsWith(fullTableA + ":"))
+                            .sorted()
+                            .collect(Collectors.toList());
+            List<String> actualB =
+                    phase3Records.stream()
+                            .filter(r -> r.startsWith(fullTableB + ":"))
+                            .sorted()
+                            .collect(Collectors.toList());
+            Assertions.assertEquals(Arrays.asList(fullTableA + ":10", fullTableA + ":6"), actualA);
+            Assertions.assertEquals(
+                    Arrays.asList(fullTableB + ":1", fullTableB + ":3", fullTableB + ":7"),
+                    actualB);
+        } finally {
+            reader3.close();
+            enum3.close();
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Collector<SeaTunnelRow> createRecordingCollector(List<String> emittedRecords) {
+        Collector<SeaTunnelRow> collector = Mockito.mock(Collector.class);
+        Mockito.when(collector.getCheckpointLock()).thenReturn(emittedRecords);
+        Mockito.doAnswer(
+                        invocation -> {
+                            SeaTunnelRow row = invocation.getArgument(0);
+                            emittedRecords.add(row.getTableId() + ":" + row.getField(0));
+                            return null;
+                        })
+                .when(collector)
+                .collect(Mockito.any(SeaTunnelRow.class));
+        return collector;
+    }
+
+    private long queryMySqlUnixTimestamp() throws SQLException {
+        try (Connection connection = getJdbcConnection();
+                Statement statement = connection.createStatement();
+                ResultSet rs = statement.executeQuery("SELECT UNIX_TIMESTAMP()")) {
+            Assertions.assertTrue(rs.next());
+            return rs.getLong(1);
+        }
+    }
+
+    private SeaTunnelSource<SeaTunnelRow, SourceSplitBase, PendingSplitsState>
+            createTimestampMySqlCdcSource(
+                    List<String> capturedTables, String serverId, long startupTimestampMs) {
+        MySqlIncrementalSourceFactory sourceFactory = new MySqlIncrementalSourceFactory();
+        Map<String, Object> options = new HashMap<>();
+        options.put(ConnectorCommonOptions.PLUGIN_NAME.key(), sourceFactory.factoryIdentifier());
+        options.put("url", MYSQL_CONTAINER.getJdbcUrl());
+        options.put("username", MYSQL_USER_NAME);
+        options.put("password", MYSQL_USER_PASSWORD);
+        options.put("table-names", capturedTables);
+        options.put("server-id", serverId);
+        options.put("startup.mode", "timestamp");
+        options.put("startup.timestamp", startupTimestampMs);
+        options.put("stop.mode", "never");
+        options.put("exactly_once", true);
+        options.put("incremental.parallelism", 1);
+        return sourceFactory
+                .<SeaTunnelRow, SourceSplitBase, PendingSplitsState>restoreSource(
+                        new TableSourceFactoryContext(
+                                ReadonlyConfig.fromMap(options), getClass().getClassLoader()),
+                        Collections.emptyList())
+                .createSource();
+    }
+
     private SeaTunnelSource<SeaTunnelRow, SourceSplitBase, PendingSplitsState>
             createInitialMySqlCdcSource(List<String> capturedTables, String serverId) {
         MySqlIncrementalSourceFactory sourceFactory = new MySqlIncrementalSourceFactory();

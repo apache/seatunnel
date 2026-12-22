@@ -124,6 +124,7 @@ public class BinlogOffsetTest {
 
     @Test
     public void testCompareToWithTimestampOffsets() {
+        BinlogOffset tsZero = new BinlogOffset(0L);
         BinlogOffset tsEarlier = new BinlogOffset(1716076800L);
         BinlogOffset tsSame = new BinlogOffset(1716076800L);
         BinlogOffset tsLater = new BinlogOffset(1716076900L);
@@ -134,21 +135,53 @@ public class BinlogOffsetTest {
                 new BinlogOffset("mysql-bin.000021", 4096L, 0L, 0L, 1716076800L, null, 0);
         BinlogOffset concreteLaterTs =
                 new BinlogOffset("mysql-bin.000021", 8192L, 0L, 0L, 1716076900L, null, 0);
+        BinlogOffset gtidNoTs =
+                new BinlogOffset("mysql-bin.000021", 4096L, 0L, 0L, 0L, GTID_SET_A, 1);
+        BinlogOffset gtidEarlierTs =
+                new BinlogOffset("mysql-bin.000020", 100L, 0L, 0L, 1716076700L, GTID_SET_A, 1);
+        BinlogOffset gtidSameTs =
+                new BinlogOffset("mysql-bin.000021", 4096L, 0L, 0L, 1716076800L, GTID_SET_A, 1);
+        BinlogOffset gtidLaterTs =
+                new BinlogOffset("mysql-bin.000021", 8192L, 0L, 0L, 1716076900L, GTID_SET_A, 1);
 
+        Assertions.assertTrue(tsZero.compareTo(tsEarlier) < 0);
+        Assertions.assertTrue(tsEarlier.compareTo(tsZero) > 0);
         Assertions.assertEquals(0, tsEarlier.compareTo(tsSame));
         Assertions.assertTrue(tsEarlier.compareTo(tsLater) < 0);
         Assertions.assertTrue(tsLater.compareTo(tsEarlier) > 0);
 
-        Assertions.assertTrue(tsEarlier.compareTo(concreteNoTs) < 0);
-        Assertions.assertTrue(concreteNoTs.compareTo(tsEarlier) > 0);
+        for (BinlogOffset concrete :
+                new BinlogOffset[] {
+                    concreteNoTs,
+                    concreteEarlierTs,
+                    concreteSameTs,
+                    concreteLaterTs,
+                    gtidNoTs,
+                    gtidEarlierTs,
+                    gtidSameTs,
+                    gtidLaterTs
+                }) {
+            Assertions.assertTrue(
+                    tsEarlier.compareTo(concrete) < 0,
+                    "timestamp placeholder must precede concrete offset " + concrete);
+            Assertions.assertTrue(
+                    concrete.compareTo(tsEarlier) > 0,
+                    "concrete offset " + concrete + " must follow timestamp placeholder");
+        }
 
-        Assertions.assertTrue(tsEarlier.compareTo(concreteEarlierTs) > 0);
-        Assertions.assertTrue(concreteEarlierTs.compareTo(tsEarlier) < 0);
+        // Transitivity across GTID concrete offsets with missing/earlier timestamps and
+        // placeholder.
+        BinlogOffset gtidSubsetNoTs =
+                new BinlogOffset("mysql-bin.000020", 100L, 0L, 0L, 0L, GTID_SET_A, 1);
+        BinlogOffset gtidSupersetEarlierTs =
+                new BinlogOffset("mysql-bin.000020", 200L, 0L, 0L, 1716076799L, GTID_SET_B, 1);
+        Assertions.assertTrue(tsEarlier.compareTo(gtidSubsetNoTs) < 0);
+        Assertions.assertTrue(tsEarlier.compareTo(gtidSupersetEarlierTs) < 0);
+        Assertions.assertTrue(gtidSubsetNoTs.compareTo(gtidSupersetEarlierTs) < 0);
+        Assertions.assertTrue(gtidSupersetEarlierTs.compareTo(tsEarlier) > 0);
+        Assertions.assertTrue(gtidSubsetNoTs.compareTo(tsEarlier) > 0);
 
-        Assertions.assertTrue(tsEarlier.compareTo(concreteSameTs) < 0);
-        Assertions.assertTrue(concreteSameTs.compareTo(tsEarlier) > 0);
-
-        Assertions.assertTrue(tsEarlier.compareTo(concreteLaterTs) < 0);
-        Assertions.assertTrue(concreteLaterTs.compareTo(tsEarlier) > 0);
+        Assertions.assertTrue(tsEarlier.compareTo(BinlogOffset.NO_STOPPING_OFFSET) < 0);
+        Assertions.assertTrue(BinlogOffset.NO_STOPPING_OFFSET.compareTo(tsEarlier) > 0);
     }
 }
