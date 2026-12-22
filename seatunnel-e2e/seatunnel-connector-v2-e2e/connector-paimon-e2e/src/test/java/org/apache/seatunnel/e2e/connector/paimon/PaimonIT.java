@@ -113,6 +113,55 @@ public class PaimonIT extends TestSuiteBase implements TestResource {
             };
 
     @TestTemplate
+    public void testNotBetweenSourcePredicate(TestContainer container) throws Exception {
+        Options options = new Options();
+        options.set("warehouse", HOST_VOLUME_MOUNT_PATH + "/paimon");
+        Identifier input = Identifier.create("default", "not_between_input");
+        Identifier output = Identifier.create("default", "not_between_output");
+        try (Catalog catalog = CatalogFactory.createCatalog(CatalogContext.create(options))) {
+            catalog.createDatabase("default", true);
+            catalog.dropTable(input, true);
+            catalog.dropTable(output, true);
+            try {
+                Schema schema =
+                        Schema.newBuilder()
+                                .column("v", DataTypes.INT())
+                                .option("bucket", "-1")
+                                .option("file.format", "avro")
+                                .build();
+                catalog.createTable(input, schema, false);
+                catalog.createTable(output, schema, false);
+                BatchWriteBuilder builder = catalog.getTable(input).newBatchWriteBuilder();
+                try (BatchTableWrite writer = builder.newWrite();
+                        BatchTableCommit commit = builder.newCommit()) {
+                    for (Integer value : new Integer[] {0, 1, 2, 3, 4, null}) {
+                        writer.write(GenericRow.of(value));
+                    }
+                    commit.commit(writer.prepareCommit());
+                }
+                Container.ExecResult result = container.executeJob("/paimon_not_between.conf");
+                Assertions.assertEquals(
+                        0, result.getExitCode(), result.getStdout() + result.getStderr());
+                ReadBuilder read = catalog.getTable(output).newReadBuilder();
+                List<Integer> values = new ArrayList<>();
+                try (RecordReader<InternalRow> rows =
+                                read.newRead().createReader(read.newScan().plan());
+                        RecordReaderIterator<InternalRow> iterator =
+                                new RecordReaderIterator<>(rows)) {
+                    while (iterator.hasNext()) {
+                        values.add(iterator.next().getInt(0));
+                    }
+                }
+                Collections.sort(values);
+                Assertions.assertEquals(Arrays.asList(0, 4), values);
+            } finally {
+                catalog.dropTable(output, true);
+                catalog.dropTable(input, true);
+            }
+        }
+    }
+
+    @TestTemplate
     public void testWriteAndReadPaimon(TestContainer container)
             throws IOException, InterruptedException {
         Container.ExecResult textWriteResult = container.executeJob("/fake_to_paimon.conf");
