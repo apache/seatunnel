@@ -280,7 +280,7 @@ public class SelectDBStageLoad implements Serializable {
                         String result = entity == null ? null : EntityUtils.toString(entity);
                         String errMsg =
                                 String.format(
-                                        "Failed to get internalStage address, status {}, reason {}, response {}",
+                                        "Failed to get internalStage address, status %s, reason %s, response %s",
                                         statusCode,
                                         reason,
                                         result);
