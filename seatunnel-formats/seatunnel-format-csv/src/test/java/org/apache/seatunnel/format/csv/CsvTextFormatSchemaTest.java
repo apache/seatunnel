@@ -294,7 +294,8 @@ public class CsvTextFormatSchemaTest {
                     assertEquals(value, nested.getField(0), message);
                     Assertions.assertArrayEquals(
                             new String[] {value, "d"}, (Object[]) nested.getField(1), message);
-                    assertEquals("last", actual.getField(3), message);
+                    assertEquals(7, actual.getField(3), message);
+                    assertEquals("last", actual.getField(4), message);
                 }
             }
         }
@@ -303,13 +304,13 @@ public class CsvTextFormatSchemaTest {
     @Test
     public void testNestedValuesAreQuotedOnlyWhenNeeded() {
         assertEquals(
-                "ab\u0002c\u0002ab,k\u0003ab,ab\u0002ab\u0003d,last",
+                "ab\u0002c\u0002ab,k\u0003ab,ab\u0002ab\u0003d,7,last",
                 serializeNested(CsvStringQuoteMode.MINIMAL, "ab"));
         assertEquals(
-                "ab\u0002c\u0002ab,k\u0003ab,ab\u0002ab\u0003d,\"last\"",
+                "ab\u0002c\u0002ab,k\u0003ab,ab\u0002ab\u0003d,7,\"last\"",
                 serializeNested(CsvStringQuoteMode.ALL, "ab"));
         assertEquals(
-                "\"a,b\u0002c\u0002a,b\",\"k\u0003a,b\",\"a,b\u0002a,b\u0003d\",last",
+                "\"a,b\u0002c\u0002a,b\",\"k\u0003a,b\",\"a,b\u0002a,b\u0003d\",7,last",
                 serializeNested(CsvStringQuoteMode.MINIMAL, "a,b"));
     }
 
@@ -350,11 +351,12 @@ public class CsvTextFormatSchemaTest {
                             BasicType.STRING_TYPE, ArrayType.STRING_ARRAY_TYPE
                         });
         return new SeaTunnelRowType(
-                new String[] {"tags", "attrs", "nested", "name"},
+                new String[] {"tags", "attrs", "nested", "age", "name"},
                 new SeaTunnelDataType<?>[] {
                     ArrayType.STRING_ARRAY_TYPE,
                     new MapType<>(BasicType.STRING_TYPE, BasicType.STRING_TYPE),
                     nested,
+                    BasicType.INT_TYPE,
                     BasicType.STRING_TYPE
                 });
     }
@@ -365,6 +367,7 @@ public class CsvTextFormatSchemaTest {
                     new String[] {value, "c", value},
                     Collections.singletonMap("k", value),
                     new SeaTunnelRow(new Object[] {value, new String[] {value, "d"}}),
+                    7,
                     "last"
                 });
     }
