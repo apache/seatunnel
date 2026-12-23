@@ -99,6 +99,7 @@ The following table lists the field data type mapping from SeaTunnel data type t
 > 3. SeaTunnel `STRING` values are always written as BSON `String`. They are not converted to
 >    `ObjectId` on write — even for the `_id` field. To work with Extended JSON values, encode the
 >    value as `{"_value": <extended-json>}` (see the source `Data Type Mapping` section).
+> 4. The sink preserves the signed `TINYINT` range (`-128` to `127`) when writing BSON `Int32` values.
 
 ## Sink Options
 
