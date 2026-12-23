@@ -29,6 +29,8 @@ import org.apache.spark.sql.catalyst.InternalRow;
 import org.apache.spark.sql.sources.v2.reader.InputPartition;
 import org.apache.spark.sql.sources.v2.reader.InputPartitionReader;
 
+import lombok.Getter;
+
 import java.util.List;
 import java.util.Map;
 
@@ -41,7 +43,11 @@ public class BatchPartition implements InputPartition<InternalRow> {
 
     private final MultiTableManager multiTableManager;
 
-    private final List<byte[]> assignedSplits;
+    /**
+     * Pre-assigned serialized splits from driver enumeration, or {@code null} when falling back to
+     * executor-side split enumeration
+     */
+    @Getter private final List<byte[]> assignedSplits;
 
     public BatchPartition(
             SeaTunnelSource<SeaTunnelRow, ?, ?> source,
@@ -68,10 +74,6 @@ public class BatchPartition implements InputPartition<InternalRow> {
         this.envOptions = envOptions;
         this.multiTableManager = multiTableManager;
         this.assignedSplits = assignedSplits;
-    }
-
-    public List<byte[]> getAssignedSplits() {
-        return assignedSplits;
     }
 
     @Override

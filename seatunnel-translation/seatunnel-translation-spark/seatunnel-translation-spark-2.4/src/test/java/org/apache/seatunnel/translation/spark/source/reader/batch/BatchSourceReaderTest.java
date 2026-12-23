@@ -56,9 +56,10 @@ import java.util.Queue;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 class BatchSourceReaderTest {
@@ -216,44 +217,57 @@ class BatchSourceReaderTest {
     void shouldFallbackToExecutorEnumerationWhenBoundedEnumeratorDiscoversSplitsAsynchronously() {
         DelayedDiscoveryBoundedSource source =
                 new DelayedDiscoveryBoundedSource("initial24-0", "recovered24-1");
-        BatchSourceReader sourceReader =
-                new BatchSourceReader(
-                        source,
-                        "spark24-delayed-discovery",
-                        2,
-                        Collections.emptyMap(),
-                        multiTableManager());
-
-        List<InputPartition<InternalRow>> planned = sourceReader.planInputPartitions();
-        Assertions.assertEquals(2, planned.size());
-        for (InputPartition<InternalRow> partition : planned) {
-            Assertions.assertNull(((BatchPartition) partition).getAssignedSplits());
-        }
-
-        SparkSession spark =
-                SparkSession.builder()
-                        .master("local[2]")
-                        .appName("BatchSourceReaderDelayedDiscoveryTest")
-                        .getOrCreate();
         try {
-            List<Row> rows =
-                    spark.read()
-                            .format(SeaTunnelSource.class.getSimpleName())
-                            .option(
-                                    Constants.SOURCE_SERIALIZATION,
-                                    SerializationUtils.objectToString(source))
-                            .option(EnvCommonOptions.PARALLELISM.key(), "2")
-                            .load()
-                            .collectAsList();
+            BatchSourceReader sourceReader =
+                    new BatchSourceReader(
+                            source,
+                            "spark24-delayed-discovery",
+                            2,
+                            Collections.emptyMap(),
+                            multiTableManager());
 
-            List<String> values = new ArrayList<>(rows.size());
-            for (Row row : rows) {
-                values.add(row.getString(2));
+            List<InputPartition<InternalRow>> planned = sourceReader.planInputPartitions();
+            Assertions.assertEquals(2, planned.size());
+            for (InputPartition<InternalRow> partition : planned) {
+                Assertions.assertNull(((BatchPartition) partition).getAssignedSplits());
             }
-            Collections.sort(values);
-            Assertions.assertEquals(Arrays.asList("initial24-0", "recovered24-1"), values);
+            Assertions.assertEquals(
+                    0,
+                    DelayedDiscoveryBoundedSource.DELAYED_DISCOVERIES.get(source.sourceId).get());
+
+            SparkSession spark =
+                    SparkSession.builder()
+                            .master("local[2]")
+                            .appName("BatchSourceReaderDelayedDiscoveryTest")
+                            .getOrCreate();
+            try {
+                List<Row> rows =
+                        spark.read()
+                                .format(SeaTunnelSource.class.getSimpleName())
+                                .option(
+                                        Constants.SOURCE_SERIALIZATION,
+                                        SerializationUtils.objectToString(source))
+                                .option(EnvCommonOptions.PARALLELISM.key(), "2")
+                                .load()
+                                .collectAsList();
+
+                List<String> values = new ArrayList<>(rows.size());
+                for (Row row : rows) {
+                    values.add(row.getString(2));
+                }
+                Collections.sort(values);
+                Assertions.assertEquals(Arrays.asList("initial24-0", "recovered24-1"), values);
+                Assertions.assertEquals(
+                        2,
+                        DelayedDiscoveryBoundedSource.DELAYED_DISCOVERIES
+                                .get(source.sourceId)
+                                .get());
+            } finally {
+                spark.stop();
+            }
         } finally {
-            spark.stop();
+            DelayedDiscoveryBoundedSource.READER_OPENED.remove(source.sourceId);
+            DelayedDiscoveryBoundedSource.DELAYED_DISCOVERIES.remove(source.sourceId);
         }
     }
 
@@ -434,12 +448,19 @@ class BatchSourceReaderTest {
     private static final class DelayedDiscoveryBoundedSource
             implements SeaTunnelSource<SeaTunnelRow, SimpleSplit, Integer> {
 
+        private static final Map<String, CountDownLatch> READER_OPENED = new ConcurrentHashMap<>();
+        private static final Map<String, AtomicInteger> DELAYED_DISCOVERIES =
+                new ConcurrentHashMap<>();
+
+        private final String sourceId = UUID.randomUUID().toString();
         private final String initialSplitId;
         private final String delayedSplitId;
 
         private DelayedDiscoveryBoundedSource(String initialSplitId, String delayedSplitId) {
             this.initialSplitId = initialSplitId;
             this.delayedSplitId = delayedSplitId;
+            READER_OPENED.put(sourceId, new CountDownLatch(1));
+            DELAYED_DISCOVERIES.put(sourceId, new AtomicInteger());
         }
 
         @Override
@@ -465,7 +486,12 @@ class BatchSourceReaderTest {
                 private volatile boolean noMoreSplits;
 
                 @Override
-                public void open() {}
+                public void open() {
+                    CountDownLatch latch = READER_OPENED.get(sourceId);
+                    if (latch != null) {
+                        latch.countDown();
+                    }
+                }
 
                 @Override
                 public void close() {}
@@ -506,12 +532,13 @@ class BatchSourceReaderTest {
         public SourceSplitEnumerator<SimpleSplit, Integer> createEnumerator(
                 SourceSplitEnumerator.Context<SimpleSplit> enumeratorContext) {
             return new SourceSplitEnumerator<SimpleSplit, Integer>() {
-                private ScheduledExecutorService scheduler;
+                private final AtomicBoolean closed = new AtomicBoolean();
+                private ExecutorService discoveryExecutor;
 
                 @Override
                 public void open() {
-                    scheduler =
-                            Executors.newSingleThreadScheduledExecutor(
+                    discoveryExecutor =
+                            Executors.newSingleThreadExecutor(
                                     runnable -> {
                                         Thread thread =
                                                 new Thread(runnable, "delayed-split24-discovery");
@@ -524,22 +551,34 @@ class BatchSourceReaderTest {
                 public void run() {
                     int parallelism = enumeratorContext.currentParallelism();
                     enumeratorContext.assignSplit(0 % parallelism, new SimpleSplit(initialSplitId));
-                    scheduler.schedule(
+                    discoveryExecutor.execute(
                             () -> {
+                                CountDownLatch latch = READER_OPENED.get(sourceId);
+                                if (latch != null) {
+                                    try {
+                                        latch.await();
+                                    } catch (InterruptedException e) {
+                                        Thread.currentThread().interrupt();
+                                        return;
+                                    }
+                                }
+                                if (closed.get()) {
+                                    return;
+                                }
+                                DELAYED_DISCOVERIES.get(sourceId).incrementAndGet();
                                 enumeratorContext.assignSplit(
                                         1 % parallelism, new SimpleSplit(delayedSplitId));
                                 for (int subtaskId = 0; subtaskId < parallelism; subtaskId++) {
                                     enumeratorContext.signalNoMoreSplits(subtaskId);
                                 }
-                            },
-                            50L,
-                            TimeUnit.MILLISECONDS);
+                            });
                 }
 
                 @Override
                 public void close() {
-                    if (scheduler != null) {
-                        scheduler.shutdownNow();
+                    closed.set(true);
+                    if (discoveryExecutor != null) {
+                        discoveryExecutor.shutdownNow();
                     }
                 }
 

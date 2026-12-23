@@ -25,7 +25,13 @@ import java.util.List;
 
 @Getter
 public class SeaTunnelBatchInputPartition implements InputPartition {
+    /** Reader subtask index assigned to this Spark input partition */
     private final int partitionId;
+
+    /**
+     * Pre-assigned serialized splits from driver enumeration, or {@code null} when falling back to
+     * executor-side split enumeration
+     */
     private final List<byte[]> assignedSplits;
 
     public SeaTunnelBatchInputPartition(int partitionId) {

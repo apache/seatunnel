@@ -193,7 +193,10 @@ public final class SparkDriverSplitEnumerator {
 
         private static final long serialVersionUID = 1L;
 
+        /** Target reader subtask index in range {@code [0, parallelism)} */
         private final int subtaskId;
+
+        /** Non-empty serialized source splits pre-assigned to this subtask on the driver */
         private final List<byte[]> serializedSplits;
 
         public AssignedSplitPartition(int subtaskId, List<byte[]> serializedSplits) {
