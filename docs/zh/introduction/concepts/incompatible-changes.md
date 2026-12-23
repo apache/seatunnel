@@ -4,6 +4,14 @@
 
 ## dev
 
+### Zeta HDFS 检查点客户端共享 Hadoop 用户和用户组映射
+
+使用 keytab 的 HDFS 检查点客户端会拒绝与 JVM 共享映射规则冲突的插件配置。升级前，请将 `plugin-config`
+或 `hdfs_site_path` 指定文件中的 `hadoop.security.auth_to_local`、`hadoop.security.group.mapping`
+及用户组相关设置迁入各个 Zeta JVM 类路径下的 `core-site.xml`，并去掉插件配置键的 `seatunnel.hadoop.` 前缀。
+重启引擎后，请核对每个 Kerberos 主体映射到的短用户名和所属用户组，并验证其能否读写对应的检查点目录。
+需要不同认证模式或映射规则互不兼容的客户端应部署在不同的 JVM 中。详见 [HDFS 检查点存储](../../engines/zeta/checkpoint-storage.md#hdfs)。
+
 ### Paimon source：稳定的分片标识
 
 Paimon source 改用已有生成 ID，而非底层 Paimon split 的字符串表示来分配 reader。

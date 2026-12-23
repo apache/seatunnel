@@ -74,6 +74,12 @@
             <version>${aliyun.sdk.oss.version}</version>
             <scope>provided</scope>
         </dependency>
+        <dependency>
+            <groupId>org.apache.hadoop</groupId>
+            <artifactId>hadoop-minikdc</artifactId>
+            <version>${seatunnel.shade.hadoop.version}</version>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
 </project>
