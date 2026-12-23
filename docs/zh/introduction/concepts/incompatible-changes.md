@@ -4,6 +4,12 @@
 
 ## dev
 
+### 行为变更：CSV 的 `MINIMAL` 引号规则使用配置的字段分隔符
+
+- **影响范围**：`seatunnel-format-csv`，用于 LocalFile、HdfsFile、S3File、OssFile、OssJindoFile、CosFile、FtpFile 和 SftpFile 的 CSV Sink。
+- **变更说明**：以前字符串引号规则始终使用逗号，即使 `field_delimiter` 配置了其他分隔符。当 `field_delimiter = "|"` 时，`a|b` 以前不加引号，读回时可能被拆成两个字段，现在输出为 `"a|b"`。像 `a,b` 这样仅包含逗号、没有其他需要引号的字符的值，现在可以不加引号。字段中的引号和换行仍会被转义或加上引号。对于多字符分隔符，写入时只检查分隔符的首字符来判断是否需要加引号。例如，分隔符为 `||` 时，`a|b` 也会加上引号。
+- **迁移建议**：SeaTunnel 写出后再由 SeaTunnel 读回的 CSV 无需修改配置。依赖精确引号表现形式的下游消费方应核对输出；如需统一为每个字符串字段加上引号，可设置 `csv_string_quote_mode = ALL`。(#12672)
+
 ### Paimon source：稳定的分片标识
 
 Paimon source 改用已有生成 ID，而非底层 Paimon split 的字符串表示来分配 reader。

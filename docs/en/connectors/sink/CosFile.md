@@ -235,6 +235,8 @@ Writer the sheet of the workbook.
 
 ### csv_string_quote_mode [enum]
 
+Quoting uses the configured `field_delimiter`: if a string field contains the delimiter, quotes, or line breaks, the value is quoted under `MINIMAL`, and embedded quotes are escaped. For multi-character delimiters, the writer checks the first character when deciding whether to quote a field. For example, with `||`, it also quotes `a|b`.
+
 When File Format is CSV, the string quote mode of CSV.
 
 - ALL: All String fields will be quoted.

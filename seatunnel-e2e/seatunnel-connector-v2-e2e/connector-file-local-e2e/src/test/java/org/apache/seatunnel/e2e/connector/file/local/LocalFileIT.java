@@ -388,12 +388,20 @@ public class LocalFileIT extends TestSuiteBase {
 
                 Container.ExecResult create =
                         container.execInContainer(
-                                "mkdir", "-p", "/tmp/fake_empty", "/seatunnel/read/binary2");
+                                "mkdir",
+                                "-p",
+                                "/tmp/fake_empty",
+                                "/seatunnel/read/binary2",
+                                "/tmp/seatunnel_mnt/custom_delimiter");
                 Assertions.assertEquals(0, create.getExitCode(), create.getStderr());
                 // Fixture setup runs as root; engine workers may run as a different user.
                 Container.ExecResult permissions =
                         container.execInContainer(
-                                "chmod", "1777", "/tmp/fake_empty", "/seatunnel/read/binary2");
+                                "chmod",
+                                "1777",
+                                "/tmp/fake_empty",
+                                "/seatunnel/read/binary2",
+                                "/tmp/seatunnel_mnt/custom_delimiter");
                 Assertions.assertEquals(0, permissions.getExitCode(), permissions.getStderr());
             };
 
@@ -406,6 +414,8 @@ public class LocalFileIT extends TestSuiteBase {
         helper.execute("/csv/csv_with_header_to_assert.conf");
         helper.execute("/csv/default_values_to_assert.conf");
         helper.execute("/csv/breakline_csv_to_assert.conf");
+        helper.execute("/csv/local_file_csv_custom_delimiter_write.conf");
+        helper.execute("/csv/local_file_csv_custom_delimiter_assert.conf");
     }
 
     @TestTemplate
