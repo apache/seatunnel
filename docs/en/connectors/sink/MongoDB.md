@@ -370,6 +370,11 @@ sink {
 
 ### CDC Changelog Sink
 
+Keep every `primary-key` column in upstream projections. For example, with `primary-key = ["tenant_id", "id"]`,
+select both `tenant_id` and `id`. With `upsert-enable = true`, the sink checks the input schema at creation.
+For any upsert, update or delete, the sink rejects the write and names the missing column if a key is absent.
+An explicit BSON `null` counts as a present field. Plain inserts with `upsert-enable = false` require no key.
+
 When the upstream is a changelog source, configure `upsert-enable = true` and `primary-key` so `UPDATE` and
 `DELETE` events map to existing documents instead of being inserted as duplicates. The sink also exposes
 `buffer-flush.max-rows`, `buffer-flush.interval`, and `retry.max` to control the batch flush and retry behaviour.
