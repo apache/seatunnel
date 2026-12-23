@@ -209,6 +209,23 @@ MySQL JDBC Sink 现在直接绑定 SeaTunnel `TIMESTAMP`（`LocalDateTime`），
   - **影响**：可空的 MAP 列在该行没有 Map 时现在返回 `null`，此前返回空 Map。确实存放空 Map 的行仍然返回空 Map，因此“不存在”和“为空”不再是同一个值。可空的 ROW 列现在可以正常读取，而不会使整个分片失败。
   - **迁移指南**：此前把空 Map 当作“无值”处理的下游无需改动。如果下游假定每行都有非空的 Map，则需要处理该列为 `null` 的情况。
 
+### Zeta SQL：FORMATDATETIME 固定使用英文语言环境
+
+- **行为变更：`FORMATDATETIME` 的输出不再跟随工作节点的默认语言环境**
+  - **描述**：`FORMATDATETIME` 之前使用 `DateTimeFormatter.ofPattern(format)` 创建格式化器，该方法会捕获 JVM 的默认语言环境。因此，任何输出文本而非数字的格式字符（`MMM`、`MMMM`、`LLLL`、`EEE`、`EEEE`、`ccc`、`a`、`G`、`QQQ`、`QQQQ`）都会被翻译成运行该转换的工作节点的语言，同一个作业在一个节点上写出 `23 Oct 2026`，在另一个节点上却写出 `23 Eki 2026`。`DAYNAME` 和 `MONTHNAME` 不受影响，因为它们固定使用英文，于是两者在同一行上产生了不一致。现在它与 `FROM_UNIXTIME` 使用同一个 `Locale.ENGLISH` 格式化器，`FROM_UNIXTIME` 的变化见下方“FROM_UNIXTIME 与 UNIX_TIMESTAMP 文本 pattern 使用英语 locale”条目。
+  - **对文本的影响**：如果工作节点的默认语言环境为英文，文本输出不变。如果为非英文，这些名称将从本地语言改为英文，并且在不同节点和环境之间保持一致。
+  - **对本地化周字段的影响**：格式化器的语言环境还会通过 `WeekFields.of(locale)` 决定周规则，因此基于周的年份 `Y`、一年中的第几周 `w`、一月中的第几周 `W`，以及数字形式的星期 `e` 和 `c`，现在在所有节点上都遵循英文规则：一周从星期日开始，且第一周只需包含 1 天。这些格式输出的是数字，所以“结果是数字”本身并不能证明该格式不受影响。英语的地区变体同样不能等同于 `Locale.ENGLISH`，因为 `en-GB` 的一周从星期一开始且要求 4 天。`FROM_UNIXTIME` 使用同一个格式化器，同样遵循这些周规则。以 `2021-01-01`（星期五）实测：
+
+    | 格式 | 原 `en-US` | 原 `en-GB` | 原 `de-DE` | 原 `tr-TR` | 原 `ja-JP` | 现在（所有节点） |
+    | --- | --- | --- | --- | --- | --- | --- |
+    | `YYYY` | `2021` | `2020` | `2020` | `2021` | `2021` | `2021` |
+    | `ww` | `01` | `53` | `53` | `01` | `01` | `01` |
+    | `W` | `1` | `0` | `0` | `1` | `1` | `1` |
+    | `e` | `6` | `5` | `5` | `5` | `6` | `6` |
+
+  - **不受影响的部分**：仅由非本地化字段构成的格式在所有节点上输出不变，包括 `y`、`M`、`d`、`H`、`m`、`s`、`S` 以及一年中的第几天 `D`，因此 `yyyy-MM-dd HH:mm:ss` 这类常见格式不变。`ZetaDateTimeFormat` 中的每个格式都只由这类字段构成，同样不变。
+  - **迁移指南**：无需修改任何配置。如果下游消费者依赖非英文节点输出的本地化月份或星期文本，请在下游自行翻译，因为该文本原本在不同节点之间就是不可复现的。如果作业使用 `Y`、`w`、`W`、`e` 或 `c` 作为数据的键，并且需要保留此前从“以星期一为一周起始”的节点上得到的 ISO 周编号，请在该 transform 之前计算好周值并作为独立列传入，因为 `FORMATDATETIME` 和 `FROM_UNIXTIME` 不再从节点获取周规则。
+
 ### ORC sink：无法放入目标列的 decimal 现在会失败，而不再被写成 NULL
 
 - **行为变更：超出范围的 `DECIMAL` 会导致写入失败，而不再静默变成 `NULL`**
@@ -710,6 +727,19 @@ DuckDB Sink 自动建表时，精度为 0、3、6、9 的 SeaTunnel `TIMESTAMP` 
   - **迁移指南**：如果下游环节会比较这类数值的文本，请按精确数位重新评估这些比较逻辑，或让来源为承载裸数字的 `STRING` 列提供带引号的 JSON 字符串。存放在 `STRING` 列中的 JSON 对象或数组也属于同一类：请先核对它们序列化后的文本（数位与指数写法）再依赖该文本，或让来源以带引号的 JSON 字符串提供这些值。`DECIMAL` 列无需修改配置即可保留声明的数值精度。
 
 ### 引擎行为变更
+
+- **行为变更：来源作业尚未结束时，REST 恢复请求会被拒绝**
+  - **受影响组件**：`seatunnel-engine-server`，REST v2 `POST /submit-job`、`POST /submit-job/upload` 和
+    `POST /submit-jobs`，包括显式 `restoreMode=CHECKPOINT|SAVEPOINT` 和旧版
+    `isStartWithSavePoint=true` 的 savepoint 恢复请求。
+  - **说明**：提交时会在 Master 上查询来源作业状态。已知来源仍处于 `RUNNING`、`DOING_SAVEPOINT`、
+    `CANCELING` 等未结束状态时，返回 HTTP `400`。未知来源 ID 仍按原流程查找 checkpoint，非数字来源 ID
+    则返回 HTTP `400`。原有请求格式继续支持：savepoint 恢复省略 `restoreSourceJobId` 时仍可使用
+    `jobId` 作为来源，包括使用旧版参数的请求。
+  - **影响**：针对仍在运行的作业提交恢复请求的脚本或客户端，现在会收到 `400` 而不是一个新作业。从已完成、
+    失败、已取消或 savepoint 停止的作业恢复的行为与之前一致。
+  - **迁移指南**：先停止来源作业，例如通过 `POST /stop-job`（savepoint 恢复使用 `isStopWithSavePoint: true`，
+    checkpoint 恢复使用普通停止），等待作业进入结束状态后再重试恢复请求。(#13008)
 
 - **文件型 IMap 存储：启动时自动重映射 WAL 文件中的旧版作业模型类名**
   - **受影响组件**：`seatunnel-engine/seatunnel-engine-storage/imap-storage-plugins/imap-storage-file`
