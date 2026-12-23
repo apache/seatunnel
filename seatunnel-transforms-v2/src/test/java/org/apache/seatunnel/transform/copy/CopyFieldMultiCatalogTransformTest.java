@@ -21,11 +21,19 @@ import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
 import org.apache.seatunnel.api.table.catalog.Column;
+import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.schema.event.AlterTableAddColumnEvent;
+import org.apache.seatunnel.api.table.schema.event.AlterTableModifyColumnEvent;
+import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
+import org.apache.seatunnel.api.table.schema.handler.TableSchemaChangeEventDispatcher;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.transform.common.TransformCommonOptions;
+import org.apache.seatunnel.transform.filter.FilterFieldMultiCatalogTransform;
+import org.apache.seatunnel.transform.sql.SQLTransform;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -91,6 +99,104 @@ class CopyFieldMultiCatalogTransformTest {
         SeaTunnelRow unlistedOutput = transform.map(unlistedRow);
         Assertions.assertEquals(2, unlistedOutput.getArity());
         Assertions.assertEquals("unlisted", unlistedOutput.getField(1));
+    }
+
+    /** The second Copy reads the first Copy's destination, so both aliases must follow country. */
+    @Test
+    void allMatchReplaysAppendAcrossBothRules() {
+        CatalogTable input = catalogTable();
+        String path = input.getTableId().toTablePath().toString();
+        CopyFieldMultiCatalogTransform copy =
+                new CopyFieldMultiCatalogTransform(
+                        Collections.singletonList(input), allMatchConfig(path));
+        TableSchema before = copy.getProducedCatalogTable().getTableSchema();
+        SchemaChangeEvent mapped = copy.mapSchemaChangeEvent(appendCountry(input));
+        assertReplay(copy, before, mapped, "id", "name", "country", "name2", "name3");
+        SeaTunnelRow row = new SeaTunnelRow(new Object[] {1, "Alice", "FR"});
+        row.setTableId(path);
+        Assertions.assertArrayEquals(
+                new Object[] {1, "Alice", "FR", "Alice", "Alice"}, copy.map(row).getFields());
+    }
+
+    /** Filter fixes the output order, even when the source explicitly moves name to FIRST. */
+    @Test
+    void filterHandoffKeepsProjectedOrder() {
+        CatalogTable input = catalogTable();
+        FilterFieldMultiCatalogTransform filter =
+                new FilterFieldMultiCatalogTransform(
+                        Collections.singletonList(input),
+                        ReadonlyConfig.fromMap(
+                                Collections.singletonMap(
+                                        "include_fields", Arrays.asList("id", "name"))));
+        CopyFieldMultiCatalogTransform copy = copyName(filter.getProducedCatalogTable());
+        TableSchema before = copy.getProducedCatalogTable().getTableSchema();
+        SchemaChangeEvent filtered =
+                filter.mapSchemaChangeEvent(
+                        AlterTableModifyColumnEvent.modifyFirst(
+                                input.getTableId(),
+                                PhysicalColumn.of(
+                                        "name", BasicType.STRING_TYPE, 64L, true, null, null)));
+        copy.setInputCatalogTables(filter.getProducedCatalogTables());
+        SchemaChangeEvent mapped = copy.mapSchemaChangeEvent(filtered);
+        assertReplay(copy, before, mapped, "id", "name", "name_copy");
+        SeaTunnelRow row = new SeaTunnelRow(new Object[] {"Alice", 1});
+        row.setTableId(input.getTableId().toTablePath().toString());
+        Assertions.assertArrayEquals(
+                new Object[] {1, "Alice", "Alice"}, copy.map(filter.map(row)).getFields());
+    }
+
+    @Test
+    void sqlProjectionAndCopyReplayAppendBeforeBothAliases() {
+        CatalogTable input = catalogTable();
+        SQLTransform sql =
+                new SQLTransform(
+                        ReadonlyConfig.fromMap(
+                                Collections.singletonMap(
+                                        "query", "select *, name as alias_name from orders")),
+                        input);
+        try {
+            CopyFieldMultiCatalogTransform copy = copyName(sql.getProducedCatalogTable());
+            TableSchema before = copy.getProducedCatalogTable().getTableSchema();
+            SchemaChangeEvent projected = sql.mapSchemaChangeEvent(appendCountry(input));
+            copy.setInputCatalogTables(sql.getProducedCatalogTables());
+            SchemaChangeEvent mapped = copy.mapSchemaChangeEvent(projected);
+            assertReplay(copy, before, mapped, "id", "name", "country", "alias_name", "name_copy");
+            SeaTunnelRow row = new SeaTunnelRow(new Object[] {1, "Alice", "FR"});
+            row.setTableId(input.getTableId().toTablePath().toString());
+            SeaTunnelRow projectedRow = sql.transformRow(row).get(0);
+            Assertions.assertArrayEquals(
+                    new Object[] {1, "Alice", "FR", "Alice", "Alice"},
+                    copy.map(projectedRow).getFields());
+        } finally {
+            sql.close();
+        }
+    }
+
+    private static CopyFieldMultiCatalogTransform copyName(CatalogTable input) {
+        return new CopyFieldMultiCatalogTransform(
+                Collections.singletonList(input),
+                ReadonlyConfig.fromMap(
+                        Collections.singletonMap(
+                                CopyTransformConfig.FIELDS.key(),
+                                Collections.singletonMap("name_copy", "name"))));
+    }
+
+    private static AlterTableAddColumnEvent appendCountry(CatalogTable input) {
+        return AlterTableAddColumnEvent.add(
+                input.getTableId(),
+                PhysicalColumn.of("country", BasicType.STRING_TYPE, 32L, true, null, null));
+    }
+
+    private static void assertReplay(
+            CopyFieldMultiCatalogTransform copy,
+            TableSchema before,
+            SchemaChangeEvent mapped,
+            String... names) {
+        Assertions.assertNotNull(mapped);
+        TableSchema replayed = new TableSchemaChangeEventDispatcher().reset(before).apply(mapped);
+        Assertions.assertArrayEquals(names, replayed.getFieldNames());
+        Assertions.assertEquals(copy.getProducedCatalogTable().getTableSchema(), replayed);
+        Assertions.assertEquals(replayed, mapped.getChangeAfter().getTableSchema());
     }
 
     private static ReadonlyConfig allMatchConfig(String tablePath) {

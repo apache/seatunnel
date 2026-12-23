@@ -90,15 +90,31 @@ public final class SQLSchemaChangeTranslator {
             return event;
         }
         SQLLineageSchema before = SQLLineageSchema.initial(inputBefore);
+        List<SQLOutputSlot> previousSlots = copySlots(outputBefore, fields);
+        Set<Integer> protectedColumns =
+                protectedIdentities(
+                        previousSlots, outputBefore, produced.getPartitionKeys(), before);
         SQLLineageSchema after = before;
         for (AlterTableColumnEvent change : changes) {
+            rejectProtectedColumnChange(after, change, protectedColumns);
             after = after.apply(change);
+        }
+        // A grouped DROP and ADD can reuse a configured name for an unrelated column.
+        // Pairing that column with the old copy would silently change its source.
+        for (String source : fields.values()) {
+            if (before.identityOf(source) != after.identityOf(source)) {
+                throw new IllegalArgumentException(
+                        "Copy source column ["
+                                + source
+                                + "] changed identity in "
+                                + produced.getTableId());
+            }
         }
         TableSchema outputAfter = produced.getTableSchema();
         List<AlterTableColumnEvent> translated =
                 translate(
                         produced.getTableId(),
-                        copySlots(outputBefore, fields),
+                        previousSlots,
                         outputBefore,
                         before,
                         copySlots(outputAfter, fields),
@@ -344,7 +360,8 @@ public final class SQLSchemaChangeTranslator {
      * translated event when exactly one results and a composite otherwise. {@code jobId}, {@code
      * statement} and {@code changeAfter} are copied to every event; {@code sourceDialectName} is
      * copied to an add, modify or change only when its column carries a {@code sourceType}, because
-     * JDBC dialects emit that type verbatim for the same dialect and a derived column has none.
+     * JDBC dialects emit that type verbatim for the same dialect. Direct copies retain the native
+     * type, while computed expressions may have none.
      *
      * @param incoming the upstream event
      * @param tableId produced table identifier

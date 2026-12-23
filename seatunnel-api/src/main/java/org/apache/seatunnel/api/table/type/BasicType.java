@@ -36,6 +36,18 @@ public class BasicType<T> implements SeaTunnelDataType<T> {
     public static final BasicType<Double> DOUBLE_TYPE =
             new BasicType<>(Double.class, SqlType.DOUBLE);
     public static final BasicType<Void> VOID_TYPE = new BasicType<>(Void.class, SqlType.NULL);
+    private static final BasicType<?>[] BUILT_IN_TYPES = {
+        STRING_TYPE,
+        BOOLEAN_TYPE,
+        BYTE_TYPE,
+        SHORT_TYPE,
+        INT_TYPE,
+        LONG_TYPE,
+        FLOAT_TYPE,
+        DOUBLE_TYPE,
+        VOID_TYPE
+    };
+
     public static final LocalTimeType<OffsetDateTime> OFFSET_DATE_TIME_TYPE =
             LocalTimeType.OFFSET_DATE_TIME_TYPE;
 
@@ -49,6 +61,16 @@ public class BasicType<T> implements SeaTunnelDataType<T> {
     protected BasicType(Class<T> typeClass, SqlType sqlType) {
         this.typeClass = typeClass;
         this.sqlType = sqlType;
+    }
+
+    /** Keep singleton identity for type checks after a schema event is copied or restored. */
+    private Object readResolve() {
+        for (BasicType<?> type : BUILT_IN_TYPES) {
+            if (type.equals(this)) {
+                return type;
+            }
+        }
+        return this;
     }
 
     @Override

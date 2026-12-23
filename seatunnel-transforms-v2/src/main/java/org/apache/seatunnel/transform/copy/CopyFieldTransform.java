@@ -111,15 +111,8 @@ public class CopyFieldTransform extends MultipleFieldOutputTransform {
         List<Column> columns = new ArrayList<>();
         for (Map.Entry<String, String> copyField : config.getFields().entrySet()) {
             Column srcColumn = catalogTableColumns.get(copyField.getValue());
-            PhysicalColumn destColumn =
-                    PhysicalColumn.of(
-                            copyField.getKey(),
-                            srcColumn.getDataType(),
-                            srcColumn.getColumnLength(),
-                            srcColumn.isNullable(),
-                            srcColumn.getDefaultValue(),
-                            srcColumn.getComment());
-            columns.add(destColumn);
+            // JDBC needs the native type and scale to preserve fractional seconds during ALTER.
+            columns.add(srcColumn.rename(copyField.getKey()));
         }
         return columns.toArray(new Column[0]);
     }
@@ -148,11 +141,24 @@ public class CopyFieldTransform extends MultipleFieldOutputTransform {
      */
     @Override
     protected TableSchema transformTableSchema() {
-        SeaTunnelRowType seaTunnelRowType =
-                this.inputCatalogTable.getTableSchema().toPhysicalRowDataType();
+        TableSchema input = inputCatalogTable.getTableSchema();
         LinkedHashMap<String, String> fields = this.config.getFields();
-        this.initOutputFields(seaTunnelRowType, fields);
-        return super.transformTableSchema();
+        initOutputFields(input.toPhysicalRowDataType(), fields);
+        TableSchema output = super.transformTableSchema();
+        if (fields.keySet().stream().noneMatch(input::contains)) {
+            return output;
+        }
+
+        // The parent keeps an existing destination's position but only updates its logical type.
+        // Resolve every source against the original input so overlapping mappings stay independent.
+        List<Column> columns = new ArrayList<>(output.getColumns());
+        for (Map.Entry<String, String> field : fields.entrySet()) {
+            int index = input.indexOf(field.getKey());
+            if (index >= 0) {
+                columns.set(index, input.getColumn(field.getValue()).rename(field.getKey()));
+            }
+        }
+        return new TableSchema(columns, output.getPrimaryKey(), output.getConstraintKeys());
     }
 
     @Override
@@ -162,7 +168,17 @@ public class CopyFieldTransform extends MultipleFieldOutputTransform {
             inputBeforeHandoff = inputCatalogTable;
             outputBeforeHandoff = getProducedCatalogTable().getTableSchema();
         }
-        super.setInputCatalogTable(table);
+        try {
+            super.setInputCatalogTable(table);
+        } catch (RuntimeException failure) {
+            // A missing source can fail during the handoff, before the event reaches Copy.
+            if (inputBeforeHandoff != null) {
+                super.setInputCatalogTable(inputBeforeHandoff);
+                inputBeforeHandoff = null;
+                outputBeforeHandoff = null;
+            }
+            throw failure;
+        }
     }
 
     /**

@@ -16,7 +16,11 @@ The Copy transform adds new fields by copying values from existing fields. The o
 
 Copy translates column changes into the order of its output. For example, with `name_copy = name` and input columns `[name, city, id]`, appending `country` produces `[name, city, id, country, name_copy]`. The downstream event adds `country` after `id`.
 
-Changing the type of `name` also updates `name_copy`. Dropping or renaming a configured source field causes the job to fail if the field is missing after the change.
+Changing the type of `name` also updates the appended `name_copy` column. For example, widening a MySQL column from `DATETIME(3)` to `DATETIME(6)` preserves existing milliseconds and allows new values to retain microseconds. Dropping or renaming a configured source field causes the job to fail if the field is missing after the change.
+
+Copy also rejects a grouped change that drops a configured source column and adds a different column with the same name. When the source adds a column named `name_copy`, Copy uses its position and continues to write the value of `name` there.
+
+During savepoint recovery, Copy restores the output layout without reissuing physical DDL. Subsequent changes are translated against the restored layout.
 
 ### Supported data types
 

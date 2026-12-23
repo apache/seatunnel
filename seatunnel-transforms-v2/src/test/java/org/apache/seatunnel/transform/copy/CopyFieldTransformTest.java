@@ -21,15 +21,19 @@ import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.Column;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.PrimaryKey;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.schema.event.AlterTableAddColumnEvent;
+import org.apache.seatunnel.api.table.schema.event.AlterTableChangeColumnEvent;
 import org.apache.seatunnel.api.table.schema.event.AlterTableColumnsEvent;
 import org.apache.seatunnel.api.table.schema.event.AlterTableDropColumnEvent;
 import org.apache.seatunnel.api.table.schema.event.AlterTableModifyColumnEvent;
+import org.apache.seatunnel.api.table.schema.event.RestoreTableSchemaEvent;
 import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
 import org.apache.seatunnel.api.table.schema.handler.AlterTableSchemaEventHandler;
+import org.apache.seatunnel.api.table.schema.handler.TableSchemaChangeEventDispatcher;
 import org.apache.seatunnel.api.table.type.ArrayType;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.DecimalType;
@@ -48,6 +52,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.math.BigDecimal;
 import java.nio.ByteBuffer;
@@ -57,6 +62,7 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
@@ -447,6 +453,250 @@ public class CopyFieldTransformTest {
         TableSchema replayed = new AlterTableSchemaEventHandler().reset(before).apply(mapped);
         assertEquals(transform.getProducedCatalogTable().getTableSchema(), replayed);
         assertEquals(BasicType.INT_TYPE, replayed.getColumn(COPIED_FIELD).getDataType());
+    }
+
+    /** JDBC needs the native type for MySQL replay and the scale for type conversion. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testCopyPreservesDateTimePrecisionOnWidening(boolean existingDestination) {
+        CatalogTable base = createCatalogTable(LocalTimeType.LOCAL_DATE_TIME_TYPE);
+        CatalogTable input =
+                existingDestination
+                        ? withColumns(
+                                base, dateTimeColumn(3), dateTimeColumn(3).rename(COPIED_FIELD))
+                        : withColumns(base, dateTimeColumn(3));
+        CopyFieldTransform copy = buildTransform(input);
+        Column initial = copy.getProducedCatalogTable().getTableSchema().getColumn(COPIED_FIELD);
+        assertEquals(3, initial.getScale());
+        assertEquals("DATETIME(3)", initial.getSourceType());
+
+        AlterTableModifyColumnEvent widen =
+                AlterTableModifyColumnEvent.modify(input.getTableId(), dateTimeColumn(6));
+        widen.setSourceDialectName("MySQL");
+        SchemaChangeEvent translated = assertReplay(copy, widen, SOURCE_FIELD, COPIED_FIELD);
+        assertTrue(translated instanceof AlterTableColumnsEvent);
+        AlterTableColumnsEvent mapped = (AlterTableColumnsEvent) translated;
+        assertEquals(2, mapped.getEvents().size());
+        AlterTableModifyColumnEvent destination =
+                (AlterTableModifyColumnEvent) mapped.getEvents().get(1);
+        assertEquals(COPIED_FIELD, destination.getColumn().getName());
+        assertEquals(6, destination.getColumn().getScale());
+        assertEquals("DATETIME(6)", destination.getColumn().getSourceType());
+        assertEquals("MySQL", destination.getSourceDialectName());
+        assertFalse(destination.getColumn().isNullable());
+        if (existingDestination) {
+            assertEquals(3, input.getTableSchema().getColumn(COPIED_FIELD).getScale());
+        }
+    }
+
+    /**
+     * A colliding input supplies the position, while the copied value needs the source precision.
+     */
+    @Test
+    void testCollisionMovesCopyWithoutNarrowingDateTime() {
+        CatalogTable input =
+                withColumns(
+                        createCatalogTable(LocalTimeType.LOCAL_DATE_TIME_TYPE), dateTimeColumn(6));
+        CopyFieldTransform copy = buildTransform(input);
+        AlterTableAddColumnEvent add =
+                AlterTableAddColumnEvent.addFirst(
+                        input.getTableId(), dateTimeColumn(0).rename(COPIED_FIELD));
+        add.setSourceDialectName("MySQL");
+        AlterTableModifyColumnEvent move =
+                (AlterTableModifyColumnEvent) assertReplay(copy, add, COPIED_FIELD, SOURCE_FIELD);
+        assertTrue(move.isFirst());
+        assertEquals(6, move.getColumn().getScale());
+        assertEquals("DATETIME(6)", move.getColumn().getSourceType());
+        assertEquals("MySQL", move.getSourceDialectName());
+        assertEquals(0, add.getColumn().getScale());
+    }
+
+    private static PhysicalColumn dateTimeColumn(int scale) {
+        return PhysicalColumn.of(
+                SOURCE_FIELD,
+                LocalTimeType.LOCAL_DATE_TIME_TYPE,
+                20L + scale,
+                scale,
+                false,
+                null,
+                null,
+                "DATETIME(" + scale + ")",
+                Collections.emptyMap());
+    }
+
+    /** The second move must use the layout produced by the first grouped event. */
+    @Test
+    void testGroupedAppendAndMovesReplayInOrder() {
+        CatalogTable input = createCatalogTable(BasicType.STRING_TYPE);
+        TableIdentifier id = input.getTableId();
+        CopyFieldTransform copy = buildTransform(input);
+        AlterTableColumnsEvent changes =
+                new AlterTableColumnsEvent(id)
+                        .addEvent(AlterTableAddColumnEvent.add(id, stringColumn("city")))
+                        .addEvent(AlterTableAddColumnEvent.add(id, stringColumn("country")))
+                        .addEvent(
+                                AlterTableModifyColumnEvent.modifyFirst(id, stringColumn("city")));
+        changes.setJobId("copy-job");
+        changes.setStatement(
+                "ALTER TABLE orders ADD city VARCHAR(32) FIRST, ADD country VARCHAR(32)");
+        SchemaChangeEvent mapped =
+                assertReplay(copy, changes, "city", SOURCE_FIELD, "country", COPIED_FIELD);
+        assertTrue(mapped instanceof AlterTableColumnsEvent);
+        assertEquals("copy-job", ((AlterTableColumnsEvent) mapped).getJobId());
+        assertEquals(changes.getStatement(), ((AlterTableColumnsEvent) mapped).getStatement());
+        assertReplay(
+                copy,
+                AlterTableModifyColumnEvent.modifyAfter(id, stringColumn("city"), "country"),
+                SOURCE_FIELD,
+                "country",
+                "city",
+                COPIED_FIELD);
+        assertArrayEquals(
+                new Object[] {"Alice", "FR", "Paris", "Alice"},
+                copy.map(new SeaTunnelRow(new Object[] {"Alice", "FR", "Paris"})).getFields());
+    }
+
+    /** An existing destination must move once and continue to take its value from the source. */
+    @Test
+    void testDestinationCollisionMovesExistingColumn() {
+        CatalogTable input = createCatalogTable(BasicType.STRING_TYPE);
+        CopyFieldTransform copy = buildTransform(input);
+        SchemaChangeEvent mapped =
+                assertReplay(
+                        copy,
+                        AlterTableAddColumnEvent.addFirst(
+                                input.getTableId(), stringColumn(COPIED_FIELD)),
+                        COPIED_FIELD,
+                        SOURCE_FIELD);
+        assertTrue(mapped instanceof AlterTableModifyColumnEvent);
+        assertTrue(((AlterTableModifyColumnEvent) mapped).isFirst());
+        assertArrayEquals(
+                new Object[] {"Alice", "Alice"},
+                copy.map(new SeaTunnelRow(new Object[] {"raw", "Alice"})).getFields());
+        assertReplay(
+                copy,
+                new AlterTableDropColumnEvent(input.getTableId(), COPIED_FIELD),
+                SOURCE_FIELD,
+                COPIED_FIELD);
+    }
+
+    /** A restore can reorder the input but must remain a runtime-only event at the sink. */
+    @Test
+    void testRestoreRefreshesRuntimeLayoutWithoutAlter() {
+        CatalogTable input = createCatalogTable(BasicType.STRING_TYPE);
+        CopyFieldTransform copy = buildTransform(input);
+        CatalogTable restored =
+                withColumns(input, stringColumn("country"), stringColumn(SOURCE_FIELD));
+        RestoreTableSchemaEvent restore = new RestoreTableSchemaEvent(restored);
+        Assertions.assertSame(
+                restore, assertReplay(copy, restore, "country", SOURCE_FIELD, COPIED_FIELD));
+        assertArrayEquals(
+                new Object[] {"FR", "Alice", "Alice"},
+                copy.map(new SeaTunnelRow(new Object[] {"FR", "Alice"})).getFields());
+    }
+
+    @Test
+    void testRejectedChangesLeaveNextEventReplayable() {
+        CatalogTable input = createCatalogTable(BasicType.STRING_TYPE);
+        TableIdentifier id = input.getTableId();
+        CopyFieldTransform copy = buildTransform(input);
+        TableSchema before = copy.getProducedCatalogTable().getTableSchema();
+        SeaTunnelRuntimeException rename =
+                Assertions.assertThrows(
+                        SeaTunnelRuntimeException.class,
+                        () ->
+                                copy.mapSchemaChangeEvent(
+                                        AlterTableChangeColumnEvent.change(
+                                                id, SOURCE_FIELD, stringColumn("renamed"))));
+        assertTrue(rename.getMessage().contains(SOURCE_FIELD));
+        Assertions.assertThrows(
+                SeaTunnelRuntimeException.class,
+                () -> copy.setInputCatalogTable(withColumns(input, stringColumn("renamed"))));
+        assertEquals(before, copy.getProducedCatalogTable().getTableSchema());
+
+        AlterTableColumnsEvent replace =
+                new AlterTableColumnsEvent(id)
+                        .addEvent(new AlterTableDropColumnEvent(id, SOURCE_FIELD))
+                        .addEvent(AlterTableAddColumnEvent.add(id, stringColumn(SOURCE_FIELD)));
+        IllegalArgumentException replacement =
+                Assertions.assertThrows(
+                        IllegalArgumentException.class, () -> copy.mapSchemaChangeEvent(replace));
+        assertTrue(replacement.getMessage().contains(SOURCE_FIELD));
+
+        // Even a valid post-change catalog cannot make a missing AFTER anchor replayable.
+        AlterTableAddColumnEvent invalid =
+                AlterTableAddColumnEvent.addAfter(id, stringColumn("city"), "missing");
+        invalid.setChangeAfter(
+                withColumns(input, stringColumn(SOURCE_FIELD), stringColumn("city")));
+        IllegalArgumentException anchor =
+                Assertions.assertThrows(
+                        IllegalArgumentException.class, () -> copy.mapSchemaChangeEvent(invalid));
+        assertTrue(anchor.getMessage().contains("missing"));
+        assertEquals(before, copy.getProducedCatalogTable().getTableSchema());
+        assertReplay(
+                copy,
+                AlterTableAddColumnEvent.add(id, stringColumn("country")),
+                SOURCE_FIELD,
+                "country",
+                COPIED_FIELD);
+    }
+
+    /** Column replay cannot rewrite the table's key metadata. Reject the entire group. */
+    @Test
+    void testGroupedChangeCannotRenamePrimaryKey() {
+        TableIdentifier id = TableIdentifier.of("catalog", TablePath.of("shop", "orders"));
+        TableSchema schema =
+                TableSchema.builder()
+                        .column(stringColumn("id"))
+                        .column(stringColumn(SOURCE_FIELD))
+                        .primaryKey(PrimaryKey.of("pk", Collections.singletonList("id")))
+                        .build();
+        CopyFieldTransform copy =
+                buildTransform(
+                        CatalogTable.of(
+                                id,
+                                schema,
+                                Collections.emptyMap(),
+                                Collections.emptyList(),
+                                "orders"));
+        TableSchema before = copy.getProducedCatalogTable().getTableSchema();
+        AlterTableColumnsEvent changes =
+                new AlterTableColumnsEvent(id)
+                        .addEvent(AlterTableAddColumnEvent.add(id, stringColumn("city")))
+                        .addEvent(
+                                AlterTableChangeColumnEvent.change(
+                                        id, "id", stringColumn("order_id")));
+        IllegalArgumentException error =
+                Assertions.assertThrows(
+                        IllegalArgumentException.class, () -> copy.mapSchemaChangeEvent(changes));
+        assertTrue(error.getMessage().contains("id"));
+        assertEquals(before, copy.getProducedCatalogTable().getTableSchema());
+    }
+
+    private static Column stringColumn(String name) {
+        return PhysicalColumn.of(name, BasicType.STRING_TYPE, 32L, true, null, null);
+    }
+
+    private static CatalogTable withColumns(CatalogTable input, Column... columns) {
+        TableSchema schema = TableSchema.builder().columns(Arrays.asList(columns)).build();
+        return CatalogTable.of(
+                input.getTableId(),
+                schema,
+                input.getOptions(),
+                input.getPartitionKeys(),
+                input.getComment());
+    }
+
+    private static SchemaChangeEvent assertReplay(
+            CopyFieldTransform copy, SchemaChangeEvent event, String... expectedNames) {
+        TableSchema previous = copy.getProducedCatalogTable().getTableSchema();
+        SchemaChangeEvent mapped = copy.mapSchemaChangeEvent(event);
+        Assertions.assertNotNull(mapped);
+        TableSchema replayed = new TableSchemaChangeEventDispatcher().reset(previous).apply(mapped);
+        assertArrayEquals(expectedNames, replayed.getFieldNames());
+        assertEquals(copy.getProducedCatalogTable().getTableSchema(), replayed);
+        assertEquals(replayed, mapped.getChangeAfter().getTableSchema());
+        return mapped;
     }
 
     private static Stream<Arguments> basicTypes() {
