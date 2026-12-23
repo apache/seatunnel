@@ -23,6 +23,7 @@ import org.apache.seatunnel.shade.org.apache.calcite.linq4j.QueryProvider;
 import org.apache.seatunnel.shade.org.apache.calcite.rel.type.RelDataTypeFactory;
 import org.apache.seatunnel.shade.org.apache.calcite.schema.SchemaPlus;
 
+import java.time.Clock;
 import java.util.Locale;
 import java.util.TimeZone;
 
@@ -34,6 +35,7 @@ public final class SeaTunnelDataContext implements DataContext {
     private final TimeZone timeZone;
     private final Locale locale;
     private final String user;
+    private final Clock clock;
 
     private long currentEpochMillis;
 
@@ -43,7 +45,8 @@ public final class SeaTunnelDataContext implements DataContext {
                 typeFactory,
                 TimeZone.getDefault(),
                 Locale.getDefault(),
-                System.getProperty("user.name", ""));
+                System.getProperty("user.name", ""),
+                Clock.systemUTC());
     }
 
     public SeaTunnelDataContext(
@@ -51,13 +54,15 @@ public final class SeaTunnelDataContext implements DataContext {
             RelDataTypeFactory typeFactory,
             TimeZone timeZone,
             Locale locale,
-            String user) {
+            String user,
+            Clock clock) {
         this.rootSchema = rootSchema;
         this.typeFactory = typeFactory;
         this.timeZone = timeZone;
         this.locale = locale;
         this.user = user;
-        this.currentEpochMillis = System.currentTimeMillis();
+        this.clock = clock;
+        this.currentEpochMillis = clock.millis();
     }
 
     /**
@@ -66,7 +71,7 @@ public final class SeaTunnelDataContext implements DataContext {
      * stable for the duration of a single statement evaluation.
      */
     public void refreshNow() {
-        this.currentEpochMillis = System.currentTimeMillis();
+        this.currentEpochMillis = clock.millis();
     }
 
     @Override
