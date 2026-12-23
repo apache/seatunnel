@@ -58,6 +58,7 @@ public class RocketMqNoTransactionSender implements RocketMqProducerSender {
     private final long answerTimeoutMillis;
     private final Semaphore sendPermits = new Semaphore(MAX_PENDING_SENDS);
     private final AtomicReference<Throwable> sendError = new AtomicReference<>();
+    private boolean aborted;
 
     public RocketMqNoTransactionSender(RocketMqBaseConfiguration configuration, boolean isSync) {
         this(RocketMqAdminUtil.initDefaultMqProducer(configuration), isSync, ANSWER_MARGIN_MILLIS);
@@ -167,8 +168,14 @@ public class RocketMqNoTransactionSender implements RocketMqProducerSender {
     }
 
     @Override
+    public void abort() {
+        aborted = true;
+        this.rocketMqProducer.shutdown();
+    }
+
+    @Override
     public void close() throws Exception {
-        if (rocketMqProducer != null) {
+        if (rocketMqProducer != null && !aborted) {
             try {
                 flush();
             } finally {

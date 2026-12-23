@@ -37,6 +37,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.function.Executable;
 import org.mockito.InOrder;
 
+import java.time.Duration;
 import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -46,6 +47,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
@@ -181,23 +183,41 @@ class RocketMqNoTransactionSenderTest {
     }
 
     @Test
+    void abortedWriterStopsTheProducerWithoutWaiting() throws Exception {
+        RocketMqSinkWriter writer = writer(asyncSender(30_000));
+        writer.write(new SeaTunnelRow(new Object[] {"a"}));
+
+        assertTimeoutPreemptively(
+                Duration.ofSeconds(20),
+                () -> {
+                    writer.abortPrepare();
+                    // Zeta closes the writer after a failed checkpoint
+                    writer.close();
+                });
+
+        verify(producer).shutdown();
+    }
+
+    @Test
     void writerFailsTheCheckpointWhenASendFailed() {
-        ProducerMetadata metadata = new ProducerMetadata();
-        metadata.setTopic("topic");
-        metadata.setFormat(SchemaFormat.JSON);
-        RocketMqSinkWriter writer =
-                new RocketMqSinkWriter(
-                        metadata,
-                        new SeaTunnelRowType(
-                                new String[] {"name"},
-                                new SeaTunnelDataType[] {BasicType.STRING_TYPE}),
-                        asyncSender(10_000));
+        RocketMqSinkWriter writer = writer(asyncSender(10_000));
         assertFalse(writer.prepareCommit().isPresent());
 
         assertDoesNotThrow(() -> writer.write(new SeaTunnelRow(new Object[] {"a"})));
         openSends.remove().onException(BROKER_BUSY);
 
         assertSame(BROKER_BUSY, failure(writer::prepareCommit).getCause());
+    }
+
+    private static RocketMqSinkWriter writer(RocketMqProducerSender sender) {
+        ProducerMetadata metadata = new ProducerMetadata();
+        metadata.setTopic("topic");
+        metadata.setFormat(SchemaFormat.JSON);
+        return new RocketMqSinkWriter(
+                metadata,
+                new SeaTunnelRowType(
+                        new String[] {"name"}, new SeaTunnelDataType[] {BasicType.STRING_TYPE}),
+                sender);
     }
 
     private RocketMqNoTransactionSender asyncSender(long answerMarginMillis) {

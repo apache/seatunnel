@@ -29,4 +29,7 @@ public interface RocketMqProducerSender extends AutoCloseable {
      * accepted. Called at every checkpoint.
      */
     default void flush() {}
+
+    /** Stops the producer without waiting for open sends. */
+    void abort();
 }

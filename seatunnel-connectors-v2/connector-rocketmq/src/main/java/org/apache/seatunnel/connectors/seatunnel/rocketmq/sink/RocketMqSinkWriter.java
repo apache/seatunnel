@@ -17,10 +17,10 @@
 
 package org.apache.seatunnel.connectors.seatunnel.rocketmq.sink;
 
+import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.common.exception.CommonErrorCodeDeprecated;
-import org.apache.seatunnel.connectors.seatunnel.common.sink.AbstractSinkWriter;
 import org.apache.seatunnel.connectors.seatunnel.rocketmq.exception.RocketMqConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.rocketmq.serialize.DefaultSeaTunnelRowSerializer;
 import org.apache.seatunnel.connectors.seatunnel.rocketmq.serialize.SeaTunnelRowSerializer;
@@ -33,7 +33,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 
-public class RocketMqSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void> {
+public class RocketMqSinkWriter implements SinkWriter<SeaTunnelRow, Void, Void> {
     private final ProducerMetadata producerMetadata;
     private final SeaTunnelRowSerializer seaTunnelRowSerializer;
     private final RocketMqProducerSender rocketMqProducerSender;
@@ -73,6 +73,16 @@ public class RocketMqSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void> {
     public Optional<Void> prepareCommit() {
         rocketMqProducerSender.flush();
         return Optional.empty();
+    }
+
+    /**
+     * Called by Spark when a write or {@link #prepareCommit()} fails, and by Zeta when a checkpoint
+     * fails. Spark does not call {@link #close()} after it, so the threads of the producer would
+     * keep a local Spark job running after it failed.
+     */
+    @Override
+    public void abortPrepare() {
+        rocketMqProducerSender.abort();
     }
 
     @Override

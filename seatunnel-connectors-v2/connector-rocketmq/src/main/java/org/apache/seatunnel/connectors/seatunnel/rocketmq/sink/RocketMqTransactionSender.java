@@ -73,6 +73,11 @@ public class RocketMqTransactionSender implements RocketMqProducerSender {
     }
 
     @Override
+    public void abort() {
+        this.transactionMQProducer.shutdown();
+    }
+
+    @Override
     public void close() throws Exception {
         if (transactionMQProducer != null) {
             this.transactionMQProducer.shutdown();
