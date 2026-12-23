@@ -57,8 +57,11 @@ import java.util.concurrent.TimeoutException;
  *
  * <p>Each hook owns one single-thread scheduler. Heartbeats and the terminal event of the same run
  * stay ordered on that thread, and a slow send for one job cannot hold the terminal event of
- * another job on the same JobManager. The hook always emits {@code COMPLETE}; the client does not,
- * so a lost submitting process still leaves a terminal event.
+ * another job on the same JobManager. A detached job's {@code COMPLETE} is emitted here. An
+ * attached job's {@code COMPLETE} is emitted by the submitting client so that single-output
+ * statistics can be attached; this hook then skips {@code COMPLETE} to keep exactly one terminal
+ * event. {@code FAIL} and {@code ABORT} after acceptance stay with this hook. If an attached client
+ * dies before it can send {@code COMPLETE}, that run may stay open.
  */
 public final class LineageJobStatusHook implements JobStatusHook {
     private static final long serialVersionUID = 1L;
@@ -70,6 +73,13 @@ public final class LineageJobStatusHook implements JobStatusHook {
 
     private final LineageConfig config;
     private final List<LineageEvent> events;
+
+    /**
+     * Whether the submitting client stayed attached. Serialized with the JobGraph because {@code
+     * onFinished} receives only the {@link JobID}. Missing on an older client, Java serialization
+     * then restores {@code false}, which keeps the previous detached COMPLETE behaviour.
+     */
+    private final boolean attached;
 
     /**
      * Cancelled by whichever terminal callback fires. Transient because the hook is serialized into
@@ -95,12 +105,25 @@ public final class LineageJobStatusHook implements JobStatusHook {
     private transient volatile boolean terminal;
 
     /**
+     * Creates a detached hook. Existing tests and older callers keep JobManager-owned {@code
+     * COMPLETE}.
+     *
      * @param config lineage configuration with the auth token already removed
      * @param events the start events whose runs this hook closes
      */
     public LineageJobStatusHook(LineageConfig config, List<LineageEvent> events) {
+        this(config, events, false);
+    }
+
+    /**
+     * @param config lineage configuration with the auth token already removed
+     * @param events the start events whose runs this hook closes
+     * @param attached whether the submitting client remains attached until the job finishes
+     */
+    public LineageJobStatusHook(LineageConfig config, List<LineageEvent> events, boolean attached) {
         this.config = config;
         this.events = new ArrayList<>(events);
+        this.attached = attached;
     }
 
     @Override
@@ -113,9 +136,12 @@ public final class LineageJobStatusHook implements JobStatusHook {
         guarded(
                 () -> {
                     stopHeartbeat();
-                    // The hook owns completion for attached and detached jobs. The client does not
-                    // send COMPLETE, so a killed client or a dropped REST connection still closes
-                    // the run when the job finishes.
+                    if (attached) {
+                        // The attached client owns COMPLETE so it can attach single-output
+                        // statistics. Skipping the hook event keeps exactly one terminal event.
+                        shutdownScheduler();
+                        return;
+                    }
                     submitTerminal(LineageEventType.COMPLETE, jobId(jobId));
                 });
     }
@@ -216,6 +242,18 @@ public final class LineageJobStatusHook implements JobStatusHook {
             heartbeat = null;
         }
         terminal = true;
+    }
+
+    /**
+     * Releases this job's scheduler when the attached client, not this hook, sends {@code
+     * COMPLETE}. Heartbeats have already been stopped.
+     */
+    private void shutdownScheduler() {
+        ScheduledExecutorService current = scheduler;
+        if (current != null) {
+            current.shutdown();
+            JobSenders.unregister(current);
+        }
     }
 
     /**

@@ -30,6 +30,8 @@ The following options are available in a job `env` block unless noted otherwise.
 
 A job turns reporting on in its `env` block. No events are emitted by this module alone; engine support arrives with [Zeta (PR #12209)](https://github.com/apache/seatunnel/pull/12209) and [Flink (PR #12210)](https://github.com/apache/seatunnel/pull/12210).
 
+Flink reporting stays off unless that job `env` block explicitly sets `openlineage_enabled = true`. The accepted aliases are the dotted form `openlineage.enabled` and a nested `openlineage { enabled = true }` map. Process environment `OPENLINEAGE_ENABLED=true` and cluster `openlineage.enabled: true` cannot enable a Flink job that did not opt in. After the job opts in, the remaining options still follow the shared precedence below.
+
 ```hocon
 env {
   openlineage_enabled = true
@@ -203,21 +205,29 @@ Flink registers the status hook only when the runtime exposes the required API. 
 support requires Flink 1.16 or later, which in the SeaTunnel starters means the Flink 1.20 path;
 the Flink 1.13 and 1.15 starters do not register this hook and run the job unchanged.
 
-The JobManager status hook reports `COMPLETE` for every finished job, attached or detached, and it
-does so without output statistics. The submitting client does not send `COMPLETE`. If that client
-is killed or loses its REST connection, the hook still closes the run when the job finishes and
-stops heartbeats before the terminal event, so a successful job is not left open on the receiver.
+An attached successful job (`flink run` without `-d`) sends exactly one `COMPLETE` from the
+submitting client. When the job has exactly one output dataset and Flink exposes `SinkWriteCount`
+and/or `SinkWriteBytes`, that `COMPLETE` includes `outputStatistics` for those counters. A detached
+job (`flink run -d`) still receives exactly one `COMPLETE` from the JobManager status hook, without
+statistics, because no client remains to read accumulators. The JobManager hook does not send
+`COMPLETE` for an attached job, so the two sides cannot both close the same run.
 
-The client resolves `START`, and `FAIL` for a submission that never starts, from its own
-configuration directory and environment. The JobManager resolves `RUNNING`, `COMPLETE`, `FAIL` and
-`ABORT` again from its own configuration directory and environment. Set the receiver URL on both
-processes. When the receiver requires a token, set that token on both as well; it is not written
-into the submitted job.
+If an attached client is killed or loses its REST connection before it can send `COMPLETE`, the
+hook no longer sends that event either, and the run may stay open on the receiver. That limitation
+is accepted so a finished attached job cannot emit two `COMPLETE` events.
 
-Token protection is not a cluster-level kill switch. The JobManager still resolves non-sensitive
-fields with the existing precedence of job `env {}`, then process environment, then cluster
-configuration, so a job can still override enablement or the target URL. No cluster-side setting is
-added that a job cannot override for those fields.
+The client resolves `START`, attached `COMPLETE`, and `FAIL` for a submission that never starts,
+from its own configuration directory and environment. The JobManager resolves `RUNNING`, detached
+`COMPLETE`, `FAIL` and `ABORT` again from its own configuration directory and environment. Set the
+receiver URL on both processes. When the receiver requires a token, set that token on both as well;
+it is not written into the submitted job.
+
+Token protection is not a cluster-level kill switch. After a Flink job has explicitly enabled
+reporting, the JobManager still resolves the remaining non-sensitive fields with the existing
+precedence of job `env {}`, then process environment, then cluster configuration, so a job can
+still override the target URL. Enablement itself is not taken from the process environment or
+cluster configuration. No cluster-side setting is added that a job cannot override for those
+remaining fields.
 
 `FAIL` and `ABORT` come from the status hook, except for a job that never started: a submission
 that fails — no available slots, a rejected credential, a JobManager that cannot load the status
@@ -226,8 +236,9 @@ because no hook runs for a job the cluster never created. The client emits that 
 `onJobSubmitted` when Flink reports the failure as a completed submission future, and from the
 starter catch path when the executor throws before that callback.
 
-Flink events omit `outputStatistics`: detached results do not expose accumulators, and attached
-accumulators are job-wide and cannot reliably be attributed to an individual output dataset.
+Job-wide Flink accumulators are copied onto `outputStatistics` only for a single output. A job with
+several outputs omits those counters rather than writing the same totals onto every table. Detached
+results do not expose accumulators, so detached `COMPLETE` events omit `outputStatistics`.
 
 The run facet carries a `flink_job_id` property in addition to `engine`. The run ID is derived
 before submission, when no Flink job ID exists yet, so `flink_job_id` is what ties a lineage run

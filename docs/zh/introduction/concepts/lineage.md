@@ -28,6 +28,8 @@ SeaTunnel 可以向任意兼容 OpenLineage 的接收端发射表级 `RunEvent` 
 
 在作业 `env` 块中打开上报。本模块本身不会发射事件；引擎支持随 [Zeta（PR #12209）](https://github.com/apache/seatunnel/pull/12209) 和 [Flink（PR #12210）](https://github.com/apache/seatunnel/pull/12210) 提供。
 
+Flink 上报保持关闭，除非该作业 `env` 块显式设置 `openlineage_enabled = true`。可接受的别名包括点号形式 `openlineage.enabled`，以及嵌套的 `openlineage { enabled = true }`。进程环境变量 `OPENLINEAGE_ENABLED=true` 和集群配置 `openlineage.enabled: true` 都不能为未选择开启的 Flink 作业打开上报。作业选择开启后，其余配置项仍按下面的共用优先级解析。
+
 ```hocon
 env {
   openlineage_enabled = true
@@ -183,15 +185,13 @@ SeaTunnel starter jar 代替它 —— 后者携带的是未 relocate 的同名�
 SeaTunnel starter 中对应 Flink 1.20 路径，Flink 1.13 和 1.15 starter 不注册该 hook，作业行为
 保持不变。
 
-JobManager 的 status hook 为每个正常结束的作业上报 `COMPLETE`，attached 和 detached 都一样，并且
-不带输出统计。提交作业的客户端不再发送 `COMPLETE`。客户端被杀掉或 REST 连接断开时，hook 仍会在
-作业结束时关闭这次 run，并在终态事件之前停止心跳，因此成功的作业不会在接收端一直保持打开。
+attached 且成功结束的作业（不带 `-d` 的 `flink run`）由提交客户端发送恰好一次 `COMPLETE`。当作业只有一个输出 dataset，并且 Flink 提供了 `SinkWriteCount` 和/或 `SinkWriteBytes` 时，该 `COMPLETE` 会带上这些计数的 `outputStatistics`。detached 作业（`flink run -d`）仍由 JobManager 的 status hook 发送恰好一次 `COMPLETE`，不带统计，因为已经没有客户端可以读取 accumulators。attached 作业的 JobManager hook 不再发送 `COMPLETE`，因此两侧不会同时关闭同一次 run。
 
-客户端用自己的配置目录和环境解析 `START`，以及“作业根本没有启动”时的 `FAIL`。JobManager 再用
-自己的配置目录和环境重新解析 `RUNNING`、`COMPLETE`、`FAIL` 和 `ABORT`。接收端 URL 要在两边都配置。
-接收端要求 token 时，token 也要在两边都配置；它不会写进提交的作业。
+如果 attached 客户端在发出 `COMPLETE` 之前被杀掉或 REST 连接断开，hook 也不会再补发该事件，这次 run 可能在接收端保持打开。接受这一限制，是为了避免一次成功的 attached 作业发出两个 `COMPLETE`。
 
-Token 保护不是集群级总开关。JobManager 仍然按现有优先级解析非敏感字段：作业 `env {}`，然后是进程环境，然后是集群配置，因此作业仍然可以覆盖是否启用，以及目标 URL。这里不增加作业无法覆盖这些字段的集群侧设置。
+客户端用自己的配置目录和环境解析 `START`、attached 的 `COMPLETE`，以及“作业根本没有启动”时的 `FAIL`。JobManager 再用自己的配置目录和环境重新解析 `RUNNING`、detached 的 `COMPLETE`、`FAIL` 和 `ABORT`。接收端 URL 要在两边都配置。接收端要求 token 时，token 也要在两边都配置；它不会写进提交的作业。
+
+Token 保护不是集群级总开关。Flink 作业显式开启上报之后，JobManager 仍然按现有优先级解析其余非敏感字段：作业 `env {}`，然后是进程环境，然后是集群配置，因此作业仍然可以覆盖目标 URL。是否启用本身不会从进程环境或集群配置读取。这里不增加作业无法覆盖其余字段的集群侧设置。
 
 `FAIL` 和 `ABORT` 由 status hook 上报，作业根本没有启动的情况除外：提交
 失败时——没有可用 slot、凭据被拒绝、JobManager 无法加载 status hook，或者 local executor
@@ -199,8 +199,7 @@ Token 保护不是集群级总开关。JobManager 仍然按现有优先级解析
 当 Flink 把失败报告为已完成的 submission future 时，客户端在 `onJobSubmitted` 中发送该
 `FAIL`；当 executor 在该回调之前同步抛出异常时，由 starter 的 catch 路径发送。
 
-Flink 事件不包含 `outputStatistics`：detached 结果不暴露 accumulators，而 attached 的
-accumulators 是作业级数据，无法可靠归属到单个输出 dataset。
+Flink 的作业级 accumulators 只会写到单个输出的 `outputStatistics`。多输出作业会省略这些计数，而不会把同一组总数写到每张表上。detached 结果不暴露 accumulators，因此 detached 的 `COMPLETE` 不包含 `outputStatistics`。
 
 run facet 除 `engine` 外还携带 `flink_job_id` 属性。runId 在作业提交前就已生成，那时还没有
 Flink job ID，因此 `flink_job_id` 是把血缘 run 关联回 Flink UI 与 REST API 中那个作业的唯一

@@ -146,7 +146,9 @@ class TestLineageSubmitIT {
                 StreamExecutionEnvironment.createLocalEnvironment(1);
         org.apache.flink.configuration.Configuration overrides =
                 new org.apache.flink.configuration.Configuration();
-        overrides.set(DeploymentOptions.ATTACHED, true);
+        // The child process is the JobManager only. Detached submission keeps COMPLETE on the
+        // status hook, which is the path this IT proves can be loaded from lib/.
+        overrides.set(DeploymentOptions.ATTACHED, false);
         environment.configure(overrides);
         environment.fromElements(1).print();
         Map<String, Object> options = new LinkedHashMap<>();

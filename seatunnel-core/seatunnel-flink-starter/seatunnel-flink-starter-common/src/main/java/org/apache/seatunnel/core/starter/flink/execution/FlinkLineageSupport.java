@@ -18,10 +18,12 @@
 package org.apache.seatunnel.core.starter.flink.execution;
 
 import org.apache.seatunnel.api.common.JobContext;
+import org.apache.seatunnel.api.common.metrics.MetricNames;
 import org.apache.seatunnel.lineage.LineageConfig;
 import org.apache.seatunnel.lineage.LineageDataset;
 import org.apache.seatunnel.lineage.LineageEvent;
 import org.apache.seatunnel.lineage.LineageEventType;
+import org.apache.seatunnel.lineage.LineageOutputStatistics;
 import org.apache.seatunnel.lineage.LineageRunIds;
 import org.apache.seatunnel.lineage.LineageRuntime;
 import org.apache.seatunnel.lineage.flink.FlinkClusterOptions;
@@ -84,9 +86,12 @@ public final class FlinkLineageSupport {
     /**
      * Resolves lineage configuration without parsing inactive options.
      *
-     * <p>The enabled option is checked first with the same job, process-environment, and cluster
-     * precedence as the contract. Invalid non-enabled options therefore do not affect a disabled
-     * job, while a job-level auth token is still rejected.
+     * <p>Flink reporting stays off unless the job {@code env} block explicitly enables it,
+     * including the accepted aliases {@code openlineage.enabled}, the dotted form, and a nested
+     * {@code openlineage} map. Process environment and cluster configuration cannot turn reporting
+     * on for a job that did not opt in. After that job-level check, the remaining options still
+     * resolve with the shared {@link LineageConfig} precedence. Invalid non-enabled options
+     * therefore do not affect a disabled job, while a job-level auth token is still rejected.
      */
     public static LineageConfig resolveConfig(
             Map<String, ?> jobOptions, Map<String, ?> clusterOptions, Map<String, ?> environment) {
@@ -98,12 +103,18 @@ public final class FlinkLineageSupport {
     }
 
     /**
-     * Resolves only the lineage enabled flag using job, process-environment, and cluster
-     * precedence.
+     * Returns whether this Flink job explicitly enabled lineage in its own {@code env} block.
+     *
+     * <p>The cluster and process-environment arguments are ignored for enablement so that {@code
+     * OPENLINEAGE_ENABLED=true} cannot start reporting for a job that never set {@code
+     * openlineage_enabled}. Alias lookup still goes through {@link LineageConfig#isEnabled} with
+     * empty environment and cluster maps, which keeps the job-key rules in one place. A malformed
+     * job flag still fails the call.
      */
     public static boolean isLineageEnabled(
             Map<String, ?> jobOptions, Map<String, ?> clusterOptions, Map<String, ?> environment) {
-        return LineageConfig.isEnabled(jobOptions, clusterOptions, environment);
+        return LineageConfig.isEnabled(
+                jobOptions, Collections.<String, Object>emptyMap(), Collections.emptyMap());
     }
 
     /**
@@ -118,7 +129,8 @@ public final class FlinkLineageSupport {
      */
     public static void warnIfEnabledButUnsupported(Map<String, ?> jobOptions) {
         try {
-            if (isLineageEnabled(jobOptions, FlinkClusterOptions.load(), System.getenv())) {
+            if (isLineageEnabled(
+                    jobOptions, Collections.<String, Object>emptyMap(), Collections.emptyMap())) {
                 LOGGER.warn(
                         "Lineage reporting is enabled but this Flink starter does not support it;"
                                 + " the status hook API requires Flink 1.16 or later, so use the"
@@ -313,6 +325,83 @@ public final class FlinkLineageSupport {
         } catch (Throwable error) {
             LOGGER.warn("Unable to determine whether Flink execution was attached", error);
             return false;
+        }
+    }
+
+    /**
+     * Reads job-wide sink counters from an attached execution result.
+     *
+     * <p>The counters are returned only when there is exactly one output dataset, because {@code
+     * SinkWriteCount} and {@code SinkWriteBytes} are job totals. Copying those totals onto every
+     * table of a multi-sink job would report the wrong row and byte counts. A missing counter stays
+     * {@code null} so the event can still carry the other value.
+     *
+     * @param result the attached Flink execution result
+     * @param outputCount number of lineage output datasets
+     * @return statistics for the single output, or {@code null} when they cannot be attributed
+     */
+    public static LineageOutputStatistics singleOutputStatistics(
+            JobExecutionResult result, int outputCount) {
+        if (outputCount != 1 || result == null) {
+            return null;
+        }
+        try {
+            if (!result.isJobExecutionResult()) {
+                return null;
+            }
+            Map<String, Object> accumulators = result.getAllAccumulatorResults();
+            Long rowCount = readAccumulator(accumulators, MetricNames.SINK_WRITE_COUNT);
+            Long size = readAccumulator(accumulators, MetricNames.SINK_WRITE_BYTES);
+            if (rowCount == null && size == null) {
+                return null;
+            }
+            return new LineageOutputStatistics(rowCount, size, "attempted");
+        } catch (Throwable error) {
+            LOGGER.warn("Unable to read Flink sink counters for lineage output statistics", error);
+            return null;
+        }
+    }
+
+    /**
+     * Reads one sink accumulator. Exact names win; otherwise values whose keys contain the metric
+     * name are summed, skipping rate metrics such as {@code SinkWriteBytesPerSeconds}.
+     */
+    private static Long readAccumulator(Map<String, Object> accumulators, String metricName) {
+        if (accumulators == null || accumulators.isEmpty()) {
+            return null;
+        }
+        if (accumulators.containsKey(metricName)) {
+            return asLong(accumulators.get(metricName));
+        }
+        Long total = null;
+        for (Map.Entry<String, Object> entry : accumulators.entrySet()) {
+            String key = entry.getKey();
+            if (key == null
+                    || !key.contains(metricName)
+                    || key.contains("PerSeconds")
+                    || key.contains("QPS")) {
+                continue;
+            }
+            Long value = asLong(entry.getValue());
+            if (value == null) {
+                continue;
+            }
+            total = total == null ? value : total + value;
+        }
+        return total;
+    }
+
+    private static Long asLong(Object value) {
+        if (value instanceof Number) {
+            return ((Number) value).longValue();
+        }
+        if (value == null) {
+            return null;
+        }
+        try {
+            return Long.parseLong(value.toString());
+        } catch (NumberFormatException ignored) {
+            return null;
         }
     }
 

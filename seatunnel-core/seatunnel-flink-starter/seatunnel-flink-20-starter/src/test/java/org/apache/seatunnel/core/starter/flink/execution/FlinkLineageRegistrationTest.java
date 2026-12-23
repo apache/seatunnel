@@ -28,6 +28,7 @@ import org.apache.seatunnel.lineage.LineageDataset;
 import org.apache.seatunnel.lineage.LineageDatasetExtractor;
 import org.apache.seatunnel.lineage.LineageEvent;
 import org.apache.seatunnel.lineage.LineageEventType;
+import org.apache.seatunnel.lineage.LineageOutputStatistics;
 import org.apache.seatunnel.lineage.flink.LineageJobStatusHook;
 
 import org.apache.flink.api.common.JobExecutionResult;
@@ -160,11 +161,11 @@ public class FlinkLineageRegistrationTest {
     }
 
     /**
-     * A local environment is an attached submission. The hook still owns COMPLETE, so {@code
-     * onFinished} emits it even though the client listener never runs.
+     * An attached hook must not send COMPLETE. If the client dies before {@code onJobExecuted}, the
+     * run may stay open; that limitation is preferred to a second terminal event.
      */
     @Test
-    void attachedSubmissionStillEmitsCompleteFromTheHookWhenTheClientIsGone() throws Exception {
+    void attachedHookDoesNotEmitCompleteWhenTheClientIsGone() throws Exception {
         StreamExecutionEnvironment environment = environmentWithOneSink();
         org.apache.flink.configuration.Configuration overrides =
                 new org.apache.flink.configuration.Configuration();
@@ -177,12 +178,27 @@ public class FlinkLineageRegistrationTest {
 
         JobStatusHook hook = registeredHook(streamGraph);
         Assertions.assertTrue(hook instanceof LineageJobStatusHook);
-        JobID jobId = new JobID();
-        hook.onFinished(jobId);
-        Assertions.assertTrue(
-                LineageJobStatusHook.awaitPendingEmissions(5000),
-                "the hook terminal event must leave without the client listener");
+        hook.onFinished(new JobID());
+        Assertions.assertTrue(LineageJobStatusHook.awaitPendingEmissions(5000));
+        Assertions.assertEquals(
+                Collections.singletonList(LineageEventType.START),
+                recordedEventTypes(),
+                "an attached hook must not send COMPLETE");
+    }
 
+    /** A detached hook still owns COMPLETE, without output statistics. */
+    @Test
+    void detachedHookEmitsCompleteWithoutTheClient() throws Exception {
+        StreamExecutionEnvironment environment = cliEnvironment("remote", false);
+        environment.fromElements(1).print();
+        StreamGraph streamGraph = register(environment, RecordingLineageBackend.NAME);
+        Assertions.assertNotNull(streamGraph);
+        Assertions.assertEquals(
+                Collections.singletonList(LineageEventType.START), recordedEventTypes());
+
+        JobID jobId = new JobID();
+        registeredHook(streamGraph).onFinished(jobId);
+        Assertions.assertTrue(LineageJobStatusHook.awaitPendingEmissions(5000));
         Assertions.assertEquals(
                 Arrays.asList(LineageEventType.START, LineageEventType.COMPLETE),
                 recordedEventTypes());
@@ -191,6 +207,52 @@ public class FlinkLineageRegistrationTest {
                 jobId.toString(),
                 complete.runProperties().get(LineageJobStatusHook.FLINK_JOB_ID_PROPERTY));
         Assertions.assertNull(complete.outputs().get(0).outputStatistics());
+    }
+
+    @Test
+    void detachedClientDoesNotEmitComplete() {
+        StreamExecutionEnvironment environment = cliEnvironment("remote", false);
+        environment.fromElements(1).print();
+        StreamGraph streamGraph = register(environment, RecordingLineageBackend.NAME);
+        Assertions.assertNotNull(streamGraph);
+        environment.getJobListeners().get(0).onJobSubmitted(null, null);
+        environment
+                .getJobListeners()
+                .get(0)
+                .onJobExecuted(new DetachedJobExecutionResult(new JobID()), null);
+        Assertions.assertEquals(
+                Collections.singletonList(LineageEventType.START),
+                recordedEventTypes(),
+                "a detached client must leave COMPLETE to the JobManager hook");
+    }
+
+    @Test
+    void attachedClientCompleteIncludesSingleOutputStatistics() {
+        StreamExecutionEnvironment environment = environmentWithOneSink();
+        StreamGraph streamGraph = register(environment, RecordingLineageBackend.NAME);
+        Assertions.assertNotNull(streamGraph);
+        environment.getJobListeners().get(0).onJobSubmitted(null, null);
+
+        Map<String, OptionalFailure<Object>> counters = new HashMap<>();
+        counters.put(MetricNames.SINK_WRITE_COUNT, OptionalFailure.of((Object) 3L));
+        counters.put(MetricNames.SINK_WRITE_BYTES, OptionalFailure.of((Object) 12L));
+        JobID jobId = new JobID();
+        environment
+                .getJobListeners()
+                .get(0)
+                .onJobExecuted(new JobExecutionResult(jobId, 1L, counters), null);
+
+        Assertions.assertEquals(
+                Arrays.asList(LineageEventType.START, LineageEventType.COMPLETE),
+                recordedEventTypes());
+        LineageEvent complete = RecordingLineageBackend.EVENTS.get(1);
+        LineageOutputStatistics statistics = complete.outputs().get(0).outputStatistics();
+        Assertions.assertNotNull(statistics);
+        Assertions.assertEquals(3L, statistics.rowCount());
+        Assertions.assertEquals(12L, statistics.size());
+        Assertions.assertEquals(
+                jobId.toString(),
+                complete.runProperties().get(LineageJobStatusHook.FLINK_JOB_ID_PROPERTY));
     }
 
     /**
@@ -444,7 +506,10 @@ public class FlinkLineageRegistrationTest {
                 "listener and catch path together must emit exactly one FAIL");
     }
 
-    /** After acceptance the hook owns COMPLETE; the catch path must not add another terminal. */
+    /**
+     * After acceptance the attached client owns COMPLETE; the catch path must not add another
+     * terminal, and the hook must not emit a second COMPLETE.
+     */
     @Test
     @Timeout(value = 90, unit = java.util.concurrent.TimeUnit.SECONDS)
     void cliLocalAttachedSuccessEmitsStartThenComplete() throws Exception {
@@ -458,6 +523,12 @@ public class FlinkLineageRegistrationTest {
         Assertions.assertEquals(
                 Arrays.asList(LineageEventType.START, LineageEventType.COMPLETE),
                 recordedEventTypes());
+        Assertions.assertEquals(
+                1,
+                recordedEventTypes().stream()
+                        .filter(type -> type == LineageEventType.COMPLETE)
+                        .count(),
+                "an attached success must emit exactly one COMPLETE");
         FlinkLineageSupport.closeUnsubmittedRuns();
         Assertions.assertEquals(
                 Arrays.asList(LineageEventType.START, LineageEventType.COMPLETE),
@@ -502,24 +573,28 @@ public class FlinkLineageRegistrationTest {
                         LineageDataset.of("mysql://db", "second"));
         StreamGraph streamGraph = register(environment, RecordingLineageBackend.NAME, outputs);
         Assertions.assertNotNull(streamGraph);
+        environment.getJobListeners().get(0).onJobSubmitted(null, null);
         Map<String, OptionalFailure<Object>> counters = new HashMap<>();
         counters.put(MetricNames.SINK_WRITE_COUNT, OptionalFailure.of((Object) 20L));
+        counters.put(MetricNames.SINK_WRITE_BYTES, OptionalFailure.of((Object) 80L));
         environment
                 .getJobListeners()
                 .get(0)
                 .onJobExecuted(new JobExecutionResult(new JobID(), 1L, counters), null);
-        Assertions.assertEquals(
-                Arrays.asList(LineageEventType.START, LineageEventType.START),
-                recordedEventTypes(),
-                "the client must not send COMPLETE, so job-wide counters stay off the datasets");
 
         registeredHook(streamGraph).onFinished(new JobID());
         Assertions.assertTrue(LineageJobStatusHook.awaitPendingEmissions(5000));
         Assertions.assertEquals(4, RecordingLineageBackend.EVENTS.size());
-        for (LineageEvent event : RecordingLineageBackend.EVENTS.subList(2, 4)) {
-            Assertions.assertEquals(LineageEventType.COMPLETE, event.eventType());
-            Assertions.assertNull(event.outputs().get(0).outputStatistics());
+        int completeCount = 0;
+        for (LineageEvent event : RecordingLineageBackend.EVENTS) {
+            if (event.eventType() == LineageEventType.COMPLETE) {
+                completeCount++;
+                Assertions.assertNull(
+                        event.outputs().get(0).outputStatistics(),
+                        "job-wide totals must not be copied onto each output");
+            }
         }
+        Assertions.assertEquals(2, completeCount, "each output gets exactly one COMPLETE");
     }
 
     private static List<LineageEventType> recordedEventTypes() {

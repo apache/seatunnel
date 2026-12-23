@@ -20,14 +20,17 @@ package org.apache.seatunnel.core.starter.flink.execution;
 import org.apache.seatunnel.shade.com.typesafe.config.Config;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
 
+import org.apache.seatunnel.api.common.metrics.MetricNames;
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.lineage.LineageConfig;
 import org.apache.seatunnel.lineage.LineageDataset;
 import org.apache.seatunnel.lineage.LineageDatasetFactory;
+import org.apache.seatunnel.lineage.LineageOutputStatistics;
 
 import org.apache.flink.api.common.JobExecutionResult;
 import org.apache.flink.api.common.JobID;
 import org.apache.flink.core.execution.DetachedJobExecutionResult;
+import org.apache.flink.util.OptionalFailure;
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.core.LogEvent;
@@ -44,6 +47,7 @@ import org.mockito.Mockito;
 import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -116,19 +120,27 @@ class FlinkLineageSupportTest {
     }
 
     @Test
-    void shouldResolveEnablementWithJobEnvironmentClusterPrecedence() {
+    void shouldRequireExplicitJobOptInEvenWhenEnvironmentOrClusterEnablesLineage() {
         Map<String, Object> clusterOptions = Collections.singletonMap(LineageConfig.ENABLED, true);
-        Map<String, Object> environment = Collections.singletonMap("OPENLINEAGE_ENABLED", false);
+        Map<String, Object> environment = new LinkedHashMap<>();
+        environment.put("OPENLINEAGE_ENABLED", "true");
+        environment.put("OPENLINEAGE_URL", "http://127.0.0.1:1");
 
-        LineageConfig environmentConfig =
+        LineageConfig environmentOnly =
                 FlinkLineageSupport.resolveConfig(
                         Collections.<String, Object>emptyMap(), clusterOptions, environment);
-        Assertions.assertFalse(environmentConfig.enabled());
+        Assertions.assertFalse(
+                environmentOnly.enabled(),
+                "an empty job env must stay disabled even when the process and cluster enable lineage");
+        Assertions.assertFalse(
+                FlinkLineageSupport.isLineageEnabled(
+                        Collections.<String, Object>emptyMap(), clusterOptions, environment));
 
         Map<String, Object> jobOptions = Collections.singletonMap(LineageConfig.ENABLED, true);
         LineageConfig jobConfig =
                 FlinkLineageSupport.resolveConfig(jobOptions, clusterOptions, environment);
         Assertions.assertTrue(jobConfig.enabled());
+        Assertions.assertEquals("http://127.0.0.1:1", jobConfig.url());
 
         Map<String, Object> disabledJobOptions =
                 Collections.singletonMap(LineageConfig.ENABLED, false);
@@ -137,6 +149,87 @@ class FlinkLineageSupportTest {
                         disabledJobOptions,
                         clusterOptions,
                         Collections.singletonMap("OPENLINEAGE_ENABLED", true)));
+    }
+
+    @Test
+    void shouldAcceptJobEnablementAliases() {
+        Map<String, Object> dotted = Collections.singletonMap("openlineage.enabled", true);
+        Assertions.assertTrue(
+                FlinkLineageSupport.resolveConfig(
+                                dotted,
+                                Collections.<String, Object>emptyMap(),
+                                Collections.<String, Object>emptyMap())
+                        .enabled());
+
+        Map<String, Object> nested = new LinkedHashMap<>();
+        nested.put("openlineage", Collections.singletonMap("enabled", true));
+        Assertions.assertTrue(
+                FlinkLineageSupport.resolveConfig(
+                                nested,
+                                Collections.<String, Object>emptyMap(),
+                                Collections.<String, Object>emptyMap())
+                        .enabled());
+
+        Map<String, Object> underscoredDotted =
+                Collections.singletonMap("openlineage_enabled".replace('_', '.'), true);
+        Assertions.assertTrue(
+                FlinkLineageSupport.isLineageEnabled(
+                        underscoredDotted,
+                        Collections.<String, Object>emptyMap(),
+                        Collections.<String, Object>emptyMap()));
+    }
+
+    @Test
+    void unsupportedStarterWarnsOnlyWhenTheJobExplicitlyEnablesLineage() {
+        Logger logger = (Logger) LogManager.getLogger(FlinkLineageSupport.class);
+        Level originalLevel = logger.getLevel();
+        AtomicReference<LogEvent> warning = new AtomicReference<>();
+        AbstractAppender appender =
+                new AbstractAppender(
+                        "lineage-unsupported-test", null, PatternLayout.createDefaultLayout()) {
+                    @Override
+                    public void append(LogEvent event) {
+                        warning.set(event.toImmutable());
+                    }
+                };
+        appender.start();
+        logger.addAppender(appender);
+        logger.setLevel(Level.WARN);
+        try {
+            FlinkLineageSupport.warnIfEnabledButUnsupported(Collections.emptyMap());
+            Assertions.assertNull(
+                    warning.get(),
+                    "environment or cluster enablement must not warn on an unsupported starter");
+
+            FlinkLineageSupport.warnIfEnabledButUnsupported(
+                    Collections.singletonMap(LineageConfig.ENABLED, true));
+            Assertions.assertNotNull(warning.get());
+            Assertions.assertTrue(
+                    warning.get().getMessage().getFormattedMessage().contains("does not support"));
+        } finally {
+            logger.removeAppender(appender);
+            logger.setLevel(originalLevel);
+            appender.stop();
+        }
+    }
+
+    @Test
+    void singleOutputStatisticsReadSinkCountersAndSkipMultiOutputTotals() {
+        Map<String, OptionalFailure<Object>> counters = new HashMap<>();
+        counters.put(MetricNames.SINK_WRITE_COUNT, OptionalFailure.of((Object) 3L));
+        counters.put(MetricNames.SINK_WRITE_BYTES, OptionalFailure.of((Object) 12L));
+        JobExecutionResult attached = new JobExecutionResult(new JobID(), 1L, counters);
+
+        LineageOutputStatistics statistics =
+                FlinkLineageSupport.singleOutputStatistics(attached, 1);
+        Assertions.assertNotNull(statistics);
+        Assertions.assertEquals(3L, statistics.rowCount());
+        Assertions.assertEquals(12L, statistics.size());
+
+        Assertions.assertNull(FlinkLineageSupport.singleOutputStatistics(attached, 2));
+        Assertions.assertNull(
+                FlinkLineageSupport.singleOutputStatistics(
+                        new DetachedJobExecutionResult(new JobID()), 1));
     }
 
     @Test

@@ -149,10 +149,7 @@ class LineageJobStatusHookTest {
         Assertions.assertEquals(LineageEventType.ABORT, byJob.get(JOB_3.toString()));
     }
 
-    /**
-     * The submitting client does not send COMPLETE. {@code onFinished} is the terminal owner even
-     * when the client was attached and has already died, and the heartbeat must have stopped.
-     */
+    /** A detached hook still owns COMPLETE when the client is gone, and the heartbeat must stop. */
     @Test
     void emitsCompleteWhenTheClientIsGoneAndStopsHeartbeats() throws Throwable {
         LineageJobStatusHook hook =
@@ -182,6 +179,43 @@ class LineageJobStatusHookTest {
                 afterTerminal,
                 RecordingLineageBackend.EVENTS.size(),
                 "heartbeats must stop once the terminal event has been sent");
+    }
+
+    /**
+     * An attached hook skips COMPLETE so the client can send the single terminal event with
+     * statistics. Heartbeats still stop.
+     */
+    @Test
+    void attachedHookSkipsCompleteAndStopsHeartbeats() throws Throwable {
+        LineageJobStatusHook hook =
+                new LineageJobStatusHook(
+                        config(null, 30L), Collections.singletonList(event()), true);
+
+        hook.onCreated(JOB_1);
+        Assertions.assertNotNull(RecordingLineageBackend.EMISSIONS.poll(5, TimeUnit.SECONDS));
+        hook.onFinished(JOB_1);
+        awaitEmissions();
+
+        for (LineageEvent emitted : RecordingLineageBackend.EVENTS) {
+            Assertions.assertEquals(LineageEventType.RUNNING, emitted.eventType());
+        }
+        int afterFinished = RecordingLineageBackend.EVENTS.size();
+        RecordingLineageBackend.EMISSIONS.clear();
+        Assertions.assertNull(RecordingLineageBackend.EMISSIONS.poll(300, TimeUnit.MILLISECONDS));
+        Assertions.assertEquals(afterFinished, RecordingLineageBackend.EVENTS.size());
+    }
+
+    /** Attached FAIL after acceptance still comes from the hook. */
+    @Test
+    void attachedHookStillEmitsFail() throws Throwable {
+        LineageJobStatusHook hook =
+                new LineageJobStatusHook(
+                        config(null, 0L), Collections.singletonList(event()), true);
+        hook.onFailed(JOB_1, new IllegalStateException("boom"));
+        awaitEmissions();
+        Assertions.assertEquals(1, RecordingLineageBackend.EVENTS.size());
+        Assertions.assertEquals(
+                LineageEventType.FAIL, RecordingLineageBackend.EVENTS.get(0).eventType());
     }
 
     /**
