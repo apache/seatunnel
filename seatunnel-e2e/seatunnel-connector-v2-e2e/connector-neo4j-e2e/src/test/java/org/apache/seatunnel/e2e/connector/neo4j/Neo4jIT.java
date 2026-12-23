@@ -30,7 +30,9 @@ import org.apache.seatunnel.core.starter.seatunnel.command.SeaTunnelConfValidate
 import org.apache.seatunnel.core.starter.utils.CommandLineUtils;
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
+import org.apache.seatunnel.e2e.common.container.EngineType;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
+import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
@@ -69,6 +71,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
@@ -202,6 +205,44 @@ public class Neo4jIT extends TestSuiteBase implements TestResource {
             cnt++;
         }
         assertEquals(FAKE_ROW_NUM, cnt);
+    }
+
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.SPARK, EngineType.FLINK},
+            disabledReason = "The test cancels a streaming job by its id")
+    public void testBatchWriteAtCheckpoint(TestContainer container) throws Exception {
+        neo4jSession.run("MATCH (n:CheckpointLabel) DELETE n").consume();
+        final String jobId = "20261223";
+        CompletableFuture<Container.ExecResult> job =
+                CompletableFuture.supplyAsync(
+                        () -> {
+                            try {
+                                return container.executeJob(
+                                        "/neo4j/fake_to_neo4j_batch_write_streaming.conf", jobId);
+                            } catch (Exception e) {
+                                throw new IllegalStateException(e);
+                            }
+                        });
+        try {
+            Awaitility.await()
+                    .atMost(2, TimeUnit.MINUTES)
+                    .pollInterval(1, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertFalse(job.isDone(), "The job ended early");
+                                assertEquals(
+                                        10,
+                                        neo4jSession
+                                                .run("MATCH (n:CheckpointLabel) RETURN count(n)")
+                                                .single()
+                                                .get(0)
+                                                .asInt());
+                            });
+        } finally {
+            container.cancelJob(jobId);
+        }
     }
 
     @TestTemplate
