@@ -131,11 +131,10 @@ public class TransformExecuteProcessor
                         fromSourceTable(pluginConfig, new ArrayList<>(outputTables.values()))
                                 .orElse(input);
                 TableTransformFactory factory = plugins.get(i);
+                ReadonlyConfig options = ReadonlyConfig.fromConfig(pluginConfig);
                 TableTransformFactoryContext context =
                         new TableTransformFactoryContext(
-                                stream.getCatalogTables(),
-                                ReadonlyConfig.fromConfig(pluginConfig),
-                                classLoader);
+                                stream.getCatalogTables(), options, classLoader);
                 ConfigValidator.of(context.getOptions()).validate(factory.optionRule());
                 SeaTunnelTransform transform = factory.createTransform(context).createTransform();
 
@@ -154,8 +153,7 @@ public class TransformExecuteProcessor
                                                 String.format(
                                                         "%s-Transform", transform.getPluginName()))
                                 : flinkTransform(transform, stream.getDataStream());
-                String pluginOutputIdentifier =
-                        ReadonlyConfig.fromConfig(pluginConfig).get(PLUGIN_OUTPUT);
+                String pluginOutputIdentifier = options.get(PLUGIN_OUTPUT);
                 // TODO transform support multi tables
                 outputTables.put(
                         pluginOutputIdentifier,
