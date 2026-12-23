@@ -55,7 +55,6 @@ import org.apache.paimon.table.sink.BatchWriteBuilder;
 import org.apache.paimon.table.source.ReadBuilder;
 import org.apache.paimon.table.source.TableRead;
 import org.apache.paimon.table.source.TableScan;
-import org.apache.paimon.types.DataField;
 import org.apache.paimon.types.DataTypes;
 import org.apache.paimon.types.RowType;
 
@@ -155,9 +154,8 @@ public class PaimonIT extends TestSuiteBase implements TestResource {
             try {
                 RowType buyerType =
                         RowType.builder()
-                                .fields(
-                                        new DataField(10, "buyer_id", DataTypes.BIGINT()),
-                                        new DataField(11, "name", DataTypes.STRING()))
+                                .field("buyer_id", DataTypes.BIGINT())
+                                .field("name", DataTypes.STRING())
                                 .build();
                 Schema targetSchema =
                         Schema.newBuilder()
