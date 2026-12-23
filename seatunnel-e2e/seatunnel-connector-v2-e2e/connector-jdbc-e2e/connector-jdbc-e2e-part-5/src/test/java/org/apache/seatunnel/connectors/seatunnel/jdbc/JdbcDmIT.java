@@ -441,6 +441,157 @@ public class JdbcDmIT extends AbstractJdbcIT {
         }
     }
 
+    /**
+     * With {@code database = "<schema>"} and a non-dotted {@code table}, the save-mode flow must
+     * create the table in the configured schema even when the connection user's current schema
+     * differs, and a later run must re-find it there instead of re-creating it, matching {@code
+     * DmdbDialect.tableIdentifier(database, table)} on the write path.
+     */
+    @Test
+    public void testSaveModeResolvesANonDottedTableInTheConfiguredSchema() throws Exception {
+        String jdbcUrl = jdbcCase.getJdbcUrl().replace(HOST, dbServer.getHost());
+        String owner = "E2E_DM_OWNER";
+        String ownerPassword = "Owner123456";
+        String tableName = "E2E_DM_PLACEMENT";
+        try (Connection conn = connect(jdbcUrl, DM_USERNAME, DM_PASSWORD);
+                Statement statement = conn.createStatement()) {
+            statement.execute("CREATE USER " + owner + " IDENTIFIED BY \"" + ownerPassword + "\"");
+            statement.execute("GRANT RESOURCE TO " + owner);
+            try {
+                // Connected as SYSDBA, so the current schema differs from the configured schema.
+                DamengCatalog catalog =
+                        new DamengCatalog(
+                                "dameng",
+                                DM_USERNAME,
+                                DM_PASSWORD,
+                                JdbcUrlUtil.getUrlInfo(jdbcUrl),
+                                null,
+                                DRIVER_CLASS);
+                catalog.open();
+                try {
+                    TablePath tablePath = TablePath.of(owner, null, tableName);
+                    CatalogTable catalogTable =
+                            CatalogTable.of(
+                                    TableIdentifier.of("dameng", tablePath),
+                                    TableSchema.builder()
+                                            .column(
+                                                    PhysicalColumn.of(
+                                                            "ID",
+                                                            BasicType.INT_TYPE,
+                                                            0L,
+                                                            true,
+                                                            null,
+                                                            null))
+                                            .build(),
+                                    new HashMap<>(),
+                                    new ArrayList<>(),
+                                    null);
+                    new JdbcSaveModeHandler(
+                                    SchemaSaveMode.CREATE_SCHEMA_WHEN_NOT_EXIST,
+                                    DataSaveMode.APPEND_DATA,
+                                    catalog,
+                                    tablePath,
+                                    catalogTable,
+                                    null,
+                                    false)
+                            .handleSchemaSaveMode();
+
+                    // The table lands in the configured schema, not the connection user's schema.
+                    Assertions.assertTrue(
+                            catalog.tableExists(TablePath.of(owner, owner, tableName)));
+                    Assertions.assertFalse(
+                            catalog.tableExists(TablePath.of(DM_USERNAME, DM_USERNAME, tableName)));
+                    // The null-schema path re-finds the table, so a second run keeps it.
+                    Assertions.assertTrue(catalog.tableExists(tablePath));
+                    new JdbcSaveModeHandler(
+                                    SchemaSaveMode.CREATE_SCHEMA_WHEN_NOT_EXIST,
+                                    DataSaveMode.APPEND_DATA,
+                                    catalog,
+                                    tablePath,
+                                    catalogTable,
+                                    null,
+                                    false)
+                            .handleSchemaSaveMode();
+                    // Column metadata resolves through the filled schema.
+                    CatalogTable resolved = catalog.getTable(tablePath);
+                    Assertions.assertEquals(owner, resolved.getTableId().getSchemaName());
+                    Assertions.assertTrue(
+                            resolved.getTableSchema().getColumns().stream()
+                                    .anyMatch(column -> "ID".equals(column.getName())));
+                } finally {
+                    catalog.close();
+                }
+            } finally {
+                statement.execute("DROP USER IF EXISTS " + owner + " CASCADE");
+            }
+        }
+    }
+
+    /**
+     * The placement fix must also hold for a schema created with {@code CREATE SCHEMA ...
+     * AUTHORIZATION ...} and owned by a different user: the existence probe recognizes it through
+     * the schema catalog, and the non-dotted table is created and re-found in that schema.
+     */
+    @Test
+    public void testSaveModeResolvesANonDottedTableInAnIndependentlyOwnedSchema() throws Exception {
+        String jdbcUrl = jdbcCase.getJdbcUrl().replace(HOST, dbServer.getHost());
+        String schema = "E2E_DM_IND2";
+        String tableName = "E2E_DM_IND2_TABLE";
+        try (Connection conn = connect(jdbcUrl, DM_USERNAME, DM_PASSWORD);
+                Statement statement = conn.createStatement()) {
+            statement.execute("CREATE SCHEMA " + schema + " AUTHORIZATION " + DM_USERNAME);
+            try {
+                DamengCatalog catalog =
+                        new DamengCatalog(
+                                "dameng",
+                                DM_USERNAME,
+                                DM_PASSWORD,
+                                JdbcUrlUtil.getUrlInfo(jdbcUrl),
+                                null,
+                                DRIVER_CLASS);
+                catalog.open();
+                try {
+                    TablePath tablePath = TablePath.of(schema, null, tableName);
+                    CatalogTable catalogTable =
+                            CatalogTable.of(
+                                    TableIdentifier.of("dameng", tablePath),
+                                    TableSchema.builder()
+                                            .column(
+                                                    PhysicalColumn.of(
+                                                            "ID",
+                                                            BasicType.INT_TYPE,
+                                                            0L,
+                                                            true,
+                                                            null,
+                                                            null))
+                                            .build(),
+                                    new HashMap<>(),
+                                    new ArrayList<>(),
+                                    null);
+                    new JdbcSaveModeHandler(
+                                    SchemaSaveMode.CREATE_SCHEMA_WHEN_NOT_EXIST,
+                                    DataSaveMode.APPEND_DATA,
+                                    catalog,
+                                    tablePath,
+                                    catalogTable,
+                                    null,
+                                    false)
+                            .handleSchemaSaveMode();
+                    Assertions.assertTrue(
+                            catalog.tableExists(TablePath.of(schema, schema, tableName)),
+                            "The table should be created in the independently owned schema");
+                    Assertions.assertTrue(
+                            catalog.tableExists(tablePath),
+                            "The null-schema path should re-find the table");
+                } finally {
+                    catalog.close();
+                }
+            } finally {
+                statement.execute("DROP SCHEMA " + schema + " CASCADE");
+            }
+        }
+    }
+
     @Test
     public void testLocalTimeZoneAndIntervalTypeConversion() throws Exception {
         String tableName = "E2E_DM_LOCAL_TZ_INTERVAL";
