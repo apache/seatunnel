@@ -44,11 +44,17 @@ import org.testcontainers.utility.DockerLoggerFactory;
 
 import lombok.extern.slf4j.Slf4j;
 
+import java.math.BigDecimal;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -58,6 +64,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -92,6 +99,21 @@ public class MysqlCDCWithFlinkSchemaChangeIT extends TestSuiteBase implements Te
             "mysql_cdc_e2e_sink_table_with_schema_change_exactly_once";
     private static final String RECOVERY_JOB_CONFIG =
             "/mysqlcdc_to_mysql_with_flink_schema_change_recovery.conf";
+    private static final String SQL_PROJECTION_RECOVERY_JOB_CONFIG =
+            "/mysqlcdc_to_mysql_with_flink_sql_projection_schema_change.conf";
+    private static final String SQL_PROJECTION_SOURCE_TABLE = "flink_sql_projection_source";
+    private static final String SQL_PROJECTION_SINK_TABLE = "flink_sql_projection_sink";
+    private static final List<String> SQL_PROJECTION_SINK_COLUMNS =
+            Arrays.asList("id", "name", "weight", "double_weight", "c_table");
+    private static final String SQL_PROJECTION_SINK_QUERY =
+            "select id, name, cast(weight as decimal(12,3)), cast(double_weight as decimal(12,3)), c_table"
+                    + " from shop."
+                    + SQL_PROJECTION_SINK_TABLE
+                    + " order by id";
+    private static final Pattern FLINK_CANCELED_STATE_PATTERN =
+            Pattern.compile("\"state\"\\s*:\\s*\"CANCELED\"");
+    private static final HttpClient FLINK_REST_CLIENT =
+            HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
     private static final String SINK_TABLE_IGNORE =
             "mysql_cdc_e2e_sink_table_with_schema_change_ignore";
     private static final String MYSQL_HOST = "mysql_cdc_e2e";
@@ -303,6 +325,11 @@ public class MysqlCDCWithFlinkSchemaChangeIT extends TestSuiteBase implements Te
     }
 
     private void awaitSchemaChangeDetected(TestContainer container, int logOffset) {
+        awaitSchemaChangeDetected(container, logOffset, ".shop.products");
+    }
+
+    private void awaitSchemaChangeDetected(
+            TestContainer container, int logOffset, String tableIdentifier) {
         await().atMost(SCHEMA_EVOLUTION_ASSERT_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)
                 .pollInterval(100, TimeUnit.MILLISECONDS)
                 .until(
@@ -311,7 +338,8 @@ public class MysqlCDCWithFlinkSchemaChangeIT extends TestSuiteBase implements Te
                             return logs.length() > logOffset
                                     && logs.substring(logOffset)
                                             .contains(
-                                                    "Schema change detected for table .shop.products");
+                                                    "Schema change detected for table "
+                                                            + tableIdentifier);
                         });
     }
 
@@ -387,6 +415,253 @@ public class MysqlCDCWithFlinkSchemaChangeIT extends TestSuiteBase implements Te
                                         + " where id = 114")
                         .isEmpty());
         assertSourceTableComment(MYSQL_DATABASE, SINK_TABLE_IGNORE, "");
+    }
+
+    /**
+     * Verifies a real Flink {@code MySQL-CDC -> Metadata -> Sql -> JDBC (XA)} job across:
+     *
+     * <ol>
+     *   <li>a first pending composite {@code ADD COLUMN} captured in a savepoint before release and
+     *       restored after rescaling against an already-mutated startup catalog, with distinct
+     *       projected and unprojected values;
+     *   <li>a live {@code ADD COLUMN} committed across a Flink checkpoint followed by a second
+     *       savepoint, a {@code DROP COLUMN} applied while stopped, and another rescaled restore;
+     *   <li>a post-restore {@code MODIFY COLUMN} on a projected operand column that evolves both
+     *       the projected column and the derived SQL expression column in the target sink table.
+     * </ol>
+     */
+    @Order(7)
+    @TestTemplate
+    public void testChainedMetadataAndSqlProjectionSchemaEvolutionAcrossSavepointAndRescale(
+            TestContainer container) throws Exception {
+        prepareSqlProjectionTables();
+        AbstractTestFlinkContainer flinkContainer = asFlinkContainer(container);
+        String activeJobId =
+                flinkContainer.submitDetachedJob(
+                        SQL_PROJECTION_RECOVERY_JOB_CONFIG,
+                        recoveryVariables(4, 4, 20_000L, false));
+        try {
+            assertSqlProjectionSinkRows(
+                    Arrays.asList(
+                            sqlProjectionRow(1, "snapshot-one", "1.500", "3.000"),
+                            sqlProjectionRow(2, "snapshot-two", "2.250", "4.500")));
+            await().atMost(180_000L, TimeUnit.MILLISECONDS).until(this::binlogReaderStarted);
+            assertSqlProjectionSinkColumnType("weight", "float");
+            assertSqlProjectionSinkColumnType("double_weight", "double");
+
+            // Buffer the first composite ADD COLUMN (both mid-row and tail positions) inside
+            // SchemaOperator before the 20-second periodic checkpoint cycle can release it, then
+            // take a savepoint and rescale so restore must recover the pre-DDL baseline against
+            // the already-mutated 6-column external MySQL table.
+            int logOffset = container.getServerLogs().length();
+            executeSourceStatement(
+                    "ALTER TABLE shop."
+                            + SQL_PROJECTION_SOURCE_TABLE
+                            + " ADD COLUMN middle_note VARCHAR(64) NOT NULL DEFAULT 'mid-default' AFTER id,"
+                            + " ADD COLUMN tail_note VARCHAR(64) NOT NULL DEFAULT 'tail-default'");
+            executeSourceStatement(
+                    "INSERT INTO shop."
+                            + SQL_PROJECTION_SOURCE_TABLE
+                            + " (id, middle_note, name, description, weight, tail_note)"
+                            + " VALUES (3, 'unprojected-mid-3', 'projected-pending-3', 'unprojected-desc-3', 3.5, 'unprojected-tail-3')");
+            awaitSchemaChangeDetected(container, logOffset, ".shop." + SQL_PROJECTION_SOURCE_TABLE);
+
+            String firstSavepoint = flinkContainer.triggerSavepoint(activeJobId);
+            cancelAndAwaitFlinkJobCanceled(flinkContainer, activeJobId);
+
+            activeJobId =
+                    flinkContainer.submitDetachedJob(
+                            SQL_PROJECTION_RECOVERY_JOB_CONFIG,
+                            recoveryVariables(2, 2, 5_000L, false),
+                            firstSavepoint);
+
+            assertSqlProjectionSinkRows(
+                    Arrays.asList(
+                            sqlProjectionRow(1, "snapshot-one", "1.500", "3.000"),
+                            sqlProjectionRow(2, "snapshot-two", "2.250", "4.500"),
+                            sqlProjectionRow(3, "projected-pending-3", "3.500", "7.000")));
+
+            // Apply a live ADD COLUMN immediately before Metadata's appended c_table column and
+            // wait for XA visibility so a completed checkpoint persists the evolved transform
+            // keyed state.
+            executeSourceStatement(
+                    "ALTER TABLE shop."
+                            + SQL_PROJECTION_SOURCE_TABLE
+                            + " ADD COLUMN extra_note VARCHAR(64) NOT NULL DEFAULT 'extra-default'");
+            executeSourceStatement(
+                    "INSERT INTO shop."
+                            + SQL_PROJECTION_SOURCE_TABLE
+                            + " (id, middle_note, name, description, weight, tail_note, extra_note)"
+                            + " VALUES (4, 'unprojected-mid-4', 'projected-live-4', 'unprojected-desc-4', 4.25, 'unprojected-tail-4', 'unprojected-extra-4')");
+
+            assertSqlProjectionSinkRows(
+                    Arrays.asList(
+                            sqlProjectionRow(1, "snapshot-one", "1.500", "3.000"),
+                            sqlProjectionRow(2, "snapshot-two", "2.250", "4.500"),
+                            sqlProjectionRow(3, "projected-pending-3", "3.500", "7.000"),
+                            sqlProjectionRow(4, "projected-live-4", "4.250", "8.500")));
+
+            // Take a second savepoint after committed ADD progress, drop tail_note while stopped so
+            // the resubmitted startup catalog already lacks it, and rescale again.
+            String secondSavepoint = flinkContainer.triggerSavepoint(activeJobId);
+            cancelAndAwaitFlinkJobCanceled(flinkContainer, activeJobId);
+
+            executeSourceStatement(
+                    "ALTER TABLE shop." + SQL_PROJECTION_SOURCE_TABLE + " DROP COLUMN tail_note");
+            executeSourceStatement(
+                    "INSERT INTO shop."
+                            + SQL_PROJECTION_SOURCE_TABLE
+                            + " (id, middle_note, name, description, weight, extra_note)"
+                            + " VALUES (5, 'unprojected-mid-5', 'projected-stopped-5', 'unprojected-desc-5', 5.5, 'unprojected-extra-5')");
+
+            activeJobId =
+                    flinkContainer.submitDetachedJob(
+                            SQL_PROJECTION_RECOVERY_JOB_CONFIG,
+                            recoveryVariables(3, 3, 5_000L, false),
+                            secondSavepoint);
+
+            assertSqlProjectionSinkRows(
+                    Arrays.asList(
+                            sqlProjectionRow(1, "snapshot-one", "1.500", "3.000"),
+                            sqlProjectionRow(2, "snapshot-two", "2.250", "4.500"),
+                            sqlProjectionRow(3, "projected-pending-3", "3.500", "7.000"),
+                            sqlProjectionRow(4, "projected-live-4", "4.250", "8.500"),
+                            sqlProjectionRow(5, "projected-stopped-5", "5.500", "11.000")));
+
+            // Subsequent projected-column DDL after restore: changing weight from FLOAT to
+            // DECIMAL(12,3) must evolve both weight and the derived double_weight column in MySQL.
+            executeSourceStatement(
+                    "ALTER TABLE shop."
+                            + SQL_PROJECTION_SOURCE_TABLE
+                            + " MODIFY COLUMN weight DECIMAL(12,3)");
+            executeSourceStatement(
+                    "INSERT INTO shop."
+                            + SQL_PROJECTION_SOURCE_TABLE
+                            + " (id, middle_note, name, description, weight, extra_note)"
+                            + " VALUES (6, 'unprojected-mid-6', 'projected-modified-6', 'unprojected-desc-6', 6.125, 'unprojected-extra-6')");
+            executeSourceStatement(
+                    "UPDATE shop."
+                            + SQL_PROJECTION_SOURCE_TABLE
+                            + " SET middle_note = 'updated-unprojected-mid-3', name = 'updated-projected-3', weight = 7.250"
+                            + " WHERE id = 3");
+
+            assertSqlProjectionSinkColumnType("weight", "decimal(12,3)");
+            assertSqlProjectionSinkColumnType("double_weight", "decimal(12,3)");
+            assertSqlProjectionSinkRows(
+                    Arrays.asList(
+                            sqlProjectionRow(1, "snapshot-one", "1.500", "3.000"),
+                            sqlProjectionRow(2, "snapshot-two", "2.250", "4.500"),
+                            sqlProjectionRow(3, "updated-projected-3", "7.250", "14.500"),
+                            sqlProjectionRow(4, "projected-live-4", "4.250", "8.500"),
+                            sqlProjectionRow(5, "projected-stopped-5", "5.500", "11.000"),
+                            sqlProjectionRow(6, "projected-modified-6", "6.125", "12.250")));
+        } finally {
+            cancelFlinkJobIgnoringAlreadyTerminated(flinkContainer, activeJobId);
+        }
+    }
+
+    private void prepareSqlProjectionTables() throws SQLException {
+        executeSourceStatement("DROP TABLE IF EXISTS shop." + SQL_PROJECTION_SOURCE_TABLE);
+        executeSourceStatement("DROP TABLE IF EXISTS shop." + SQL_PROJECTION_SINK_TABLE);
+        executeSourceStatement(
+                "CREATE TABLE shop."
+                        + SQL_PROJECTION_SOURCE_TABLE
+                        + " (id INT NOT NULL PRIMARY KEY,"
+                        + " name VARCHAR(64) NOT NULL,"
+                        + " description VARCHAR(128),"
+                        + " weight FLOAT)");
+        executeSourceStatement(
+                "CREATE TABLE shop."
+                        + SQL_PROJECTION_SINK_TABLE
+                        + " (id INT NOT NULL PRIMARY KEY,"
+                        + " name VARCHAR(64) NOT NULL,"
+                        + " weight FLOAT,"
+                        + " double_weight DOUBLE,"
+                        + " c_table VARCHAR(64))");
+        executeSourceStatement(
+                "INSERT INTO shop."
+                        + SQL_PROJECTION_SOURCE_TABLE
+                        + " (id, name, description, weight) VALUES"
+                        + " (1, 'snapshot-one', 'unprojected-desc-1', 1.5),"
+                        + " (2, 'snapshot-two', 'unprojected-desc-2', 2.25)");
+    }
+
+    private List<Object> sqlProjectionRow(
+            int id, String name, String expectedWeight, String expectedDoubleWeight) {
+        return Arrays.asList(
+                id,
+                name,
+                new BigDecimal(expectedWeight),
+                new BigDecimal(expectedDoubleWeight),
+                SQL_PROJECTION_SOURCE_TABLE);
+    }
+
+    private void assertSqlProjectionSinkRows(List<List<Object>> expectedRows) {
+        await().atMost(SCHEMA_EVOLUTION_ASSERT_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)
+                .pollInterval(500, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () -> {
+                            List<String> actualColumns =
+                                    getColumnNames(MYSQL_DATABASE, SQL_PROJECTION_SINK_TABLE)
+                                            .stream()
+                                            .map(col -> col.toLowerCase(Locale.ROOT))
+                                            .collect(Collectors.toList());
+                            Assertions.assertEquals(SQL_PROJECTION_SINK_COLUMNS, actualColumns);
+                            Assertions.assertEquals(expectedRows, query(SQL_PROJECTION_SINK_QUERY));
+                        });
+    }
+
+    private void assertSqlProjectionSinkColumnType(String columnName, String expectedType) {
+        await().atMost(SCHEMA_EVOLUTION_ASSERT_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)
+                .pollInterval(500, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertEquals(
+                                        expectedType,
+                                        query(
+                                                        String.format(
+                                                                DESC,
+                                                                MYSQL_DATABASE,
+                                                                SQL_PROJECTION_SINK_TABLE))
+                                                .stream()
+                                                .filter(
+                                                        row ->
+                                                                columnName.equalsIgnoreCase(
+                                                                        String.valueOf(row.get(0))))
+                                                .map(
+                                                        row ->
+                                                                String.valueOf(row.get(1))
+                                                                        .toLowerCase(Locale.ROOT))
+                                                .findFirst()
+                                                .orElse(null)));
+    }
+
+    private void cancelAndAwaitFlinkJobCanceled(
+            AbstractTestFlinkContainer flinkContainer, String jobId) throws Exception {
+        flinkContainer.cancelFlinkJob(jobId);
+        URI jobStatusUri =
+                URI.create(
+                        "http://"
+                                + flinkContainer.getJobManagerHost()
+                                + ":"
+                                + flinkContainer.getJobManagerRestPort()
+                                + "/jobs/"
+                                + jobId);
+        await().atMost(60_000L, TimeUnit.MILLISECONDS)
+                .pollInterval(200, TimeUnit.MILLISECONDS)
+                .until(
+                        () -> {
+                            HttpRequest request =
+                                    HttpRequest.newBuilder(jobStatusUri)
+                                            .timeout(Duration.ofSeconds(5))
+                                            .GET()
+                                            .build();
+                            HttpResponse<String> response =
+                                    FLINK_REST_CLIENT.send(
+                                            request, HttpResponse.BodyHandlers.ofString());
+                            return response.statusCode() == 200
+                                    && FLINK_CANCELED_STATE_PATTERN.matcher(response.body()).find();
+                        });
     }
 
     private void assertSchemaEvolution(String database, String sourceTable, String sinkTable) {
