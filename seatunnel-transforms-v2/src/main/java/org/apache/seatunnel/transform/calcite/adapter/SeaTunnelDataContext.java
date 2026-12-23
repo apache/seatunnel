@@ -35,6 +35,7 @@ public final class SeaTunnelDataContext implements DataContext {
     private final TimeZone timeZone;
     private final Locale locale;
     private final String user;
+    /** Source of the current time, replaceable so that tests can use a fixed instant. */
     private final Clock clock;
 
     private long currentEpochMillis;
@@ -45,8 +46,16 @@ public final class SeaTunnelDataContext implements DataContext {
                 typeFactory,
                 TimeZone.getDefault(),
                 Locale.getDefault(),
-                System.getProperty("user.name", ""),
-                Clock.systemUTC());
+                System.getProperty("user.name", ""));
+    }
+
+    public SeaTunnelDataContext(
+            SchemaPlus rootSchema,
+            RelDataTypeFactory typeFactory,
+            TimeZone timeZone,
+            Locale locale,
+            String user) {
+        this(rootSchema, typeFactory, timeZone, locale, user, Clock.systemUTC());
     }
 
     public SeaTunnelDataContext(

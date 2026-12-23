@@ -36,6 +36,8 @@ import org.apache.seatunnel.transform.exception.TransformException;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 
 import java.math.BigDecimal;
 import java.nio.ByteBuffer;
@@ -2576,6 +2578,7 @@ class CalciteSQLEngineTest {
     }
 
     @Test
+    @ResourceLock(Resources.TIME_ZONE)
     void testComputedTimestampIgnoresJvmTimeZone() {
         TimeZone original = TimeZone.getDefault();
         try {
@@ -2607,6 +2610,7 @@ class CalciteSQLEngineTest {
     }
 
     @Test
+    @ResourceLock(Resources.TIME_ZONE)
     void testCurrentDateAndTimeUseJvmTimeZone() {
         TimeZone original = TimeZone.getDefault();
         try {
@@ -2673,6 +2677,7 @@ class CalciteSQLEngineTest {
     }
 
     @Test
+    @ResourceLock(Resources.TIME_ZONE)
     void testTimestampInputColumnsIgnoreJvmTimeZone() {
         SeaTunnelRowType rowType =
                 new SeaTunnelRowType(
