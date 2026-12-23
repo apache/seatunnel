@@ -128,6 +128,17 @@ for connector requirements and the restrictions on shared physical destinations.
   fails; fix the rows or the table that Cassandra rejects, for example values above its mutation
   size limit. A restored job may write the rows since the last checkpoint again.
 
+### RocketMQ sink: a message that cannot be sent fails the job
+
+- **Affected jobs**: jobs with the RocketMQ sink and `producer.send.sync = false`, the default.
+- **Behavior change**: a message that RocketMQ did not accept was only logged, and the job finished
+  without it. Now the sink waits for the messages sent so far at every checkpoint and when it closes,
+  and a failed message fails the job with error `ROCKETMQ-05`. At most 1000 messages per writer wait
+  for an answer at the same time, so a fast source no longer runs into send timeouts.
+- **Migration**: no configuration change is required. A job that finished while losing messages now
+  fails; fix the cause that RocketMQ reports, for example a message above `max.message.size`. A
+  restored job may send the messages since the last checkpoint again.
+
 ### Doris source: `case_sensitive = false` now lowercases a single-table `database`/`table`
 
 - **Behavior change: a single-table Doris source configured with `case_sensitive = false` resolves the `database` and `table` names in lowercase**

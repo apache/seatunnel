@@ -34,18 +34,40 @@ import org.apache.rocketmq.remoting.exception.RemotingException;
 
 import lombok.extern.slf4j.Slf4j;
 
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
 import static org.apache.seatunnel.connectors.seatunnel.rocketmq.exception.RocketMqConnectorErrorCode.PRODUCER_SEND_MESSAGE_ERROR;
 import static org.apache.seatunnel.connectors.seatunnel.rocketmq.exception.RocketMqConnectorErrorCode.PRODUCER_START_ERROR;
 
 @Slf4j
 public class RocketMqNoTransactionSender implements RocketMqProducerSender {
 
+    /**
+     * The send timeout of the client includes the time a message waits in its queue, so a limit is
+     * needed to keep a fast source from running into timeouts.
+     */
+    static final int MAX_PENDING_SENDS = 1000;
+
+    /** The client checks for timeouts once per second, so an answer can be later than the limit. */
+    private static final long ANSWER_MARGIN_MILLIS = 10_000L;
+
     private final DefaultMQProducer rocketMqProducer;
     private final boolean isSync;
+    private final long answerTimeoutMillis;
+    private final Semaphore sendPermits = new Semaphore(MAX_PENDING_SENDS);
+    private final AtomicReference<Throwable> sendError = new AtomicReference<>();
 
     public RocketMqNoTransactionSender(RocketMqBaseConfiguration configuration, boolean isSync) {
+        this(RocketMqAdminUtil.initDefaultMqProducer(configuration), isSync, ANSWER_MARGIN_MILLIS);
+    }
+
+    RocketMqNoTransactionSender(
+            DefaultMQProducer rocketMqProducer, boolean isSync, long answerMarginMillis) {
         this.isSync = isSync;
-        this.rocketMqProducer = RocketMqAdminUtil.initDefaultMqProducer(configuration);
+        this.rocketMqProducer = rocketMqProducer;
+        this.answerTimeoutMillis = rocketMqProducer.getSendMsgTimeout() + answerMarginMillis;
         try {
             this.rocketMqProducer.start();
         } catch (MQClientException e) {
@@ -67,24 +89,7 @@ public class RocketMqNoTransactionSender implements RocketMqProducerSender {
                             message, new SelectMessageQueueByHash(), message.getKeys());
                 }
             } else {
-                SendCallback callback =
-                        new SendCallback() {
-                            @Override
-                            public void onSuccess(SendResult sendResult) {
-                                // No-op
-                            }
-
-                            @Override
-                            public void onException(Throwable e) {
-                                log.error("Failed to send data to rocketmq", e);
-                            }
-                        };
-                if (StringUtils.isEmpty(message.getKeys())) {
-                    this.rocketMqProducer.send(message, callback);
-                } else {
-                    this.rocketMqProducer.send(
-                            message, new SelectMessageQueueByHash(), message.getKeys(), callback);
-                }
+                sendAsync(message);
             }
         } catch (MQClientException
                 | RemotingException
@@ -94,10 +99,81 @@ public class RocketMqNoTransactionSender implements RocketMqProducerSender {
         }
     }
 
+    private void sendAsync(Message message)
+            throws MQClientException, RemotingException, InterruptedException {
+        checkSendError();
+        acquirePermits(1);
+        SendCallback callback =
+                new SendCallback() {
+                    @Override
+                    public void onSuccess(SendResult sendResult) {
+                        sendPermits.release();
+                    }
+
+                    @Override
+                    public void onException(Throwable e) {
+                        log.error("Failed to send data to rocketmq", e);
+                        sendError.compareAndSet(null, e);
+                        sendPermits.release();
+                    }
+                };
+        boolean accepted = false;
+        try {
+            if (StringUtils.isEmpty(message.getKeys())) {
+                this.rocketMqProducer.send(message, callback);
+            } else {
+                this.rocketMqProducer.send(
+                        message, new SelectMessageQueueByHash(), message.getKeys(), callback);
+            }
+            accepted = true;
+        } finally {
+            if (!accepted) {
+                sendPermits.release();
+            }
+        }
+    }
+
+    @Override
+    public void flush() {
+        if (isSync) {
+            return;
+        }
+        acquirePermits(MAX_PENDING_SENDS);
+        sendPermits.release(MAX_PENDING_SENDS);
+        checkSendError();
+    }
+
+    private void acquirePermits(int permits) {
+        try {
+            if (sendPermits.tryAcquire(permits, answerTimeoutMillis, TimeUnit.MILLISECONDS)) {
+                return;
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RocketMqConnectorException(
+                    PRODUCER_SEND_MESSAGE_ERROR, "Interrupted while waiting for RocketMq", e);
+        }
+        checkSendError();
+        throw new RocketMqConnectorException(
+                PRODUCER_SEND_MESSAGE_ERROR,
+                "RocketMq did not answer all messages within " + answerTimeoutMillis + " ms");
+    }
+
+    private void checkSendError() {
+        Throwable error = sendError.get();
+        if (error != null) {
+            throw new RocketMqConnectorException(PRODUCER_SEND_MESSAGE_ERROR, error);
+        }
+    }
+
     @Override
     public void close() throws Exception {
         if (rocketMqProducer != null) {
-            this.rocketMqProducer.shutdown();
+            try {
+                flush();
+            } finally {
+                this.rocketMqProducer.shutdown();
+            }
         }
     }
 }

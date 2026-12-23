@@ -23,4 +23,10 @@ public interface RocketMqProducerSender extends AutoCloseable {
 
     /** Send data to RocketMq. */
     void send(Message message);
+
+    /**
+     * Waits until RocketMq has answered all messages sent so far. Fails if one of them was not
+     * accepted. Called at every checkpoint.
+     */
+    default void flush() {}
 }

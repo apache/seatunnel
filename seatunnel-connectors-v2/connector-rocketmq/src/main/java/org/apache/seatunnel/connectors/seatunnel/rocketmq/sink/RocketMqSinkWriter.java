@@ -31,6 +31,7 @@ import java.io.IOException;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 
 public class RocketMqSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void> {
     private final ProducerMetadata producerMetadata;
@@ -39,25 +40,39 @@ public class RocketMqSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void> {
 
     public RocketMqSinkWriter(
             ProducerMetadata producerMetadata, SeaTunnelRowType seaTunnelRowType) {
-        this.producerMetadata = producerMetadata;
-        this.seaTunnelRowSerializer = getSerializer(seaTunnelRowType);
-        if (producerMetadata.isExactlyOnce()) {
-            this.rocketMqProducerSender =
-                    new RocketMqTransactionSender(producerMetadata.getConfiguration());
-        } else {
-            this.rocketMqProducerSender =
-                    new RocketMqNoTransactionSender(
-                            producerMetadata.getConfiguration(), producerMetadata.isSync());
-        }
+        this(producerMetadata, seaTunnelRowType, createSender(producerMetadata));
         // Set `rocketmq.client.logUseSlf4j` to `true` to avoid create many
         // `AsyncAppender-Dispatcher-Thread`
         System.setProperty("rocketmq.client.logUseSlf4j", "true");
+    }
+
+    RocketMqSinkWriter(
+            ProducerMetadata producerMetadata,
+            SeaTunnelRowType seaTunnelRowType,
+            RocketMqProducerSender rocketMqProducerSender) {
+        this.producerMetadata = producerMetadata;
+        this.seaTunnelRowSerializer = getSerializer(seaTunnelRowType);
+        this.rocketMqProducerSender = rocketMqProducerSender;
+    }
+
+    private static RocketMqProducerSender createSender(ProducerMetadata producerMetadata) {
+        return producerMetadata.isExactlyOnce()
+                ? new RocketMqTransactionSender(producerMetadata.getConfiguration())
+                : new RocketMqNoTransactionSender(
+                        producerMetadata.getConfiguration(), producerMetadata.isSync());
     }
 
     @Override
     public void write(SeaTunnelRow element) throws IOException {
         Message message = seaTunnelRowSerializer.serializeRow(element);
         rocketMqProducerSender.send(message);
+    }
+
+    /** Waits for the messages sent so far, so that a checkpoint only covers accepted messages. */
+    @Override
+    public Optional<Void> prepareCommit() {
+        rocketMqProducerSender.flush();
+        return Optional.empty();
     }
 
     @Override
