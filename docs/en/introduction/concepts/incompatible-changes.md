@@ -5,6 +5,14 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### CSV format: DATE, TIME and TIMESTAMP failures report dedicated error codes
+
+- **Behavior change: a DATE column that mixes supported formats now loads, and a value without a date part fails instead of becoming `null`**
+  - **Affected jobs**: CSV sources whose `schema` declares `DATE`, `TIME` or `TIMESTAMP` fields and whose data mixes supported text formats, contains an invalid calendar value, or holds a time-shaped value in a DATE field.
+  - **Description**: the CSV date path cached the formatter matched on the first value and reused it for every later value, so a column holding more than one supported format failed at the second format with an uncaught `DateTimeParseException`. The cached formatter is now a hint only: the current value is re-detected when the cached one does not fit, and the cache is refreshed only after the value parsed as a valid date. A value that matches a supported time-only pattern but carries no date part no longer produces `null`; it fails with `COMMON-32` (`FORMAT_DATE_ERROR`) and names the field and the value.
+  - **Impact**: jobs that previously failed on a mixed-format DATE column now load. Jobs that relied on the `null` produced for a time-only value in a DATE column now fail with `COMMON-32`. `TIME` failures now report `COMMON-39` (`FORMAT_TIME_ERROR`) instead of `UNSUPPORTED_DATA_TYPE`, and `TIMESTAMP` values that match no supported pattern now report `COMMON-33` (`FORMAT_DATETIME_ERROR`) instead of `UNSUPPORTED_DATA_TYPE`. All three errors carry the field name and the offending value.
+  - **Migration Guide**: no configuration change is needed. Filter or normalize time-shaped values in DATE columns before the source, or declare the column as `STRING` and convert it downstream. Jobs that match on error codes should expect `COMMON-32` for DATE, `COMMON-39` for TIME and `COMMON-33` for TIMESTAMP failures.
+
 ### Paimon source: stable split identifiers
 
 Paimon source now uses its generated split ID instead of the underlying Paimon split string
