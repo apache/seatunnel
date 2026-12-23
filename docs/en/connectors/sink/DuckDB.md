@@ -137,12 +137,16 @@ sink {
   Jdbc {
     url = "jdbc:duckdb:/tmp/test.db"
     driver = "org.duckdb.DuckDBDriver"
-    table = "sink_table"
+    query = "insert into sink_table(id, name, age, email) values(?, ?, ?, ?)"
     username = ""
     password = ""
   }
 }
 ```
+
+> Note: with the default `generate_sink_sql = false`, `query` is required. Set
+> `generate_sink_sql = true` together with `database` and `table` instead if you want the
+> INSERT statements to be generated for you.
 
 ### CDC (Change Data Capture) Event
 
