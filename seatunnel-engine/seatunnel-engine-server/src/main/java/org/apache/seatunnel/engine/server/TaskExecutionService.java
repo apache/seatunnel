@@ -535,8 +535,8 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      * <p>When {@code slotContext} is supplied, publication into {@code executionContexts} and its
      * execution-scoped maps executes atomically inside {@link SlotContext#runIfActive(Runnable)}.
      * Lock ordering is strictly {@code TaskExecutionService -> SlotContext}; {@code
-     * DefaultSlotService} uses {@code DefaultSlotService -> SlotContext} and runs task
-     * cancellation outside its monitor.
+     * DefaultSlotService} uses {@code DefaultSlotService -> SlotContext} and runs task cancellation
+     * outside its monitor.
      *
      * @param taskImmutableInfo the task group information
      * @param slotProfile slot allocation profile owning this deployment, or {@code null} for legacy

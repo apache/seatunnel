@@ -1453,8 +1453,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             Assertions.assertNotNull(slotA);
             DeployTaskOperation opA =
                     new DeployTaskOperation(
-                            slotA,
-                            newTestDeployData(jobA, locationA, executionA, stopA, jobAJars));
+                            slotA, newTestDeployData(jobA, locationA, executionA, stopA, jobAJars));
             opA.setService(testServer);
 
             Future<TaskDeployState> futureA =
@@ -1615,8 +1614,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
 
             // Repeating the same release fails and does not duplicate release accounting.
             Assertions.assertThrows(
-                    WrongTargetSlotException.class,
-                    () -> slotService.releaseSlot(testJobId, slot));
+                    WrongTargetSlotException.class, () -> slotService.releaseSlot(testJobId, slot));
 
             resumeAfterPublish.countDown();
             deployFuture.get(5, TimeUnit.SECONDS);
