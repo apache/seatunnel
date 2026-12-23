@@ -47,6 +47,14 @@ SQL 转换使用内存中的 SQL 引擎，我们可以通过 SQL 函数和 SQL �
 
 该 Transform 使用的 SQL 引擎。支持 `ZETA` 和 `INTERNAL`。如果不配置，默认使用 `ZETA`。
 
+## 条件中的 NULL
+
+与标准 SQL 一致，与 NULL 比较的结果是未知。`WHERE` 会丢弃该行，`CASE WHEN`、`IF` 和 `MULTI_IF` 视为条件不成立。
+
+- `status <> 'deleted'` 不保留 `status` 为 NULL 的行。如需保留，请使用 `status <> 'deleted' OR status IS NULL`。
+- 左侧为 NULL 时，`IN` 和 `NOT IN` 都不保留该行。
+- 列表中包含 NULL 时，`NOT IN` 不保留任何行。`IN` 仍会保留与列表中其他值匹配的行。
+
 ## 数值比较
 
 当求值后的两个操作数均为整型（`TINYINT`、`SMALLINT`、`INT`、`BIGINT`）或 `DECIMAL` 时，比较保留数值精度。
