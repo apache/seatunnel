@@ -24,6 +24,12 @@ import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.schema.event.AlterTableAddColumnEvent;
+import org.apache.seatunnel.api.table.schema.event.AlterTableColumnsEvent;
+import org.apache.seatunnel.api.table.schema.event.AlterTableDropColumnEvent;
+import org.apache.seatunnel.api.table.schema.event.AlterTableModifyColumnEvent;
+import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
+import org.apache.seatunnel.api.table.schema.handler.AlterTableSchemaEventHandler;
 import org.apache.seatunnel.api.table.type.ArrayType;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.DecimalType;
@@ -372,6 +378,75 @@ public class CopyFieldTransformTest {
         assertEquals(
                 "ErrorCode:[COMMON-07], ErrorDescription:['Copy' unsupported data type 'SPARSE_FLOAT_VECTOR' of 'copied_field']",
                 exception.getMessage());
+    }
+
+    /** The sink still replays the event on the old output after Copy receives the new input. */
+    @Test
+    void testAppendAfterUpstreamHandoffReplaysBeforeCopiedColumn() {
+        CatalogTable initial = createCatalogTable(BasicType.STRING_TYPE);
+        CopyFieldTransform transform = buildTransform(initial);
+        TableSchema before = transform.getProducedCatalogTable().getTableSchema();
+        AlterTableAddColumnEvent add =
+                AlterTableAddColumnEvent.add(
+                        initial.getTableId(),
+                        PhysicalColumn.of("country", BasicType.STRING_TYPE, 32L, true, null, null));
+        TableSchema changed =
+                new AlterTableSchemaEventHandler().reset(initial.getTableSchema()).apply(add);
+        CatalogTable upstream =
+                CatalogTable.of(
+                        initial.getTableId(),
+                        changed,
+                        initial.getOptions(),
+                        initial.getPartitionKeys(),
+                        initial.getComment());
+        add.setChangeAfter(upstream);
+        transform.setInputCatalogTable(upstream);
+
+        SchemaChangeEvent mapped = transform.mapSchemaChangeEvent(add);
+
+        assertEquals(SOURCE_FIELD, ((AlterTableAddColumnEvent) mapped).getAfterColumn());
+        assertNull(add.getAfterColumn());
+        TableSchema replayed = new AlterTableSchemaEventHandler().reset(before).apply(mapped);
+        assertEquals(transform.getProducedCatalogTable().getTableSchema(), replayed);
+        assertEquals(replayed, mapped.getChangeAfter().getTableSchema());
+        assertArrayEquals(
+                new String[] {SOURCE_FIELD, "country", COPIED_FIELD}, replayed.getFieldNames());
+    }
+
+    /** A rejected drop must leave both the output schema and the row mapping usable. */
+    @Test
+    void testRejectedSourceDropKeepsPreviousSchema() {
+        CatalogTable initial = createCatalogTable(BasicType.STRING_TYPE);
+        CopyFieldTransform transform = buildTransform(initial);
+        TableSchema before = transform.getProducedCatalogTable().getTableSchema();
+        Assertions.assertThrows(
+                SeaTunnelRuntimeException.class,
+                () ->
+                        transform.mapSchemaChangeEvent(
+                                new AlterTableDropColumnEvent(initial.getTableId(), SOURCE_FIELD)));
+        assertEquals(before, transform.getProducedCatalogTable().getTableSchema());
+        assertArrayEquals(
+                new Object[] {"Alice", "Alice"},
+                transform.map(new SeaTunnelRow(new Object[] {"Alice"})).getFields());
+    }
+
+    /** A single source type change requires two column changes in the sink. */
+    @Test
+    void testSourceTypeChangeReplaysOnBothColumns() {
+        CatalogTable initial = createCatalogTable(BasicType.STRING_TYPE);
+        CopyFieldTransform transform = buildTransform(initial);
+        TableSchema before = transform.getProducedCatalogTable().getTableSchema();
+        SchemaChangeEvent mapped =
+                transform.mapSchemaChangeEvent(
+                        AlterTableModifyColumnEvent.modify(
+                                initial.getTableId(),
+                                PhysicalColumn.of(
+                                        SOURCE_FIELD, BasicType.INT_TYPE, 0L, true, null, null)));
+
+        assertEquals(2, ((AlterTableColumnsEvent) mapped).getEvents().size());
+        TableSchema replayed = new AlterTableSchemaEventHandler().reset(before).apply(mapped);
+        assertEquals(transform.getProducedCatalogTable().getTableSchema(), replayed);
+        assertEquals(BasicType.INT_TYPE, replayed.getColumn(COPIED_FIELD).getDataType());
     }
 
     private static Stream<Arguments> basicTypes() {

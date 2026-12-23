@@ -426,6 +426,98 @@ public class MysqlCDCWithSchemaChangeIT extends TestSuiteBase implements TestRes
         }
     }
 
+    /** Verify that a source append lands before Copy's derived column in both DDL and data. */
+    @TestTemplate
+    public void testCopyAfterColumnAppended(TestContainer container) throws Exception {
+        String sourceTable = "shop.copy_append_source";
+        String sinkTable = "shop.copy_append_sink";
+        try (Connection connection = getJdbcConnection();
+                Statement statement = connection.createStatement()) {
+            statement.execute("DROP TABLE IF EXISTS " + sourceTable);
+            statement.execute("DROP TABLE IF EXISTS " + sinkTable);
+            statement.execute(
+                    "CREATE TABLE "
+                            + sourceTable
+                            + " (name VARCHAR(64), city VARCHAR(32), id INT PRIMARY KEY)");
+            statement.execute(
+                    "CREATE TABLE "
+                            + sinkTable
+                            + " (name VARCHAR(64), city VARCHAR(32), id INT PRIMARY KEY, name_copy VARCHAR(64))");
+            statement.execute("INSERT INTO " + sourceTable + " VALUES ('Before', 'London', 1)");
+        }
+
+        String config = "/mysqlcdc_to_mysql_with_copy_append.conf";
+        String jobId = String.valueOf(JobIdGenerator.newJobId());
+        CompletableFuture<?> execution =
+                CompletableFuture.runAsync(
+                        () -> {
+                            try {
+                                Assertions.assertEquals(
+                                        0, container.executeJob(config, jobId).getExitCode());
+                            } catch (Exception e) {
+                                throw new RuntimeException(e);
+                            }
+                        });
+        Throwable testFailure = null;
+        try {
+            assertCopyAppendRows(
+                    execution,
+                    "SELECT name_copy FROM " + sinkTable + " WHERE id = 1",
+                    Collections.singletonList(Collections.singletonList("Before")));
+            waitForIncrementalRead(container, sourceTable);
+            try (Connection connection = getJdbcConnection();
+                    Statement statement = connection.createStatement()) {
+                statement.execute("ALTER TABLE " + sourceTable + " ADD COLUMN country VARCHAR(32)");
+                statement.execute(
+                        "INSERT INTO " + sourceTable + " VALUES ('Alice', 'Paris', 2, 'FR')");
+            }
+            assertCopyAppendRows(
+                    execution,
+                    "SELECT country, name_copy FROM " + sinkTable + " WHERE id = 2",
+                    Collections.singletonList(Arrays.asList("FR", "Alice")));
+            Assertions.assertEquals(
+                    Collections.singletonList(
+                            Collections.singletonList("name,city,id,country,name_copy")),
+                    query(
+                            "SELECT GROUP_CONCAT(column_name ORDER BY ordinal_position)"
+                                    + " FROM information_schema.columns WHERE table_schema = 'shop'"
+                                    + " AND table_name = 'copy_append_sink'"));
+        } catch (Exception | AssertionError failure) {
+            testFailure = failure;
+            throw failure;
+        } finally {
+            try {
+                try {
+                    container.cancelJob(jobId);
+                } finally {
+                    execution.get(60, TimeUnit.SECONDS);
+                }
+            } catch (Exception | AssertionError cleanupFailure) {
+                if (testFailure != null) {
+                    testFailure.addSuppressed(cleanupFailure);
+                } else {
+                    throw cleanupFailure;
+                }
+            }
+        }
+    }
+
+    private void assertCopyAppendRows(
+            CompletableFuture<?> execution, String sinkRowsQuery, List<List<Object>> expectedRows) {
+        await().atMost(STRUCTURE_AND_DATA_ASSERT_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)
+                .ignoreExceptionsMatching(
+                        error ->
+                                error.getCause() instanceof SQLException
+                                        && ((SQLException) error.getCause()).getErrorCode() == 1054)
+                .untilAsserted(
+                        () -> {
+                            if (execution.isCompletedExceptionally()) {
+                                execution.join();
+                            }
+                            Assertions.assertEquals(expectedRows, query(sinkRowsQuery));
+                        });
+    }
+
     private void waitForReplaceIncrementalRead(
             TestContainer container, CompletableFuture<?> execution) {
         await().atMost(DEFAULT_TABLE_SYNC_TIMEOUT_MS, TimeUnit.MILLISECONDS)

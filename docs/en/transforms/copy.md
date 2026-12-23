@@ -12,6 +12,12 @@
 
 The Copy transform adds new fields by copying values from existing fields. The original fields remain in the output. Use it when downstream processing needs another field name while retaining the source field. In a multi-table job, you can set one transform-level rule and override it for individual tables.
 
+### Schema changes
+
+Copy translates column changes into the order of its output. For example, with `name_copy = name` and input columns `[name, city, id]`, appending `country` produces `[name, city, id, country, name_copy]`. The downstream event adds `country` after `id`.
+
+Changing the type of `name` also updates `name_copy`. Dropping or renaming a configured source field causes the job to fail if the field is missing after the change.
+
 ### Supported data types
 
 Copy supports the following column types: `boolean`, `tinyint`, `smallint`, `int`, `bigint`, `float`, `double`, `decimal`, `string`, `null`, `bytes`, `date`, `time`, `timestamp`, `timestamp_tz`, `array`, `map`, `row` and the vector types (`binary_vector`, `float_vector`, `float16_vector`, `bfloat16_vector`, `sparse_float_vector`).

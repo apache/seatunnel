@@ -12,6 +12,12 @@
 
 Copy 转换通过复制已有字段的值来增加新字段。输出中仍保留原字段。当下游需要使用另一个字段名，同时又需要保留原字段时，可以使用该转换。在多表作业中，可以设置外层规则，并为指定表配置优先使用的单独规则。
 
+### 表结构变更
+
+Copy 按输出列顺序转换列变更事件。例如，配置 `name_copy = name`，输入列为 `[name, city, id]` 时，在源表末尾新增 `country` 后，输出列为 `[name, city, id, country, name_copy]`。下游收到的事件会将 `country` 加在 `id` 之后。
+
+修改 `name` 的类型时，Copy 会同步更新 `name_copy` 的类型。如果删除或重命名导致配置的源字段缺失，作业会失败。
+
 ### 支持的数据类型
 
 Copy 支持以下列类型：`boolean`、`tinyint`、`smallint`、`int`、`bigint`、`float`、`double`、`decimal`、`string`、`null`、`bytes`、`date`、`time`、`timestamp`、`timestamp_tz`、`array`、`map`、`row` 以及向量类型（`binary_vector`、`float_vector`、`float16_vector`、`bfloat16_vector`、`sparse_float_vector`）。

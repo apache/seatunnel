@@ -66,9 +66,66 @@ import java.util.Set;
  * as {@link IllegalArgumentException}; violations of internal invariants as {@link
  * IllegalStateException}.
  */
-final class SQLSchemaChangeTranslator {
+public final class SQLSchemaChangeTranslator {
 
     private SQLSchemaChangeTranslator() {}
+
+    /**
+     * Translates a schema change so that replaying it on the previous Copy output yields the new
+     * output. For example, a column appended to the source must precede any trailing copy columns.
+     *
+     * @param fields Copy destination names mapped to their source names
+     * @return the event to forward, or null if Copy absorbs the change
+     */
+    public static SchemaChangeEvent translateCopy(
+            AlterTableEvent event,
+            TableSchema inputBefore,
+            TableSchema outputBefore,
+            CatalogTable produced,
+            Map<String, String> fields) {
+        List<AlterTableColumnEvent> changes = flatten(event);
+        if (changes.isEmpty()) {
+            // Preserve the event kind so checkpoint restores only refresh runtime state.
+            event.setChangeAfter(produced);
+            return event;
+        }
+        SQLLineageSchema before = SQLLineageSchema.initial(inputBefore);
+        SQLLineageSchema after = before;
+        for (AlterTableColumnEvent change : changes) {
+            after = after.apply(change);
+        }
+        TableSchema outputAfter = produced.getTableSchema();
+        List<AlterTableColumnEvent> translated =
+                translate(
+                        produced.getTableId(),
+                        copySlots(outputBefore, fields),
+                        outputBefore,
+                        before,
+                        copySlots(outputAfter, fields),
+                        outputAfter,
+                        after);
+        verifyReplay(outputBefore, outputAfter, translated);
+        return translated.isEmpty()
+                ? null
+                : rebuild(event, produced.getTableId(), translated, produced);
+    }
+
+    /**
+     * Models pass-through columns as a star expansion and copy destinations as named references. A
+     * destination keeps its reference even when a new input column takes the same name, so the
+     * translator can move the existing destination without adding it twice.
+     */
+    private static List<SQLOutputSlot> copySlots(TableSchema output, Map<String, String> fields) {
+        List<SQLOutputSlot> slots = new ArrayList<>();
+        for (String name : output.getFieldNames()) {
+            String source = fields.get(name);
+            slots.add(
+                    source == null
+                            ? SQLOutputSlot.star(0, name, name)
+                            : SQLOutputSlot.reference(1, name, source));
+        }
+        return slots;
+    }
 
     /**
      * Column-level sub-events of a single or composite event; empty for table-level events.
