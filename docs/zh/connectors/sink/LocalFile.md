@@ -178,6 +178,8 @@ import ChangeLog from '../changelog/connector-file-local.md';
 
 启用表结构变更后，新增仅大小写不同的列时，原有输出列仍读取原来的字段。例如，`sink_columns` 中的 `Region` 最初匹配输入列 `region`，之后新增 `Region` 列时，文件会同时写入这两列。
 
+如果新增列与分区键精确匹配，原分区列会按 `sink_columns` 指定的顺序写回文件。未配置 `sink_columns` 时，按输入列顺序写入。恢复表结构后也遵循此规则。
+
 ### is_enable_transaction [boolean]
 
 如果 `is_enable_transaction` 为 true，我们将确保数据在写入目标目录时不会丢失或重复。

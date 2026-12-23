@@ -179,6 +179,8 @@ The order of the fields determines the order in which the file is actually writt
 
 With schema evolution enabled, an existing output column keeps its original source when a new column differs only in case. For example, if `Region` in `sink_columns` initially matches `region`, adding a column named `Region` writes both columns.
 
+If a new column becomes the exact match for a partition key, the former partition column returns to its position in `sink_columns`. Without `sink_columns`, the file follows the input column order. This also applies after a schema restore.
+
 ### is_enable_transaction [boolean]
 
 If `is_enable_transaction` is true, we will ensure that data will not be lost or duplicated when it is written to the target directory.
