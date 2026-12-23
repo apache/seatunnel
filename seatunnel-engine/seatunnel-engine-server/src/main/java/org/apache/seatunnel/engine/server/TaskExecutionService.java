@@ -1173,6 +1173,26 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         logger.info(String.format("Closed timer-flush task for %s", taskLocation));
     }
 
+    /**
+     * Reports whether this worker is still executing any task group of the given job.
+     *
+     * <p>Used by the slot service as the local truth check when the master asks it to recycle
+     * orphaned slot assignments at a reset boundary. The master's live-job view is read from a
+     * distributed map and can lag behind what this worker is actually running, so a job with an
+     * active execution context here must never have its slots reclaimed.
+     *
+     * @param jobId job to look up
+     * @return {@code true} if at least one active context belongs to the job
+     */
+    public boolean hasActiveJob(long jobId) {
+        for (TaskGroupLocation location : executionContexts.keySet()) {
+            if (location.getJobId() == jobId) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Cancels only timer-flush tasks created by the supplied deployment context. */
     private void cancelTimerFlushFutures(TaskGroupContext context) {
         ConcurrentMap<TaskLocation, ScheduledFuture<?>> groupFutures =

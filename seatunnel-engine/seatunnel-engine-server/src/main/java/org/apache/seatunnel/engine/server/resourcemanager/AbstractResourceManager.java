@@ -17,7 +17,11 @@
 
 package org.apache.seatunnel.engine.server.resourcemanager;
 
+import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
+
+import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
+import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.RandomStrategy;
@@ -36,6 +40,7 @@ import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 import com.hazelcast.cluster.Address;
 import com.hazelcast.cluster.Member;
 import com.hazelcast.internal.services.MembershipServiceEvent;
+import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngine;
 import com.hazelcast.spi.impl.operationservice.Operation;
 import lombok.Getter;
@@ -44,11 +49,14 @@ import lombok.extern.slf4j.Slf4j;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
@@ -69,6 +77,16 @@ public abstract class AbstractResourceManager implements ResourceManager {
     private volatile boolean isRunning = true;
 
     @Getter private final SlotAllocationStrategy slotAllocationStrategy;
+
+    /**
+     * Overall budget for one synchronous live-profile refresh sweep; mirrors the grant deadline
+     * {@code JobMaster.GRANT_COMPLETION_TIMEOUT_SECONDS} gives one aggregate allocation attempt.
+     * See {@link #syncLiveWorkerProfile(Address, long)}.
+     */
+    static final long LIVE_PROFILE_SYNC_BUDGET_NANOS = TimeUnit.SECONDS.toNanos(30);
+
+    /** Listener fired after every worker-truth update; see {@link #setResourceTruthListener}. */
+    private volatile Runnable resourceTruthListener;
 
     private final FixedSlotReservations fixedSlotReservations = new FixedSlotReservations();
 
@@ -203,6 +221,21 @@ public abstract class AbstractResourceManager implements ResourceManager {
      *     NodeEngine}, the worker is not a slot service, or the sync fails
      */
     WorkerProfile syncLiveWorkerProfile(Address worker) {
+        return syncLiveWorkerProfile(worker, LIVE_PROFILE_SYNC_BUDGET_NANOS);
+    }
+
+    /**
+     * Fetches the worker's live slot profile with a bounded wait. The synchronous sweep happens
+     * while request creation still runs — before the aggregate future exists for the caller's grant
+     * deadline to cover — so an unbounded RPC here would stall the caller (the plan's allocation
+     * lock, and from the matcher the single matcher thread) past the intended grant deadline. The
+     * budget mirrors {@code JobMaster.GRANT_COMPLETION_TIMEOUT_SECONDS} so one refresh sweep can
+     * never outlive the allocation attempt it serves.
+     *
+     * @return the live profile, or {@code null} when the member is gone, this manager has no {@link
+     *     NodeEngine}, the worker is not a slot service, the sync fails, or it exceeds the budget
+     */
+    WorkerProfile syncLiveWorkerProfile(Address worker, long timeoutNanos) {
         if (worker == null || nodeEngine == null) {
             return null;
         }
@@ -211,11 +244,22 @@ public abstract class AbstractResourceManager implements ResourceManager {
         }
         try {
             WorkerProfile profile =
-                    (WorkerProfile) sendToMember(new SyncWorkerProfileOperation(), worker).join();
+                    (WorkerProfile)
+                            sendToMember(new SyncWorkerProfileOperation(), worker)
+                                    .get(timeoutNanos, TimeUnit.NANOSECONDS);
             if (profile != null) {
                 heartbeat(profile);
             }
             return profile;
+        } catch (InterruptedException e) {
+            // The caller owns the interrupt policy — a matcher epoch reset or a job teardown
+            // interrupts this thread to stop the allocation. Restoring the flag lets the refresh
+            // sweep abort and the caller's bounded grant wait throw immediately, so an interrupted
+            // epoch cannot keep reserving and publishing slots; swallowing it here would let the
+            // previous matcher continue allocating after ResourceMatcher.reset().
+            Thread.currentThread().interrupt();
+            log.warn("Interrupted while syncing live worker profile from {}", worker);
+            return null;
         } catch (Exception e) {
             log.warn("Failed to sync live worker profile from {}: {}", worker, e.getMessage());
             return null;
@@ -273,14 +317,43 @@ public abstract class AbstractResourceManager implements ResourceManager {
     public CompletableFuture<List<SlotProfile>> applyResources(
             long jobId, List<ResourceProfile> resourceProfile, Map<String, String> tagFilter)
             throws NoEnoughResourceException {
+        return applyResources(jobId, resourceProfile, tagFilter, false);
+    }
+
+    /**
+     * Aggregate request variant for the declarative wait loop. The matcher re-evaluates a waiter on
+     * every worker-truth update, so "still does not fit" is an expected outcome there rather than
+     * an error; the request handler keeps its diagnostics at FINE level.
+     */
+    public CompletableFuture<List<SlotProfile>> applyResourcesQuietly(
+            long jobId, List<ResourceProfile> resourceProfile, Map<String, String> tagFilter)
+            throws NoEnoughResourceException {
+        return applyResources(jobId, resourceProfile, tagFilter, true);
+    }
+
+    private CompletableFuture<List<SlotProfile>> applyResources(
+            long jobId,
+            List<ResourceProfile> resourceProfile,
+            Map<String, String> tagFilter,
+            boolean quietFailures)
+            throws NoEnoughResourceException {
         waitingWorkerRegister();
         ConcurrentMap<Address, WorkerProfile> matchedWorker = filterWorkerByTag(tagFilter);
         if (matchedWorker.isEmpty()) {
-            log.error("No matched worker with tag filter {}.", tagFilter);
+            if (quietFailures) {
+                log.info("No matched worker with tag filter {}.", tagFilter);
+            } else {
+                log.error("No matched worker with tag filter {}.", tagFilter);
+            }
             throw new NoEnoughResourceException();
         }
         return new ResourceRequestHandler(
-                        jobId, resourceProfile, matchedWorker, this, slotAllocationStrategy)
+                        jobId,
+                        resourceProfile,
+                        matchedWorker,
+                        this,
+                        slotAllocationStrategy,
+                        quietFailures)
                 .request(tagFilter);
     }
 
@@ -410,13 +483,107 @@ public abstract class AbstractResourceManager implements ResourceManager {
     public void heartbeat(WorkerProfile workerProfile) {
         if (!registerWorker.containsKey(workerProfile.getAddress())) {
             log.info("received new worker register: " + workerProfile.getAddress());
-            sendToMember(new ResetResourceOperation(), workerProfile.getAddress()).join();
+            // A worker this master has not seen (typically after a master failover) gets one
+            // reset. It carries the ownership view so the worker reclaims only assignments the
+            // master no longer records, instead of wiping slots that running jobs still use.
+            sendToMember(
+                            new ResetResourceOperation(collectLiveAssignments()),
+                            workerProfile.getAddress())
+                    .join();
         } else {
             log.debug("received worker heartbeat from: " + workerProfile.getAddress());
         }
         registerWorker.put(workerProfile.getAddress(), workerProfile);
 
         this.updateWorkerLoad(workerProfile);
+        notifyResourceTruthListener();
+    }
+
+    /**
+     * Registers a callback fired after every worker-truth update (periodic heartbeats, slot request
+     * responses, and slot release acknowledgments all flow through {@link #heartbeat}).
+     *
+     * <p>This is the single trigger point for declarative slot consumers (e.g. the fixed-slot
+     * {@code ResourceMatcher}): every heartbeat is a fresh, complete view of free slots, so a
+     * listener that re-evaluates its waiters on each call can never miss a state change. The
+     * callback runs synchronously on the heartbeat thread and must be cheap and non-blocking;
+     * listeners should hand work to their own executor.
+     */
+    public void setResourceTruthListener(Runnable listener) {
+        this.resourceTruthListener = listener;
+    }
+
+    private void notifyResourceTruthListener() {
+        Runnable listener = resourceTruthListener;
+        if (listener == null) {
+            return;
+        }
+        try {
+            listener.run();
+        } catch (Throwable e) {
+            log.warn("resource truth listener failed", e);
+        }
+    }
+
+    /**
+     * Collects the allocations the master still records as owned for live jobs.
+     *
+     * <p>Both IMaps persist across a master failover, so this view is available as soon as the new
+     * master starts handling worker heartbeats, before any {@code JobMaster} is restored. An
+     * assignment is included only when its owner job is non-terminal in {@code runningJobStateIMap}
+     * and it has an entry in {@code ownedSlotProfilesIMap}; the worker matches by allocation
+     * identity (worker, slot id, sequence). A grant that only ever lived in the old master's memory
+     * has no durable entry and is therefore reclaimed, which is exactly the capacity the old
+     * wipe-everything reset used to recover.
+     *
+     * <p>If the view cannot be read, {@code null} is returned and the worker keeps every
+     * assignment: a missed reclamation is recoverable on a later reset, while an incorrect
+     * reclamation kills a running job.
+     *
+     * @return live owned assignments, or {@code null} when the view is unavailable
+     */
+    @VisibleForTesting
+    Set<SlotProfile> collectLiveAssignments() {
+        try {
+            IMap<Object, Object> runningJobStateIMap =
+                    nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_STATE);
+            Set<Long> liveJobIds = new HashSet<>();
+            for (Map.Entry<Object, Object> entry : runningJobStateIMap.entrySet()) {
+                Object key = entry.getKey();
+                if (!(key instanceof Long)) {
+                    continue;
+                }
+                Object state = entry.getValue();
+                if (state instanceof JobStatus && !((JobStatus) state).isEndState()) {
+                    liveJobIds.add((Long) key);
+                }
+            }
+
+            IMap<Object, Object> ownedSlotProfilesIMap =
+                    nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
+            Set<SlotProfile> liveAssignments = new HashSet<>();
+            for (Object pipelineAssignments : ownedSlotProfilesIMap.values()) {
+                if (!(pipelineAssignments instanceof Map)) {
+                    continue;
+                }
+                for (Object value : ((Map<?, ?>) pipelineAssignments).values()) {
+                    if (!(value instanceof SlotProfile)) {
+                        continue;
+                    }
+                    SlotProfile assignment = (SlotProfile) value;
+                    if (assignment.getSequence() != null
+                            && liveJobIds.contains(assignment.getOwnerJobID())) {
+                        liveAssignments.add(assignment);
+                    }
+                }
+            }
+            return liveAssignments;
+        } catch (Exception e) {
+            log.warn(
+                    "failed to collect live slot assignments for worker reset, keeping all assignments: {}",
+                    e.getMessage());
+            return null;
+        }
     }
 
     /** Update worker load info. */

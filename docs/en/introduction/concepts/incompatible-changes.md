@@ -5,6 +5,13 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Zeta fixed slots: `WAIT` admits an over-capacity job pipeline by pipeline
+
+- **Affected component**: Zeta engine, fixed-slot mode (`dynamic-slot: false`).
+- **Description**: With `job-schedule-strategy: WAIT`, a fixed-slot job whose whole slot demand fits in the fixed-slot capacity of the workers its resource tags select keeps the existing all-or-nothing admission: it stays `PENDING` and is retried, and it starts only once every pipeline can be placed at once. A job whose demand exceeds that eligible capacity could never be admitted as a whole; it is now admitted as soon as at least one pipeline can be placed, and the remaining pipelines wait in `SCHEDULED` for free slots. Previously such a job stayed `PENDING` forever. `REJECT` is unchanged: a job that does not fit is failed immediately, and a partial admission is rolled back.
+- **Impact**: A job whose total demand exceeds the fixed-slot capacity available to it no longer stays `PENDING` forever and now makes progress pipeline by pipeline, so its status becomes `RUNNING` while some of its pipelines still wait for slots. Jobs that fit the cluster keep the previous pending behavior.
+- **Migration Guide**: No configuration change is required. Under `REJECT` an over-capacity job still fails immediately, so size the cluster for the whole job if it must never start partially. During a mixed-version rolling upgrade the new ownership-aware worker reset payload is only fully understood by upgraded nodes — an old worker ignores the new master's reset view and keeps its assignments, so orphaned slots are reclaimed only once every node runs the new version; the mixed state is safe for running jobs. (#13838)
+
 ### Paimon source: stable split identifiers
 
 Paimon source now uses its generated split ID instead of the underlying Paimon split string
@@ -14,7 +21,6 @@ serialized split fields are unchanged, but split IDs and hashed reader ownership
 Do not mix old and new connector artifacts within one job. Finish bounded jobs before upgrading;
 validate checkpoint/savepoint recovery and rescaling separately before upgrading stateful jobs.
 This change still requires independently enumerated plans to have a consistent split order.
-
 
 ### HTTP Source pagination with empty and multiline responses
 
