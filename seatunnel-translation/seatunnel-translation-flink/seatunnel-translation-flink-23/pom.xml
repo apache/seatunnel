@@ -48,7 +48,14 @@
 
         <dependency>
             <groupId>org.apache.flink</groupId>
-            <artifactId>flink-core-api</artifactId>
+            <artifactId>flink-core</artifactId>
+            <version>${flink.2.3.1.version}</version>
+            <scope>${flink.scope}</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>org.apache.flink</groupId>
+            <artifactId>flink-metrics-core</artifactId>
             <version>${flink.2.3.1.version}</version>
             <scope>${flink.scope}</scope>
         </dependency>
@@ -70,6 +77,13 @@
         <dependency>
             <groupId>org.apache.flink</groupId>
             <artifactId>flink-table-runtime</artifactId>
+            <version>${flink.2.3.1.version}</version>
+            <scope>${flink.scope}</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>org.apache.flink</groupId>
+            <artifactId>flink-clients</artifactId>
             <version>${flink.2.3.1.version}</version>
             <scope>${flink.scope}</scope>
         </dependency>
